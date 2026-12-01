@@ -12,6 +12,7 @@ pub mod device;
 pub mod editor_compositor;
 pub mod line_projection;
 pub mod mesh;
+pub mod mesh_material;
 pub mod pipeline;
 pub mod product_composition;
 pub mod ui_surface;
@@ -50,7 +51,8 @@ pub use memory_ledger::{
     GraphicsResourceLedger, LedgerAdmission, LedgerError, ProcessMemoryLedger,
 };
 pub use product_composition::{
-    prepare_product_scene, scene_frame_uniforms, ProductFrameBuilder, PRODUCT_SCENE_PACKET_KEY,
+    prepare_product_scene, scene_frame_uniforms, ProductFrameBuilder, PRODUCT_OVERLAY_PACKET_KEY,
+    PRODUCT_SCENE_PACKET_KEY,
 };
 pub use resource_registry::{
     BufferRegistry, MaterialRegistry, MeshRegistry, PipelineRegistry, ResourceAdmission,

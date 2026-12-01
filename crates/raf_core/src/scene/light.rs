@@ -39,6 +39,22 @@ pub struct SceneLight {
     /// Outer cone in degrees (spot only).
     pub outer_cone_degrees: f32,
     pub enabled: bool,
+    /// True when the light contributes only through a baked lightmap or probe.
+    ///
+    /// Baked lights are skipped by the runtime frame collector: the future
+    /// lightmap/probe pass owns them, and re-evaluating them as dynamic lights
+    /// would double their contribution.
+    #[serde(default)]
+    pub baked: bool,
+    /// Requests a bounded local shadow map for this light.
+    ///
+    /// Only spot lights are supported. Point-light cube shadows are deferred
+    /// because they would need a six-face atlas; validation rejects the flag on
+    /// point lights instead of silently ignoring it. The renderer selects at
+    /// most four authored casters per frame, so this flag is a request, not a
+    /// guarantee that the light receives a slot.
+    #[serde(default)]
+    pub casts_shadows: bool,
 }
 
 impl Default for SceneLight {
@@ -51,6 +67,8 @@ impl Default for SceneLight {
             inner_cone_degrees: 28.0,
             outer_cone_degrees: 52.0,
             enabled: true,
+            baked: false,
+            casts_shadows: false,
         }
     }
 }
@@ -70,6 +88,9 @@ impl SceneLight {
             || self.outer_cone_degrees > 179.0
         {
             return Err("Spot cones require 0 <= inner < outer <= 179 degrees.");
+        }
+        if self.casts_shadows && self.kind != LightKind::Spot {
+            return Err("Only spot lights can cast local shadows.");
         }
         Ok(())
     }
@@ -120,5 +141,27 @@ mod tests {
         light.range = 8.0;
         light.intensity = f32::NAN;
         assert!(light.validate().is_err());
+    }
+
+    #[test]
+    fn shadows_are_opt_in_and_spot_only() {
+        assert!(!SceneLight::default().casts_shadows);
+        let mut point = SceneLight::default();
+        point.casts_shadows = true;
+        assert!(point.validate().is_err());
+        let mut spot = SceneLight {
+            kind: LightKind::Spot,
+            ..SceneLight::default()
+        };
+        spot.casts_shadows = true;
+        assert!(spot.validate().is_ok());
+    }
+
+    #[test]
+    fn legacy_documents_without_the_shadow_flag_keep_working() {
+        let json = r#"{"kind":"Spot","color":[255,200,120],"intensity":2.0,"range":12.0,"inner_cone_degrees":20.0,"outer_cone_degrees":40.0,"enabled":true,"baked":false}"#;
+        let light: SceneLight = serde_json::from_str(json).expect("legacy light document");
+        assert!(!light.casts_shadows);
+        assert!(light.validate().is_ok());
     }
 }

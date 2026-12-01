@@ -26,6 +26,10 @@ use crate::panels::viewport_toolbar_surface::build_viewport_toolbar_surface_meas
 use raf_render::api_graphic_basic::ui_surface::UiTextAtlasRequest;
 use raf_ui::{UiTextOverflow, UiTextStyle};
 
+const ASSETS_MENU_LAYER_Z: i16 = 800;
+const ASSETS_BACKDROP_LAYER_Z: i16 = 900;
+const ASSETS_MODAL_LAYER_Z: i16 = 1000;
+
 impl NativeGameWorkbench {
     pub(super) fn build_surface(
         &mut self,
@@ -393,6 +397,18 @@ impl NativeGameWorkbench {
                 layout.canvas,
             );
         }
+        if self.project_type == ProjectType::Game && !self.interface.workspace.active() {
+            let overlay = self.terrain_overlay_state(layout.canvas.width, layout.canvas.height);
+            if overlay.is_visible() {
+                append(
+                    crate::panels::terrain_overlay::build_terrain_overlay_surface(
+                        self.palette,
+                        &overlay,
+                    ),
+                    layout.canvas,
+                );
+            }
+        }
         if self.project_type == ProjectType::Electronics {
             {
                 if let Some(editor) = electronics {
@@ -579,6 +595,8 @@ impl NativeGameWorkbench {
                             self.lighting_preview_neutral,
                             self.lighting_error,
                             &lighting_ui,
+                            &self.lighting_bake_panel,
+                            self.agent_panel.borrow().language,
                         )
                     } else if self.interface.workspace.active()
                         && self.inspector_view.tab
@@ -612,6 +630,7 @@ impl NativeGameWorkbench {
                             self.inspector_view,
                             self.agent_settings.display_unit,
                             self.project_catalog.assets(),
+                            self.assets_project_root.as_deref(),
                         )
                     },
                     right,
@@ -902,13 +921,58 @@ impl NativeGameWorkbench {
                     );
                     assets_panel_rect = Some(content_rect);
                 }
+                "navigation" => append(
+                    crate::panels::navigation_surface::build_navigation_surface(
+                        self.palette,
+                        &self.navigation_panel,
+                        content_rect.width,
+                        content_rect.height,
+                        self.agent_panel.borrow().language,
+                    ),
+                    content_rect,
+                ),
+                "terrain" => append(
+                    {
+                        let view = crate::panels::terrain_surface::TerrainPanelView {
+                            host: &self.terrain_panel,
+                            tool: self.terrain_workspace.tool(),
+                            thumbnails: self.terrain_workspace.thumbnails(),
+                            region_points: self.terrain_workspace.region().points(),
+                            measure: self.terrain_workspace.measure(),
+                            sculpt: self.terrain_workspace.sculpt_settings(),
+                            language: self.agent_panel.borrow().language,
+                        };
+                        crate::panels::terrain_surface::build_terrain_surface(
+                            self.palette,
+                            &view,
+                            content_rect.width,
+                            content_rect.height,
+                        )
+                    },
+                    content_rect,
+                ),
                 "project-settings" => {
                     if let Some(project) = project {
+                        let terrain =
+                            crate::project_settings_surface::ProjectSettingsTerrainState {
+                                root_name: self.terrain_root.as_ref().map(|root| root.name.clone()),
+                                asset_path: self
+                                    .terrain_root
+                                    .as_ref()
+                                    .map(|root| root.asset.clone())
+                                    .filter(|asset| !asset.is_empty()),
+                                pending: self.terrain_remove_pending,
+                                confirm_text: self.terrain_remove_confirm.clone(),
+                            };
+                        let cameras =
+                            crate::project_settings_surface::project_camera_options(scene);
                         append(
                             crate::project_settings_surface::build_project_settings_surface(
                                 self.palette,
                                 project,
                                 self.agent_settings.command_console_enabled,
+                                &terrain,
+                                &cameras,
                             ),
                             content_rect,
                         );
@@ -1036,7 +1100,26 @@ impl NativeGameWorkbench {
         if let Some(panel) = assets_panel_rect {
             let window = layout.window;
             let slide = (1.0 - self.assets_menu_motion.value()) * 6.0;
-            let toolbar_anchor = [panel.x + 10.0, panel.y + ASSET_TOOLBAR_HEIGHT];
+            // The toolbar lives to the right of the category sidebar, so the
+            // anchor starts after it instead of at the panel edge.
+            let sidebar_width = crate::panels::assets_surface::ASSET_SIDEBAR_WIDTH;
+            let toolbar_x =
+                panel.x + sidebar_width + crate::panels::assets_surface::ASSET_TOOLBAR_PADDING_X;
+            // The create menu belongs to its trigger, not to the panel edge.
+            // Mirror the toolbar's compact breakpoint so the anchor follows the
+            // button whether it shows an icon only or an icon plus label.
+            let toolbar_compact =
+                crate::panels::assets_surface::asset_grid_viewport_width(panel.width)
+                    < crate::panels::assets_surface::ASSET_TOOLBAR_COMPACT_BREAKPOINT;
+            let import_width = if toolbar_compact {
+                crate::panels::assets_surface::ASSET_TOOLBAR_ICON_BUTTON_SIZE
+            } else {
+                crate::panels::assets_surface::ASSET_TOOLBAR_IMPORT_WIDTH
+            };
+            let create_anchor = [
+                toolbar_x + import_width + crate::panels::assets_surface::ASSET_TOOLBAR_GAP,
+                panel.y + ASSET_TOOLBAR_HEIGHT,
+            ];
             let project_root = self.assets_project_root.as_deref();
             let modal = self
                 .assets_surface
@@ -1078,10 +1161,12 @@ impl NativeGameWorkbench {
                     preview: None,
                     error: state.error.as_deref(),
                 };
+                let height =
+                    crate::panels::assets_surface::assets_import_modal_height(&modal_state);
                 (
                     build_assets_import_modal_surface(self.palette, &modal_state),
                     ASSETS_IMPORT_MODAL_WIDTH,
-                    560.0,
+                    height,
                 )
             });
             if let Some((surface, width, height)) = import_modal {
@@ -1089,15 +1174,7 @@ impl NativeGameWorkbench {
                     build_assets_import_backdrop_surface(self.palette),
                     EditorRect::new(window.x, window.y, window.width, window.height),
                 );
-                append(
-                    surface,
-                    EditorRect::new(
-                        window.x + (window.width - width) * 0.5,
-                        window.y + (window.height - height) * 0.5,
-                        width,
-                        height,
-                    ),
-                );
+                append(surface, centered_overlay_rect(window, [width, height]));
             } else if let Some((surface, height)) = modal {
                 append(
                     build_assets_backdrop_surface(self.palette),
@@ -1105,12 +1182,7 @@ impl NativeGameWorkbench {
                 );
                 append(
                     surface,
-                    EditorRect::new(
-                        window.x + (window.width - ASSETS_MODAL_WIDTH) * 0.5,
-                        window.y + (window.height - height) * 0.5,
-                        ASSETS_MODAL_WIDTH,
-                        height,
-                    ),
+                    centered_overlay_rect(window, [ASSETS_MODAL_WIDTH, height]),
                 );
             } else if let Some(context) = self.assets_surface.context_menu.as_ref() {
                 let height = if context.builtin {
@@ -1137,7 +1209,7 @@ impl NativeGameWorkbench {
                     build_assets_create_menu_surface(self.palette),
                     assets_overlay_rect(
                         window,
-                        toolbar_anchor,
+                        create_anchor,
                         [ASSETS_MENU_WIDTH, ASSETS_CREATE_MENU_HEIGHT],
                         slide,
                     ),
@@ -1150,7 +1222,7 @@ impl NativeGameWorkbench {
                     ),
                     assets_overlay_rect(
                         window,
-                        toolbar_anchor,
+                        create_anchor,
                         [ASSETS_POPOVER_WIDTH, ASSETS_SCRIPT_POPOVER_HEIGHT],
                         slide,
                     ),
@@ -1163,7 +1235,7 @@ impl NativeGameWorkbench {
                     ),
                     assets_overlay_rect(
                         window,
-                        toolbar_anchor,
+                        create_anchor,
                         [ASSETS_POPOVER_WIDTH, ASSETS_PARTICLE_POPOVER_HEIGHT],
                         slide,
                     ),
@@ -1173,7 +1245,7 @@ impl NativeGameWorkbench {
                     build_assets_file_popover_surface(self.palette, &self.assets_surface.file_name),
                     assets_overlay_rect(
                         window,
-                        toolbar_anchor,
+                        create_anchor,
                         [ASSETS_POPOVER_WIDTH, ASSETS_FILE_POPOVER_HEIGHT],
                         slide,
                     ),
@@ -1183,7 +1255,7 @@ impl NativeGameWorkbench {
                     build_assets_primitive_popover_surface(self.palette),
                     assets_overlay_rect(
                         window,
-                        toolbar_anchor,
+                        create_anchor,
                         [ASSETS_POPOVER_WIDTH, ASSETS_PRIMITIVE_POPOVER_HEIGHT],
                         slide,
                     ),
@@ -1433,6 +1505,32 @@ impl NativeGameWorkbench {
                 layout.window,
             );
         }
+        // Assets overlays share the workbench surface with the panels, so their
+        // wrappers need explicit layers above cards and the selection bar. The
+        // host-level compass/search layers are suppressed while a modal is open.
+        for root in &mut roots {
+            let id = root.id.as_str();
+            let layer = if id.starts_with("editor.assets.import-backdrop.host")
+                || id.starts_with("editor.assets.backdrop.host")
+            {
+                Some(ASSETS_BACKDROP_LAYER_Z)
+            } else if id.starts_with("editor.assets.import-modal.host")
+                || id.starts_with("editor.assets.open-modal.host")
+                || id.starts_with("editor.assets.rename-modal.host")
+                || id.starts_with("editor.assets.delete-modal.host")
+            {
+                Some(ASSETS_MODAL_LAYER_Z)
+            } else if id.starts_with("editor.assets.")
+                && (id.contains("menu") || id.contains("popover"))
+            {
+                Some(ASSETS_MENU_LAYER_Z)
+            } else {
+                None
+            };
+            if let Some(layer) = layer {
+                root.layout.z_index = layer;
+            }
+        }
         let root = UiNode::new("editor.native.workbench.root", UiNodeKind::Root)
             .with_layout(UiLayout::fill(UiFlow::None))
             .with_style(UiStyle::transparent());
@@ -1477,6 +1575,20 @@ fn electronics_analysis_lines(
         lines.extend(notices);
         lines
     }
+}
+
+/// Centers a dialog in the window while keeping it fully on screen. On a
+/// window shorter than the dialog the top edge wins, so the title and close
+/// button stay reachable.
+fn centered_overlay_rect(window: EditorRect, size: [f32; 2]) -> EditorRect {
+    let max_x = (window.x + window.width - size[0]).max(window.x);
+    let max_y = (window.y + window.height - size[1]).max(window.y);
+    EditorRect::new(
+        (window.x + (window.width - size[0]) * 0.5).clamp(window.x, max_x),
+        (window.y + (window.height - size[1]) * 0.5).clamp(window.y, max_y),
+        size[0],
+        size[1],
+    )
 }
 
 /// Clamps an Assets overlay to the window so a menu, popover or modal is

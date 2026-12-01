@@ -35,7 +35,7 @@ impl ProjectSettingsSurfaceHost {
             region: InputRegionId::from_static("native.editor.project-settings"),
             rect,
             host: graphics.create_ui_host(
-                build_project_settings_surface(palette, project, false),
+                build_project_settings_surface(palette, project, false, &Default::default(), &[]),
                 [0, 0, 0, 0],
             ),
         }
@@ -43,8 +43,13 @@ impl ProjectSettingsSurfaceHost {
 
     pub fn sync(&mut self, palette: StudioUiPalette, project: &Project, rect: EditorRect) {
         self.rect = rect;
-        self.host
-            .set_surface(build_project_settings_surface(palette, project, false));
+        self.host.set_surface(build_project_settings_surface(
+            palette,
+            project,
+            false,
+            &Default::default(),
+            &[],
+        ));
     }
 
     pub fn process_input(

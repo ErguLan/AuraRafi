@@ -1,10 +1,13 @@
+mod baked;
 mod context;
 mod filter;
+mod local_shadow;
 mod memory;
 mod patch;
 mod pipeline;
 mod shadow;
 mod target;
+mod tonemap;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -13,8 +16,12 @@ use ash::vk;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
 use crate::{
-    product::Layer, AdapterInfo, Backend, Batch, Error, Frame, FrameMetrics, FramePlan, Instance,
-    Output, RasterUniforms, ResourcePatch, Result, TextureUpdate, Vertex, Workload,
+    product::{
+        BakedLighting, ClusterLights, Layer, CLUSTER_LIGHT_VECS, MAX_CLUSTER_CELLS,
+        MAX_CLUSTER_LIGHTS, MAX_CLUSTER_LIGHTS_PER_CELL,
+    },
+    AdapterInfo, Backend, Batch, Error, Frame, FrameMetrics, FramePlan, Instance, Output,
+    RasterUniforms, ResourcePatch, Result, TextureUpdate, Vertex, Workload,
 };
 
 use context::{Gpu, Surface};
@@ -24,6 +31,36 @@ use target::Target;
 
 const CAMERA_BYTES: usize = std::mem::size_of::<RasterUniforms>();
 const DEFAULT_TEXTURE_CACHE_BYTES: u64 = 64 * 1024 * 1024;
+const CLUSTER_LIGHT_BYTES: u64 =
+    (MAX_CLUSTER_LIGHTS * CLUSTER_LIGHT_VECS * std::mem::size_of::<f32>()) as u64;
+const CLUSTER_COUNT_BYTES: u64 = (MAX_CLUSTER_CELLS * std::mem::size_of::<u32>()) as u64;
+const CLUSTER_INDEX_BYTES: u64 =
+    (MAX_CLUSTER_CELLS * MAX_CLUSTER_LIGHTS_PER_CELL * std::mem::size_of::<u32>()) as u64;
+
+/// Host-visible read-only tables the scene shader addresses as storage. The
+/// allocations are fixed at the contract bounds and frames overwrite the used
+/// prefix.
+struct ClusterBuffers {
+    lights: Buffer,
+    counts: Buffer,
+    indices: Buffer,
+}
+
+fn write_cluster_tables(target: &mut ClusterBuffers, clusters: &ClusterLights) -> u64 {
+    let mut uploaded = 0u64;
+    for (buffer, bytes) in [
+        (&mut target.lights, clusters.light_bytes()),
+        (&mut target.counts, clusters.count_bytes()),
+        (&mut target.indices, clusters.index_bytes()),
+    ] {
+        if bytes.is_empty() {
+            continue;
+        }
+        buffer.write(0, bytes);
+        uploaded = uploaded.saturating_add(bytes.len() as u64);
+    }
+    uploaded
+}
 
 struct PendingTexture {
     key: TextureCacheKey,
@@ -138,11 +175,13 @@ struct CachedTexture {
 
 pub struct Vulkan {
     filter: Option<filter::FilterPass>,
+    tonemap: Option<tonemap::TonemapPass>,
     target: Option<Target>,
     shadow: Option<shadow::ShadowPass>,
     pipelines: Option<Pipelines>,
     surface: Option<Surface>,
     camera: Buffer,
+    cluster: ClusterBuffers,
     last_camera: Option<RasterUniforms>,
     submit: Submission,
     gpu: Rc<Gpu>,
@@ -153,17 +192,26 @@ pub struct Vulkan {
     texture_cache_bytes: u64,
     texture_cache_budget: u64,
     texture_clock: u64,
+    /// Fixed baked-lightmap slots bound into every scene descriptor set.
+    baked: Option<baked::BakedPass>,
+    /// Fixed local spot-shadow image and record table. Owned for the device
+    /// lifetime so descriptor sets never reference a destroyed image.
+    local_shadow_atlas: local_shadow::Atlas,
+    local_shadow: Option<local_shadow::Pass>,
 }
 
 pub struct Resident {
     descriptors: Descriptors,
     textures: Vec<Rc<Image>>,
     texture_keys: Vec<TextureCacheKey>,
-    geometry: Buffer,
-    instance_offset: u64,
+    _material_buffer: Buffer,
+    geometry: Buffer,    instance_offset: u64,
     index_offset: Option<u64>,
     batches: Vec<Batch>,
     shadow_batches: Vec<Batch>,
+    local_shadow_batches: Vec<Batch>,
+    /// Baked revision already written into this resident's descriptor sets.
+    baked_revision: std::cell::Cell<u64>,
 }
 
 impl Vulkan {
@@ -184,16 +232,40 @@ impl Vulkan {
             CAMERA_BYTES as u64,
             vk::BufferUsageFlags::UNIFORM_BUFFER,
         )?;
-        let submit = Submission::new(&gpu, surface.is_some())?;
+        let cluster = ClusterBuffers {
+            lights: Buffer::host(&gpu, CLUSTER_LIGHT_BYTES, vk::BufferUsageFlags::STORAGE_BUFFER)?,
+            counts: Buffer::host(&gpu, CLUSTER_COUNT_BYTES, vk::BufferUsageFlags::STORAGE_BUFFER)?,
+            indices: Buffer::host(
+                &gpu,
+                CLUSTER_INDEX_BYTES,
+                vk::BufferUsageFlags::STORAGE_BUFFER,
+            )?,
+        };
+        let mut submit = Submission::new(&gpu, surface.is_some())?;
+        let local_shadow_atlas = local_shadow::Atlas::new(&gpu)?;
+        {
+            let cmd = submit.begin()?;
+            unsafe {
+                local_shadow::transition_to_sample(
+                    &gpu.device,
+                    cmd,
+                    local_shadow_atlas.image.raw,
+                );
+            }
+            submit.submit(None)?;
+            submit.wait(u64::MAX)?;
+        }
         Ok(Self {
             gpu,
             info,
             surface,
             camera,
+            cluster,
             submit,
             pipelines: None,
             target: None,
             filter: None,
+            tonemap: None,
             shadow: None,
             last_camera: None,
             completed_gpu_ms: None,
@@ -202,6 +274,9 @@ impl Vulkan {
             texture_cache_bytes: 0,
             texture_cache_budget: DEFAULT_TEXTURE_CACHE_BYTES,
             texture_clock: 0,
+            baked: None,
+            local_shadow_atlas,
+            local_shadow: None,
         })
     }
 
@@ -301,6 +376,20 @@ impl Backend for Vulkan {
             && self.gpu.supports_sampled_depth(pipeline::DEPTH_FORMAT)
     }
 
+    fn supports_local_shadows(&self) -> bool {
+        self.info.max_texture >= crate::LOCAL_SHADOW_ATLAS_SIDE
+            && self.gpu.supports_sampled_depth(pipeline::DEPTH_FORMAT)
+    }
+
+    fn local_shadow_bytes(&self) -> u64 {
+        self.local_shadow_atlas.bytes()
+    }
+
+    fn supports_hdr_output(&self) -> bool {
+        self.gpu
+            .supports_hdr_color(vk::Format::R16G16B16A16_SFLOAT)
+    }
+
     fn shadow_bytes(&self) -> u64 {
         self.shadow
             .as_ref()
@@ -310,7 +399,7 @@ impl Backend for Vulkan {
     fn supports_scene_filter(&self) -> bool {
         self.pipelines
             .as_ref()
-            .is_some_and(|raster| self.gpu.supports_sampled_color(raster.format))
+            .is_some_and(|raster| self.gpu.supports_sampled_color(raster.scene_format))
     }
 
     fn filter_bytes(&self) -> u64 {
@@ -338,16 +427,28 @@ impl Backend for Vulkan {
             ));
         }
         if self.pipelines.is_none() {
-            self.pipelines = Some(Pipelines::new(&self.gpu, format)?);
+            self.pipelines = Some(Pipelines::new(&self.gpu, format, plan.hdr)?);
+        } else if self.pipelines.as_ref().is_some_and(|pipeline| {
+            (pipeline.scene_format == vk::Format::R16G16B16A16_SFLOAT) != plan.hdr
+        }) {
+            self.pipelines = None;
+            self.pipelines = Some(Pipelines::new(&self.gpu, format, plan.hdr)?);
         }
         let pipelines = self.pipelines.as_ref().unwrap();
+        if self.baked.is_none() {
+            self.baked = Some(baked::BakedPass::new(&self.gpu)?);
+        }
         self.filter = None;
+        self.tonemap = None;
+        self.shadow = None;
+        self.local_shadow = None;
         self.target = None;
         self.target = Some(Target::new(
             &self.gpu,
             self.surface.as_ref(),
             pipelines,
             plan.extent,
+            plan.hdr,
         )?);
         Ok(())
     }
@@ -452,7 +553,28 @@ impl Backend for Vulkan {
                 | vk::BufferUsageFlags::INDEX_BUFFER
                 | vk::BufferUsageFlags::TRANSFER_DST,
         )?;
-        let descriptors = Descriptors::new(&self.gpu, layouts, &self.camera, &textures)?;
+        let materials = workload.material_table_bytes();
+        let mut material_buffer = Buffer::host(
+            &self.gpu,
+            materials.len() as u64,
+            vk::BufferUsageFlags::UNIFORM_BUFFER,
+        )?;
+        material_buffer.write(0, &materials);
+        let groups = workload.texture_group_table();
+        let descriptors = Descriptors::new(
+            &self.gpu,
+            layouts,
+            &self.camera,
+            &material_buffer,
+            &self.cluster,
+            self.baked
+                .as_ref()
+                .ok_or(Error::Invalid("configure a target before uploading"))?,
+            &self.local_shadow_atlas,
+            &textures,
+            &groups,
+            &workload.terrain_layers,
+        )?;
         let cmd = self.begin()?;
         let device = &self.gpu.device;
         // Upload immutable data once in one submit. The transfer barrier makes
@@ -525,11 +647,16 @@ impl Backend for Vulkan {
             descriptors,
             textures,
             texture_keys,
+            _material_buffer: material_buffer,
             geometry,
             instance_offset,
             index_offset: (!indices.is_empty()).then_some(index_offset),
             batches: workload.batches.clone(),
             shadow_batches: workload.shadow_batches.clone(),
+            local_shadow_batches: workload.local_shadow_batches.clone(),
+            baked_revision: std::cell::Cell::new(
+                self.baked.as_ref().map_or(u64::MAX, |baked| baked.revision),
+            ),
         })
     }
 
@@ -546,6 +673,43 @@ impl Backend for Vulkan {
 
     fn supports_frame_instance_patches(&self) -> bool {
         true
+    }
+
+    fn supports_frame_mesh_patches(&self) -> bool {
+        true
+    }
+
+    fn supports_baked_lighting(&self) -> bool {
+        true
+    }
+
+    fn baked_bytes(&self) -> u64 {
+        self.baked.as_ref().map_or(0, baked::BakedPass::bytes)
+    }
+
+    fn upload_baked(&mut self, payload: &BakedLighting) -> Result<()> {
+        let Some(pass) = self.baked.as_ref() else {
+            return Ok(());
+        };
+        if pass.revision == payload.revision {
+            return Ok(());
+        }
+        let cmd = self.begin()?;
+        let mut staging = Vec::new();
+        {
+            let pass = self
+                .baked
+                .as_mut()
+                .ok_or(Error::Invalid("baked-lightmap pass is not configured"))?;
+            pass.prepare(cmd, payload, &mut staging)?;
+        }
+        self.submit.submit(None)?;
+        self.wait_render()?;
+        drop(staging);
+        if let Some(pass) = self.baked.as_mut() {
+            pass.revision = payload.revision;
+        }
+        Ok(())
     }
 
     fn set_texture_cache_budget(&mut self, bytes: u64) {
@@ -599,6 +763,20 @@ impl Backend for Vulkan {
         })?;
         let target = self.target.as_ref().ok_or(Error::SurfaceOutdated)?;
         let pipelines = self.pipelines.as_ref().ok_or(Error::SurfaceOutdated)?;
+        // Refresh each resident's fixed baked slots when the bake revision
+        // changed. This rewrites descriptors, never geometry or packet data.
+        if let Some(baked) = &self.baked {
+            let revision = frame.baked.revision;
+            for layer in layers {
+                let resident = layer.resident;
+                if resident.baked_revision.get() != revision {
+                    for &set in &resident.descriptors.sets {
+                        baked.write(set)?;
+                    }
+                    resident.baked_revision.set(revision);
+                }
+            }
+        }
         // Only a layer with real scene batches owns the depth pass, the shadow
         // casters, and the spatial filter. A UI-only frame never clears depth.
         let scene_resident = layers
@@ -606,6 +784,7 @@ impl Backend for Vulkan {
             .find(|layer| layer.scene)
             .map(|layer| layer.resident);
         let scene_filter = frame.scene_filter && scene_resident.is_some();
+        let hdr = plan.hdr && target.hdr_view().is_some();
         if scene_filter {
             if self.filter.is_none() {
                 self.filter = Some(filter::FilterPass::new(
@@ -617,6 +796,29 @@ impl Backend for Vulkan {
             }
         } else {
             self.filter = None;
+        }
+        if hdr {
+            let source = self
+                .filter
+                .as_ref()
+                .map(|filter| filter.source.view)
+                .or_else(|| target.hdr_view())
+                .ok_or(Error::Invalid("HDR scene target is missing"))?;
+            if self
+                .tonemap
+                .as_ref()
+                .is_none_or(|tonemap| tonemap.source != source)
+            {
+                self.tonemap = Some(tonemap::TonemapPass::new(
+                    &self.gpu,
+                    pipelines,
+                    plan.extent,
+                    &target.color_views(),
+                    source,
+                )?);
+            }
+        } else {
+            self.tonemap = None;
         }
         let (side, depth_key) = frame
             .shadow_map
@@ -630,13 +832,29 @@ impl Backend for Vulkan {
                 .is_none_or(|shadow| shadow.side != side)
             {
                 self.shadow = None;
-                self.shadow = Some(shadow::ShadowPass::new(&self.gpu, pipelines, side)?);
+                self.shadow = Some(shadow::ShadowPass::new(
+                    &self.gpu,
+                    pipelines,
+                    side,
+                    hdr,
+                )?);
             }
             self.shadow.as_mut().unwrap().prepare(parameters)
         } else {
             self.shadow = None;
             0
         };
+        // The inactive frame still uploads its zeroed header once so a stale
+        // count can never keep a previous atlas alive.
+        if frame.local_shadows.is_some() && self.local_shadow.is_none() {
+            self.local_shadow = Some(local_shadow::Pass::new(
+                &self.gpu,
+                pipelines,
+                &self.local_shadow_atlas,
+            )?);
+        }
+        let local_shadow_upload =
+            self.local_shadow_atlas.prepare(&frame.local_shadow_records);
         let (index, signal) = target.acquire(self.submit.available)?;
         let cmd = self.submit.begin()?;
         let gpu = &self.gpu.device;
@@ -646,8 +864,16 @@ impl Backend for Vulkan {
             self.camera.write(0, bytemuck::bytes_of(&uniforms));
             self.last_camera = Some(uniforms);
         }
+        let cluster_upload = write_cluster_tables(&mut self.cluster, &frame.clusters);
         let mut shadow_draws = 0;
+        let mut local_shadow_draws = 0;
         unsafe {
+            if let (Some(active), Some(pass), Some(resident)) =
+                (frame.local_shadows, self.local_shadow.as_mut(), scene_resident)
+            {
+                local_shadow_draws =
+                    pass.record(cmd, resident, active.count, active.content_key);
+            }
             if self.submit.timestamps != vk::QueryPool::null() {
                 gpu.cmd_reset_query_pool(cmd, self.submit.timestamps, 0, 2);
                 gpu.cmd_write_timestamp(
@@ -662,48 +888,104 @@ impl Backend for Vulkan {
                     shadow_draws = shadow.record(cmd, resident, depth_key.is_some());
                 }
             }
-            if let Some(filter) = &self.filter {
-                // The filtered scene resolves into its own target first. Only
-                // the scene layers participate; UI overlays stay sharp.
+            if hdr {
+                // Scene radiance resolves into the linear target (or the
+                // filter source, which is also HDR). Overlay batches wait for
+                // the post-tonemap color pass.
+                if let Some(filter) = &self.filter {
+                    pipelines.draw_layers(
+                        gpu,
+                        cmd,
+                        filter.input,
+                        target.extent,
+                        frame,
+                        layers,
+                        &[0],
+                        self.shadow.as_ref(),
+                        None,
+                    );
+                    memory::transition(
+                        gpu,
+                        cmd,
+                        filter.source.raw,
+                        memory::LayoutTransition::FilterSample,
+                    );
+                } else {
+                    pipelines.draw_layers(
+                        gpu,
+                        cmd,
+                        target.scene_framebuffer(index),
+                        target.extent,
+                        frame,
+                        layers,
+                        &[0],
+                        self.shadow.as_ref(),
+                        None,
+                    );
+                    if let Some(image) = target.hdr_image() {
+                        memory::transition(
+                            gpu,
+                            cmd,
+                            image,
+                            memory::LayoutTransition::FilterSample,
+                        );
+                    }
+                }
+                if let Some(tonemap) = self.tonemap.as_mut() {
+                    tonemap.prepare(frame.environment[3], frame.lighting_style[1] > 0.5);
+                    tonemap.record(cmd, index, plan.extent);
+                }
+                pipelines.draw_overlays(
+                    gpu,
+                    cmd,
+                    target.overlay_framebuffer(index),
+                    target.extent,
+                    layers,
+                );
+            } else {
+                if let Some(filter) = &self.filter {
+                    // The filtered scene resolves into its own target first. Only
+                    // the scene layers participate; UI overlays stay sharp.
+                    pipelines.draw_layers(
+                        gpu,
+                        cmd,
+                        filter.input,
+                        target.extent,
+                        frame,
+                        layers,
+                        &[0],
+                        self.shadow.as_ref(),
+                        None,
+                    );
+                    memory::transition(
+                        gpu,
+                        cmd,
+                        filter.source.raw,
+                        memory::LayoutTransition::FilterSample,
+                    );
+                }
                 pipelines.draw_layers(
                     gpu,
                     cmd,
-                    filter.input,
+                    target.framebuffers[index],
                     target.extent,
                     frame,
                     layers,
-                    &[0],
-                    self.shadow.as_ref(),
-                    None,
-                );
-                memory::transition(
-                    gpu,
-                    cmd,
-                    filter.source.raw,
-                    memory::LayoutTransition::FilterSample,
+                    if self.filter.is_some() {
+                        // Scene content already resolved through the filter; the
+                        // target pass records only overlay groups.
+                        &[1]
+                    } else {
+                        &plan.graph.order
+                    },
+                    if self.filter.is_some() {
+                        None
+                    } else {
+                        self.shadow.as_ref()
+                    },
+                    self.filter.as_ref(),
                 );
             }
-            pipelines.draw_layers(
-                gpu,
-                cmd,
-                target.framebuffers[index],
-                target.extent,
-                frame,
-                layers,
-                if self.filter.is_some() {
-                    // Scene content already resolved through the filter; the
-                    // target pass records only overlay groups.
-                    &[1]
-                } else {
-                    &plan.graph.order
-                },
-                if self.filter.is_some() {
-                    None
-                } else {
-                    self.shadow.as_ref()
-                },
-                self.filter.as_ref(),
-            );
             if plan.output == Output::Present {
                 memory::transition(
                     gpu,
@@ -733,11 +1015,16 @@ impl Backend for Vulkan {
         Ok(FrameMetrics {
             draw_calls: draws
                 .saturating_add(shadow_draws)
+                .saturating_add(local_shadow_draws)
                 .saturating_add(u32::from(self.filter.is_some())),
             submits: 1,
-            upload_bytes: (if changed { CAMERA_BYTES as u64 } else { 0 }) + shadow_upload,
+            upload_bytes: (if changed { CAMERA_BYTES as u64 } else { 0 })
+                .saturating_add(cluster_upload)
+                .saturating_add(shadow_upload)
+                .saturating_add(local_shadow_upload),
             gpu_ms: self.completed_gpu_ms,
             shadow_draw_calls: shadow_draws,
+            local_shadow_tiles: frame.local_shadows.map_or(0, |active| active.count),
             ..Default::default()
         })
     }
@@ -957,3 +1244,4 @@ fn vk_error(code: vk::Result) -> Error {
         code => Error::Backend(format!("Vulkan error ({})", code.as_raw())),
     }
 }
+

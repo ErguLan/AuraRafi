@@ -17,8 +17,8 @@ use crate::asset_paths::{
     write_atomic, ImportBudget,
 };
 use crate::model_asset::{
-    load_static_model, ImportedModel, ModelBounds, ModelDependency, ModelMaterial,
-    MAX_MODEL_FILE_BYTES,
+    load_static_model_with_embedded_images, ImportedImage, ImportedModel, ModelBounds,
+    ModelDependency, ModelDependencyKind, ModelMaterial, MAX_MODEL_FILE_BYTES,
 };
 
 /// Supported asset types.
@@ -247,7 +247,7 @@ pub fn import_model_package_with_destination(
     }
 
     // Validate fully before touching the project directory.
-    let imported = load_static_model(source_file)?;
+    let imported = load_static_model_with_embedded_images(source_file)?;
     let destination = match destination {
         Some(destination) => asset_paths::normalize_directory_reference(destination)?,
         None => "models".to_string(),
@@ -314,6 +314,18 @@ pub fn import_model_package_with_destination(
                 dependency.path
             ));
         }
+        let extracted = extract_embedded_images(
+            &package_dir,
+            &package_reference,
+            &imported.images,
+            &mut budget,
+        )?;
+        copied_files.extend(extracted.copied_files.iter().cloned());
+        let mut materials = imported.materials.clone();
+        rewrite_embedded_material_references(&mut materials, &extracted.references)?;
+        for material in &mut materials {
+            material.prefix_texture_references(&package_reference);
+        }
 
         let metadata = build_metadata(
             &model_reference,
@@ -321,6 +333,8 @@ pub fn import_model_package_with_destination(
             content_hash.clone(),
             &imported,
             &package_reference,
+            materials,
+            extracted.dependencies,
         );
         metadata.validate()?;
         let sidecar = ModelImportMetadata::sidecar_path(&copied_model.path);
@@ -355,16 +369,10 @@ fn build_metadata(
     content_hash: String,
     imported: &ImportedModel,
     package_reference: &str,
+    materials: Vec<ModelMaterial>,
+    extracted_dependencies: Vec<ModelDependency>,
 ) -> ModelImportMetadata {
-    let mut materials = imported.materials.clone();
-    for material in &mut materials {
-        if let Some(texture) = material.base_color_texture.as_mut() {
-            if !texture.starts_with("embedded:") {
-                *texture = format!("{package_reference}/{texture}");
-            }
-        }
-    }
-    let dependencies = imported
+    let mut dependencies: Vec<ModelDependency> = imported
         .dependencies
         .iter()
         .map(|dependency| ModelDependency {
@@ -373,6 +381,7 @@ fn build_metadata(
             bytes: dependency.bytes,
         })
         .collect();
+    dependencies.extend(extracted_dependencies);
     ModelImportMetadata {
         version: ModelImportMetadata::VERSION,
         path: model_reference.to_string(),
@@ -386,6 +395,77 @@ fn build_metadata(
         dependencies,
         import_scale: 1.0,
     }
+}
+
+struct ExtractedImages {
+    copied_files: Vec<String>,
+    dependencies: Vec<ModelDependency>,
+    /// glTF image index to project-relative path below the package directory.
+    references: std::collections::HashMap<usize, String>,
+}
+
+fn extract_embedded_images(
+    package_dir: &Path,
+    package_reference: &str,
+    images: &[ImportedImage],
+    budget: &mut ImportBudget,
+) -> Result<ExtractedImages, String> {
+    let mut extracted = ExtractedImages {
+        copied_files: Vec::new(),
+        dependencies: Vec::new(),
+        references: std::collections::HashMap::new(),
+    };
+    for image in images {
+        let relative =
+            asset_paths::normalize_relative(&format!(
+                "textures/embedded_{:03}.{}",
+                image.index, image.extension
+            ))?;
+        let destination = join_normalized(package_dir, &relative);
+        if !asset_paths::is_confined_path(package_dir, &destination) {
+            return Err("Embedded image path escapes its package directory.".to_string());
+        }
+        budget.reserve(image.bytes.len() as u64)?;
+        write_atomic(&destination, &image.bytes)?;
+        let reference = format!("{package_reference}/{relative}");
+        extracted.copied_files.push(reference.clone());
+        extracted.dependencies.push(ModelDependency {
+            path: reference,
+            kind: ModelDependencyKind::Texture,
+            bytes: image.bytes.len() as u64,
+        });
+        extracted.references.insert(image.index, relative);
+    }
+    Ok(extracted)
+}
+
+fn rewrite_embedded_material_references(
+    materials: &mut [ModelMaterial],
+    references: &std::collections::HashMap<usize, String>,
+) -> Result<(), String> {
+    for material in materials {
+        for slot in [
+            &mut material.base_color_texture,
+            &mut material.metallic_roughness_texture,
+            &mut material.normal_texture,
+            &mut material.emissive_texture,
+            &mut material.occlusion_texture,
+        ] {
+            let Some(reference) = slot.as_deref() else {
+                continue;
+            };
+            let Some(index) = reference.strip_prefix("embedded:image/") else {
+                continue;
+            };
+            let index = index.parse::<usize>().map_err(|_| {
+                format!("Embedded material texture reference '{reference}' is invalid.")
+            })?;
+            // An unsupported embedded image is dropped instead of leaving a
+            // marker the runtime cannot resolve.
+            *slot = references.get(&index).cloned();
+        }
+    }
+    Ok(())
 }
 
 fn dependency_source_path(source_file: &Path, relative: &str) -> Result<PathBuf, String> {

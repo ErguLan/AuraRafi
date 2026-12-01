@@ -9,14 +9,114 @@ struct Frame {
     lighting: vec4<f32>,
     // Four vec4 per local light: [position, range], [color, intensity],
     // [direction, kind], [inner_cos, outer_cos, falloff, 0].
-    lights: array<vec4<f32>, 32>,
-    // x is the active local light count in 0..=8.
+    lights: array<vec4<f32>, 64>,
+    // x is the active hero local light count in 0..=16.
     light_counts: vec4<f32>,
+    // [tiles_x, tiles_y, slices, near]
+    cluster_grid: vec4<f32>,
+    // [far, inv_log_ratio, max_per_cluster, cluster_count]
+    cluster_params: vec4<f32>,
+};
+
+struct Material {
+    // [metallic, roughness, normal_scale, occlusion_strength]
+    factors: vec4<f32>,
+    // [tiling_u, tiling_v, alpha_cutoff, alpha_mode]
+    params: vec4<f32>,
+    // Linear emissive RGB; w carries the packed texture-presence mask and the
+    // terrain-layer flag (bit 8).
+    emissive: vec4<f32>,
+    // Per-layer terrain UV tiling for layer textures 0..3. Zero is unused.
+    terrain: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var color_texture: texture_2d<f32>;
 @group(0) @binding(2) var color_sampler: sampler;
+@group(0) @binding(3) var normal_texture: texture_2d<f32>;
+@group(0) @binding(4) var metallic_roughness_texture: texture_2d<f32>;
+@group(0) @binding(5) var emissive_texture: texture_2d<f32>;
+@group(0) @binding(6) var occlusion_texture: texture_2d<f32>;
+@group(0) @binding(7) var<uniform> materials: array<Material, 256>;
+// Cluster tables. Every executor binds at least one element, and the shader
+// stops before reading them when cluster_params.w is zero.
+@group(0) @binding(8) var<storage, read> cluster_lights: array<vec4<f32>>;
+@group(0) @binding(9) var<storage, read> cluster_counts: array<u32>;
+@group(0) @binding(10) var<storage, read> cluster_indices: array<u32>;
+
+const CLUSTER_SENTINEL: u32 = 0xffffffffu;
+const BAKED_MODE_NONE: f32 = 0.0;
+const BAKED_MODE_PROBE: f32 = 1.0;
+const BAKED_MODE_LIGHTMAP: f32 = 2.0;
+const BAKED_PAGE_SIDE: i32 = 1024;
+const BAKED_PROBE_MAX_RECORDS: u32 = 32768u;
+
+struct BakedSlot {
+    // [u0, v0, du, dv] normalized content rect inside the page.
+    uv_rect: vec4<f32>,
+    // [origin_u, origin_v, 1/size_u, 1/size_v] node-UV mapping.
+    uv_map: vec4<f32>,
+    // [radiance_layer, visibility_layer, mode, rgbm_range]
+    pages: vec4<f32>,
+    // [origin_x, origin_y, origin_z, spacing]
+    probe_origin: vec4<f32>,
+    // [dims_x, dims_y, dims_z, volume_index]
+    probe_dims: vec4<f32>,
+};
+
+struct BakedSample {
+    // Linear radiance of static baked local lights.
+    direct: vec4<f32>,
+    // Multiplier applied to the ambient term; lightmap visibility or one.
+    ambient: vec4<f32>,
+};
+
+// Baked lighting. Pages are fixed 1024x1024 RGBA8 images; unused slots are
+// bound to a one-texel dummy and are never read because the slot mode is zero.
+@group(0) @binding(11) var lightmap_radiance_0: texture_2d<f32>;
+@group(0) @binding(12) var lightmap_visibility_0: texture_2d<f32>;
+@group(0) @binding(13) var lightmap_radiance_1: texture_2d<f32>;
+@group(0) @binding(14) var lightmap_visibility_1: texture_2d<f32>;
+@group(0) @binding(15) var lightmap_radiance_2: texture_2d<f32>;
+@group(0) @binding(16) var lightmap_visibility_2: texture_2d<f32>;
+@group(0) @binding(17) var lightmap_radiance_3: texture_2d<f32>;
+@group(0) @binding(18) var lightmap_visibility_3: texture_2d<f32>;
+@group(0) @binding(19) var<storage, read> baked_slots: array<vec4<f32>>;
+@group(0) @binding(20) var<storage, read> baked_probes: array<vec4<f32>>;
+
+// Bounded terrain layer albedo. Four base-color textures share the scene color
+// sampler; a packet without terrain binds the implicit white image so these
+// resources are never unbound.
+@group(0) @binding(21) var terrain_layer_0: texture_2d<f32>;
+@group(0) @binding(22) var terrain_layer_1: texture_2d<f32>;
+@group(0) @binding(23) var terrain_layer_2: texture_2d<f32>;
+@group(0) @binding(24) var terrain_layer_3: texture_2d<f32>;
+
+// Bounded local spot-light shadow atlas. The four 512 squared tiles live in a
+// fixed 1024 squared depth image. Integer textureLoad fetches intentionally
+// replace sampler state: the GPU PCF and the CPU one-tap recovery then share
+// one texel rule on every executor, and no comparison sampler is required.
+// Binding 26 is the fixed record table (header plus four 8-vec4 records).
+@group(0) @binding(25) var local_shadow_atlas: texture_depth_2d;
+@group(0) @binding(26) var<storage, read> local_shadow_records: array<vec4<f32>>;
+
+const TERRAIN_LAYER_FLAG: u32 = 256u;
+const LOCAL_SHADOW_MAX_LIGHTS: u32 = 4u;
+const LOCAL_SHADOW_VECS_PER_LIGHT: u32 = 8u;
+const LOCAL_SHADOW_PCF_TAPS: u32 = 4u;
+
+/// Five vec4 words per slot. Keeping the table as plain vec4 storage keeps
+/// Direct3D on the same raw ByteAddressBuffer lowering as the cluster tables.
+fn baked_slot_at(index: u32) -> BakedSlot {
+    let base = index * 5u;
+    return BakedSlot(
+        baked_slots[base],
+        baked_slots[base + 1u],
+        baked_slots[base + 2u],
+        baked_slots[base + 3u],
+        baked_slots[base + 4u],
+    );
+}
 
 struct Vertex {
     @location(0) position: vec3<f32>,
@@ -29,6 +129,10 @@ struct Vertex {
     @location(7) tint: vec4<f32>,
     @location(8) normal: vec3<f32>,
     @location(9) raster_kind: u32,
+    @location(10) uv1: vec2<f32>,
+    // Bounded terrain layer weights in channel order. Non-terrain producers
+    // write zero, which keeps the vertex-color path.
+    @location(11) layers: vec4<f32>,
 };
 
 struct Paint {
@@ -41,11 +145,28 @@ struct Paint {
     @location(5) @interpolate(flat) ground: vec4<f32>,
     @location(6) @interpolate(flat) atmosphere: vec4<f32>,
     @location(7) @interpolate(flat) stars: vec4<f32>,
+    @location(8) normal: vec3<f32>,
+    @location(9) world: vec3<f32>,
+    @location(10) uv1: vec2<f32>,
+    @location(11) @interpolate(flat) material: u32,
+    @location(12) @interpolate(flat) flags: u32,
+    @location(13) layers: vec4<f32>,
 };
 
-fn normal_paint(position: vec4<f32>, uv: vec2<f32>, rgba: vec4<f32>) -> Paint {
+fn normal_paint(
+    position: vec4<f32>,
+    uv: vec2<f32>,
+    rgba: vec4<f32>,
+    normal: vec3<f32>,
+    world: vec3<f32>,
+    uv1: vec2<f32>,
+    material: u32,
+    flags: u32,
+    layers: vec4<f32>,
+) -> Paint {
     return Paint(position, uv, rgba, vec3<f32>(0.0), vec4<f32>(0.0),
-        vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
+        vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0),
+        normal, world, uv1, material, flags, layers);
 }
 
 fn ambient_light(normal_y: f32) -> vec3<f32> {
@@ -55,6 +176,197 @@ fn ambient_light(normal_y: f32) -> vec3<f32> {
     if frame.lighting.x < 0.5 || frame.lighting.y < 0.5 { return ambient; }
     let low = vec3<f32>(0.45, 0.50, 0.62);
     return mix(ambient * low, ambient, clamp(normal_y * 0.5 + 0.5, 0.0, 1.0));
+}
+
+fn baked_slot_of(vertex: Vertex) -> u32 {
+    return (vertex.raster_kind >> 24u) & 255u;
+}
+
+fn baked_axis(position: f32, origin: f32, spacing: f32, dim: u32) -> vec3<f32> {
+    if dim <= 1u {
+        return vec3<f32>(0.0, 0.0, 0.0);
+    }
+    let coordinate = clamp((position - origin) / spacing, 0.0, f32(dim - 1u));
+    let low = floor(coordinate);
+    return vec3<f32>(low, min(low + 1.0, f32(dim - 1u)), coordinate - low);
+}
+
+fn baked_radiance_texel(layer: u32, coord: vec2<i32>) -> vec4<f32> {
+    if layer == 0u { return textureLoad(lightmap_radiance_0, coord, 0); }
+    if layer == 1u { return textureLoad(lightmap_radiance_1, coord, 0); }
+    if layer == 2u { return textureLoad(lightmap_radiance_2, coord, 0); }
+    if layer == 3u { return textureLoad(lightmap_radiance_3, coord, 0); }
+    return vec4<f32>(0.0);
+}
+
+fn baked_visibility_texel(layer: u32, coord: vec2<i32>) -> f32 {
+    if layer == 0u { return textureLoad(lightmap_visibility_0, coord, 0).r; }
+    if layer == 1u { return textureLoad(lightmap_visibility_1, coord, 0).r; }
+    if layer == 2u { return textureLoad(lightmap_visibility_2, coord, 0).r; }
+    if layer == 3u { return textureLoad(lightmap_visibility_3, coord, 0).r; }
+    return 0.0;
+}
+
+/// Edge-clamped bilinear fetch with an explicit page slot. Using
+/// `textureLoad` keeps the CPU rasterizer and every GPU backend on the same
+/// filtering rule (no sampler state, no sRGB decode, no mip level).
+fn baked_bilinear_radiance(uv: vec2<f32>, layer: u32) -> vec4<f32> {
+    let dimensions = vec2<i32>(BAKED_PAGE_SIDE, BAKED_PAGE_SIDE);
+    let maximum = dimensions - vec2<i32>(1);
+    let coordinate = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * vec2<f32>(maximum);
+    let base = vec2<i32>(floor(coordinate));
+    let fraction = coordinate - floor(coordinate);
+    let x0 = clamp(base.x, 0, maximum.x);
+    let y0 = clamp(base.y, 0, maximum.y);
+    let x1 = clamp(base.x + 1, 0, maximum.x);
+    let y1 = clamp(base.y + 1, 0, maximum.y);
+    let top = mix(
+        baked_radiance_texel(layer, vec2<i32>(x0, y0)),
+        baked_radiance_texel(layer, vec2<i32>(x1, y0)),
+        fraction.x,
+    );
+    let bottom = mix(
+        baked_radiance_texel(layer, vec2<i32>(x0, y1)),
+        baked_radiance_texel(layer, vec2<i32>(x1, y1)),
+        fraction.x,
+    );
+    return mix(top, bottom, fraction.y);
+}
+
+fn baked_bilinear_visibility(uv: vec2<f32>, layer: u32) -> f32 {
+    let dimensions = vec2<i32>(BAKED_PAGE_SIDE, BAKED_PAGE_SIDE);
+    let maximum = dimensions - vec2<i32>(1);
+    let coordinate = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * vec2<f32>(maximum);
+    let base = vec2<i32>(floor(coordinate));
+    let fraction = coordinate - floor(coordinate);
+    let x0 = clamp(base.x, 0, maximum.x);
+    let y0 = clamp(base.y, 0, maximum.y);
+    let x1 = clamp(base.x + 1, 0, maximum.x);
+    let y1 = clamp(base.y + 1, 0, maximum.y);
+    let top = mix(
+        baked_visibility_texel(layer, vec2<i32>(x0, y0)),
+        baked_visibility_texel(layer, vec2<i32>(x1, y0)),
+        fraction.x,
+    );
+    let bottom = mix(
+        baked_visibility_texel(layer, vec2<i32>(x0, y1)),
+        baked_visibility_texel(layer, vec2<i32>(x1, y1)),
+        fraction.x,
+    );
+    return mix(top, bottom, fraction.y);
+}
+
+/// RGBM8 decode. The encoder rounds the shared multiplier upward, so the
+/// decoded value never exceeds the source by more than one 8-bit step.
+fn baked_rgbm(sample: vec4<f32>, range: f32) -> vec3<f32> {
+    return sample.rgb * (sample.a * range);
+}
+
+fn baked_no_sample() -> BakedSample {
+    return BakedSample(vec4<f32>(0.0), vec4<f32>(1.0));
+}
+
+fn baked_lightmap(slot: BakedSlot, uv: vec2<f32>) -> BakedSample {
+    let layer = u32(max(slot.pages.x, 0.0));
+    let visibility_layer = u32(max(slot.pages.y, 0.0));
+    if layer >= 4u || visibility_layer >= 4u {
+        return baked_no_sample();
+    }
+    let node_uv = clamp((uv - slot.uv_map.xy) * slot.uv_map.zw, vec2<f32>(0.0), vec2<f32>(1.0));
+    let page_uv = slot.uv_rect.xy + node_uv * slot.uv_rect.zw;
+    let radiance = baked_rgbm(baked_bilinear_radiance(page_uv, layer), slot.pages.w);
+    let visibility = clamp(baked_bilinear_visibility(page_uv, visibility_layer), 0.0, 1.0);
+    return BakedSample(vec4<f32>(radiance, 1.0), vec4<f32>(visibility, 0.0, 0.0, 0.0));
+}
+
+/// Trilinear SH L1 probe sample with validity-renormalized weights. Mirrors
+/// `ProbeGrid::sample_trilinear` and `sh_irradiance` on the CPU.
+fn baked_probe(slot: BakedSlot, world: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
+    let dims = vec3<u32>(
+        u32(max(slot.probe_dims.x, 1.0)),
+        u32(max(slot.probe_dims.y, 1.0)),
+        u32(max(slot.probe_dims.z, 1.0)),
+    );
+    let volume = u32(max(slot.probe_dims.w, 0.0));
+    let base = volume * BAKED_PROBE_MAX_RECORDS * 4u;
+    let spacing = max(slot.probe_origin.w, 0.000001);
+    let xs = baked_axis(world.x, slot.probe_origin.x, spacing, dims.x);
+    let ys = baked_axis(world.y, slot.probe_origin.y, spacing, dims.y);
+    let zs = baked_axis(world.z, slot.probe_origin.z, spacing, dims.z);
+    var sh_r = vec4<f32>(0.0);
+    var sh_g = vec4<f32>(0.0);
+    var sh_b = vec4<f32>(0.0);
+    var weight_total = 0.0;
+    for (var z = 0u; z < 2u; z = z + 1u) {
+        for (var y = 0u; y < 2u; y = y + 1u) {
+            for (var x = 0u; x < 2u; x = x + 1u) {
+                let wx = select(1.0 - xs.z, xs.z, x == 1u);
+                let wy = select(1.0 - ys.z, ys.z, y == 1u);
+                let wz = select(1.0 - zs.z, zs.z, z == 1u);
+                let weight = wx * wy * wz;
+                if weight <= 0.0 {
+                    continue;
+                }
+                let ix = u32(select(xs.x, xs.y, x == 1u));
+                let iy = u32(select(ys.x, ys.y, y == 1u));
+                let iz = u32(select(zs.x, zs.y, z == 1u));
+                let index = ix + iy * dims.x + iz * dims.x * dims.y;
+                if index >= BAKED_PROBE_MAX_RECORDS {
+                    continue;
+                }
+                let record = base + index * 4u;
+                let probe_meta = baked_probes[record + 3u];
+                if probe_meta.y <= 0.5 {
+                    continue;
+                }
+                weight_total = weight_total + weight;
+                sh_r = sh_r + baked_probes[record] * weight;
+                sh_g = sh_g + baked_probes[record + 1u] * weight;
+                sh_b = sh_b + baked_probes[record + 2u] * weight;
+            }
+        }
+    }
+    if weight_total <= 0.000001 {
+        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
+    let inverse = 1.0 / weight_total;
+    sh_r = sh_r * inverse;
+    sh_g = sh_g * inverse;
+    sh_b = sh_b * inverse;
+    let direction = normalize(select(vec3<f32>(0.0, 1.0, 0.0), normal, dot(normal, normal) > 0.000001));
+    let weights = vec4<f32>(
+        3.14159265 * 0.28209479,
+        2.09439510 * 0.48860252 * direction.y,
+        2.09439510 * 0.48860252 * direction.z,
+        2.09439510 * 0.48860252 * direction.x,
+    );
+    let irradiance = vec3<f32>(dot(sh_r, weights), dot(sh_g, weights), dot(sh_b, weights));
+    return vec4<f32>(max(irradiance, vec3<f32>(0.0)), 1.0);
+}
+
+/// Selects lightmap, probe or the dynamic-only path for one instance.
+fn baked_sample(slot_index: u32, uv: vec2<f32>, world: vec3<f32>, normal: vec3<f32>) -> BakedSample {
+    if slot_index == 0u || slot_index >= 256u {
+        return baked_no_sample();
+    }
+    let slot = baked_slot_at(slot_index);
+    if slot.pages.z > 1.5 {
+        return baked_lightmap(slot, uv);
+    }
+    if slot.pages.z > 0.5 {
+        let probe = baked_probe(slot, world, normal);
+        if probe.w <= 0.5 {
+            // No valid probe corner: explicit ambient fallback.
+            return baked_no_sample();
+        }
+        return BakedSample(vec4<f32>(probe.rgb, 1.0), vec4<f32>(1.0));
+    }
+    return baked_no_sample();
+}
+
+/// Static baked radiance plus the ambient scale selected by the bake.
+fn baked_radiance(base_ambient: vec3<f32>, sample: BakedSample) -> vec3<f32> {
+    return base_ambient * sample.ambient.x + sample.direct.xyz;
 }
 
 fn sun_band(diffuse: f32) -> f32 {
@@ -72,6 +384,18 @@ fn expose_scene(color: vec3<f32>) -> vec3<f32> {
     return select(vec3<f32>(0.8) + 0.2 * (v - 0.8) / max(v - 0.6, vec3<f32>(0.00001)), v, v <= vec3<f32>(0.8));
 }
 
+fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
+    let low = color / 12.92;
+    let high = pow((color + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(high, low, color <= vec3<f32>(0.04045));
+}
+
+fn linear_to_srgb(color: vec3<f32>) -> vec3<f32> {
+    let low = color * 12.92;
+    let high = 1.055 * pow(max(color, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    return select(high, low, color <= vec3<f32>(0.0031308));
+}
+
 fn mesh_normal(vertex: Vertex) -> vec3<f32> {
     let x = vertex.model_x.xyz;
     let y = vertex.model_y.xyz;
@@ -82,40 +406,261 @@ fn mesh_normal(vertex: Vertex) -> vec3<f32> {
     return n * inverseSqrt(max(dot(n, n), 1e-20));
 }
 
+fn material_index(vertex: Vertex) -> u32 {
+    // Bits 16..23 carry the prepared material table index. Bits 0..15 keep
+    // the existing raster kind contract.
+    return (vertex.raster_kind >> 16u) & 255u;
+}
+
+/// Flat paint payload: material index in the low byte, baked slot in the next.
+fn paint_material(vertex: Vertex) -> u32 {
+    return material_index(vertex) | (baked_slot_of(vertex) << 8u);
+}
+
+fn two_sided(vertex: Vertex) -> bool {
+    return (vertex.raster_kind & 512u) != 0u;
+}
+
+/// True when the draw selects the fixed terrain layer albedo path. The bit
+/// lives in the instance raster kind so the vertex stage never samples the
+/// fragment-only material table.
+fn terrain_layers(vertex: Vertex) -> bool {
+    return (vertex.raster_kind & 2048u) != 0u;
+}
+
 @vertex
 fn scene(vertex: Vertex) -> Paint {
     let base = scene_paint(vertex);
-    if dot(vertex.normal, vertex.normal) > 0.0 && (vertex.raster_kind & 255u) == 0u {
-        return normal_paint(base.position, base.uv, vec4<f32>(expose_scene(base.rgba.rgb), base.rgba.a));
+    if material_index(vertex) == 0u && dot(vertex.normal, vertex.normal) > 0.0 &&
+        (vertex.raster_kind & 255u) == 0u {
+        return normal_paint(base.position, base.uv, vec4<f32>(expose_scene(base.rgba.rgb), base.rgba.a),
+            base.normal, base.world, base.uv1, base.material, base.flags, base.layers);
     }
     return base;
 }
 
+/// Linear scene vertex path. Exposure is applied by the tonemap pass, never
+/// here, so the HDR target carries scene radiance.
+@vertex
+fn scene_linear(vertex: Vertex) -> Paint {
+    return scene_paint(vertex);
+}
+
+/// Matrix of one bounded local shadow slot. Records are 8 vec4 words and the
+/// table starts after the header, matching the CPU atlas layout.
+fn local_shadow_matrix(slot: u32) -> mat4x4<f32> {
+    let base = 1u + slot * LOCAL_SHADOW_VECS_PER_LIGHT;
+    return mat4x4<f32>(
+        local_shadow_records[base],
+        local_shadow_records[base + 1u],
+        local_shadow_records[base + 2u],
+        local_shadow_records[base + 3u],
+    );
+}
+
+fn local_shadow_tap(pixel: vec2<i32>, minimum: vec2<i32>, maximum: vec2<i32>, reference: f32) -> f32 {
+    let depth = textureLoad(local_shadow_atlas, clamp(pixel, minimum, maximum), 0);
+    return select(0.0, 1.0, reference <= depth);
+}
+
+/// Visibility for one selected spot shadow slot.
+///
+/// The cone/range gate is evaluated from the record, not from the light record:
+/// a stale slot can therefore never shadow a surface outside its authored
+/// volume. Outside the tile or cone the function returns one (fully lit), and
+/// only the four bounded PCF taps touch the atlas. The CPU recovery path uses
+/// the same normalized tile mapping with one tap and the same bias.
+fn local_shadow_visibility(
+    world_position: vec3<f32>,
+    slot: u32,
+    normal: vec3<f32>,
+    two_sided: bool,
+) -> f32 {
+    if slot >= LOCAL_SHADOW_MAX_LIGHTS {
+        return 1.0;
+    }
+    let header = local_shadow_records[0];
+    let count = u32(clamp(header.x, 0.0, f32(LOCAL_SHADOW_MAX_LIGHTS)));
+    if slot >= count {
+        return 1.0;
+    }
+    let base = 1u + slot * LOCAL_SHADOW_VECS_PER_LIGHT;
+    let tile = local_shadow_records[base + 4u];
+    let position_range = local_shadow_records[base + 5u];
+    let direction_outer = local_shadow_records[base + 6u];
+    let cone = local_shadow_records[base + 7u];
+    if cone.y < 0.5 {
+        return 1.0;
+    }
+    let to_surface = world_position - position_range.xyz;
+    let distance = length(to_surface);
+    if distance > position_range.w || distance <= 0.0001 {
+        return 1.0;
+    }
+    let direction = direction_outer.xyz *
+        inverseSqrt(max(dot(direction_outer.xyz, direction_outer.xyz), 0.000001));
+    let cosine = dot(to_surface / distance, direction);
+    if cosine < direction_outer.w {
+        return 1.0;
+    }
+    let clip = local_shadow_matrix(slot) * vec4<f32>(world_position, 1.0);
+    if clip.w <= 0.00001 {
+        return 1.0;
+    }
+    let ndc = clip.xy / clip.w;
+    if abs(ndc.x) > 1.0 || abs(ndc.y) > 1.0 {
+        return 1.0;
+    }
+    let reference = clip.z / clip.w;
+    if reference <= 0.0 || reference >= 1.0 {
+        return 1.0;
+    }
+    let atlas_side = max(header.y, 1.0);
+    let tile_side = max(header.z, 1.0);
+    let tile_origin = vec2<f32>(tile.x, tile.y) * atlas_side;
+    // The atlas is stored top-left with y down (both executors write it that
+    // way), so the sample flips NDC y before the tile offset.
+    let local = vec2<f32>(
+        (ndc.x * 0.5 + 0.5) * tile_side,
+        (0.5 - ndc.y * 0.5) * tile_side,
+    );
+    let pixel = local + tile_origin;
+    let minimum = vec2<i32>(tile_origin);
+    let maximum = vec2<i32>(tile_origin + vec2<f32>(tile_side - 1.0, tile_side - 1.0));
+    let inward = select(max(dot(normal, -direction), 0.0), abs(dot(normal, -direction)), two_sided);
+    let slope = clamp(1.0 - inward, 0.0, 1.0);
+    let compare = reference - clamp(tile.w + slope * 0.002, 0.0, 0.02);
+    let taps = u32(clamp(header.w, 1.0, f32(LOCAL_SHADOW_PCF_TAPS)));
+    let first = vec2<i32>(floor(pixel - vec2<f32>(0.5)));
+    if taps < 4u {
+        return local_shadow_tap(first, minimum, maximum, compare);
+    }
+    let total = local_shadow_tap(first, minimum, maximum, compare)
+        + local_shadow_tap(first + vec2<i32>(1, 0), minimum, maximum, compare)
+        + local_shadow_tap(first + vec2<i32>(0, 1), minimum, maximum, compare)
+        + local_shadow_tap(first + vec2<i32>(1, 1), minimum, maximum, compare);
+    return total * 0.25;
+}
+
+/// One point/spot record. Hero and clustered lights share this function so the
+/// attenuation, cone and two-sided behavior cannot drift between them.
+fn local_light(
+    n: vec3<f32>,
+    world_position: vec3<f32>,
+    two_sided: bool,
+    position_range: vec4<f32>,
+    color_intensity: vec4<f32>,
+    direction_kind: vec4<f32>,
+    cone: vec4<f32>,
+) -> vec3<f32> {
+    let to_light = position_range.xyz - world_position;
+    let distance = length(to_light);
+    let range = max(position_range.w, 0.0001);
+    let attenuation = clamp(1.0 - distance / range, 0.0, 1.0);
+    let falloff = attenuation * attenuation;
+    if falloff <= 0.0 { return vec3<f32>(0.0); }
+    let direction = to_light / max(distance, 0.0001);
+    let ndl = dot(n, direction);
+    let diffuse = select(max(ndl, 0.0), abs(ndl), two_sided);
+    var factor = falloff * diffuse;
+    if direction_kind.w > 0.5 {
+        let spot = direction_kind.xyz;
+        let spot_direction = spot * inverseSqrt(max(dot(spot, spot), 0.000001));
+        let inner = max(cone.x, cone.y + 0.0001);
+        factor *= smoothstep(cone.y, inner, dot(-direction, spot_direction));
+        // cone.w carries slot + 1 for the bounded local atlas; zero means the
+        // light was authored without shadow casting or lost selection.
+        if cone.w >= 1.0 {
+            let slot = u32(cone.w) - 1u;
+            factor *= local_shadow_visibility(world_position, slot, n, two_sided);
+        }
+    }
+    return color_intensity.rgb * (color_intensity.w * factor);
+}
+
 /// Point and spot lights, without shadows. Inactive lights cost nothing.
-fn local_lights(n: vec3<f32>, world_position: vec3<f32>, two_sided: bool) -> vec3<f32> {
-    let count = u32(clamp(frame.light_counts.x, 0.0, 8.0));
+fn hero_lights(n: vec3<f32>, world_position: vec3<f32>, two_sided: bool) -> vec3<f32> {
+    let count = u32(clamp(frame.light_counts.x, 0.0, 16.0));
     var sum = vec3<f32>(0.0);
     for (var index = 0u; index < count; index = index + 1u) {
         let base = index * 4u;
-        let to_light = frame.lights[base].xyz - world_position;
-        let distance = length(to_light);
-        let range = max(frame.lights[base].w, 0.0001);
-        let attenuation = clamp(1.0 - distance / range, 0.0, 1.0);
-        let falloff = attenuation * attenuation;
-        if falloff <= 0.0 { continue; }
-        let direction = to_light / max(distance, 0.0001);
-        let ndl = dot(n, direction);
-        let diffuse = select(max(ndl, 0.0), abs(ndl), two_sided);
-        var factor = falloff * diffuse;
-        if frame.lights[base + 2u].w > 0.5 {
-            let cone = frame.lights[base + 3u];
-            let spot = frame.lights[base + 2u].xyz;
-            let spot_direction = spot * inverseSqrt(max(dot(spot, spot), 0.000001));
-            let inner = max(cone.x, cone.y + 0.0001);
-            factor *= smoothstep(cone.y, inner, dot(-direction, spot_direction));
+        sum += local_light(n, world_position, two_sided,
+            frame.lights[base], frame.lights[base + 1u],
+            frame.lights[base + 2u], frame.lights[base + 3u]);
+    }
+    return sum;
+}
+
+/// View depth along the camera axis for a world position. `eye` and the
+/// projection rows keep this independent from the depth attachment encoding.
+fn view_depth(world_position: vec3<f32>) -> f32 {
+    let m = frame.view_projection;
+    var forward = vec3<f32>(m[0].w, m[1].w, m[2].w);
+    if dot(forward, forward) < 0.5 {
+        // Orthographic projections keep a constant w row; the third row holds
+        // the same camera axis instead.
+        forward = vec3<f32>(m[0].z, m[1].z, m[2].z);
+    }
+    let magnitude = dot(forward, forward);
+    if magnitude < 0.000000000001 {
+        return 0.0;
+    }
+    return dot(world_position - frame.eye.xyz, forward) * inverseSqrt(magnitude);
+}
+
+/// Cluster cell for a world position, or the sentinel when the position cannot
+/// be projected. Mirrors the CPU grid: screen tile in x/y and a logarithmic
+/// view-depth slice in z.
+fn cluster_cell(world_position: vec3<f32>) -> u32 {
+    let tiles = vec3<u32>(
+        u32(max(frame.cluster_grid.x, 1.0)),
+        u32(max(frame.cluster_grid.y, 1.0)),
+        u32(max(frame.cluster_grid.z, 1.0)),
+    );
+    let near = max(frame.cluster_grid.w, 0.0001);
+    let clip = frame.view_projection * vec4<f32>(world_position, 1.0);
+    if !(clip.w > 0.000001) {
+        return CLUSTER_SENTINEL;
+    }
+    let ndc = clip.xy / clip.w;
+    if !(ndc.x == ndc.x) || !(ndc.y == ndc.y) {
+        return CLUSTER_SENTINEL;
+    }
+    let tile = vec2<u32>(
+        u32(clamp(floor((ndc.x * 0.5 + 0.5) * f32(tiles.x)), 0.0, f32(tiles.x) - 1.0)),
+        u32(clamp(floor((ndc.y * 0.5 + 0.5) * f32(tiles.y)), 0.0, f32(tiles.y) - 1.0)),
+    );
+    let depth = view_depth(world_position);
+    let t = clamp(log(max(depth, near) / near) * frame.cluster_params.y, 0.0, 1.0);
+    let slice = min(u32(t * f32(tiles.z)), tiles.z - 1u);
+    return (slice * tiles.y + tile.y) * tiles.x + tile.x;
+}
+
+/// Bounded clustered candidates for the cell that contains `world_position`.
+/// Every read is guarded by the validated `cluster_count`/`max_per_cluster`
+/// bounds, so the dispatched buffers never need an out-of-range access.
+fn clustered_lights(n: vec3<f32>, world_position: vec3<f32>, two_sided: bool) -> vec3<f32> {
+    let cluster_count = u32(clamp(frame.cluster_params.w, 0.0, 13824.0));
+    let per_cluster = u32(clamp(frame.cluster_params.z, 0.0, 12.0));
+    if cluster_count == 0u || per_cluster == 0u {
+        return vec3<f32>(0.0);
+    }
+    let cell = cluster_cell(world_position);
+    if cell == CLUSTER_SENTINEL || cell >= cluster_count {
+        return vec3<f32>(0.0);
+    }
+    let count = min(cluster_counts[cell], per_cluster);
+    let start = cell * per_cluster;
+    var sum = vec3<f32>(0.0);
+    for (var slot = 0u; slot < count; slot = slot + 1u) {
+        let index = cluster_indices[start + slot];
+        if index == CLUSTER_SENTINEL {
+            continue;
         }
-        let color = frame.lights[base + 1u];
-        sum += color.rgb * (color.w * factor);
+        let base = index * 4u;
+        sum += local_light(n, world_position, two_sided,
+            cluster_lights[base], cluster_lights[base + 1u],
+            cluster_lights[base + 2u], cluster_lights[base + 3u]);
     }
     return sum;
 }
@@ -130,18 +675,53 @@ fn scene_paint(vertex: Vertex) -> Paint {
     if dot(vertex.normal, vertex.normal) > 0.0 {
         let n = mesh_normal(vertex);
         let two_sided = (vertex.raster_kind & 512u) != 0u;
-        let ndl = dot(n, frame.light.xyz);
-        let diffuse = select(max(ndl, 0.0), abs(ndl), two_sided);
-        let solar_weight = select(1.0 - frame.light.w, 1.0, frame.lighting.x > 0.5);
-        let sky_normal = select(n.y, abs(n.y), two_sided);
-        let shade = ambient_light(sky_normal) + frame.light_color.xyz * (sun_band(diffuse) * solar_weight) +
-            local_lights(n, world.xyz, two_sided);
-        // Free-form meshes must remain readable even when a moved face points
-        // away from every light. This is a visibility floor, not a lighting model.
-        let safe_shade = select(shade, max(shade, vec3<f32>(0.35)), two_sided);
-        rgba = vec4<f32>(rgba.rgb * safe_shade, rgba.a);
+        // Terrain layer materials light once in the fragment stage, where the
+        // four layer textures and the per-layer tiling live. Skipping the
+        // vertex-stage baked/cluster work avoids applying the sun twice and
+        // keeps the per-chunk vertex cost bounded. Road vertices inside a
+        // terrain chunk keep their flat authored color through `rgba`.
+        if !terrain_layers(vertex) {
+            let ndl = dot(n, frame.light.xyz);
+            let diffuse = select(max(ndl, 0.0), abs(ndl), two_sided);
+            let solar_weight = select(1.0 - frame.light.w, 1.0, frame.lighting.x > 0.5);
+            let sky_normal = select(n.y, abs(n.y), two_sided);
+            // Static nodes sample their lightmap; dynamic or unbaked nodes use the
+            // probe SH L1 plus the normal ambient fallback.
+            let baked = baked_sample(baked_slot_of(vertex), vertex.uv, world.xyz, n);
+            let shade = baked_radiance(ambient_light(sky_normal), baked) +
+                frame.light_color.xyz * (sun_band(diffuse) * solar_weight) +
+                hero_lights(n, world.xyz, two_sided) + clustered_lights(n, world.xyz, two_sided);
+            // Free-form meshes must remain readable even when a moved face points
+            // away from every light. This is a visibility floor, not a lighting model.
+            let safe_shade = select(shade, max(shade, vec3<f32>(0.35)), two_sided);
+            rgba = vec4<f32>(rgba.rgb * safe_shade, rgba.a);
+        }
+        return normal_paint(
+            frame.view_projection * model * vec4<f32>(vertex.position, 1.0),
+            vertex.uv,
+            rgba,
+            n,
+            world.xyz,
+            vertex.uv1,
+            paint_material(vertex),
+            select(0u, 1u, two_sided) | select(0u, 2u, (vertex.raster_kind & 1024u) != 0u) |
+                select(0u, 4u, terrain_layers(vertex)),
+            vertex.layers,
+        );
     }
-    return normal_paint(frame.view_projection * model * vec4<f32>(vertex.position, 1.0), vertex.uv, rgba);
+    return normal_paint(
+        frame.view_projection * model * vec4<f32>(vertex.position, 1.0),
+        vertex.uv,
+        rgba,
+        vec3<f32>(0.0),
+        world.xyz,
+        vertex.uv1,
+        paint_material(vertex),
+        select(0u, 1u, (vertex.raster_kind & 512u) != 0u) |
+            select(0u, 2u, (vertex.raster_kind & 1024u) != 0u) |
+            select(0u, 4u, terrain_layers(vertex)),
+        vertex.layers,
+    );
 }
 
 fn sky_ray(ndc: vec2<f32>) -> vec3<f32> {
@@ -161,12 +741,14 @@ fn overlay(vertex: Vertex) -> Paint {
     if vertex.raster_kind == 3u {
         return Paint(vec4<f32>(vertex.position, 1.0), vertex.uv, vertex.rgba,
             sky_ray(vertex.position.xy), vertex.model_x, vertex.model_y, vertex.model_z,
-            vertex.model_w, vertex.tint);
+            vertex.model_w, vertex.tint, vec3<f32>(0.0), vec3<f32>(0.0), vertex.uv1, 0u, 0u,
+            vec4<f32>(0.0));
     }
     if vertex.raster_kind != 0u {
         return world_line(vertex);
     }
-    return normal_paint(vec4<f32>(vertex.position, 1.0), vertex.uv, vertex.rgba);
+    return normal_paint(vec4<f32>(vertex.position, 1.0), vertex.uv, vertex.rgba,
+        vec3<f32>(0.0), vec3<f32>(0.0), vertex.uv1, 0u, 0u, vec4<f32>(0.0));
 }
 
 fn world_line(vertex: Vertex) -> Paint {
@@ -184,7 +766,8 @@ fn world_line(vertex: Vertex) -> Paint {
     let plane_a = min(a.z, a.w - 0.00001);
     let plane_b = min(b.z, b.w - 0.00001);
     if plane_a < 0.0 && plane_b < 0.0 {
-        return normal_paint(vec4<f32>(0.0, 0.0, -1.0, 1.0), vec2<f32>(0.5), vec4<f32>(0.0));
+        return normal_paint(vec4<f32>(0.0, 0.0, -1.0, 1.0), vec2<f32>(0.5), vec4<f32>(0.0),
+            vec3<f32>(0.0), vec3<f32>(0.0), vertex.uv1, 0u, 0u, vec4<f32>(0.0));
     }
     if plane_a < 0.0 {
         a = mix(a, b, plane_a / (plane_a - plane_b));
@@ -200,7 +783,8 @@ fn world_line(vertex: Vertex) -> Paint {
         let distance = length((p.xz + q.xz) * 0.5 - frame.eye.xz);
         color.a *= 1.0 - smoothstep(vertex.tint.y * 0.65, vertex.tint.y, distance);
     }
-    return normal_paint(vec4<f32>(a.xy + offset, z, a.w), vec2<f32>(0.5), color);
+    return normal_paint(vec4<f32>(a.xy + offset, z, a.w), vec2<f32>(0.5), color,
+        vec3<f32>(0.0), vec3<f32>(0.0), vertex.uv1, 0u, 0u, vec4<f32>(0.0));
 }
 
 fn star_hash(seed: u32) -> f32 {
@@ -240,12 +824,25 @@ fn sky_stars(ray: vec3<f32>, density: f32) -> vec3<f32> {
 }
 
 fn shade_sky(input: Paint) -> vec4<f32> {
+    if input.stars.z > 0.5 {
+        let ray = normalize(input.ray);
+        let u = fract(atan2(ray.z, ray.x) / 6.28318530718 + 1.0);
+        let v = acos(clamp(ray.y, -1.0, 1.0)) / 3.14159265359;
+        let half_texel = 0.5 / f32(textureDimensions(color_texture).y);
+        return textureSampleLevel(color_texture, color_sampler, vec2<f32>(u, clamp(v, half_texel, 1.0 - half_texel)), 0.0);
+    }
+    return vec4<f32>(expose_scene(shade_sky_linear(input)), 1.0);
+}
+
+/// Linear procedural or equirectangular sky radiance for the HDR scene pass.
+fn shade_sky_linear(input: Paint) -> vec3<f32> {
     let ray = normalize(input.ray);
     if input.stars.z > 0.5 {
         let u = fract(atan2(ray.z, ray.x) / 6.28318530718 + 1.0);
         let v = acos(clamp(ray.y, -1.0, 1.0)) / 3.14159265359;
         let half_texel = 0.5 / f32(textureDimensions(color_texture).y);
-        return textureSampleLevel(color_texture, color_sampler, vec2<f32>(u, clamp(v, half_texel, 1.0 - half_texel)), 0.0);
+        let sample = textureSampleLevel(color_texture, color_sampler, vec2<f32>(u, clamp(v, half_texel, 1.0 - half_texel)), 0.0);
+        return srgb_to_linear(sample.rgb);
     }
     var blend = abs(ray.y);
     if input.atmosphere.x > 0.0 { blend = pow(blend, 1.0 + 2.0 * input.atmosphere.x); }
@@ -264,13 +861,188 @@ fn shade_sky(input: Paint) -> vec4<f32> {
         if frame.lighting.y > 0.5 { disk = smoothstep(0.0, 1.0, disk); }
         color = mix(color, frame.light_color.xyz, disk);
     }
-    return vec4<f32>(expose_scene(color), 1.0);
+    return color;
+}
+
+fn material_frame(n: vec3<f32>) -> mat3x3<f32> {
+    let reference = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.9);
+    let tangent = normalize(cross(reference, n));
+    let bitangent = cross(n, tangent);
+    return mat3x3<f32>(tangent, bitangent, n);
+}
+
+fn material_tbn(n: vec3<f32>, world: vec3<f32>, uv: vec2<f32>) -> mat3x3<f32> {
+    // Cotangent frame from screen-space derivatives; no vertex tangent layout
+    // is required, and the same derivation is used by the CPU rasterizer.
+    let dp1 = dpdx(world);
+    let dp2 = dpdy(world);
+    let duv1 = dpdx(uv);
+    let duv2 = dpdy(uv);
+    let determinant = duv1.x * duv2.y - duv2.x * duv1.y;
+    if abs(determinant) < 0.0000001 {
+        return material_frame(n);
+    }
+    let raw_tangent = (dp1 * duv2.y - dp2 * duv1.y) / determinant;
+    let tangent = raw_tangent - n * dot(n, raw_tangent);
+    if dot(tangent, tangent) < 0.000001 {
+        return material_frame(n);
+    }
+    let t = normalize(tangent);
+    let b = normalize(cross(n, t));
+    return mat3x3<f32>(t, b, n);
+}
+
+fn shade_material(input: Paint) -> vec4<f32> {
+    return shade_material_with_visibility(input, 1.0);
+}
+
+fn shade_material_with_visibility(input: Paint, sun_visibility: f32) -> vec4<f32> {
+    let linear = shade_material_linear(input, sun_visibility);
+    return vec4<f32>(linear_to_srgb(expose_scene(linear.rgb)), linear.a);
+}
+
+/// Linear-radiance material shading for the HDR scene pass. Exposure and the
+/// output transfer are applied once by the shared tonemap pass.
+fn shade_material_linear(input: Paint, sun_visibility: f32) -> vec4<f32> {
+    let slot_index = input.material >> 8u;
+    let material = materials[input.material & 255u];
+    let tiling = material.params.xy;
+    let uv = input.uv * tiling;
+    let ao_uv = input.uv1 * tiling;
+    let base_sample = textureSampleLevel(color_texture, color_sampler, uv, 0.0);
+    let alpha_mode = material.params.w;
+    let texture_flags = u32(material.emissive.w);
+    let terrain = (input.flags & 4u) != 0u;
+    var albedo = srgb_to_linear(base_sample.rgb) * input.rgba.rgb;
+    var sampled_alpha = base_sample.a * input.rgba.a;
+    if terrain {
+        // Bounded four-layer blend. The vertex attribute carries the channel
+        // weights; each channel has its own world-space repeat. A zero weight
+        // sum is the marker for road ribbons and other flat surfaces that live
+        // in the same chunk mesh, so they keep their authored vertex color.
+        var weights = max(input.layers, vec4<f32>(0.0));
+        let weight_sum = weights.x + weights.y + weights.z + weights.w;
+        if weight_sum > 0.0001 {
+            weights = weights / weight_sum;
+            let layer_tiling = max(material.terrain, vec4<f32>(0.0001));
+            var blended = vec3<f32>(0.0);
+            if weights.x > 0.0 {
+                blended += srgb_to_linear(textureSampleLevel(
+                    terrain_layer_0, color_sampler, input.uv / layer_tiling.x, 0.0).rgb) * weights.x;
+            }
+            if weights.y > 0.0 {
+                blended += srgb_to_linear(textureSampleLevel(
+                    terrain_layer_1, color_sampler, input.uv / layer_tiling.y, 0.0).rgb) * weights.y;
+            }
+            if weights.z > 0.0 {
+                blended += srgb_to_linear(textureSampleLevel(
+                    terrain_layer_2, color_sampler, input.uv / layer_tiling.z, 0.0).rgb) * weights.z;
+            }
+            if weights.w > 0.0 {
+                blended += srgb_to_linear(textureSampleLevel(
+                    terrain_layer_3, color_sampler, input.uv / layer_tiling.w, 0.0).rgb) * weights.w;
+            }
+            albedo = blended;
+            sampled_alpha = input.rgba.a;
+        } else {
+            albedo = input.rgba.rgb;
+        }
+    }
+    if alpha_mode > 0.5 && alpha_mode < 1.5 && sampled_alpha < material.params.z {
+        discard;
+    }
+    var tangent_normal = vec3<f32>(0.0, 0.0, 1.0);
+    if (texture_flags & 2u) != 0u {
+        let mapped = textureSampleLevel(normal_texture, color_sampler, uv, 0.0).xyz * 2.0 - vec3<f32>(1.0);
+        let normal_scale = material.factors.z;
+        let magnitude = abs(normal_scale);
+        let green_sign = select(1.0, -1.0, normal_scale < 0.0);
+        tangent_normal = normalize(vec3<f32>(
+            mapped.x * magnitude,
+            mapped.y * magnitude * green_sign,
+            max(mapped.z, 0.001),
+        ));
+    }
+    let raw_normal = input.normal;
+    var n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(raw_normal), dot(raw_normal, raw_normal) > 0.000001);
+    let flags = input.flags;
+    let two_sided = (flags & 1u) != 0u;
+    let lit = (flags & 2u) == 0u;
+    let view = normalize(frame.eye.xyz - input.world);
+    if two_sided && dot(n, view) < 0.0 {
+        n = -n;
+    }
+    let tbn = material_tbn(n, input.world, uv);
+    n = normalize(tbn * tangent_normal);
+    var metallic = clamp(material.factors.x, 0.0, 1.0);
+    var roughness = clamp(material.factors.y, 0.0, 1.0);
+    if (texture_flags & 4u) != 0u {
+        let mr = textureSampleLevel(metallic_roughness_texture, color_sampler, uv, 0.0);
+        metallic = clamp(material.factors.x * mr.b, 0.0, 1.0);
+        roughness = clamp(material.factors.y * mr.g, 0.0, 1.0);
+    }
+    var occlusion = 1.0;
+    if (texture_flags & 16u) != 0u {
+        let occlusion_sample = textureSampleLevel(occlusion_texture, color_sampler, ao_uv, 0.0).r;
+        occlusion = 1.0 - (1.0 - occlusion_sample) * material.factors.w;
+    }
+    var emissive = material.emissive.rgb;
+    if (texture_flags & 8u) != 0u {
+        let emissive_sample = srgb_to_linear(textureSampleLevel(emissive_texture, color_sampler, uv, 0.0).rgb);
+        emissive = emissive * emissive_sample;
+    }
+    var color = albedo + emissive;
+    if lit {
+        let ndl_raw = dot(n, frame.light.xyz);
+        let ndl = select(max(ndl_raw, 0.0), abs(ndl_raw), two_sided);
+        let half_lambert = ndl * 0.5 + 0.5;
+        let direct = sun_band(half_lambert);
+        let solar_weight = select(1.0 - frame.light.w, 1.0, frame.lighting.x > 0.5);
+        let sky_normal = select(n.y, abs(n.y), two_sided);
+        // Baked static radiance and sky visibility follow the same precedence
+        // as the generic vertex path. Emissive and occlusion keep their
+        // existing meaning.
+        let baked = baked_sample(slot_index, input.uv, input.world, n);
+        let ambient = baked_radiance(ambient_light(sky_normal), baked) * occlusion;
+        let sun = frame.light_color.xyz * (direct * solar_weight * sun_visibility);
+        let local = hero_lights(n, input.world, two_sided) +
+            clustered_lights(n, input.world, two_sided);
+        let diffuse = albedo * ((ambient + sun + local) * (1.0 - metallic));
+        let half_vector = normalize(frame.light.xyz + view);
+        let shininess = 4.0 + pow(1.0 - roughness, 2.0) * 124.0;
+        let specular_strength = (0.04 + 0.96 * metallic) * (0.25 + 0.75 * (1.0 - roughness));
+        let specular_tint = mix(vec3<f32>(1.0), albedo, metallic);
+        let specular = specular_tint * (frame.light_color.xyz * solar_weight * sun_visibility) *
+            (pow(max(dot(n, half_vector), 0.0), shininess) * specular_strength);
+        color = diffuse + specular + emissive;
+    }
+    let exposed = color;
+    // Opaque and Mask ignore the sampled alpha after the discard test. Blend
+    // keeps straight alpha and relies on the transparent pipeline state.
+    let out_alpha = select(1.0, sampled_alpha, alpha_mode > 1.5);
+    return vec4<f32>(exposed, out_alpha);
 }
 
 @fragment
 fn paint(input: Paint) -> @location(0) vec4<f32> {
     if input.zenith.a > 0.5 { return shade_sky(input); }
+    if (input.material & 255u) > 0u { return shade_material(input); }
     // Product textures currently have one mip. An explicit level lets the
     // procedural sky bypass the material sample entirely.
     return textureSampleLevel(color_texture, color_sampler, input.uv, 0.0) * input.rgba;
+}
+
+/// Linear-radiance fragment output for the HDR scene target. Generic textured
+/// scene content is authored display-referred, so it is decoded to linear
+/// before the shared tonemap re-encodes it exactly once.
+@fragment
+fn paint_linear(input: Paint) -> @location(0) vec4<f32> {
+    if input.zenith.a > 0.5 {
+        return vec4<f32>(shade_sky_linear(input), 1.0);
+    }
+    if (input.material & 255u) > 0u {
+        return shade_material_linear(input, 1.0);
+    }
+    let sample = textureSampleLevel(color_texture, color_sampler, input.uv, 0.0);
+    return vec4<f32>(srgb_to_linear(sample.rgb) * input.rgba.rgb, sample.a * input.rgba.a);
 }

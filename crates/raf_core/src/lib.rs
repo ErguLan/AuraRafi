@@ -32,6 +32,7 @@ pub mod runtime_config;
 pub mod save_system;
 pub mod scene;
 pub mod session;
+pub mod terrain;
 pub mod transaction;
 pub mod units;
 pub mod world_state;

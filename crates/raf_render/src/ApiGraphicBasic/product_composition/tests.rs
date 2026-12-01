@@ -2,11 +2,17 @@ use std::{path::PathBuf, sync::Arc};
 
 use glam::{Mat4, Vec3};
 use raf_agb::product::{Command, Pipeline, SkyBackdrop};
+use raf_agb::{
+    AdapterInfo, DrawMode, Error as AgbError, Frame, FrameMetrics, FramePlan, Output,
+    ResourcePatch, Result as AgbResult, Workload,
+};
+use raf_agb::capabilities::GraphicsMemoryBudget;
 use raf_core::environment::{EnvironmentMode, EnvironmentSettings, LightingTechnology, SkyMode};
 
 use super::*;
 use crate::api_graphic_basic::command_list::{BasicCommandList, BasicScreenTriangle};
 use crate::api_graphic_basic::mesh::{BasicMesh, BasicVertex};
+use crate::api_graphic_basic::mesh_material::MeshMaterial;
 use crate::api_graphic_basic::pipeline::BasicPipelineKind;
 use crate::scene_renderer::{FrameStats, SceneRenderFrame};
 use crate::texture::CpuTexture;
@@ -30,16 +36,19 @@ fn triangle_mesh() -> Arc<BasicMesh> {
                 position: Vec3::ZERO,
                 normal: Vec3::Y,
                 uv: [0.0, 1.0],
+                uv1: [0.0, 1.0],
             },
             BasicVertex {
                 position: Vec3::X,
                 normal: Vec3::Y,
                 uv: [1.0, 1.0],
+                uv1: [1.0, 1.0],
             },
             BasicVertex {
                 position: Vec3::Y,
                 normal: Vec3::Y,
                 uv: [0.5, 0.0],
+                uv1: [0.5, 0.0],
             },
         ],
         vec![0, 1, 2],
@@ -71,6 +80,71 @@ fn close(actual: f32, expected: f32) {
         (actual - expected).abs() < 1e-5,
         "expected {expected}, got {actual}"
     );
+}
+
+/// Retains the exact workload the encoder submitted for a retained packet.
+#[derive(Clone)]
+struct WorkloadProbe {
+    info: AdapterInfo,
+    workload: std::rc::Rc<std::cell::RefCell<Option<Workload>>>,
+}
+
+impl WorkloadProbe {
+    fn new() -> Self {
+        Self {
+            info: AdapterInfo {
+                backend: "probe",
+                name: "CPU".into(),
+                driver: String::new(),
+                hardware: false,
+                max_texture: 16384,
+                max_buffer: u32::MAX.into(),
+                gpu_timestamps: false,
+            },
+            workload: std::rc::Rc::new(std::cell::RefCell::new(None)),
+        }
+    }
+
+    fn workload(&self) -> std::cell::Ref<'_, Option<Workload>> {
+        self.workload.borrow()
+    }
+}
+
+impl Backend for WorkloadProbe {
+    type Resident = u32;
+
+    fn info(&self) -> &AdapterInfo {
+        &self.info
+    }
+
+    fn configure(&mut self, _: &FramePlan) -> AgbResult<()> {
+        Ok(())
+    }
+
+    fn upload(&mut self, workload: &Workload) -> AgbResult<u32> {
+        *self.workload.borrow_mut() = Some(workload.clone());
+        Ok(workload.batches.len() as u32)
+    }
+
+    unsafe fn patch(&mut self, _: &mut u32, _: ResourcePatch<'_>) -> AgbResult<()> {
+        Ok(())
+    }
+
+    fn draw(&mut self, _: &u32, _: &FramePlan, _: &Frame) -> AgbResult<FrameMetrics> {
+        Ok(FrameMetrics {
+            draw_calls: 1,
+            submits: 1,
+            ..Default::default()
+        })
+    }
+
+    fn wait(&mut self) -> AgbResult<()> {
+        Ok(())
+    }
+
+    fn capture(&mut self) -> AgbResult<Vec<u8>> {
+        Err(AgbError::Invalid("the workload probe has no pixels"))
+    }
 }
 
 fn environment_frame(settings: EnvironmentSettings) -> SceneRenderFrame {
@@ -601,6 +675,42 @@ fn placed_scene_without_environment_uses_a_scene_background() {
 }
 
 #[test]
+fn split_scene_and_overlay_packets_separate_transient_commands() {
+    let mut commands = BasicCommandList::new();
+    commands.clear([10, 20, 30, 255]);
+    commands.draw_line(Vec3::ZERO, Vec3::X, [255, 0, 0, 255], 2.0, false, 0.0);
+    commands.draw_line(Vec3::Y, Vec3::ONE, [0, 255, 0, 255], 1.0, true, 0.0);
+    let scene = frame(64, 64, commands);
+
+    let mut scene_builder = ProductFrameBuilder::default();
+    scene_builder.set_split_transient_overlays(true);
+    scene_builder
+        .append_scene_placed(&scene, 1, None, None)
+        .unwrap();
+    assert!(
+        !scene_builder
+            .packet()
+            .commands
+            .iter()
+            .any(|command| matches!(command, Command::DrawLine(_) | Command::DrawLineBatch(_))),
+        "the retained world packet must not contain transient overlays"
+    );
+
+    let mut overlay_builder = ProductFrameBuilder::new(raf_agb::product::PacketKey(3));
+    assert!(overlay_builder
+        .append_overlay(&scene, 1, [0.0; 4], None)
+        .unwrap());
+    assert!(
+        overlay_builder
+            .packet()
+            .commands
+            .iter()
+            .any(|command| matches!(command, Command::DrawLine(_) | Command::DrawLineBatch(_))),
+        "the overlay packet must own the moving lines"
+    );
+}
+
+#[test]
 fn camera_uniforms_preserve_the_authored_perspective_eye() {
     let mut commands = BasicCommandList::new();
     commands.clear([0; 4]);
@@ -1093,4 +1203,145 @@ fn capture_authored_project<B: Backend>(
         .unwrap();
     }
     assert_eq!(std::fs::read_to_string(path).unwrap(), raw);
+}
+
+#[test]
+fn material_v2_texture_slots_and_scalars_reach_the_product_packet() {
+    let mut commands = BasicCommandList::new();
+    commands.clear([0; 4]);
+    commands.set_pipeline(BasicPipelineKind::PbrLit);
+    let mesh_id = commands.register_mesh(triangle_mesh());
+    let base = commands.register_texture(texture("base.png", [200, 40, 20, 255]));
+    let normal = commands.register_texture(texture("normal.png", [128, 128, 255, 255]));
+    let metallic = commands.register_texture(texture("mr.png", [0, 128, 255, 255]));
+    let emissive = commands.register_texture(texture("emissive.png", [10, 20, 30, 255]));
+    let occlusion = commands.register_texture(texture("ao.png", [64, 64, 64, 255]));
+    let material = MeshMaterial {
+        alpha_mode: raf_core::scene::MaterialAlphaMode::Blend,
+        alpha_cutoff: 0.37,
+        metallic: 0.8,
+        roughness: 0.25,
+        normal_scale: -2.0,
+        emissive: [0.1, 0.2, 0.3],
+        occlusion_strength: 0.6,
+        tiling: [3.0, 4.0],
+        double_sided: true,
+        textures: [
+            Some(base),
+            Some(normal),
+            Some(metallic),
+            Some(emissive),
+            Some(occlusion),
+        ],
+        terrain_layers: false,
+        terrain_tiling: [0.0; 4],
+    };
+    let material_id = commands.register_material(material);
+    commands.draw_mesh_with_material(mesh_id, Mat4::IDENTITY, [255; 4], material_id);
+    commands.draw_mesh_with_material(mesh_id, Mat4::from_translation(Vec3::X), [255; 4], material_id);
+    let frame = frame(64, 64, commands);
+    let mut builder = ProductFrameBuilder::default();
+    builder.append_scene(&frame, 1).unwrap();
+    let packet = builder.packet();
+
+    assert_eq!(packet.textures.len(), 5);
+    assert_eq!(packet.materials.len(), 1, "shared material must deduplicate");
+    let material = &packet.materials[0];
+    assert_eq!(
+        material.alpha_mode,
+        raf_agb::product::MaterialAlphaMode::Blend
+    );
+    assert!(material.texture.is_some());
+    assert!(material.normal_texture.is_some());
+    assert!(material.metallic_roughness_texture.is_some());
+    assert!(material.emissive_texture.is_some());
+    assert!(material.occlusion_texture.is_some());
+    assert_eq!(material.tiling, [3.0, 4.0]);
+    assert_eq!(material.alpha_cutoff, 0.37);
+    assert_eq!(material.normal_scale, -2.0);
+    assert!(material.double_sided);
+    assert!(material.authored);
+}
+
+#[test]
+fn authored_material_encodes_transparent_batches_groups_and_flags() {
+    let mut commands = BasicCommandList::new();
+    commands.clear([0; 4]);
+    commands.set_pipeline(BasicPipelineKind::PbrLit);
+    let mesh_id = commands.register_mesh(triangle_mesh());
+    let base = commands.register_texture(texture("base.png", [200, 40, 20, 255]));
+    let normal = commands.register_texture(texture("normal.png", [128, 128, 255, 255]));
+    let material_id = commands.register_material(MeshMaterial {
+        alpha_mode: raf_core::scene::MaterialAlphaMode::Blend,
+        alpha_cutoff: 0.37,
+        metallic: 0.8,
+        roughness: 0.25,
+        normal_scale: -2.0,
+        emissive: [0.1, 0.2, 0.3],
+        occlusion_strength: 0.6,
+        tiling: [3.0, 4.0],
+        double_sided: false,
+        textures: [Some(base), Some(normal), None, None, None],
+        terrain_layers: false,
+        terrain_tiling: [0.0; 4],
+    });
+    commands.draw_mesh_with_material(mesh_id, Mat4::IDENTITY, [255; 4], material_id);
+    let frame = frame(64, 64, commands);
+
+    let probe = WorkloadProbe::new();
+    let mut device = ProductDevice::new(probe.clone(), GraphicsMemoryBudget::potato()).unwrap();
+    device.configure([64, 64], Output::Capture).unwrap();
+    let mut builder = ProductFrameBuilder::default();
+    builder.append_scene(&frame, 1).unwrap();
+    prepare_product_scene(&mut device, &mut builder).unwrap();
+
+    let workload = probe.workload();
+    let workload = workload.as_ref().expect("the probe received the workload");
+    assert_eq!(workload.batches.len(), 1);
+    assert_eq!(
+        workload.batches[0].mode,
+        DrawMode::SceneTransparent,
+        "Blend must disable depth writes and sort after opaque geometry"
+    );
+    assert_eq!(workload.materials.len(), 2, "sentinel + authored material");
+    let material = &workload.materials[1];
+    assert_eq!(material.factors, [0.8, 0.25, -2.0, 0.6]);
+    assert_eq!(material.params, [3.0, 4.0, 0.37, 2.0]);
+    assert_eq!(material.emissive[..3], [0.1, 0.2, 0.3]);
+    assert_eq!(
+        material.emissive[3], 3.0,
+        "base + normal presence flags must reach the shader"
+    );
+    assert_eq!(workload.textures.len(), 3, "base + normal + white fallback");
+    assert_eq!(workload.texture_groups.len(), 1);
+    assert_eq!(workload.texture_groups[0].textures[0], 0);
+    assert_eq!(workload.texture_groups[0].textures[1], 1);
+    assert_eq!(workload.texture_groups[0].textures[2], 2);
+}
+
+#[test]
+fn authored_material_mask_stays_in_the_opaque_batch() {
+    let mut commands = BasicCommandList::new();
+    commands.clear([0; 4]);
+    commands.set_pipeline(BasicPipelineKind::PbrLit);
+    let mesh_id = commands.register_mesh(triangle_mesh());
+    let material_id = commands.register_material(MeshMaterial {
+        alpha_mode: raf_core::scene::MaterialAlphaMode::Mask,
+        alpha_cutoff: 0.5,
+        ..MeshMaterial::default()
+    });
+    commands.draw_mesh_with_material(mesh_id, Mat4::IDENTITY, [255; 4], material_id);
+    let frame = frame(64, 64, commands);
+
+    let probe = WorkloadProbe::new();
+    let mut device = ProductDevice::new(probe.clone(), GraphicsMemoryBudget::potato()).unwrap();
+    device.configure([64, 64], Output::Capture).unwrap();
+    let mut builder = ProductFrameBuilder::default();
+    builder.append_scene(&frame, 1).unwrap();
+    prepare_product_scene(&mut device, &mut builder).unwrap();
+
+    let workload = probe.workload();
+    let workload = workload.as_ref().expect("the probe received the workload");
+    assert_eq!(workload.batches[0].mode, DrawMode::Scene);
+    assert_eq!(workload.materials[1].params[3], 1.0);
 }

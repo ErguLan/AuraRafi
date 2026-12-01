@@ -363,6 +363,22 @@ impl NativeGameWorkbench {
                             .interaction
                             .focus
                             .request_focus(format!("{key}.trigger"));
+                    } else if let (Some(target), Some(field)) = (
+                        selected.first().copied(),
+                        material_inspector_select_field(key),
+                    ) {
+                        intents.push(NativeWorkbenchIntent::InspectorCommit {
+                            target,
+                            field: field.to_string(),
+                            value: value.clone(),
+                        });
+                        self.inspector_view.dropdown = None;
+                        self.inspector_view.color_picker = false;
+                        self.host
+                            .session_mut()
+                            .interaction
+                            .focus
+                            .request_focus(format!("{key}.trigger"));
                     } else if key == "agent.model" {
                         let keep_open = self.agent_panel.borrow_mut().model_menu_open;
                         self.apply_agent_action(
@@ -519,6 +535,15 @@ impl NativeGameWorkbench {
                         self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                     }
                 }
+                UiAction::SetRange { key, value } if key == "terrain.brush.strength" => {
+                    if self
+                        .terrain_workspace
+                        .brush_mut()
+                        .set_strength(*value)
+                    {
+                        self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                    }
+                }
                 UiAction::SetRange { key, value } if key.starts_with("project-settings.") => {
                     intents.push(NativeWorkbenchIntent::ProjectSettingRange {
                         key: key.clone(),
@@ -622,6 +647,15 @@ impl NativeGameWorkbench {
                         continue;
                     }
                     if self.handle_hierarchy_tab_command(name, router) {
+                        continue;
+                    }
+                    if self.handle_navigation_panel_command(name, &mut intents) {
+                        continue;
+                    }
+                    if self.handle_terrain_panel_command(name, &mut intents) {
+                        continue;
+                    }
+                    if self.handle_lighting_bake_panel_command(name, &mut intents) {
                         continue;
                     }
                     if self.handle_console_command(name, project, &mut intents) {
@@ -865,6 +899,18 @@ pub(crate) fn parse_agent_action(name: &str, language: raf_core::Language) -> Op
         }
     };
     Some(action)
+}
+
+fn material_inspector_select_field(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "inspector.material.document" => "material.document",
+        "inspector.material.texture.base_color" => "material.slot.base_color",
+        "inspector.material.texture.metallic_roughness" => "material.slot.metallic_roughness",
+        "inspector.material.texture.normal" => "material.slot.normal",
+        "inspector.material.texture.emissive" => "material.slot.emissive",
+        "inspector.material.texture.occlusion" => "material.slot.occlusion",
+        _ => return None,
+    })
 }
 
 fn inspector_select_command_prefix(key: &str) -> Option<&'static str> {

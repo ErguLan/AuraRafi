@@ -335,6 +335,11 @@ fn place(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>) -> CommandOu
         node.mesh_asset = Some(mesh_asset.clone());
         node.source_asset = Some(mesh_asset.path.clone());
         if let Some(metadata) = metadata.as_ref() {
+            let package = mesh_asset
+                .path
+                .rsplit_once('/')
+                .map(|(directory, _)| directory)
+                .unwrap_or("");
             if let Some(material) = metadata.materials.first() {
                 let [r, g, b, a] = material.base_color;
                 node.color = NodeColor::rgba(
@@ -343,16 +348,12 @@ fn place(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>) -> CommandOu
                     (b.clamp(0.0, 1.0) * 255.0).round() as u8,
                     (a.clamp(0.0, 1.0) * 255.0).round() as u8,
                 );
+                node.material = Some(material.to_material_ref(package));
                 if let Some(texture) = material
                     .base_color_texture
                     .as_deref()
                     .filter(|texture| !texture.starts_with("embedded:"))
                 {
-                    let package = mesh_asset
-                        .path
-                        .rsplit_once('/')
-                        .map(|(directory, _)| directory)
-                        .unwrap_or("");
                     node.base_color_texture = Some(if package.is_empty() {
                         texture.to_string()
                     } else {

@@ -8,21 +8,83 @@ use raf_core::project::{
     BuildingStyle, EditorViewMode, GeometryDetailMode, Project, ProjectType, TextureQualityMode,
     ViewportResolutionMode,
 };
+use raf_core::runtime_config::RuntimeViewMode;
 use raf_render::api_graphic_basic::ui_surface::{
-    StudioUiPalette, UiAction, UiAlign, UiCompactMode, UiEventBinding, UiEventKind, UiFlow,
-    UiLayout, UiNode, UiNodeKind, UiOverflow, UiRange, UiScrollAxis, UiSizeMode, UiSpacing,
-    UiStyle, UiStylePatch, UiStyleRule, UiStyleRuleState, UiStyleSelector, UiStyleSheet, UiSurface,
-    UiTextInput, UiTextStyle, UiToggle, UiTogglePresentation,
+    StudioUiPalette, UiAction, UiAlign, UiCompactMode, UiEventBinding, UiEventKind, UiFlow, UiIcon,
+    UiIconId, UiIconSize, UiLayout, UiNode, UiNodeKind, UiOverflow, UiRange, UiScrollAxis,
+    UiSizeMode, UiSpacing, UiStyle, UiStylePatch, UiStyleRule, UiStyleRuleState, UiStyleSelector,
+    UiStyleSheet, UiSurface, UiTextInput, UiTextOverflow, UiTextStyle, UiToggle,
+    UiTogglePresentation,
 };
+use uuid::Uuid;
 
 const CONTROL_WIDTH: f32 = 232.0;
 const CONTENT_WIDTH: f32 = 760.0;
 const ACCENT: [u8; 4] = [232, 133, 28, 255];
 
+/// Terrain removal state shown by Project Settings.
+///
+/// The Terrain Root is only removable through a strongly confirmed action:
+/// the author types the root name and the editor runs `terrain.root.remove`
+/// with `confirm=true`. The terrain asset is preserved.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProjectSettingsTerrainState {
+    /// Name of the Terrain Root node, when the world has one.
+    pub root_name: Option<String>,
+    /// Project-relative asset of the Terrain Root.
+    pub asset_path: Option<String>,
+    /// True while the confirmation row is open.
+    pub pending: bool,
+    /// Text typed by the author to confirm the removal.
+    pub confirm_text: String,
+}
+
+impl ProjectSettingsTerrainState {
+    /// True when the typed confirmation matches the Terrain Root name.
+    pub fn can_confirm(&self) -> bool {
+        self.pending
+            && self
+                .root_name
+                .as_ref()
+                .is_some_and(|name| name == &self.confirm_text)
+    }
+}
+
+/// One scene entity that can satisfy `runtime.active_camera`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectSettingsCameraOption {
+    pub uuid: Uuid,
+    pub name: String,
+    pub orthographic: bool,
+}
+
+/// Cameras are selected by a readable list, never by typing a UUID. The UUID
+/// remains the persisted binding so renaming or moving the entity is safe.
+pub fn project_camera_options(
+    scene: &raf_core::scene::SceneGraph,
+) -> Vec<ProjectSettingsCameraOption> {
+    let mut cameras: Vec<_> = scene
+        .iter()
+        .filter(|(id, node)| scene.is_valid_node(*id) && node.game_camera.is_some())
+        .map(|(_, node)| ProjectSettingsCameraOption {
+            uuid: node.uuid,
+            name: node.name.clone(),
+            orthographic: node
+                .game_camera
+                .as_ref()
+                .is_some_and(|camera| camera.orthographic),
+        })
+        .collect();
+    cameras.sort_by_key(|camera| camera.name.to_ascii_lowercase());
+    cameras
+}
+
 pub fn build_project_settings_surface(
     palette: StudioUiPalette,
     project: &Project,
     global_console_commands_enabled: bool,
+    terrain: &ProjectSettingsTerrainState,
+    cameras: &[ProjectSettingsCameraOption],
 ) -> UiSurface {
     let tokens = palette.tokens();
     let mut settings_scroll =
@@ -52,9 +114,11 @@ pub fn build_project_settings_surface(
     } else {
         settings_scroll = settings_scroll
             .with_child(editor_view(palette, project))
+            .with_child(game_camera(palette, project, cameras))
             .with_child(graphics(palette, project))
             .with_child(runtime(palette, project, global_console_commands_enabled))
             .with_child(lighting(palette))
+            .with_child(terrain_section(palette, terrain))
             .with_child(progress(palette, project))
             .with_child(scripting(palette, project));
     }
@@ -465,12 +529,6 @@ fn runtime(
         ))
         .with_child(runtime_text_row(
             palette,
-            "active_camera",
-            "runtime.active_camera",
-            64,
-        ))
-        .with_child(runtime_text_row(
-            palette,
             "startup_session",
             "runtime.startup_session",
             64,
@@ -510,23 +568,6 @@ fn runtime(
             100.0,
             project.settings.runtime.max_entities.to_string(),
             false,
-        ))
-        .with_child(segment_row(
-            palette,
-            "project-settings.runtime-camera-actions",
-            "runtime.active_camera",
-            &[
-                (
-                    "runtime.configure_camera",
-                    "project-settings.runtime.camera.selected",
-                    false,
-                ),
-                (
-                    "runtime.clear_camera",
-                    "project-settings.runtime.camera.clear",
-                    false,
-                ),
-            ],
         ))
 }
 
@@ -569,6 +610,103 @@ fn runtime_text_row_disabled(
         )
         .disabled(disabled)
         .with_layout(UiLayout::fixed(CONTROL_WIDTH, 30.0)),
+    )
+}
+
+fn terrain_section(palette: StudioUiPalette, state: &ProjectSettingsTerrainState) -> UiNode {
+    let tokens = palette.tokens();
+    let mut block = section(palette, "project-settings.terrain", "app.project_terrain");
+    let Some(root_name) = state.root_name.clone() else {
+        return block.with_child(
+            UiNode::new("project-settings.terrain.empty", UiNodeKind::Label)
+                .with_text_key("app.project_terrain_empty")
+                .with_text_style(UiTextStyle::body(tokens.text_muted))
+                .with_layout(UiLayout::fit_content()),
+        );
+    };
+    block = block.with_child(info_row(
+        palette,
+        "app.project_terrain_root",
+        root_name.clone(),
+    ));
+    if let Some(asset) = state.asset_path.clone() {
+        block = block.with_child(info_row(palette, "app.project_terrain_asset", asset));
+    }
+    if state.pending {
+        let mut confirm = UiNode::new("project-settings.terrain.confirm", UiNodeKind::Panel)
+            .with_layout(UiLayout {
+                flow: UiFlow::Row,
+                align_items: UiAlign::Center,
+                gap: 8.0,
+                ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+            });
+        confirm = confirm.with_child(
+            UiNode::new("project-settings.terrain.confirm.hint", UiNodeKind::Label)
+                .with_text_key("app.project_terrain_confirm_hint")
+                .with_text_style(UiTextStyle::body(tokens.warning))
+                .with_layout(UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)),
+        );
+        confirm = confirm.with_child(
+            UiNode::text_input(
+                "project-settings.terrain.confirm.text",
+                UiTextInput {
+                    value_key: "project-settings.terrain.confirm.text".to_string(),
+                    placeholder_key: Some("app.project_terrain_confirm_placeholder".to_string()),
+                    max_length: 128,
+                    multiline: false,
+                    password: false,
+                    submit_command: None,
+                },
+            )
+            .with_text_value(state.confirm_text.clone())
+            .with_text_style(UiTextStyle::body(tokens.text))
+            .with_layout(UiLayout::fixed(240.0, 26.0).with_text_safe_area(true))
+            .with_accessibility_label_key("app.project_terrain_confirm_hint")
+            .focusable(),
+        );
+        confirm = confirm
+            .with_child(
+                UiNode::new("project-settings.terrain.confirm.run", UiNodeKind::Button)
+                    .with_class("project-settings-danger")
+                    .with_layout(UiLayout::fit_content())
+                    .with_text_key("app.project_terrain_remove_confirm")
+                    .with_text_style(UiTextStyle::button(tokens.text))
+                    .disabled(!state.can_confirm())
+                    .focusable()
+                    .with_event(UiEventBinding::command(
+                        UiEventKind::Click,
+                        "project-settings.terrain.remove.confirm",
+                    )),
+            )
+            .with_child(
+                UiNode::new(
+                    "project-settings.terrain.confirm.cancel",
+                    UiNodeKind::Button,
+                )
+                .with_layout(UiLayout::fit_content())
+                .with_text_key("app.cancel")
+                .with_text_style(UiTextStyle::button(tokens.text_muted))
+                .focusable()
+                .with_event(UiEventBinding::command(
+                    UiEventKind::Click,
+                    "project-settings.terrain.remove.cancel",
+                )),
+            );
+        return block.with_child(confirm);
+    }
+    block.with_child(
+        UiNode::new("project-settings.terrain.remove", UiNodeKind::Button)
+            .with_class("project-settings-danger")
+            .with_layout(UiLayout::fit_content())
+            .with_text_key("app.project_terrain_remove")
+            .with_text_style(UiTextStyle::button(tokens.text))
+            .with_tooltip_key("app.project_terrain_remove_hint")
+            .with_accessibility_description_key("app.project_terrain_remove_hint")
+            .focusable()
+            .with_event(UiEventBinding::command(
+                UiEventKind::Click,
+                "project-settings.terrain.remove",
+            )),
     )
 }
 
@@ -834,6 +972,324 @@ fn editor_view(palette: StudioUiPalette, project: &Project) -> UiNode {
         "project-settings.editor-view-description",
         "app.project_editor_view_desc",
     ))
+}
+
+fn game_camera(
+    palette: StudioUiPalette,
+    project: &Project,
+    cameras: &[ProjectSettingsCameraOption],
+) -> UiNode {
+    let runtime = &project.settings.runtime;
+    let two_d = runtime.view_mode == RuntimeViewMode::TwoD;
+    let bound = runtime
+        .active_camera
+        .and_then(|uuid| cameras.iter().find(|camera| camera.uuid == uuid));
+    let mut block = section(
+        palette,
+        "project-settings.game-camera",
+        "app.project_game_camera",
+    )
+    .with_child(segment_row(
+        palette,
+        "project-settings.game-view",
+        "app.project_game_view",
+        &[
+            (
+                "app.project_game_view_2d",
+                "project-settings.game-view.2d",
+                two_d,
+            ),
+            (
+                "app.project_game_view_3d",
+                "project-settings.game-view.3d",
+                !two_d,
+            ),
+        ],
+    ))
+    .with_child(settings_help_label(
+        palette,
+        "project-settings.game-camera.description",
+        "app.project_game_camera_desc",
+    ));
+    if let Some(camera) = bound {
+        block = block.with_child(camera_bound_row(palette, camera));
+        if two_d && !camera.orthographic {
+            block = block.with_child(camera_warning_row(
+                palette,
+                "project-settings.game-camera.perspective",
+                "app.project_camera_perspective_hint",
+                Some((
+                    "project-settings.game-camera.orthographic",
+                    "app.project_camera_make_orthographic",
+                )),
+            ));
+        }
+    } else if runtime.active_camera.is_some() {
+        block = block.with_child(camera_warning_label(
+            palette,
+            "project-settings.game-camera.missing",
+            "app.project_camera_missing",
+        ));
+    } else {
+        block = block.with_child(camera_warning_label(
+            palette,
+            "project-settings.game-camera.unbound",
+            "app.project_camera_unbound",
+        ));
+    }
+    if cameras.is_empty() {
+        block = block.with_child(settings_help_label(
+            palette,
+            "project-settings.game-camera.empty",
+            "app.project_camera_empty",
+        ));
+    } else {
+        let mut list = UiNode::new("project-settings.game-camera.list", UiNodeKind::Panel)
+            .with_layout(UiLayout {
+                flow: UiFlow::Column,
+                gap: 3.0,
+                ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+            });
+        for camera in cameras {
+            list = list.with_child(camera_option_row(
+                palette,
+                camera,
+                runtime.active_camera == Some(camera.uuid),
+            ));
+        }
+        block = block.with_child(list);
+    }
+    block.with_child(camera_action_row(palette, runtime.active_camera.is_some()))
+}
+
+fn settings_help_label(palette: StudioUiPalette, id: &str, key: &str) -> UiNode {
+    help_label(id, key, palette.tokens().text_muted)
+}
+
+fn camera_warning_label(palette: StudioUiPalette, id: &str, key: &str) -> UiNode {
+    help_label(id, key, palette.tokens().warning)
+}
+
+fn help_label(id: &str, key: &str, color: [u8; 4]) -> UiNode {
+    UiNode::new(id, UiNodeKind::Label)
+        .with_text_key(key)
+        .with_text_style(UiTextStyle::body(color))
+        .with_text_overflow(UiTextOverflow::Wrap)
+        .with_layout(UiLayout::fit_content().with_width_mode(UiSizeMode::Fill))
+}
+
+fn camera_bound_row(palette: StudioUiPalette, camera: &ProjectSettingsCameraOption) -> UiNode {
+    let tokens = palette.tokens();
+    UiNode::new(
+        format!("project-settings.game-camera.bound.{}", camera.uuid),
+        UiNodeKind::Panel,
+    )
+    .with_layout(UiLayout {
+        flow: UiFlow::Row,
+        align_items: UiAlign::Center,
+        gap: 8.0,
+        ..UiLayout::fixed(0.0, 30.0).with_width_mode(UiSizeMode::Fill)
+    })
+    .with_child(
+        UiNode::new(
+            "project-settings.game-camera.bound.label",
+            UiNodeKind::Label,
+        )
+        .with_text_key("app.project_camera_bound")
+        .with_text_style(UiTextStyle::body(tokens.text_muted))
+        .with_layout(UiLayout::fixed(150.0, 18.0)),
+    )
+    .with_child(
+        UiNode::new("project-settings.game-camera.bound.name", UiNodeKind::Label)
+            .with_text_value(camera.name.clone())
+            .with_text_style(UiTextStyle::body(tokens.text))
+            .with_text_overflow(UiTextOverflow::Ellipsis)
+            .with_layout(UiLayout {
+                grow: 1.0,
+                ..UiLayout::fixed(0.0, 18.0).with_width_mode(UiSizeMode::Fill)
+            }),
+    )
+    .with_child(camera_badge(
+        palette,
+        &format!("project-settings.game-camera.bound.{}.badge", camera.uuid),
+        camera.orthographic,
+    ))
+}
+
+fn camera_warning_row(
+    palette: StudioUiPalette,
+    id: &str,
+    text_key: &str,
+    action: Option<(&str, &str)>,
+) -> UiNode {
+    let tokens = palette.tokens();
+    let mut row = UiNode::new(id, UiNodeKind::Panel)
+        .with_layout(UiLayout {
+            flow: UiFlow::Row,
+            compact: UiCompactMode::Wrap,
+            align_items: UiAlign::Center,
+            gap: 8.0,
+            padding: UiSpacing::xy(6.0, 4.0),
+            ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+        })
+        .with_style(UiStyle {
+            fill: [tokens.warning[0], tokens.warning[1], tokens.warning[2], 26],
+            border: tokens.warning,
+            text: tokens.warning,
+            border_width: 1.0,
+            radius: 3.0,
+            opacity: 1.0,
+        })
+        .with_child(
+            UiNode::new(format!("{id}.text"), UiNodeKind::Label)
+                .with_text_key(text_key)
+                .with_text_style(UiTextStyle::body(tokens.warning))
+                .with_text_overflow(UiTextOverflow::Wrap)
+                .with_layout(UiLayout {
+                    grow: 1.0,
+                    ..UiLayout::fit_content()
+                }),
+        );
+    if let Some((command, label_key)) = action {
+        row = row.with_child(camera_action_button(
+            palette,
+            format!("{id}.action"),
+            label_key,
+            command,
+        ));
+    }
+    row
+}
+
+fn camera_option_row(
+    palette: StudioUiPalette,
+    camera: &ProjectSettingsCameraOption,
+    active: bool,
+) -> UiNode {
+    let tokens = palette.tokens();
+    UiNode::new(
+        format!("project-settings.game-camera.option.{}", camera.uuid),
+        UiNodeKind::Button,
+    )
+    .with_class(if active {
+        "project-settings-camera-option project-settings-camera-option-active"
+    } else {
+        "project-settings-camera-option"
+    })
+    .with_layout(UiLayout {
+        flow: UiFlow::Row,
+        align_items: UiAlign::Center,
+        gap: 8.0,
+        padding: UiSpacing::xy(8.0, 4.0),
+        ..UiLayout::fixed(0.0, 32.0).with_width_mode(UiSizeMode::Fill)
+    })
+    .with_icon(
+        UiIcon::new(UiIconId::Camera)
+            .with_size(UiIconSize::Small)
+            .with_tint(if active {
+                tokens.accent
+            } else {
+                tokens.text_muted
+            }),
+    )
+    .with_child(
+        UiNode::new(
+            format!("project-settings.game-camera.option.{}.name", camera.uuid),
+            UiNodeKind::Label,
+        )
+        .with_text_value(camera.name.clone())
+        .with_text_style(UiTextStyle::body(if active {
+            tokens.text
+        } else {
+            tokens.text_muted
+        }))
+        .with_text_overflow(UiTextOverflow::Ellipsis)
+        .with_layout(UiLayout {
+            grow: 1.0,
+            ..UiLayout::fixed(0.0, 16.0).with_width_mode(UiSizeMode::Fill)
+        }),
+    )
+    .with_child(camera_badge(
+        palette,
+        &format!("project-settings.game-camera.option.{}.badge", camera.uuid),
+        camera.orthographic,
+    ))
+    .with_tooltip_key("app.project_camera_bind")
+    .with_accessibility_label_key("app.project_camera_bind")
+    .with_accessibility_selected(active)
+    .focusable()
+    .with_event(UiEventBinding::command(
+        UiEventKind::Click,
+        format!("project-settings.game-camera.bind:{}", camera.uuid),
+    ))
+}
+
+fn camera_badge(palette: StudioUiPalette, id: &str, orthographic: bool) -> UiNode {
+    let tokens = palette.tokens();
+    UiNode::new(id, UiNodeKind::Label)
+        .with_class("project-settings-camera-badge")
+        .with_text_key(if orthographic {
+            "app.project_game_view_2d"
+        } else {
+            "app.project_game_view_3d"
+        })
+        .with_text_style(UiTextStyle::body(if orthographic {
+            tokens.accent
+        } else {
+            tokens.text_muted
+        }))
+        .with_layout(UiLayout::fixed(30.0, 18.0))
+}
+
+fn camera_action_row(palette: StudioUiPalette, has_binding: bool) -> UiNode {
+    let mut row = UiNode::new("project-settings.game-camera.actions", UiNodeKind::Panel)
+        .with_layout(UiLayout {
+            flow: UiFlow::Row,
+            compact: UiCompactMode::Wrap,
+            align_items: UiAlign::Center,
+            gap: 6.0,
+            ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+        })
+        .with_child(camera_action_button(
+            palette,
+            "project-settings.game-camera.use-selection",
+            "app.project_camera_use_selection",
+            "project-settings.game-camera.use-selection",
+        ))
+        .with_child(camera_action_button(
+            palette,
+            "project-settings.game-camera.create",
+            "app.project_camera_create",
+            "project-settings.game-camera.create",
+        ));
+    if has_binding {
+        row = row.with_child(camera_action_button(
+            palette,
+            "project-settings.game-camera.clear",
+            "app.project_camera_clear",
+            "project-settings.game-camera.clear",
+        ));
+    }
+    row
+}
+
+fn camera_action_button(
+    palette: StudioUiPalette,
+    id: impl Into<String>,
+    label_key: &str,
+    command: &str,
+) -> UiNode {
+    let tokens = palette.tokens();
+    UiNode::new(id, UiNodeKind::Button)
+        .with_class("project-settings-camera-action")
+        .with_text_key(label_key)
+        .with_text_style(UiTextStyle::button(tokens.text))
+        .with_layout(UiLayout::fit_content().with_text_safe_area(true))
+        .focusable()
+        .with_event(UiEventBinding::command(
+            UiEventKind::Click,
+            command.to_string(),
+        ))
 }
 
 fn graphics(palette: StudioUiPalette, project: &Project) -> UiNode {
@@ -1507,6 +1963,52 @@ fn project_settings_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
                 },
             )
             .when(UiStyleRuleState::Always),
+            UiStyleRule::new(
+                UiStyleSelector::Class("project-settings-camera-option".to_string()),
+                UiStylePatch {
+                    fill: Some(tokens.surface_alt),
+                    border: Some(tokens.border),
+                    border_width: Some(1.0),
+                    text: Some(tokens.text_muted),
+                    radius: Some(3.0),
+                    ..UiStylePatch::default()
+                },
+            )
+            .when(UiStyleRuleState::Always),
+            UiStyleRule::new(
+                UiStyleSelector::Class("project-settings-camera-option-active".to_string()),
+                UiStylePatch {
+                    fill: Some(tokens.surface_raised),
+                    border: Some(tokens.accent),
+                    border_width: Some(1.0),
+                    text: Some(tokens.text),
+                    ..UiStylePatch::default()
+                },
+            )
+            .when(UiStyleRuleState::Always),
+            UiStyleRule::new(
+                UiStyleSelector::Class("project-settings-camera-badge".to_string()),
+                UiStylePatch {
+                    fill: Some(tokens.surface_raised),
+                    border: Some(tokens.border),
+                    border_width: Some(1.0),
+                    radius: Some(2.0),
+                    ..UiStylePatch::default()
+                },
+            )
+            .when(UiStyleRuleState::Always),
+            UiStyleRule::new(
+                UiStyleSelector::Class("project-settings-camera-action".to_string()),
+                UiStylePatch {
+                    fill: Some(tokens.surface_alt),
+                    border: Some(tokens.border),
+                    border_width: Some(1.0),
+                    text: Some(tokens.text),
+                    radius: Some(3.0),
+                    ..UiStylePatch::default()
+                },
+            )
+            .when(UiStyleRuleState::Always),
         ],
     }
 }
@@ -1546,6 +2048,8 @@ mod tests {
                 settings: Default::default(),
             },
             false,
+            &ProjectSettingsTerrainState::default(),
+            &[],
         );
         let scroll = &surface.root.children[1];
         let ids = scroll
@@ -1560,20 +2064,22 @@ mod tests {
                 "project-settings.layout",
                 "project-settings.saving",
                 "project-settings.editor-view",
+                "project-settings.game-camera",
                 "project-settings.graphics",
                 "project-settings.runtime",
                 "project-settings.lighting",
+                "project-settings.terrain",
                 "project-settings.progress",
                 "project-settings.scripting",
             ]
         );
         assert!(surface
             .root
-            .find("project-settings.default-view.2d")
+            .find("project-settings.default-view.project-settings.default-view.2d")
             .is_some());
         assert!(surface
             .root
-            .find("project-settings.default-view.3d")
+            .find("project-settings.default-view.project-settings.default-view.3d")
             .is_some());
         assert!(surface
             .root
@@ -1597,8 +2103,13 @@ mod tests {
             engine_version: "0.9.0".to_string(),
             settings: Default::default(),
         };
-        let surface =
-            build_project_settings_surface(StudioUiPalette::IndustrialDark, &project, true);
+        let surface = build_project_settings_surface(
+            StudioUiPalette::IndustrialDark,
+            &project,
+            true,
+            &ProjectSettingsTerrainState::default(),
+            &[],
+        );
 
         let overview = surface
             .root
@@ -1628,5 +2139,51 @@ mod tests {
                 .and_then(|node| node.accessibility_label_key.as_deref()),
             Some("app.show_hierarchy_panel")
         );
+    }
+
+    #[test]
+    fn the_game_camera_section_lists_readable_camera_options() {
+        let mut scene = raf_core::scene::SceneGraph::new();
+        let id = scene.add_root("Player Camera");
+        scene.get_mut(id).unwrap().game_camera =
+            Some(raf_core::runtime_config::GameCamera::two_d());
+        let uuid = scene.get(id).unwrap().uuid;
+        let mut project = Project {
+            id: uuid::Uuid::new_v4(),
+            name: "Demo".to_string(),
+            project_type: raf_core::project::ProjectType::Game,
+            path: std::path::PathBuf::from("."),
+            created_at: chrono::Utc::now(),
+            modified_at: chrono::Utc::now(),
+            engine_version: "0.9.0".to_string(),
+            settings: Default::default(),
+        };
+        project.settings.runtime.view_mode = RuntimeViewMode::TwoD;
+        project.settings.runtime.active_camera = Some(uuid);
+        let cameras = project_camera_options(&scene);
+        assert_eq!(cameras.len(), 1);
+        assert_eq!(cameras[0].name, "Player Camera");
+        assert!(cameras[0].orthographic);
+
+        let surface = build_project_settings_surface(
+            StudioUiPalette::IndustrialDark,
+            &project,
+            true,
+            &ProjectSettingsTerrainState::default(),
+            &cameras,
+        );
+        assert!(surface.root.find("project-settings.game-camera").is_some());
+        assert!(surface
+            .root
+            .find(&format!("project-settings.game-camera.option.{uuid}"))
+            .is_some());
+        assert!(surface
+            .root
+            .find("project-settings.game-view.project-settings.game-view.2d")
+            .is_some());
+        assert!(surface
+            .root
+            .find("project-settings.runtime-active_camera")
+            .is_none());
     }
 }

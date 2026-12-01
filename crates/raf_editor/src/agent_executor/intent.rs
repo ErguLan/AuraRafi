@@ -6,6 +6,12 @@ use raf_ai::openai_client::OpenAiTool;
 use crate::commands::catalog::CommandDefinition;
 pub(super) fn order_contextual_tools(tools: &mut Vec<OpenAiTool>) {
     const PRIORITY: &[&str] = &[
+        "runtime_capture",
+        "runtime_state",
+        "runtime_control",
+        "project_settings_set",
+        "session_manage",
+        "assets_manage",
         "capabilities_search",
         "capabilities_call",
         "project_summary",
@@ -84,6 +90,10 @@ pub(super) struct PromptIntent {
     pub(super) layout: bool,
     pub(super) prefab: bool,
     pub(super) assets: bool,
+    pub(super) runtime: bool,
+    pub(super) settings: bool,
+    pub(super) sessions: bool,
+    pub(super) asset_manage: bool,
 }
 
 pub(super) fn classify_prompt(prompt: &str) -> PromptIntent {
@@ -331,6 +341,53 @@ pub(super) fn classify_prompt(prompt: &str) -> PromptIntent {
             "recurso",
             "recursos",
         ]),
+        runtime: contains_any(&[
+            "runtime",
+            "headless",
+            "captura de ejecución",
+            "captura de ejecucion",
+            "capture the game",
+            "captura del juego",
+            "fixed_hz",
+            "fixed hz",
+            "fixed tick",
+            "fixed ticks",
+            "fps",
+            "render capture",
+            "captura render",
+            "play mode",
+            "modo play",
+            "run the game",
+            "ejecuta el juego",
+            "ejecutar el juego",
+            "prueba el juego",
+            "test the game",
+            "test gameplay",
+            "itera",
+            "iterate",
+            "autonom",
+        ]),
+        settings: contains_any(&[
+            "project settings",
+            "ajustes del proyecto",
+            "project.settings",
+            "settings.set",
+            "configura el proyecto",
+            "configure the project",
+        ]),
+        sessions: contains_any(&["session", "sesión", "sesion"]),
+        asset_manage: contains_any(&[
+            "delete asset",
+            "remove asset",
+            "borra el asset",
+            "borrar asset",
+            "elimina el asset",
+            "refresh assets",
+            "refresh asset catalog",
+            "actualiza los assets",
+            "actualiza el catálogo",
+            "actualiza el catalogo",
+        ]),
     }
 }
 
@@ -338,7 +395,12 @@ pub(super) fn catalog_tool_kind(command: &CommandDefinition) -> AgentToolKind {
     let name = command.name.as_str();
     if matches!(
         name,
-        "game.animation.sample" | "game.animation.bake" | "game.animation.retarget"
+        "game.animation.sample"
+            | "game.animation.bake"
+            | "game.animation.retarget"
+            | "runtime.capture"
+            | "runtime.state"
+            | "assets.refresh"
     ) || name.ends_with(".describe")
         || name == "ui.document.read"
         || name.ends_with(".netlist")

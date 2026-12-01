@@ -3,14 +3,14 @@
 //! Moved from the surface facade without behavior changes.
 
 use raf_render::api_graphic_basic::ui_surface::{
-    StudioUiPalette, UiAction, UiAlign, UiEventBinding, UiEventKind, UiFlow, UiFontWeight, UiIcon,
-    UiIconId, UiIconSize, UiLayout, UiNode, UiNodeKind, UiSizeMode, UiSpacing, UiSurface,
-    UiSurfaceMaterial, UiTextOverflow, UiTextRole, UiTextStyle,
+    StudioUiPalette, UiAccessibilityRole, UiAction, UiAlign, UiEventBinding, UiEventKind, UiFlow,
+    UiFontWeight, UiIcon, UiIconId, UiIconSize, UiJustify, UiLayout, UiNode, UiNodeKind,
+    UiSizeMode, UiSpacing, UiSurface, UiSurfaceMaterial, UiTextOverflow, UiTextRole, UiTextStyle,
 };
 
 use super::catalog::{asset_file_name, asset_icon};
 use super::menus::overlay_surface;
-use super::{ASSETS_MODAL_TEXT_WIDTH, ASSETS_MODAL_WIDTH};
+use super::ASSETS_MODAL_WIDTH;
 
 pub fn build_assets_open_modal_surface(
     palette: StudioUiPalette,
@@ -27,7 +27,7 @@ pub fn build_assets_open_modal_surface(
         .with_child(modal_option(
             palette,
             "assets.open-modal.primary",
-            UiIconId::Script,
+            UiIconId::ExternalLink,
             "app.assets_open_yoll",
             "app.assets_open_yoll_hint",
             true,
@@ -74,7 +74,12 @@ pub fn build_assets_rename_modal_surface(palette: StudioUiPalette, row: &str) ->
         .with_child(
             UiNode::new("assets.rename-modal.path", UiNodeKind::Panel)
                 .with_class("assets-modal-path")
-                .with_layout(UiLayout::fixed(0.0, 30.0).with_width_mode(UiSizeMode::Fill))
+                .with_layout(UiLayout {
+                    flow: UiFlow::Row,
+                    align_items: UiAlign::Center,
+                    padding: UiSpacing::xy(8.0, 0.0),
+                    ..UiLayout::fixed(0.0, 30.0).with_width_mode(UiSizeMode::Fill)
+                })
                 .with_child(
                     UiNode::new("assets.rename-modal.path.text", UiNodeKind::Label)
                         .with_text_value(format!("assets/{row}"))
@@ -233,11 +238,10 @@ fn modal_option(
     let text_column = UiNode::new(format!("{id}.text"), UiNodeKind::Panel)
         .with_layout(UiLayout {
             flow: UiFlow::Column,
+            grow: 1.0,
             gap: 2.0,
-            // Explicit width: a Fill child inside a row has no assigned
-            // main-axis extent to resolve against and would collapse,
-            // ellipsizing both the label and its hint.
-            ..UiLayout::fixed(ASSETS_MODAL_TEXT_WIDTH, 0.0).with_height_mode(UiSizeMode::FitContent)
+            min_size: [0.0, 0.0],
+            ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
         })
         .with_child(
             UiNode::new(format!("{id}.label"), UiNodeKind::Label)
@@ -288,9 +292,9 @@ fn modal_option(
         .with_layout(UiLayout {
             flow: UiFlow::Row,
             align_items: UiAlign::Center,
-            gap: 12.0,
-            padding: UiSpacing::xy(10.0, 8.0),
-            ..UiLayout::fixed(0.0, 58.0).with_width_mode(UiSizeMode::Fill)
+            gap: 8.0,
+            padding: UiSpacing::xy(8.0, 8.0),
+            ..UiLayout::fixed(0.0, 56.0).with_width_mode(UiSizeMode::Fill)
         })
         .with_child(icon_tile(
             palette,
@@ -312,7 +316,7 @@ fn modal_option(
                     color: [255, 255, 255, 255],
                     inherit_color: false,
                 })
-                .with_layout(UiLayout::fixed(96.0, 18.0)),
+                .with_layout(UiLayout::fixed(80.0, 16.0)),
         );
     }
     option
@@ -340,15 +344,18 @@ fn icon_tile(palette: StudioUiPalette, id: &str, icon: UiIconId, size: UiIconSiz
 
 fn modal_root(palette: StudioUiPalette, id: &str, title_key: &str) -> UiNode {
     let tokens = palette.tokens();
-    UiNode::new(id, UiNodeKind::Menu)
+    UiNode::new(id, UiNodeKind::FloatingPanel)
         .with_class("assets-modal")
-        .with_material(UiSurfaceMaterial::TranslucentRaised)
+        // Dialogs must be fully opaque: a translucent fill lets cards and the
+        // selection bar read through the modal body.
+        .with_material(UiSurfaceMaterial::Opaque)
         .with_layout(UiLayout {
             flow: UiFlow::Column,
             gap: 8.0,
             padding: UiSpacing::xy(12.0, 10.0),
             ..UiLayout::fixed(ASSETS_MODAL_WIDTH, 0.0).with_height_mode(UiSizeMode::FitContent)
         })
+        .with_accessibility_role(UiAccessibilityRole::Dialog)
         .with_accessibility_label_key(title_key)
         .focusable()
         .with_event(UiEventBinding::command(
@@ -412,6 +419,7 @@ fn modal_footer(
         UiNode::new(format!("{id}.footer"), UiNodeKind::Toolbar).with_layout(UiLayout {
             flow: UiFlow::Row,
             align_items: UiAlign::Center,
+            justify_content: UiJustify::End,
             gap: 6.0,
             padding: UiSpacing::xy(0.0, 4.0),
             ..UiLayout::fixed(0.0, 34.0).with_width_mode(UiSizeMode::Fill)
@@ -432,8 +440,25 @@ fn modal_footer(
         );
     }
     footer = footer.with_child(
-        UiNode::new(format!("{id}.spacer"), UiNodeKind::Panel)
-            .with_layout(UiLayout::fixed(0.0, 1.0).with_width_mode(UiSizeMode::Fill)),
+        UiNode::new(format!("{id}.spacer"), UiNodeKind::Panel).with_layout(UiLayout {
+            grow: 1.0,
+            ..UiLayout::fixed(0.0, 1.0).with_width_mode(UiSizeMode::Fill)
+        }),
+    );
+    footer = footer.with_child(
+        UiNode::new(format!("{id}.secondary"), UiNodeKind::Button)
+            .with_class("asset-script-cancel")
+            .with_text_key("app.cancel")
+            .with_layout(UiLayout::fixed(78.0, 26.0))
+            .focusable()
+            .with_event(UiEventBinding::command(
+                UiEventKind::Click,
+                "assets.modal.close",
+            ))
+            .with_event(UiEventBinding::command(
+                UiEventKind::KeyPress("escape".to_string()),
+                "assets.modal.close",
+            )),
     );
     if let Some((command, label_key)) = primary {
         footer = footer.with_child(
@@ -452,19 +477,5 @@ fn modal_footer(
                 )),
         );
     }
-    footer.with_child(
-        UiNode::new(format!("{id}.secondary"), UiNodeKind::Button)
-            .with_class("asset-script-cancel")
-            .with_text_key("app.cancel")
-            .with_layout(UiLayout::fixed(78.0, 26.0))
-            .focusable()
-            .with_event(UiEventBinding::command(
-                UiEventKind::Click,
-                "assets.modal.close",
-            ))
-            .with_event(UiEventBinding::command(
-                UiEventKind::KeyPress("escape".to_string()),
-                "assets.modal.close",
-            )),
-    )
+    footer
 }

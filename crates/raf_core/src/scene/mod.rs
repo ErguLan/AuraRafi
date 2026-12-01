@@ -9,12 +9,14 @@ pub mod geometry;
 pub mod graph;
 pub mod ik;
 pub mod light;
+pub mod material;
 pub mod merge;
 pub mod mesh_asset;
 pub mod particles;
 pub mod prefab;
 pub mod runtime;
 pub mod transforms;
+pub mod vehicle;
 
 pub use anim_collider::{
     AnimCollider, AnimCollisionConfig, AnimCollisionHit, AnimCollisionResponse,
@@ -28,6 +30,11 @@ pub use editable::{
 pub use graph::{NodeColor, Primitive, SceneGraph, SceneNode, SceneNodeId};
 pub use ik::{IkChain, IkError, IkSolution};
 pub use light::{LightKind, SceneLight};
+pub use material::{
+    MaterialAlphaMode, MaterialAsset, MaterialRef, MAX_MATERIAL_CONTENT_HASH_BYTES,
+    MAX_MATERIAL_NAME_BYTES, MAX_MATERIAL_NORMAL_SCALE, MAX_MATERIAL_TEXTURE_PATH_BYTES,
+    MAX_MATERIAL_TEXTURE_SLOTS, MAX_MATERIAL_TILING,
+};
 pub use merge::{merge_meshes, weld_vertices, MergedMesh, MeshGroup};
 pub use mesh_asset::{normalize_reference, MeshAssetRef};
 pub use particles::{

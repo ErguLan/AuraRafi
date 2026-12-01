@@ -2,7 +2,7 @@
 use crate::view::ScriptRole;
 use crate::{NodeHandle, ScriptContext, ScriptError, ScriptResult};
 use glam::{EulerRot, Mat3, Mat4, Quat, Vec3};
-use raf_core::runtime_config::GameCamera;
+use raf_core::runtime_config::{GameCamera, RuntimeViewMode};
 
 fn invalid(message: &str) -> ScriptError {
     ScriptError::InvalidArgument(message.into())
@@ -29,17 +29,25 @@ impl ScriptContext<'_> {
             .scene
             .get(id)
             .ok_or_else(|| invalid("Camera entity missing"))?;
-        node.game_camera
+        let lens = node
+            .game_camera
             .as_ref()
-            .ok_or_else(|| invalid("Entity has no camera component"))?
-            .validate()
-            .map_err(invalid)?;
+            .ok_or_else(|| invalid("Entity has no camera component"))?;
+        lens.validate().map_err(invalid)?;
+        if self.view.view_mode == RuntimeViewMode::TwoD && !lens.orthographic {
+            return Err(invalid("2D projects require an orthographic camera"));
+        }
         self.view.active_camera = Some(node.uuid);
         Ok(())
     }
     pub fn clear_camera(&mut self) -> ScriptResult<()> {
         if self.view.role == ScriptRole::Server {
             return Err(invalid("Server scripts cannot select a client camera"));
+        }
+        if self.view.view_mode == RuntimeViewMode::TwoD {
+            return Err(invalid(
+                "2D projects require an active orthographic camera; activate another camera instead",
+            ));
         }
         self.view.active_camera = None;
         Ok(())
@@ -91,11 +99,16 @@ impl NodeHandle {
 
     pub fn add_camera(&self, ctx: &mut ScriptContext<'_>) -> ScriptResult<()> {
         let id = self.resolve(ctx)?;
+        let default_lens = if ctx.view.view_mode == RuntimeViewMode::TwoD {
+            GameCamera::two_d()
+        } else {
+            GameCamera::default()
+        };
         ctx.scene
             .get_mut(id)
             .ok_or_else(|| invalid("Entity missing"))?
             .game_camera
-            .get_or_insert_with(GameCamera::default);
+            .get_or_insert_with(|| default_lens);
         Ok(())
     }
     pub fn remove_camera(&self, ctx: &mut ScriptContext<'_>) -> ScriptResult<()> {
@@ -105,6 +118,11 @@ impl NodeHandle {
             .get_mut(id)
             .ok_or_else(|| invalid("Entity missing"))?;
         if ctx.view.active_camera == Some(node.uuid) {
+            if ctx.view.view_mode == RuntimeViewMode::TwoD {
+                return Err(invalid(
+                    "2D projects require an active orthographic camera; activate another camera first",
+                ));
+            }
             ctx.view.active_camera = None;
         }
         node.game_camera = None;
@@ -122,6 +140,9 @@ impl NodeHandle {
         lens: GameCamera,
     ) -> ScriptResult<()> {
         lens.validate().map_err(invalid)?;
+        if ctx.view.view_mode == RuntimeViewMode::TwoD && !lens.orthographic {
+            return Err(invalid("2D projects require an orthographic camera"));
+        }
         let id = self.resolve(ctx)?;
         let node = ctx
             .scene
@@ -272,6 +293,7 @@ mod tests {
             entity_limit: 100,
             cancellation: None,
             deadline: None,
+            navigation: None,
         });
     }
     #[test]
@@ -332,6 +354,33 @@ mod tests {
             assert!(!h.is_valid(ctx));
         });
     }
+    #[test]
+    fn two_d_projects_only_accept_orthographic_cameras() {
+        let mut scene = SceneGraph::new();
+        let camera = scene.add_root("Camera");
+        context(&mut scene, |ctx| {
+            ctx.view.view_mode = RuntimeViewMode::TwoD;
+            let h = ctx.entity("Camera").unwrap();
+            h.add_camera(ctx).unwrap();
+            assert!(h.camera_lens(ctx).unwrap().orthographic);
+            ctx.activate_camera(h).unwrap();
+            assert!(ctx.clear_camera().is_err());
+            assert!(h.remove_camera(ctx).is_err());
+
+            assert!(h.set_camera_lens(ctx, GameCamera::default()).is_err());
+            assert!(h.camera_lens(ctx).unwrap().orthographic);
+
+            let perspective = ctx.scene.add_root("Perspective");
+            ctx.scene.get_mut(perspective).unwrap().game_camera = Some(GameCamera::default());
+            let other = ctx.entity("Perspective").unwrap();
+            assert!(ctx.activate_camera(other).is_err());
+            assert_eq!(
+                ctx.view.active_camera,
+                Some(ctx.scene.get(camera).unwrap().uuid)
+            );
+        });
+    }
+
     #[test]
     fn invalid_lens_and_sheared_parenting_do_not_partially_mutate() {
         let mut scene = SceneGraph::new();

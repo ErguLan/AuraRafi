@@ -4,7 +4,7 @@ use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::scene::{AudioSource, Collider, RigidBody, SceneVariable, VariableValue};
+use crate::scene::{AudioSource, Collider, MaterialRef, RigidBody, SceneVariable, VariableValue};
 
 /// Unique identifier for a scene node (index into the graph's node vec).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -137,6 +137,10 @@ pub struct SceneNode {
     /// Project-relative base-color image under the project's `assets` folder.
     #[serde(default)]
     pub base_color_texture: Option<String>,
+    /// Optional Material v2 override. `None` keeps the legacy `color` +
+    /// `base_color_texture` path authoritative.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<MaterialRef>,
     /// Parent index, `None` for root nodes.
     pub parent: Option<SceneNodeId>,
     /// Child indices.
@@ -193,6 +197,27 @@ pub struct SceneNode {
     /// Optional static imported mesh geometry source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh_asset: Option<crate::scene::MeshAssetRef>,
+    /// Optional terrain component. Chunks are streamed in runtime and are not
+    /// serialized as scene nodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terrain: Option<crate::terrain::TerrainComponent>,
+    /// Marks the one Terrain Root that owns a terrain world. Roots are locked,
+    /// folder-like and cannot be deleted through generic node deletion.
+    #[serde(default)]
+    pub terrain_root: bool,
+    /// Marks a logical Terrain Region child. The region record lives in the
+    /// root asset; the scene node only carries stable identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terrain_region: Option<crate::terrain::TerrainRegionComponent>,
+    /// Optional road spline owned by the nearest ancestor terrain node.
+    /// Runtime bakes this into the terrain road network and carves generated
+    /// height pages; editor UI and render ribbons are separate integrations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub road: Option<crate::terrain::RoadComponent>,
+    /// Optional vehicle authoring data. Runtime input is not serialized here;
+    /// `PhysicsWorld::step_vehicle` consumes this configuration per fixed step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vehicle: Option<crate::scene::joint::VehicleConfig>,
     /// Optional persistent editable topology authored through Tab Mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editable_mesh: Option<crate::scene::EditableMeshData>,
@@ -240,6 +265,12 @@ impl SceneNode {
             primitive: Primitive::Empty,
             color: NodeColor::default(),
             base_color_texture: None,
+            material: None,
+            terrain: None,
+            terrain_root: false,
+            terrain_region: None,
+            road: None,
+            vehicle: None,
             parent: None,
             children: Vec::new(),
             visible: true,
@@ -288,6 +319,12 @@ impl SceneNode {
             primitive,
             color: NodeColor::for_primitive(primitive),
             base_color_texture: None,
+            material: None,
+            terrain: None,
+            terrain_root: false,
+            terrain_region: None,
+            road: None,
+            vehicle: None,
             parent: None,
             children: Vec::new(),
             visible: true,

@@ -186,11 +186,28 @@ impl RuntimeNotice {
 #[derive(Debug, Clone)]
 pub struct RuntimeLaunchFailure {
     pub diagnostic: RuntimeDiagnostic,
+    console_only: bool,
 }
 
 impl RuntimeLaunchFailure {
     pub fn new(diagnostic: RuntimeDiagnostic) -> Self {
-        Self { diagnostic }
+        Self {
+            diagnostic,
+            console_only: false,
+        }
+    }
+
+    /// A validation failure that belongs in the console but must not open the
+    /// runtime notice banner. The author gets the exact fix without a modal.
+    pub fn console_only(diagnostic: RuntimeDiagnostic) -> Self {
+        Self {
+            diagnostic,
+            console_only: true,
+        }
+    }
+
+    pub fn is_console_only(&self) -> bool {
+        self.console_only
     }
 
     pub fn diagnostic(&self) -> &RuntimeDiagnostic {
@@ -336,6 +353,18 @@ impl NativeRuntimeController {
             }
             ron::de::from_bytes(&raw).map_err(|e| format!("runtime session scene: {e}"))?
         };
+        // Validate the scene that will actually run, not just the editor's
+        // active session. A 2D project must never launch into a blind runtime.
+        if let Some(issue) =
+            raf_core::runtime_config::two_d_camera_issue(&scene, &project.settings.runtime)
+        {
+            let mut diagnostic =
+                RuntimeDiagnostic::error(issue.code(), "editor", issue.message_key());
+            if let Some(detail) = issue.detail() {
+                diagnostic = diagnostic.detail(detail);
+            }
+            return Err(RuntimeLaunchFailure::console_only(diagnostic));
+        }
         let instance = Uuid::new_v4();
         let development_slot = (0..4)
             .find(|slot| {
@@ -373,7 +402,8 @@ impl NativeRuntimeController {
         // Play presentation pacing belongs to the game. Window size, instances,
         // VSync and launch mode remain host preferences in the editor.
         safe_settings.runtime.fps_limit = project.settings.runtime.fps_limit.clamp(15, 120);
-        safe_settings.runtime.script_budget_ms = project.settings.runtime.script_budget_ms.clamp(1, 100);
+        safe_settings.runtime.script_budget_ms =
+            project.settings.runtime.script_budget_ms.clamp(1, 100);
         safe_settings.runtime.script_operation_limit = project
             .settings
             .runtime
@@ -879,6 +909,21 @@ mod tests {
 
         assert!(entries.len() <= MAX_POLL_DIAGNOSTICS * 2);
         assert!(entries.iter().any(|entry| entry.level == LogLevel::Error));
+    }
+
+    #[test]
+    fn camera_preflight_failures_can_stay_console_only() {
+        let diagnostic = RuntimeDiagnostic::error(
+            "runtime.camera.2d_unbound",
+            "editor",
+            "runtime.camera.2d_unbound",
+        );
+        let failure = RuntimeLaunchFailure::console_only(diagnostic);
+
+        assert!(failure.is_console_only());
+        assert_eq!(failure.console_entry().code, "runtime.camera.2d_unbound");
+        assert_eq!(failure.notice().message(), "runtime.camera.2d_unbound");
+        assert!(!RuntimeLaunchFailure::from("launch failed").is_console_only());
     }
 
     #[test]

@@ -2,8 +2,11 @@
 pub mod animation;
 pub mod input;
 pub mod manifest;
+pub mod navigation;
+pub mod navigation_asset;
 pub mod physics;
 mod physics_character;
+mod physics_constraints;
 mod physics_contacts;
 mod physics_dynamics;
 mod physics_joints;
@@ -13,8 +16,10 @@ mod physics_project_test;
 mod physics_tests;
 pub mod session_loader;
 pub mod storage;
+pub mod terrain;
 mod validation;
 pub mod wire;
 pub mod world;
 
+pub use navigation::{NavigationSnapshot, NavigationTickStats, RuntimeNavigation};
 pub use world::{RuntimeControl, RuntimePhase, RuntimeStatus, RuntimeWorld};

@@ -11,7 +11,10 @@ impl NativeGameWorkbench {
         project: Option<&Project>,
         intents: &mut Vec<NativeWorkbenchIntent>,
     ) {
-        if key.starts_with("inspector.") {
+        if self.handle_navigation_panel_toggle(key, *value, intents) {
+        } else if self.handle_terrain_panel_toggle(key, *value, intents) {
+        } else if self.handle_lighting_bake_panel_toggle(key, *value) {
+        } else if key.starts_with("inspector.") {
             if let Some(target) = selected.first().copied() {
                 intents.push(NativeWorkbenchIntent::Command(format!(
                     "inspector.toggle:{key}:{value}:{}",
@@ -385,6 +388,37 @@ impl NativeGameWorkbench {
             }
             "project.open" => {
                 intents.push(NativeWorkbenchIntent::ReturnToHub { open_create: false });
+                return true;
+            }
+            "project-settings.terrain.remove" => {
+                self.terrain_remove_pending = self.terrain_root.is_some();
+                self.terrain_remove_confirm.clear();
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                return true;
+            }
+            "project-settings.terrain.remove.cancel" => {
+                self.terrain_remove_pending = false;
+                self.terrain_remove_confirm.clear();
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                return true;
+            }
+            "project-settings.terrain.remove.confirm" => {
+                let Some(root) = self.terrain_root.clone() else {
+                    return true;
+                };
+                if self.terrain_remove_confirm != root.name {
+                    return true;
+                }
+                intents.push(NativeWorkbenchIntent::Terrain(
+                    crate::terrain_panel::TerrainPanelAction::RemoveRoot {
+                        reference: root.asset,
+                        root_name: root.name,
+                        confirmed: true,
+                    },
+                ));
+                self.terrain_remove_pending = false;
+                self.terrain_remove_confirm.clear();
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                 return true;
             }
             _ => {}

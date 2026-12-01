@@ -62,7 +62,12 @@ pub(super) struct ShadowPass {
 }
 
 impl ShadowPass {
-    pub fn new(device: &ID3D12Device, root: &ID3D12RootSignature, side: u32) -> Result<Self> {
+    pub fn new(
+        device: &ID3D12Device,
+        root: &ID3D12RootSignature,
+        side: u32,
+        hdr: bool,
+    ) -> Result<Self> {
         let map = depth_image(
             device,
             [side; 2],
@@ -107,7 +112,18 @@ impl ShadowPass {
             },
         )?;
         let scene_vertex = source.blob("shadow_scene", c"vs_5_1")?;
-        let scene_pixel = source.blob("shadow_paint", c"ps_5_1")?;
+        let scene_pixel = source.blob(
+            if hdr {
+                "shadow_paint_linear"
+            } else {
+                "shadow_paint"
+            },
+            c"ps_5_1",
+        )?;
+        let formats = RasterFormats {
+            color: if hdr { super::HDR_COLOR } else { COLOR },
+            depth: DEPTH,
+        };
         let receiver = |cull, depth_write| {
             pipeline::raster_pipeline(
                 device,
@@ -169,7 +185,10 @@ impl ShadowPass {
             return;
         };
         let start = unsafe { heap.GetCPUDescriptorHandleForHeapStart() }.ptr;
-        let slot = start + (resident.textures.len() as u64 * resident.descriptor_step) as usize;
+        let slot = start
+            + (u64::from(resident.descriptor_groups)
+                * u64::from(pipeline::MATERIAL_TEXTURE_DESCRIPTORS)
+                * resident.descriptor_step) as usize;
         unsafe {
             device.CreateShaderResourceView(
                 &self.map,
@@ -230,6 +249,10 @@ impl ShadowPass {
             list.SetGraphicsRootSignature(root);
             self.bind(list);
             list.SetDescriptorHeaps(&resident.heaps);
+            list.SetGraphicsRootConstantBufferView(
+                pipeline::ROOT_MATERIAL_CBV,
+                resident.material_address,
+            );
             list.SetPipelineState(&self.caster);
             list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             pipeline::bind_geometry(list, resident);
@@ -240,13 +263,18 @@ impl ShadowPass {
                 &resident.batches
             };
             for batch in batches.iter().filter(|batch| batch.mode == DrawMode::Scene) {
-                if batch.texture != texture {
-                    texture = batch.texture;
+                if batch.texture_group != texture {
+                    texture = batch.texture_group;
+                    let group = batch
+                        .texture_group
+                        .min(resident.descriptor_groups.saturating_sub(1));
                     list.SetGraphicsRootDescriptorTable(
                         pipeline::ROOT_MATERIAL_TABLE,
                         D3D12_GPU_DESCRIPTOR_HANDLE {
                             ptr: resident.descriptor_start
-                                + u64::from(batch.texture) * resident.descriptor_step,
+                                + u64::from(group)
+                                    * u64::from(pipeline::MATERIAL_TEXTURE_DESCRIPTORS)
+                                    * resident.descriptor_step,
                         },
                     );
                 }

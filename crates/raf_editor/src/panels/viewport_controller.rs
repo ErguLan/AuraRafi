@@ -7,9 +7,15 @@
 use glam::{Mat4, Quat, Vec3};
 use raf_core::config::EngineSettings;
 use raf_core::project::{EditorViewMode, GeometryDetailMode, ProjectSettings, TextureQualityMode};
+use raf_core::scene::vehicle::VehicleTelemetry;
 use raf_core::scene::{SceneGraph, SceneNodeId};
 use raf_core::{InputKey, InputOwner, InputRouter, InputSnapshot, PointerButton};
-use raf_render::api_graphic_basic::command_list::BasicScreenTriangle;
+use raf_player::terrain_frame::TerrainFrameCache;
+use raf_runtime::terrain::RuntimeTerrainSet;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::time::{Duration, Instant};
+use raf_render::api_graphic_basic::command_list::{BasicLine, BasicScreenTriangle};
 use raf_render::api_graphic_basic::device::SceneFrameOutput;
 use raf_render::bridge::{
     try_capture_camera, try_capture_gizmo, try_capture_viewport_tool, GizmoRenderSpec,
@@ -21,7 +27,7 @@ use raf_render::particles::ParticleRenderOptions;
 use raf_render::render_config::RenderConfig;
 use raf_render::scene_renderer::{RenderOptions, SceneRenderFrame, GRID_Y};
 use raf_render::WorldStreamConfig;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::building_mode::{self, Aabb};
 use crate::commands::game::GameViewportPort;
@@ -33,6 +39,13 @@ const CTRL_TRANSLATE_SNAP: f32 = 1.0;
 const CTRL_SCALE_SNAP: f32 = 0.5;
 /// Rotation snap shared by Ctrl holds and the Organized building style.
 const ROTATE_SNAP_STEP: f32 = std::f32::consts::PI / 12.0;
+/// Editor terrain streaming cadence. UI frames may run much faster; the
+/// runtime keeps its own two-page-per-update budget, so the viewport only
+/// advances terrain at a bounded rate instead of on every pointer event.
+const TERRAIN_PREVIEW_UPDATE_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Maximum distance of an editor terrain raycast, in meters.
+const TERRAIN_RAYCAST_DISTANCE_M: f32 = 20_000.0;
 
 #[derive(Debug, Clone, Copy)]
 struct GestureMover {
@@ -187,6 +200,17 @@ pub struct NativeGameViewportController {
     texture_quality: TextureQualityMode,
     scene_packet_reuse: bool,
     world_stream_config: WorldStreamConfig,
+    /// Project root used to resolve `.rterrain` documents for the preview.
+    project_root: Option<PathBuf>,
+    /// Read-only streaming view owned by the editor viewport. The runtime keeps
+    /// page generation inside its own per-update budget; this controller only
+    /// decides when prepare/update ticks are allowed to run.
+    terrain_preview: RuntimeTerrainSet,
+    terrain_frame_cache: TerrainFrameCache,
+    /// Identity of the terrain nodes and project root that produced the current
+    /// preview. A change triggers a fresh prepare before the next update tick.
+    terrain_signature: Option<u64>,
+    terrain_last_update: Option<Instant>,
     bridge: ViewportBridge,
     free_drag: Option<FreeDragGesture>,
     scene_edit_snapshot: Option<SceneGraph>,
@@ -203,6 +227,16 @@ pub struct NativeGameViewportController {
     collision_contact: bool,
     camera_helper_pixel_scale: f32,
     camera_helpers: raf_render::bridge::camera_helpers::CameraHelperCache,
+    /// Transient navigation debug geometry owned by the editor session. These
+    /// lines are replaced before each canvas render and are never serialized.
+    navigation_debug_lines: Vec<BasicLine>,
+    navigation_agent_lines: Vec<BasicLine>,
+    /// Session-only visibility flag mirrored from the navigation debug command.
+    pub navigation_debug_visible: bool,
+    /// Reused wheel/suspension gizmo batch for selected vehicle components.
+    vehicle_gizmo_lines: Vec<BasicLine>,
+    /// Optional runtime telemetry supplied by the host for wheel coloring.
+    vehicle_telemetry: Vec<VehicleTelemetry>,
 }
 
 impl Default for NativeGameViewportController {
@@ -250,6 +284,11 @@ impl Default for NativeGameViewportController {
             texture_quality: TextureQualityMode::Adaptive,
             scene_packet_reuse: true,
             world_stream_config: WorldStreamConfig::default(),
+            project_root: None,
+            terrain_preview: RuntimeTerrainSet::default(),
+            terrain_frame_cache: TerrainFrameCache::default(),
+            terrain_signature: None,
+            terrain_last_update: None,
             bridge: ViewportBridge::default(),
             free_drag: None,
             scene_edit_snapshot: None,
@@ -262,6 +301,11 @@ impl Default for NativeGameViewportController {
             collision_contact: false,
             camera_helper_pixel_scale: 1.0,
             camera_helpers: Default::default(),
+            navigation_debug_lines: Vec::new(),
+            navigation_agent_lines: Vec::new(),
+            navigation_debug_visible: false,
+            vehicle_gizmo_lines: Vec::new(),
+            vehicle_telemetry: Vec::new(),
         }
     }
 }
@@ -272,7 +316,41 @@ impl NativeGameViewportController {
         self.camera_helper_pixel_scale = scale.clamp(0.1, 8.0);
     }
     pub fn set_project_asset_root(&mut self, project_root: Option<&Path>) {
+        let root = project_root.map(Path::to_path_buf);
+        if self.project_root != root {
+            self.project_root = root;
+            self.reset_terrain_preview();
+        }
         self.bridge.set_project_asset_root(project_root);
+    }
+
+    /// Forces the editor terrain preview to rebuild its page cache after a
+    /// sculpt, paint or bake mutated the on-disk chunks.
+    pub fn invalidate_terrain_preview(&mut self) {
+        self.reset_terrain_preview();
+    }
+
+    /// Raycasts the live terrain preview.
+    ///
+    /// The editor uses this for the sculpt brush cursor: the cursor must sit
+    /// on a real terrain hit, never on an invented position.
+    pub fn terrain_raycast(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+    ) -> Option<raf_runtime::terrain::TerrainRayHit> {
+        self.terrain_preview
+            .raycast(origin, direction, TERRAIN_RAYCAST_DISTANCE_M)
+    }
+
+    /// Selects the explicit baked-lighting document rendered by the viewport.
+    pub fn set_baked_reference(&mut self, reference: Option<String>) {
+        self.bridge.set_baked_reference(reference);
+    }
+
+    /// Sets the scene identity used by baked-lighting discovery.
+    pub fn set_baked_scene_name(&mut self, name: Option<String>) {
+        self.bridge.set_baked_scene_name(name);
     }
 
     /// Decodes the visible project textures on worker threads before the first
@@ -695,6 +773,95 @@ impl NativeGameViewportController {
         update
     }
 
+    /// Replaces the transient navigation overlay. The caller already bounds the
+    /// stream; this method enforces the same hard cap a second time.
+    pub fn set_navigation_debug_lines(
+        &mut self,
+        static_lines: Vec<BasicLine>,
+        agent_lines: Vec<BasicLine>,
+    ) {
+        const MAX_SEGMENTS: usize = 4096;
+        self.navigation_debug_lines = static_lines;
+        self.navigation_debug_lines.truncate(MAX_SEGMENTS);
+        let remaining = MAX_SEGMENTS.saturating_sub(self.navigation_debug_lines.len());
+        self.navigation_agent_lines = agent_lines;
+        self.navigation_agent_lines.truncate(remaining);
+        self.navigation_debug_visible =
+            !self.navigation_debug_lines.is_empty() || !self.navigation_agent_lines.is_empty();
+    }
+
+    pub fn clear_navigation_debug_lines(&mut self) {
+        self.navigation_debug_lines.clear();
+        self.navigation_agent_lines.clear();
+        self.navigation_debug_visible = false;
+    }
+
+    pub fn navigation_debug_segment_count(&self) -> usize {
+        self.navigation_debug_lines.len() + self.navigation_agent_lines.len()
+    }
+
+    /// Optional live telemetry used to color selected-vehicle wheel gizmos.
+    /// Editor authoring frames usually pass an empty slice.
+    pub fn set_vehicle_telemetry(&mut self, telemetry: &[VehicleTelemetry]) {
+        self.vehicle_telemetry.clear();
+        self.vehicle_telemetry.extend(
+            telemetry
+                .iter()
+                .take(raf_core::scene::vehicle::MAX_VEHICLE_TELEMETRY)
+                .copied(),
+        );
+    }
+
+    pub fn vehicle_gizmo_segment_count(&self) -> usize {
+        self.vehicle_gizmo_lines.len()
+    }
+
+    fn reset_terrain_preview(&mut self) {
+        self.terrain_preview = RuntimeTerrainSet::default();
+        self.terrain_frame_cache.clear();
+        self.terrain_signature = None;
+        self.terrain_last_update = None;
+    }
+
+    /// Reconcile the editor terrain preview with the current scene.
+    ///
+    /// Preparing reloads node documents and builds the bounded spawn-critical
+    /// ring, so it only runs when the terrain node set, their placement or the
+    /// project root changes. Steady-state frames advance streaming at most once
+    /// every [`TERRAIN_PREVIEW_UPDATE_INTERVAL`]; the runtime keeps the hard
+    /// two-page-per-update build budget in either path.
+    fn sync_terrain_preview(&mut self, scene: &SceneGraph, focus: Vec3) {
+        if !self.viewport_active {
+            return;
+        }
+        let Some(root) = self.project_root.clone() else {
+            if self.terrain_signature.is_some() || self.terrain_preview.has_nodes() {
+                self.reset_terrain_preview();
+            }
+            return;
+        };
+        let Some(signature) = terrain_preview_signature(scene, &root) else {
+            if self.terrain_signature.is_some() || self.terrain_preview.has_nodes() {
+                self.reset_terrain_preview();
+            }
+            return;
+        };
+        if self.terrain_signature != Some(signature) {
+            self.terrain_preview.prepare(scene, &root, focus);
+            self.terrain_signature = Some(signature);
+            self.terrain_last_update = Some(Instant::now());
+            return;
+        }
+        let now = Instant::now();
+        let due = self.terrain_last_update.is_none_or(|last| {
+            now.saturating_duration_since(last) >= TERRAIN_PREVIEW_UPDATE_INTERVAL
+        });
+        if due {
+            self.terrain_preview.update(scene, focus);
+            self.terrain_last_update = Some(now);
+        }
+    }
+
     pub fn build_scene_frame(&mut self, scene: &SceneGraph, size: [u32; 2]) -> SceneRenderFrame {
         let width = size[0].max(1);
         let height = size[1].max(1);
@@ -703,17 +870,25 @@ impl NativeGameViewportController {
             self.bridge
                 .update_camera(self.mode == NativeViewportMode::View2d);
         }
+        let focus = look_camera
+            .as_ref()
+            .map(|camera| camera.position)
+            .unwrap_or_else(|| self.bridge.camera_target());
+        self.sync_terrain_preview(scene, focus);
         let light_dir = raf_render::scene_renderer::SCENE_LIGHT_DIRECTION.normalize();
-        let mut frame = self.bridge.build_scene_frame_with_camera(
+        let options = self.render_options();
+        let terrain = self.terrain_frame_cache.frame(&self.terrain_preview);
+        let mut frame = self.bridge.build_scene_frame_with_terrain(
             scene,
             width as f32,
             height as f32,
             &self.selected,
             raf_render::scene_renderer::SCENE_BACKGROUND,
             light_dir,
-            self.render_options(),
+            options,
             false,
             look_camera.as_ref(),
+            terrain,
         );
         if look_camera.is_some() {
             self.append_safe_frame(&mut frame);
@@ -734,6 +909,35 @@ impl NativeGameViewportController {
         self.append_collision_contact_outline(scene, &mut frame);
         if let Some(placement) = &self.placement {
             placement.append(&mut frame);
+        }
+        if self.navigation_debug_visible && !self.navigation_debug_lines.is_empty() {
+            frame
+                .commands
+                .draw_line_batch(self.navigation_debug_lines.iter().copied(), true);
+        }
+        if self.navigation_debug_visible {
+            for line in &self.navigation_agent_lines {
+                frame.commands.draw_line(
+                    line.start,
+                    line.end,
+                    line.color,
+                    line.width,
+                    true,
+                    line.depth_bias,
+                );
+            }
+        }
+        self.vehicle_gizmo_lines.clear();
+        crate::panels::vehicle_gizmos::build_vehicle_gizmos(
+            scene,
+            &self.selected,
+            &self.vehicle_telemetry,
+            &mut self.vehicle_gizmo_lines,
+        );
+        if !self.vehicle_gizmo_lines.is_empty() {
+            frame
+                .commands
+                .draw_line_batch(self.vehicle_gizmo_lines.iter().copied(), true);
         }
         frame
     }
@@ -2414,6 +2618,35 @@ fn push_screen_line(
     push_screen_triangle(frame, [a, c, d], color);
 }
 
+/// Identity of the editor terrain preview: the project root plus every terrain
+/// node's stable UUID, component and world XZ origin. Any change requires a
+/// fresh `RuntimeTerrainSet::prepare` before streaming continues.
+fn terrain_preview_signature(scene: &SceneGraph, project_root: &Path) -> Option<u64> {
+    let mut hasher = DefaultHasher::new();
+    project_root.hash(&mut hasher);
+    let mut any = false;
+    for (id, node) in scene.iter() {
+        if !scene.is_valid_node(id) {
+            continue;
+        }
+        let Some(terrain) = node.terrain.as_ref() else {
+            continue;
+        };
+        any = true;
+        node.uuid.hash(&mut hasher);
+        terrain.asset.as_str().hash(&mut hasher);
+        terrain.seed.hash(&mut hasher);
+        terrain.lod_bias.to_bits().hash(&mut hasher);
+        terrain.view_distance_m.to_bits().hash(&mut hasher);
+        terrain.collision.hash(&mut hasher);
+        terrain.height_exaggeration.to_bits().hash(&mut hasher);
+        let origin = scene.world_matrix(id).transform_point3(Vec3::ZERO);
+        origin.x.to_bits().hash(&mut hasher);
+        origin.z.to_bits().hash(&mut hasher);
+    }
+    any.then(|| hasher.finish())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2758,6 +2991,253 @@ mod tests {
         assert_eq!(
             first_hash, second_hash,
             "camera navigation must not invalidate the retained scene packet"
+        );
+    }
+
+    #[test]
+    fn viewport_without_terrain_keeps_the_scene_only_path() {
+        let mut scene = SceneGraph::default();
+        scene.add_root_with_primitive("Cube", Primitive::Cube);
+        let mut controller = NativeGameViewportController::default();
+
+        let frame = controller.build_scene_frame(&scene, [320, 200]);
+        assert_eq!(frame.stats.total_entities, 1);
+        assert!(
+            controller
+                .terrain_frame_cache
+                .frame(&controller.terrain_preview)
+                .is_none(),
+            "a scene without terrain nodes must not build a terrain frame"
+        );
+    }
+
+    /// Region-model terrain project: a Terrain Root document with one empty
+    /// default region. `with_region_pages` generates and registers the LOD0
+    /// region pages so the runtime preview has an authored surface to stream.
+    struct TerrainPreviewProject {
+        root: PathBuf,
+        manifest_path: PathBuf,
+        region: uuid::Uuid,
+    }
+
+    impl TerrainPreviewProject {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "raf-editor-viewport-terrain-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4()
+            ));
+            std::fs::create_dir_all(root.join("assets").join("terrain")).unwrap();
+            let manifest_path = root.join("assets").join("terrain/preview.rterrain");
+            let mut manifest = raf_assets::terrain::TerrainManifest {
+                seed: 0x1234_5678_9ABC_DEF0,
+                size_m: 128.0,
+                chunk_size_m: 64.0,
+                height_resolution_m: 1.0,
+                height_scale_m: 8.0,
+                base_height_m: 0.0,
+                collision: false,
+                region_model: true,
+                procedural_surface: false,
+                ..raf_assets::terrain::TerrainManifest::default()
+            };
+            let region = manifest.ensure_default_region("Preview Region");
+            manifest.save_json(&manifest_path).unwrap();
+            Self {
+                root,
+                manifest_path,
+                region,
+            }
+        }
+
+        fn with_region_pages() -> Self {
+            let project = Self::new();
+            let mut manifest =
+                raf_assets::terrain::TerrainManifest::load(&project.manifest_path).unwrap();
+            let builder =
+                raf_assets::terrain::TerrainPageBuilder::new(manifest.clone()).unwrap();
+            let chunks_dir = raf_assets::terrain::terrain_chunks_dir(&project.manifest_path);
+            let side = manifest.chunks_per_side() as i32;
+            for z in 0..side {
+                for x in 0..side {
+                    let chunk = raf_core::terrain::ChunkCoord::new(x, z);
+                    let page = builder
+                        .build_region_height_page(project.region, chunk, 0)
+                        .unwrap();
+                    let bytes = page.to_bytes().unwrap();
+                    raf_assets::terrain::write_height_page(
+                        raf_assets::terrain::height_page_path(&chunks_dir, chunk, 0),
+                        &page,
+                    )
+                    .unwrap();
+                    manifest
+                        .register_page(
+                            project.region,
+                            raf_core::terrain::TerrainRegionPage {
+                                chunk_x: x,
+                                chunk_z: z,
+                                lod: 0,
+                                height_checksum: raf_assets::terrain::checksum32(
+                                    &bytes[raf_assets::terrain::TERRAIN_HEIGHT_PAGE_HEADER_BYTES..],
+                                ),
+                                layer_checksum: None,
+                                height_bytes: bytes.len() as u64,
+                                layer_bytes: 0,
+                                revision: 0,
+                            },
+                        )
+                        .unwrap();
+                }
+            }
+            manifest.save_json(&project.manifest_path).unwrap();
+            project
+        }
+    }
+
+    impl Drop for TerrainPreviewProject {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn scene_with_terrain_region(
+        project: &TerrainPreviewProject,
+    ) -> (SceneGraph, raf_core::scene::SceneNodeId) {
+        use raf_core::terrain::{
+            TerrainAssetRef, TerrainComponent, TerrainRegionComponent,
+        };
+
+        let mut scene = SceneGraph::default();
+        let id = scene.add_root("Terrain");
+        if let Some(node) = scene.get_mut(id) {
+            node.terrain = Some(TerrainComponent {
+                asset: TerrainAssetRef::new("terrain/preview.rterrain"),
+                view_distance_m: 96.0,
+                collision: false,
+                ..TerrainComponent::default()
+            });
+            node.terrain_root = true;
+            node.is_folder = true;
+            node.locked = true;
+        }
+        let root_uuid = scene.get(id).unwrap().uuid;
+        let region_id = scene.add_child(id, "Preview Region");
+        if let Some(node) = scene.get_mut(region_id) {
+            node.is_folder = true;
+            node.terrain_region = Some(TerrainRegionComponent::new(root_uuid, project.region));
+            node.semantic_role = Some("terrain.region".to_string());
+        }
+        (scene, id)
+    }
+
+    fn wait_for_render_pages(
+        preview: &mut RuntimeTerrainSet,
+        scene: &SceneGraph,
+        focus: Vec3,
+        pages: usize,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            preview.update(scene, focus);
+            if preview
+                .render_nodes()
+                .map(|node| node.page_count())
+                .max()
+                .unwrap_or(0)
+                >= pages
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("render pages did not settle within the timeout");
+    }
+
+    #[test]
+    fn terrain_frame_cache_reuses_and_invalidates_resident_pages() {
+        let project = TerrainPreviewProject::with_region_pages();
+        let (mut scene, id) = scene_with_terrain_region(&project);
+        let focus = Vec3::new(32.0, 0.0, 32.0);
+        let mut preview = RuntimeTerrainSet::default();
+        preview.prepare(&scene, &project.root, focus);
+        wait_for_render_pages(&mut preview, &scene, focus, 1);
+        let first_chunks = {
+            let mut cache = TerrainFrameCache::default();
+            let first = cache.frame(&preview).map(|frame| frame.len()).unwrap_or(0);
+            assert!(first > 0, "resident pages must build a terrain frame");
+            let repeated = cache.frame(&preview).map(|frame| frame.len()).unwrap_or(0);
+            assert_eq!(repeated, first, "unchanged pages must reuse the frame");
+
+            // A component edit reloads the runtime node and empties its
+            // resident page map, which must invalidate the retained frame.
+            scene
+                .get_mut(id)
+                .and_then(|node| node.terrain.as_mut())
+                .unwrap()
+                .view_distance_m = 2048.0;
+            preview.update(&scene, focus);
+            let changed = cache.frame(&preview).map(|frame| frame.len()).unwrap_or(0);
+            assert_ne!(changed, first, "a reloaded terrain node must rebuild the frame");
+            first
+        };
+        assert!(first_chunks > 0);
+    }
+
+    #[test]
+    fn empty_region_preview_has_no_pages_until_it_is_generated() {
+        let project = TerrainPreviewProject::new();
+        let (scene, _) = scene_with_terrain_region(&project);
+        let focus = Vec3::new(32.0, 0.0, 32.0);
+        let mut preview = RuntimeTerrainSet::default();
+        preview.prepare(&scene, &project.root, focus);
+        for _ in 0..8 {
+            preview.update(&scene, focus);
+        }
+        assert!(preview.has_nodes());
+        assert!(
+            preview
+                .render_nodes()
+                .all(|node| node.page_count() == 0),
+            "an empty region must not stream procedural pages"
+        );
+        assert!(preview.height_at(32.0, 32.0).is_none());
+        let mut cache = TerrainFrameCache::default();
+        let frame = cache
+            .frame(&preview)
+            .expect("the terrain node exists even without pages");
+        assert_eq!(frame.len(), 0, "an empty region must not build chunk meshes");
+    }
+
+    #[test]
+    fn viewport_passes_resident_terrain_pages_to_the_renderer() {
+        let project = TerrainPreviewProject::with_region_pages();
+        let (scene, _) = scene_with_terrain_region(&project);
+        let focus = Vec3::new(32.0, 0.0, 32.0);
+        let mut controller = NativeGameViewportController::default();
+        controller.set_project_asset_root(Some(&project.root));
+        controller.terrain_preview.prepare(&scene, &project.root, focus);
+        wait_for_render_pages(&mut controller.terrain_preview, &scene, focus, 1);
+        assert!(
+            controller
+                .terrain_preview
+                .render_nodes()
+                .any(|node| node.page_count() > 0),
+            "the preview must stream at least one render page"
+        );
+        controller.terrain_signature = terrain_preview_signature(&scene, &project.root);
+        assert!(controller.terrain_signature.is_some());
+        controller.terrain_last_update = Some(Instant::now());
+        controller.bridge.set_camera_target(focus);
+        controller.bridge.set_orbit_angles(0.0, 1.2);
+        controller.bridge.set_orbit_distance(90.0);
+        controller.bridge.update_camera(false);
+
+        let mut without = NativeGameViewportController::default();
+        let without_frame = without.build_scene_frame(&scene, [256, 256]);
+        let with_frame = controller.build_scene_frame(&scene, [256, 256]);
+        assert!(
+            with_frame.stats.triangles_rendered > without_frame.stats.triangles_rendered,
+            "resident terrain must add triangles to the editor viewport"
         );
     }
 

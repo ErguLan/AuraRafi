@@ -13,6 +13,7 @@ raf_particles = { workspace = true }
 raf_electronics = { workspace = true }
 raf_hardware = { workspace = true }
 raf_nodes = { workspace = true }
+raf_navigation = { workspace = true }
 raf_script = { workspace = true }
 rhai = { workspace = true }
 raf_runtime = { workspace = true }

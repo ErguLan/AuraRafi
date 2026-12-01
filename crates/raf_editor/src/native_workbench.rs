@@ -81,6 +81,12 @@ use crate::panels::hierarchy_surface::{
 use crate::panels::inspector_surface::{
     build_inspector_surface_with_assets, InspectorDropdown, InspectorTab, InspectorViewState,
 };
+use crate::lighting_bake_panel::LightingBakePanelAction;
+use crate::navigation_panel::NavigationPanelAction;
+use crate::panels::lighting_bake_section::LightingBakePanelHost;
+use crate::panels::navigation_surface::NavigationPanelHost;
+use crate::panels::terrain_surface::TerrainPanelHost;
+use crate::terrain_panel::TerrainPanelAction;
 use crate::panels::nodes_surface_host::NodesSurfaceHost;
 use crate::panels::search_surface::{SearchResult, SearchResultKind, SearchSurfaceState};
 use crate::panels::search_surface_host::SearchSurfaceHost;
@@ -121,6 +127,9 @@ pub(crate) use input::parse_agent_action;
 mod lighting;
 #[path = "native_workbench_numeric.rs"]
 mod numeric;
+#[path = "native_workbench_terrain.rs"]
+mod terrain;
+pub(crate) use terrain::project_brush_cursor;
 #[path = "native_workbench_settings.rs"]
 mod settings;
 #[path = "native_workbench_surface.rs"]
@@ -223,6 +232,14 @@ pub enum NativeWorkbenchIntent {
     },
     Viewport(ViewportToolbarAction),
     Command(String),
+    /// Typed navigation panel action. Bake/load are scheduled on a bounded
+    /// worker; traffic edits commit to the authored lane graph.
+    Navigation(NavigationPanelAction),
+    /// Typed terrain panel action. Debug/stroke commands update the asset or
+    /// scene; bake runs on the terrain worker.
+    Terrain(TerrainPanelAction),
+    /// Typed lighting bake panel action. Bakes run on the lighting worker.
+    LightingBake(LightingBakePanelAction),
     InspectorCommit {
         target: SceneNodeId,
         field: String,
@@ -365,6 +382,27 @@ pub struct NativeGameWorkbench {
     popup_press_consumed: bool,
     runtime_toolbar: raf_player::surface::RuntimeToolbarState,
     bottom_dock: EditorBottomDockHost,
+    navigation_panel: NavigationPanelHost,
+    terrain_panel: TerrainPanelHost,
+    /// Transient terrain workspace state: active tool, brush, region draft.
+    terrain_workspace: crate::terrain_workspace::TerrainWorkspaceState,
+    /// Entrance progress of the terrain viewport overlay.
+    terrain_motion: UiTween,
+    terrain_cursor: Option<crate::terrain_workspace::TerrainBrushCursor>,
+    /// Camera view-projection sampled from the editor runtime for the terrain
+    /// overlay. `None` until the first frame with a canvas.
+    terrain_view_projection: Option<glam::Mat4>,
+    /// Terrain-node world matrix used to project captured local points.
+    terrain_local_to_world: glam::Mat4,
+    terrain_project_root: Option<PathBuf>,
+    terrain_root: Option<crate::terrain_workspace::TerrainRootInfo>,
+    /// Primary-button brush stroke currently owning the viewport pointer.
+    terrain_stroke_active: bool,
+    /// Last terrain-local XZ position that received a brush dab.
+    terrain_stroke_last: Option<[f32; 2]>,
+    terrain_remove_pending: bool,
+    terrain_remove_confirm: String,
+    lighting_bake_panel: LightingBakePanelHost,
     inspector_sessions: ProjectSessionRegistry,
     inspector_sessions_key: Option<(PathBuf, ProjectType)>,
     surface_revision: u64,

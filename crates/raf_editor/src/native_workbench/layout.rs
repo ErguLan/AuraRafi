@@ -17,6 +17,7 @@ impl NativeGameWorkbench {
         );
         let mut host = graphics.create_ui_host(empty_surface, WORKBENCH_CLEAR);
         register_bar_images(host.images_mut());
+        crate::panels::terrain_overlay::icons::register_terrain_images(host.images_mut());
         let overlay_surface = UiSurface::new(
             "editor.native.electronics.overlay.empty",
             palette,
@@ -119,6 +120,20 @@ impl NativeGameWorkbench {
             popup_press_consumed: false,
             runtime_toolbar: raf_player::surface::RuntimeToolbarState::default(),
             bottom_dock: EditorBottomDockHost::default(),
+            navigation_panel: NavigationPanelHost::default(),
+            terrain_panel: TerrainPanelHost::default(),
+            terrain_workspace: crate::terrain_workspace::TerrainWorkspaceState::default(),
+            terrain_motion: UiTween::new(0.0, UiMotionSpec::dock()),
+            terrain_cursor: None,
+            terrain_view_projection: None,
+            terrain_local_to_world: glam::Mat4::IDENTITY,
+            terrain_project_root: None,
+            terrain_root: None,
+            terrain_stroke_active: false,
+            terrain_stroke_last: None,
+            terrain_remove_pending: false,
+            terrain_remove_confirm: String::new(),
+            lighting_bake_panel: LightingBakePanelHost::default(),
             inspector_sessions: ProjectSessionRegistry::new(ProjectType::Game),
             inspector_sessions_key: None,
             surface_revision: 0,
@@ -298,6 +313,7 @@ impl NativeGameWorkbench {
         }
         self.project_name = name;
         self.project_type = project_type;
+        self.navigation_panel = NavigationPanelHost::default();
         self.set_viewport_size([self.rect.width, self.rect.height]);
         self.electronics_overlay_key = None;
         self.electronics_overlay_canvas = EditorRect::default();
@@ -348,6 +364,13 @@ impl NativeGameWorkbench {
             .collect()
     }
 
+    fn assets_modal_open(&self) -> bool {
+        self.assets_import.is_some()
+            || self.assets_surface.open_asset.is_some()
+            || self.assets_surface.rename_asset.is_some()
+            || self.assets_surface.delete_asset.is_some()
+    }
+
     pub fn compositor_layers(
         &mut self,
         scale_factor: f32,
@@ -356,6 +379,7 @@ impl NativeGameWorkbench {
         let rect = self.rect.to_physical(scale_factor, target_size);
         let logical_size = self.rect.logical_size();
         let raster_scale = scale_factor.max(1.0);
+        let assets_modal_open = self.assets_modal_open();
         let main = EditorUiLayer {
             host: &mut self.host,
             target_rect: rect,
@@ -363,7 +387,10 @@ impl NativeGameWorkbench {
             raster_scale,
         };
         let mut layers = vec![main];
-        if self.viewport_compass.active() && !self.interface.workspace.active() {
+        if !assets_modal_open
+            && self.viewport_compass.active()
+            && !self.interface.workspace.active()
+        {
             layers.push(
                 self.viewport_compass
                     .compositor_layer(scale_factor, target_size),
@@ -390,7 +417,7 @@ impl NativeGameWorkbench {
             let main = layers.remove(0);
             layers.push(main);
         }
-        if self.search_surface.is_open() {
+        if !assets_modal_open && self.search_surface.is_open() {
             layers.push(
                 self.search_surface
                     .compositor_layer(scale_factor, target_size),

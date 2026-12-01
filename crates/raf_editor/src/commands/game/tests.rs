@@ -835,7 +835,7 @@ fn game_add_components_cover_inspector_fields_and_reject_escape_paths() {
     let node = ctx.scene.get(id).expect("live entity");
     assert_eq!(
         node.base_color_texture.as_deref(),
-        Some("assets/generated/wood.png")
+        Some("generated/wood.png")
     );
     assert_eq!(node.collider.collider_type, ColliderType::Aabb);
     assert_eq!(node.collider.offset, Vec3::new(0.0, 0.5, 0.0));
@@ -868,6 +868,70 @@ fn game_add_components_cover_inspector_fields_and_reject_escape_paths() {
     );
     assert_eq!(ctx.scene.all_live_ids(), before);
     assert!(ctx.scene.iter().all(|(_, node)| node.name != "Escape"));
+}
+
+#[test]
+fn game_update_applies_vehicle_and_physics_joint_components() {
+    let mut scene = SceneGraph::new();
+    let car = scene.add_root_with_primitive("Car", Primitive::Cube);
+    let trailer = scene.add_root_with_primitive("Trailer", Primitive::Cube);
+    let trailer_uuid = scene.get(trailer).unwrap().uuid;
+    let mut selection = SceneSelectionState::default();
+    let mut viewport = HeadlessGameViewportPort::default();
+    let mut ctx = GameCommandContext {
+        scene: &mut scene,
+        selection: &mut selection,
+        viewport: &mut viewport,
+    };
+    let vehicle = serde_json::to_value(raf_core::scene::joint::VehicleConfig::default()).unwrap();
+    let joint = serde_json::json!({
+        "target": trailer_uuid.to_string(),
+        "kind": "Motor",
+        "local_anchor": [0.0, 0.0, 0.0],
+        "target_anchor": [0.0, 0.0, 0.0],
+        "local_axis": [1.0, 0.0, 0.0],
+        "target_axis": [1.0, 0.0, 0.0],
+        "limits": null,
+        "motor": {"velocity": 1.5, "max_force": 200.0},
+        "rest_length": 0.0,
+        "stiffness": 20.0,
+        "damping": 2.0,
+        "break_impulse": 50.0,
+        "motor_target": 0.75,
+        "break_force": 500.0
+    });
+    let update = parsed_command(
+        "game.update",
+        serde_json::json!({"target": "Car", "vehicle": vehicle, "physics_joints": [joint]}),
+    );
+    let output = execute("game.update", &update, &mut ctx);
+    assert!(output.changed, "{:?}", output.lines);
+    let node = ctx.scene.get(car).expect("live car");
+    assert_eq!(node.vehicle.as_ref().map(|v| v.wheels.len()), Some(4));
+    assert_eq!(node.physics_joints.len(), 1);
+    assert_eq!(
+        node.physics_joints[0].kind,
+        raf_core::scene::joint::JointKind::Motor
+    );
+    assert_eq!(node.physics_joints[0].motor_target, Some(0.75));
+    assert_eq!(node.physics_joints[0].break_force, Some(500.0));
+
+    let clear = parsed_command("game.update", serde_json::json!({"target": "Car", "vehicle": null}));
+    let output = execute("game.update", &clear, &mut ctx);
+    assert!(output.changed, "{:?}", output.lines);
+    let node = ctx.scene.get(car).expect("live car");
+    assert!(node.vehicle.is_none());
+    assert_eq!(node.physics_joints.len(), 1);
+
+    let invalid = parsed_command(
+        "game.update",
+        serde_json::json!({"target": "Car", "vehicle": {"wheels": []}}),
+    );
+    assert_eq!(
+        execute("game.update", &invalid, &mut ctx).level,
+        CommandLevel::Error
+    );
+    assert!(ctx.scene.get(car).unwrap().vehicle.is_none());
 }
 
 #[test]

@@ -56,6 +56,7 @@ mod tests {
             entity_limit: 16,
             cancellation: None,
             deadline: None,
+            navigation: None,
         });
     }
 

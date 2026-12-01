@@ -95,9 +95,13 @@ second renderer or a PBR material system.
   a flat shaded proxy, not a lit sphere volume. Because each instance has its
   own orientation, billboards are not merged into a shared mesh batch.
 - **Entity lights**: point/spot lights are folded into the frame uniforms as
-  three bounded vec4 words per light (position/range, color/intensity,
-  direction/outer cosine). At most 8 enabled local lights are selected by
-  influence around the camera focus; GPU and CPU recovery share that cap.
+  four bounded vec4 words per light (`position/range`, `color/intensity`,
+  `direction/kind`, `inner_cosine/outer_cosine/falloff/0`). At most 16 enabled
+  local lights per frame are selected as hero lights (Potato 0, Low 8, Medium
+  12, High 16) by influence around the camera focus. Medium/High also build a
+  CPU cluster grid for 48/112 extra candidates; it is uploaded in bounded
+  read-only storage buffers and indexed by the GPU shader. If the bindings are
+  unavailable, the frame falls back to hero-only with `cluster_count = 0`.
   Per-light shadow maps are not part of this pipeline.
 - **Static mesh assets**: decoded GLB/GLTF meshes enter the same mesh upload
   and draw path as procedural primitives. Placement uses imported bounds for
@@ -106,9 +110,89 @@ second renderer or a PBR material system.
 - **Culling and batching**: camera frustum and focus culling use world
   transforms and effective bounds. Opaque draws that reuse one mesh may batch;
   mixed primitives, transparent surfaces and billboards remain separate draws.
-- **Shading scope**: the closure is a flat/shared-light path. It does not
-  promise PBR metallic-roughness, IBL, SSAO, GI, volumetrics or post-processing,
-  and importing a GLB does not silently enable those features.
+- **Shading scope**: the closure is a flat/shared-light path plus stylized
+  Material v2. It does not promise a physically based GGX/IBL stack, SSAO, GI,
+  volumetrics or HDR post-processing, and importing a GLB does not silently
+  enable those features.
+
+### Material v2 (render v1)
+
+- `SceneNode.material` takes precedence over `NodeColor` and
+  `base_color_texture`. Without a material, the previous path is unchanged.
+  Selection still uses the display color and never multiplies the albedo.
+- `Opaque`, `Mask` and `Blend` are distinct: Mask discards below the authored
+  cutoff but stays in the opaque queue; Blend sorts back-to-front, does not
+  write depth and may rebuild the retained packet when the camera changes.
+- The material path carries albedo, scalar metallic/roughness, an optional
+  packed metallic-roughness texture, normal map with tangent-space TBN derived
+  from screen derivatives, emissive, AO, texture tiling and two-sided
+  `abs(N·L)`. The vertex layout is unchanged.
+- Up to five texture slots per material (base, normal, metallic-roughness,
+  emissive, AO) and 255 authored materials per packet. DX12, Vulkan, Metal and
+  WebGPU bind the group and material table; the CPU recovery path applies the
+  same factors, cutoff, tiling and exposure.
+- `game.add`/`game.update` accept a `material` component and the Inspector can
+  attach, remove and edit the inline `MaterialRef`/`MaterialAsset` JSON. The
+  legacy color/texture rows remain the fallback when no material is attached.
+- HDR output: the product frame graph renders scene radiance into one bounded
+  `Rgba16Float` target and resolves it through the shared tonemap pass
+  (`exposure * 2^EV` once, the legacy highlight shoulder, then sRGB). Overlays
+  draw after the tonemap and stay display-referred. Executors that cannot
+  sample/render the float format keep the original RGBA8 scene target with
+  exposure in the scene shader; no second renderer or unbounded post chain was
+  added. DX12 and Vulkan implement both paths; Metal and WebGPU implement the
+  HDR path but are not runtime-verified in this pass.
+- AO samples the secondary UV channel (`TEXCOORD_1`). Importers copy UV0 into
+  UV1 when the source has no second channel, so existing materials keep their
+  appearance. `Mask` casters carry their authored cutoff and base-color
+  texture into the shadow caster pass, so cutout silhouettes match the visible
+  surface.
+- Static import extracts embedded GLB buffer-view and data-URI images into
+  project-relative texture files and rewrites material paths; runtime packets
+  never carry `embedded:` markers. Unsupported embedded image formats are
+  dropped with an import warning instead of failing the model.
+- Remaining limits: `.rafmat` document loading is owned by the material-document
+  pass, and CPU local lights still use a scalar luminance approximation while
+  the shader uses RGB.
+
+### Terrain rendering v1
+
+- `BasicMesh` carries an optional per-vertex RGBA stream. When present, the
+  product composition uses it as the vertex color; otherwise the legacy
+  instance tint/color path is unchanged.
+- `raf_render::terrain` builds a chunk mesh from a terrain height page at LOD
+  0–3 (65/33/17/9 interior samples). It uses the same fixed `p00–p11` diagonal
+  as collision, gradient normals from the page halo, four edge skirts and an
+  AABB that includes the skirt drop. Color is the weighted blend of layer
+  preview colors.
+- `SceneRenderer::build_frame_with_terrain` emits one opaque `custom_basic`
+  job per visible chunk; `build_frame` remains the no-terrain wrapper. Terrain
+  chunks are frustum-culled and excluded from the shadow-caster pass in v1.
+- The CPU rasterizer has a separate perspective-correct vertex-color path that
+  still applies lighting, ambient and shadows. Material and legacy meshes do
+  not enter that branch.
+- Play and the editor viewport build a `TerrainRenderFrame` from resident
+  pages. The frame cache is keyed by a render-specific revision (pages/nodes
+  only, not every tick), the node transform and the layer set. The editor keeps
+  a preview `RuntimeTerrainSet`, updates it at most every 100 ms and passes the
+  cached frame to `build_frame_with_terrain`; with no terrain nodes it passes
+  `None` and keeps the scene-only path.
+- `game.add`/`game.update` accept a `terrain` component and the Inspector can
+  attach, remove and edit the `TerrainComponent` JSON. Attach creates a
+  component with an empty asset reference; set the `.rterrain` path before it
+  can load.
+- Stable slots: terrain chunk jobs carry a node+chunk key that the product
+  builder maps to a bounded fixed-capacity `MeshSlot`. Existing keys patch
+  vertices and indices through `ProductDevice::patch_frame_meshes` without
+  rebuilding the retained packet; the original rebuild path remains the
+  fallback when a backend cannot patch, a slot key is new, or new geometry
+  exceeds the reserved capacity. Slots keep material v2, custom terrain jobs
+  and per-vertex colors. The table is bounded by `MAX_PACKET_MESH_SLOTS` (256)
+  and unused records remain allocated so slot indices stay stable.
+- Known limits: roads/carve, layer-weight textures, terrain shadow casters and
+  the editor viewport wiring are not part of this pass. LOD seams are covered
+  by skirts, not geomorphing. A newly discovered chunk key still requires one
+  packet revision because the slot command must be added.
 
 ## Precision performance pass — 2026-09-09
 

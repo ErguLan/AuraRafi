@@ -369,6 +369,13 @@ impl NativeEditorApplication {
                 }
                 runtime.set_project_asset_root(Some(project.path.as_path()));
                 runtime.prewarm_scene_textures(&self.scene, project.settings.texture_quality);
+                if project.project_type == ProjectType::Game {
+                    crate::terrain_panel::migrate_terrain_roots(
+                        runtime,
+                        &mut self.scene,
+                        project.path.as_path(),
+                    );
+                }
             }
         }
         self.electronics_editor = mounted_electronics;
@@ -388,6 +395,9 @@ impl NativeEditorApplication {
             );
             runtime.set_layout_request(layout);
         }
+        // The next project frame builds the retained scene packet behind the
+        // Hub instead of paying the first upload after the workbench appears.
+        self.project_warmup_pending = true;
         if let Some(project) = self.project.as_ref() {
             self.attached_host.update_project(
                 Some(project),

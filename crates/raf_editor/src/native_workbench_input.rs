@@ -16,12 +16,18 @@ mod electronics;
 mod hierarchy;
 #[path = "native_workbench_input/layout.rs"]
 mod layout;
+#[path = "native_workbench_input/lighting_bake_panel.rs"]
+mod lighting_bake_panel;
+#[path = "native_workbench_input/navigation_panel.rs"]
+mod navigation_panel;
 #[path = "native_workbench_input/nodes.rs"]
 mod nodes;
 #[path = "native_workbench_input/project.rs"]
 mod project;
 #[path = "native_workbench_input/routing.rs"]
 mod routing;
+#[path = "native_workbench_input/terrain_panel.rs"]
+mod terrain_panel;
 #[path = "native_workbench_input/text_fields.rs"]
 mod text_fields;
 

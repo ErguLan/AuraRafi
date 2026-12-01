@@ -2468,6 +2468,7 @@ dependencies = [
  "image",
  "notify",
  "raf_core",
+ "ron",
  "serde",
  "serde_json",
  "tracing",
@@ -2480,6 +2481,7 @@ version = "0.12.0"
 dependencies = [
  "chrono",
  "dirs-next",
+ "raf_assets",
  "raf_core",
  "serde_json",
 ]
@@ -2518,6 +2520,7 @@ dependencies = [
  "raf_core",
  "raf_electronics",
  "raf_hardware",
+ "raf_navigation",
  "raf_nodes",
  "raf_particles",
  "raf_player",
@@ -2560,6 +2563,16 @@ dependencies = [
  "serde_json",
  "serialport",
  "tracing",
+]
+
+[[package]]
+name = "raf_navigation"
+version = "0.12.0"
+dependencies = [
+ "glam",
+ "ron",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2625,6 +2638,7 @@ dependencies = [
  "glam",
  "image",
  "js-sys",
+ "naga",
  "raf_agb",
  "raf_assets",
  "raf_core",
@@ -2647,6 +2661,7 @@ dependencies = [
  "glam",
  "raf_assets",
  "raf_core",
+ "raf_navigation",
  "raf_nodes",
  "raf_script",
  "raf_ui",
@@ -2662,6 +2677,7 @@ version = "0.12.0"
 dependencies = [
  "glam",
  "raf_core",
+ "raf_navigation",
  "raf_nodes",
  "raf_ui",
  "rhai",

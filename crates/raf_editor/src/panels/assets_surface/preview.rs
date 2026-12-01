@@ -4,7 +4,7 @@
 
 use raf_render::api_graphic_basic::ui_surface::{
     StudioUiPalette, UiEventBinding, UiEventKind, UiIcon, UiIconId, UiIconSize, UiLayout, UiNode,
-    UiNodeKind, UiStyle,
+    UiNodeKind,
 };
 
 use super::{AssetViewMode, AssetVisual};
@@ -120,42 +120,6 @@ pub(super) fn decorate_asset_card(
             badge.layout.basis = [0.0, metrics.height];
             badge.layout.z_index = 1;
             card.children.push(badge);
-        } else if matches!(visual.preview, PreviewState::Ready { .. })
-            && !super::is_builtin_light_row(&visual.entry.path)
-            && visual.entry.insertable()
-        {
-            // Ready cards expose the real authoring action instead of a passive
-            // success dot: a compact translucent-white plus button.
-            let mut add = UiNode::new(format!("{}.preview-add", card.id), UiNodeKind::Button)
-                .with_class("asset-card-add")
-                .with_icon(
-                    UiIcon::new(UiIconId::Add)
-                        .with_size(UiIconSize::Small)
-                        .with_tint([255, 255, 255, 242]),
-                )
-                .with_tooltip_key("assets.insert")
-                .with_accessibility_role(raf_ui::UiAccessibilityRole::Button)
-                .with_accessibility_label_key("assets.insert")
-                .focusable()
-                .with_style(UiStyle {
-                    fill: [255, 255, 255, 34],
-                    border: [255, 255, 255, 112],
-                    text: [255, 255, 255, 242],
-                    border_width: 1.0,
-                    radius: 12.0,
-                    opacity: 1.0,
-                })
-                .with_event(UiEventBinding::command(
-                    UiEventKind::Click,
-                    super::catalog::asset_open_command(&visual.entry.path),
-                ));
-            add.layout.position_mode = raf_ui::UiPositionMode::Absolute;
-            add.layout.rect = Some(raf_ui::UiRect::new(10.0, 8.0, 24.0, 24.0));
-            add.layout.width_mode = raf_ui::UiSizeMode::Fixed;
-            add.layout.height_mode = raf_ui::UiSizeMode::Fixed;
-            add.layout.basis = [24.0, 24.0];
-            add.layout.z_index = 1;
-            card.children.push(add);
         }
     }
     if let raf_assets::authoring_catalog::AssetClass::Shape(shape) = visual.entry.class {
@@ -261,9 +225,11 @@ pub(super) fn decorate_asset_card(
         .map(|s| format!("{:.2} × {:.2} × {:.2} m", s[0], s[1], s[2]))
         .unwrap_or_else(|| "—".to_string());
         info.push_str(&format!(
-            "\n{}: {}\nTriangles: —\nMaterials: —",
+            "\n{}: {}\n{}: —\n{}: —",
             raf_core::i18n::t("app.dimensions", language),
-            dimensions
+            dimensions,
+            raf_core::i18n::t("app.triangles", language),
+            raf_core::i18n::t("app.materials", language),
         ));
     }
     info.push_str(&format!(
@@ -296,15 +262,8 @@ pub(super) fn append_asset_actions(
     {
         actions.push((
             "animation.import_rig",
-            UiIconId::Play,
+            UiIconId::Entity,
             format!("assets.place-rig:{}", entry.path),
-        ));
-    }
-    if entry.class == AssetClass::Animation {
-        actions.push((
-            "animation.open",
-            UiIconId::Play,
-            format!("assets.open:{}", entry.path),
         ));
     }
     if entry.class == AssetClass::Image {
@@ -321,17 +280,14 @@ pub(super) fn append_asset_actions(
             format!("assets.audio.preview:{}", entry.path),
         ));
     }
-    // Virtual lights are not `insertable()` in the catalog, but the host can
-    // create them from the documented `hierarchy.create-light:*` command.
-    if let Some(command) = super::builtin_asset_command(&entry.path) {
-        actions.push(("assets.insert", UiIconId::Add, command));
-    }
-    if entry.insertable() {
-        actions.push((
-            "assets.insert",
-            UiIconId::Add,
-            format!("assets.insert:{}", entry.path),
-        ));
+    // The selection bar already renders the row's primary open/create action,
+    // including virtual lights and models whose primary action is insertion.
+    // Only add a separate insert action for other catalog assets that expose it.
+    if !entry.path.starts_with("builtin://") && entry.insertable() {
+        let insert_command = format!("assets.insert:{}", entry.path);
+        if insert_command != super::catalog::asset_open_command(&entry.path) {
+            actions.push(("assets.insert", UiIconId::Add, insert_command));
+        }
     }
     if entry.class == AssetClass::Image && visual.can_apply_texture {
         actions.push((

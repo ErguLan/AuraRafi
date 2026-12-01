@@ -12,10 +12,12 @@ pub mod electronics;
 pub mod game;
 pub mod gateway;
 pub mod lighting;
+pub mod lighting_bake;
 pub mod output;
 pub mod parser;
 pub mod script;
 pub mod sessions;
+pub mod terrain;
 pub mod ui;
 pub mod workspace;
 

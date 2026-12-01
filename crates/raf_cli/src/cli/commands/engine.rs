@@ -269,6 +269,13 @@ impl HeadlessEngine {
             Ok(project) => project,
             Err(error) => return self.error(request.id, "Project create", error.to_string()),
         };
+        if let Err(error) = raf_assets::terrain::seed_project_terrain(&project) {
+            return self.error(
+                request.id,
+                "Project create",
+                format!("Project was created, but terrain initialization failed: {error}"),
+            );
+        }
         let info = self.project_info(&project);
         self.project = Some(project);
         self.ledger = TransactionLedger::new();
@@ -280,10 +287,14 @@ impl HeadlessEngine {
             diff,
             request.idempotency_key.clone(),
         );
+        let mut lines = vec![format!("Created {}.", destination.display())];
+        if project_type == ProjectType::Game {
+            lines.push("Seeded Terrain Root and empty Terrain Region.".to_string());
+        }
         self.response(
             request.id,
             "Project created",
-            vec![format!("Created {}.", destination.display())],
+            lines,
             info,
             true,
             record.as_ref(),

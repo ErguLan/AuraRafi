@@ -35,7 +35,7 @@ pub(super) struct ShadowPass {
 }
 
 impl ShadowPass {
-    pub fn new(gpu: &Rc<Gpu>, pipelines: &Pipelines, side: u32) -> Result<Self> {
+    pub fn new(gpu: &Rc<Gpu>, pipelines: &Pipelines, side: u32, hdr: bool) -> Result<Self> {
         let mut shadow = Self {
             side,
             depth_key: None,
@@ -101,11 +101,20 @@ impl ShadowPass {
             },
         )?;
         let scene_vertex = shader("shadow_scene", naga::ShaderStage::Vertex)?;
-        let scene_pixel = shader("shadow_paint", naga::ShaderStage::Fragment)?;
+        let scene_pixel = shader(
+            if hdr { "shadow_paint_linear" } else { "shadow_paint" },
+            naga::ShaderStage::Fragment,
+        )?;
+        let scene_pixel_entry = if hdr {
+            c"shadow_paint_linear"
+        } else {
+            c"shadow_paint"
+        };
         shadow.scene = shadow.create_scene(
             pipelines,
             &scene_vertex,
             &scene_pixel,
+            scene_pixel_entry,
             vk::CullModeFlags::BACK,
             true,
         )?;
@@ -113,6 +122,7 @@ impl ShadowPass {
             pipelines,
             &scene_vertex,
             &scene_pixel,
+            scene_pixel_entry,
             vk::CullModeFlags::NONE,
             true,
         )?;
@@ -120,6 +130,7 @@ impl ShadowPass {
             pipelines,
             &scene_vertex,
             &scene_pixel,
+            scene_pixel_entry,
             vk::CullModeFlags::BACK,
             false,
         )?;
@@ -127,6 +138,7 @@ impl ShadowPass {
             pipelines,
             &scene_vertex,
             &scene_pixel,
+            scene_pixel_entry,
             vk::CullModeFlags::NONE,
             false,
         )?;
@@ -141,13 +153,14 @@ impl ShadowPass {
         pipelines: &Pipelines,
         vertex: &Shader,
         pixel: &Shader,
+        pixel_entry: &std::ffi::CStr,
         cull: vk::CullModeFlags,
         depth_write: bool,
     ) -> Result<vk::Pipeline> {
         pipelines.create_for(
             vertex,
             c"shadow_scene",
-            Some((pixel, c"shadow_paint")),
+            Some((pixel, pixel_entry)),
             RasterTarget {
                 pass: pipelines.render_pass,
                 layout: self.layout,
@@ -308,14 +321,16 @@ impl ShadowPass {
                 &resident.batches
             };
             for batch in batches.iter().filter(|batch| batch.mode == DrawMode::Scene) {
-                if texture != Some(batch.texture) {
-                    texture = Some(batch.texture);
+                if texture != Some(batch.texture_group) {
+                    texture = Some(batch.texture_group);
+                    let set = (batch.texture_group as usize)
+                        .min(resident.descriptors.sets.len().saturating_sub(1));
                     device.cmd_bind_descriptor_sets(
                         cmd,
                         bind,
                         self.layout,
                         0,
-                        &[resident.descriptors.sets[batch.texture as usize]],
+                        &[resident.descriptors.sets[set]],
                         &[],
                     );
                 }

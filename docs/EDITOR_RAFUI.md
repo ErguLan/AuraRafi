@@ -252,10 +252,28 @@ layout que debe corregirse en la superficie o el host.
   la camara ni ejecutar acciones de otra superficie.
 - Menus contextuales, drag and drop y overlays deben tener captura y
   liberacion de puntero deterministas.
+- Los modales de Assets se componen en una capa superior a compass, busqueda y
+  tarjetas. Su fondo es opaco, el backdrop va debajo del dialogo y las capas
+  del host se suprimen mientras el modal esta abierto.
 - Escape cancela renombrado, menu o drag cuando el control es propietario del
   gesto.
 - Las animaciones de apertura, cierre, reveal y drag viven en el host y no
   deben invalidar todo el editor cuando solo cambia un overlay.
+
+## Contrato 2D de juego
+
+- La vista 2D del viewport es solo una camara de autoria. No crea otro editor,
+  otro mundo ni un entorno separado de assets.
+- El modo 2D del juego es un contrato persistido en
+  `ProjectSettings.runtime.view_mode`. El mundo sigue siendo 3D.
+- La camara del juego se vincula por UUID a una entidad normal de la escena con
+  el componente `GameCamera`. En modo 2D debe ser ortografica.
+- El Hub configura y vincula automaticamente la camara cuando el proyecto Game
+  se crea con vista inicial 2D.
+- Project Settings ofrece una lista legible de camaras de la escena; no se
+  escriben UUIDs a mano.
+- Al dar Play en modo 2D, un contrato invalido se reporta en la consola y no
+  arranca el runtime. No se abre un modal ni se inventa una camara de engine.
 
 ## Rendimiento e invalidacion
 

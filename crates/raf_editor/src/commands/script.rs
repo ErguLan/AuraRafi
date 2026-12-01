@@ -633,6 +633,7 @@ fn run_script(command: &ParsedCommand, ctx: &mut ScriptCommandContext<'_>) -> Co
         .or_else(|| command.arg("target"))
         .map(str::to_string);
 
+    raf_script::terrain_api::clear();
     let mut runtime_scene = ctx.scene.clone();
     for id in runtime_scene.all_valid_ids() {
         if let Some(node) = runtime_scene.get_mut(id) {
@@ -659,11 +660,21 @@ fn run_script(command: &ParsedCommand, ctx: &mut ScriptCommandContext<'_>) -> Co
         }
     };
 
-    let (mut runtime, load_report) = RhaiScriptRuntime::load_from_scene(
-        &runtime_scene,
-        ctx.assets_root,
-        ScriptRuntimeOptions::default(),
-    );
+    // `script.run` is an explicit editor command, not a per-frame tick. It
+    // needs enough wall-clock headroom for bounded scene-only operations such
+    // as a navigation bake; the normal Play budget remains 10 ms.
+    let mut options = ScriptRuntimeOptions::default();
+    options.max_time_ms = 1_000;
+    let (mut runtime, load_report) =
+        RhaiScriptRuntime::load_from_scene(&runtime_scene, ctx.assets_root, options);
+    // Editor script runs execute on a cloned scene outside Play. Attach the
+    // bounded scene-only navigation host so `nav_bake`, `nav_path`,
+    // `nav_nearest` and `nav_sample` work against that clone. Crowd/traffic
+    // simulation stays Play-only and reports an explicit host error.
+    let navigation_host: std::sync::Arc<
+        dyn raf_script::navigation_api::NavigationHost + Send + Sync,
+    > = std::sync::Arc::new(raf_script::navigation_api::SceneNavigationHost::new());
+    runtime.set_navigation_host(Some(navigation_host));
     if let Some(editor_view) = ctx.editor_view {
         runtime.view.set_editor_view_context(editor_view);
     }
@@ -720,6 +731,65 @@ fn run_script(command: &ParsedCommand, ctx: &mut ScriptCommandContext<'_>) -> Co
                 errors.push(format!("physics preparation: {detail}"));
             }
         }
+    }
+
+    // Rhai queues the exact terrain command name + JSON params. Execute each
+    // through the shared command executor so scripting never grows a second
+    // validation/mutation path.
+    let terrain_requests = raf_script::terrain_api::take_commands();
+    let mut terrain_logs = Vec::new();
+    if !terrain_requests.is_empty() {
+        let project_root = ctx.assets_root.and_then(std::path::Path::parent);
+        for request in terrain_requests {
+            let params: serde_json::Value = match serde_json::from_str(&request.params_json) {
+                Ok(params) => params,
+                Err(error) => {
+                    errors.push(format!("terrain script params: {error}"));
+                    continue;
+                }
+            };
+            let args = params
+                .as_object()
+                .map(|object| {
+                    object
+                        .iter()
+                        .map(|(key, value)| {
+                            let text = match value {
+                                serde_json::Value::String(value) => value.clone(),
+                                other => other.to_string(),
+                            };
+                            (key.clone(), text)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let command = crate::commands::ParsedCommand {
+                raw: format!("/{}", request.name),
+                name: request.name.clone(),
+                args,
+                positional: Vec::new(),
+                structured_args: Some(params),
+            };
+            let output = crate::commands::terrain::execute_with_scene(
+                &command,
+                project_root,
+                ctx.scene,
+            );
+            if output.level == crate::commands::CommandLevel::Error {
+                errors.push(format!(
+                    "{}: {}",
+                    request.name,
+                    output.lines.first().cloned().unwrap_or_default()
+                ));
+            } else {
+                terrain_logs.push(format!(
+                    "{}: {}",
+                    request.name,
+                    output.lines.first().cloned().unwrap_or_default()
+                ));
+            }
+        }
+        logs.extend(terrain_logs.iter().cloned());
     }
 
     let owner_name = runtime_scene
@@ -1105,6 +1175,50 @@ fn on_start() {
         assert_eq!(output.json["status"], "ok");
         assert_eq!(ctx.scene.get(body).unwrap().position, Vec3::ZERO);
 
+        let _ = fs::remove_dir_all(project_root);
+    }
+
+    #[test]
+    fn run_script_exposes_the_scene_only_navigation_host() {
+        let project_root =
+            std::env::temp_dir().join(format!("raf_script_nav_{}", Uuid::new_v4()));
+        let script_dir = project_root.join("assets").join("scripts");
+        fs::create_dir_all(&script_dir).unwrap();
+        fs::write(
+            script_dir.join("nav.rhai"),
+            r#"
+fn on_start() {
+    let baked = nav_bake(0.5, 4.0);
+    if baked.tiles <= 0 { throw "no tiles"; }
+    if baked.source != "baked" { throw "source"; }
+    let path = nav_path(-8.0, -8.0, 8.0, 8.0);
+    if path.status != "complete" { throw "path"; }
+    let near = nav_nearest(1.0, 1.0);
+    if near.x == 0.0 && near.z == 0.0 { throw "nearest"; }
+}
+"#,
+        )
+        .unwrap();
+
+        let mut scene = SceneGraph::new();
+        let floor = scene.add_root_with_primitive("Floor", Primitive::Plane);
+        scene.get_mut(floor).unwrap().scale = Vec3::new(24.0, 1.0, 24.0);
+        let ParsedInput::Command(command) =
+            parse_console_input("/script.run file=nav.rhai").unwrap()
+        else {
+            panic!("expected command");
+        };
+        let mut ctx = ScriptCommandContext {
+            scene: &mut scene,
+            assets_root: Some(&project_root.join("assets")),
+            editor_view: None,
+        };
+
+        let output = execute("script.run", &command, &mut ctx);
+
+        assert_eq!(output.level, CommandLevel::Info, "{:?}", output.lines);
+        assert_eq!(output.json["status"], "ok");
+        assert!(ctx.scene.get(floor).is_some());
         let _ = fs::remove_dir_all(project_root);
     }
 

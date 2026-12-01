@@ -6,6 +6,7 @@ use crate::backends::{
 use crate::host_api::{
     AudioCommand, AudioCommandQueue, InputSnapshot, ScriptContext, ScriptEventQueue, TimeInfo,
 };
+use crate::navigation_api::NavigationHost;
 use raf_core::scene::{SceneGraph, SceneNodeId};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -20,6 +21,7 @@ use uuid::Uuid;
 
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 const REPORT_LIMIT: usize = 256;
+
 mod contacts;
 mod schedule;
 
@@ -144,6 +146,8 @@ pub struct RhaiScriptRuntime {
     timestamps: HashMap<PathBuf, Option<SystemTime>>,
     tick_deadline: Option<Instant>,
     project_root: Option<PathBuf>,
+    /// Optional host navigation shared by every hook invocation.
+    navigation: Option<Arc<dyn NavigationHost + Send + Sync>>,
 }
 impl RhaiScriptRuntime {
     pub fn load_from_scene(
@@ -182,6 +186,7 @@ impl RhaiScriptRuntime {
             timestamps: HashMap::new(),
             tick_deadline: None,
             project_root: root.map(Path::to_path_buf),
+            navigation: None,
         };
         let mut report = ScriptRuntimeReport::default();
         let mut cache: HashMap<PathBuf, Result<Arc<CompiledRhai>, String>> = HashMap::new();
@@ -287,6 +292,13 @@ impl RhaiScriptRuntime {
     }
     pub fn script_count(&self) -> usize {
         self.bindings.len()
+    }
+    /// Attaches the runtime navigation host shared with every script hook.
+    pub fn set_navigation_host(&mut self, host: Option<Arc<dyn NavigationHost + Send + Sync>>) {
+        self.navigation = host;
+    }
+    pub fn navigation_host(&self) -> Option<&Arc<dyn NavigationHost + Send + Sync>> {
+        self.navigation.as_ref()
     }
     /// A session graph has no implicit entity owner; it shares the Rhai sandbox.
     pub fn attach_graph(&mut self, graph: &raf_nodes::NodeGraph) -> ScriptRuntimeReport {
@@ -464,6 +476,7 @@ impl RhaiScriptRuntime {
                     Some(&self.options.cancellation)
                 },
                 deadline: Some(deadline),
+                navigation: self.navigation.clone(),
             };
             if hook == "on_start" && !binding.started {
                 let initialized = rhai_backend::initialize_scope(
@@ -565,6 +578,7 @@ impl RhaiScriptRuntime {
                     entity_limit: self.options.max_entities,
                     cancellation: Some(&self.options.cancellation),
                     deadline: Some(deadline),
+                    navigation: self.navigation.clone(),
                 };
                 if event
                     .target
@@ -1063,6 +1077,7 @@ fn on_destroy() { let me = self_node(); me.set_property("destroyed", true); }
             entity_limit: 100,
             cancellation: None,
             deadline: None,
+            navigation: None,
         };
         let handle = ctx.self_node().unwrap();
         ctx.instance_id = 2;

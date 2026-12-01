@@ -1,5 +1,7 @@
 use super::physics::PhysicsWorld;
+use crate::world::RuntimeWorld;
 use glam::Vec3;
+use raf_core::runtime_config::RuntimePreferences;
 use raf_core::scene::{Aabb, ColliderType, Primitive, RigidBodyType, SceneGraph, SceneNodeId};
 use raf_script::physics_api::PhysicsEventKind as K;
 
@@ -363,4 +365,269 @@ fn physics_character_leaves_edge_and_falls_into_void() {
         "body should fall after leaving the platform"
     );
     assert!(node.rigid_body.velocity.y < 0.0);
+}
+
+#[test]
+fn terrain_dynamic_box_lands_on_the_surface() {
+    let mut scene = SceneGraph::new();
+    let id = collider(&mut scene, "Falling box", Vec3::Y * 4.0);
+    let body = &mut scene.get_mut(id).unwrap().rigid_body;
+    body.enabled = true;
+    body.body_type = RigidBodyType::Dynamic;
+    body.use_gravity = true;
+    body.damping = 0.0;
+    body.friction = 0.8;
+    let terrain = TerrainTestPlane {
+        base: 0.0,
+        slope_x: 0.0,
+        slope_z: 0.0,
+        friction: 0.8,
+    };
+    let mut physics = PhysicsWorld::prepare(&scene).unwrap();
+    for _ in 0..240 {
+        physics
+            .step_with_terrain(
+                &mut scene,
+                1.0 / 60.0,
+                Vec3::new(0.0, -9.81, 0.0),
+                true,
+                Some(&terrain),
+            )
+            .unwrap();
+    }
+    let node = scene.get(id).unwrap();
+    assert!(
+        (node.position.y - 0.5).abs() < 0.05,
+        "box should rest with its bottom on the terrain: {}",
+        node.position.y
+    );
+    assert!(node.rigid_body.velocity.y.abs() < 0.25);
+}
+
+#[test]
+fn terrain_dynamic_box_slides_downhill_on_a_steep_slope() {
+    let mut scene = SceneGraph::new();
+    let id = collider(&mut scene, "Sliding box", Vec3::new(0.0, 1.0, 0.0));
+    let body = &mut scene.get_mut(id).unwrap().rigid_body;
+    body.enabled = true;
+    body.body_type = RigidBodyType::Dynamic;
+    body.use_gravity = true;
+    body.damping = 0.0;
+    body.friction = 0.2;
+    let terrain = TerrainTestPlane {
+        base: 0.0,
+        slope_x: 55.0f32.to_radians().tan(),
+        slope_z: 0.0,
+        friction: 0.2,
+    };
+    let mut physics = PhysicsWorld::prepare(&scene).unwrap();
+    for _ in 0..180 {
+        physics
+            .step_with_terrain(
+                &mut scene,
+                1.0 / 60.0,
+                Vec3::new(0.0, -9.81, 0.0),
+                true,
+                Some(&terrain),
+            )
+            .unwrap();
+    }
+    let node = scene.get(id).unwrap();
+    assert!(
+        node.rigid_body.velocity.x < -0.1,
+        "downhill velocity {}",
+        node.rigid_body.velocity.x
+    );
+    assert!(
+        node.position.x < -0.05,
+        "downhill displacement {}",
+        node.position.x
+    );
+}
+
+fn vehicle_test_scene() -> (SceneGraph, SceneNodeId) {
+    let mut scene = SceneGraph::new();
+    let floor = collider(&mut scene, "Floor", Vec3::new(0.0, -0.5, 0.0));
+    let floor_node = scene.get_mut(floor).unwrap();
+    floor_node.scale = Vec3::new(40.0, 1.0, 40.0);
+    floor_node.uuid = uuid::Uuid::from_u128(1);
+    // Deliberately not named or tagged "vehicle".
+    let car = scene.add_root("Chassis");
+    let node = scene.get_mut(car).unwrap();
+    node.uuid = uuid::Uuid::from_u128(2);
+    node.position = Vec3::new(0.0, 0.45, 0.0);
+    node.rigid_body.enabled = true;
+    node.rigid_body.body_type = RigidBodyType::Dynamic;
+    node.rigid_body.mass = 1_200.0;
+    node.rigid_body.damping = 0.0;
+    node.vehicle = Some(raf_core::scene::joint::VehicleConfig::default());
+    (scene, car)
+}
+
+fn vehicle_runtime_settings() -> raf_core::project::ProjectSettings {
+    let mut settings = raf_core::project::ProjectSettings {
+        enable_physics: true,
+        enable_audio: false,
+        ..Default::default()
+    };
+    settings.runtime.advanced_physics = true;
+    settings.runtime.fixed_hz = 60;
+    settings.runtime.input_actions.push(
+        raf_core::runtime_config::RuntimeInputAction {
+            name: "wheeled.throttle".into(),
+            keys: vec!["w".into()],
+        },
+    );
+    settings
+}
+
+fn make_vehicle_world(
+    scene: SceneGraph,
+    settings: raf_core::project::ProjectSettings,
+) -> (RuntimeWorld, std::path::PathBuf) {
+    let root = std::env::temp_dir().join(format!("raf-vehicle-runtime-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let world = RuntimeWorld::prepare(
+        uuid::Uuid::new_v4(),
+        scene,
+        &root,
+        settings,
+        RuntimePreferences {
+            hot_reload: false,
+            script_budget_ms: 100,
+            ..Default::default()
+        },
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        |_| {},
+    )
+    .unwrap_or_else(|errors| panic!("{errors:?}"));
+    (world, root)
+}
+
+#[test]
+fn physics_vehicle_action_mapping_never_guesses_keys() {
+    let mapped = crate::physics::vehicle_controls_from_input;
+    let mut input = raf_script::InputSnapshot::default();
+    assert!(mapped(&input).is_zero());
+
+    // A raw WASD key is not a vehicle binding by itself.
+    input.keys_held.push("w".into());
+    assert!(mapped(&input).is_zero());
+
+    input.keys_held.push("action:wheeled.throttle".into());
+    let controls = mapped(&input);
+    assert_eq!(controls.throttle, 1.0);
+    assert_eq!(controls.steer, 0.0);
+
+    input.axes.insert("wheeled.steer".into(), -0.4);
+    input.keys_held.push("action:wheeled.brake".into());
+    input.keys_held.push("action:wheeled.handbrake".into());
+    let controls = mapped(&input);
+    assert_eq!(controls.steer, -0.4);
+    assert_eq!(controls.brake, 1.0);
+    assert_eq!(controls.handbrake, 1.0);
+
+    // Analog values are clamped to their documented ranges.
+    input = raf_script::InputSnapshot::default();
+    input.axes.insert("wheeled.throttle".into(), 4.0);
+    input.axes.insert("wheeled.steer".into(), 9.0);
+    let controls = mapped(&input);
+    assert_eq!(controls.throttle, 1.0);
+    assert_eq!(controls.steer, 1.0);
+
+    // Digital steering only responds to the explicit left/right actions.
+    input = raf_script::InputSnapshot::default();
+    input.keys_held.push("action:wheeled.steer_left".into());
+    assert_eq!(mapped(&input).steer, -1.0);
+    input.keys_held.clear();
+    input.keys_held.push("action:wheeled.steer_right".into());
+    assert_eq!(mapped(&input).steer, 1.0);
+}
+
+#[test]
+fn physics_vehicle_auto_step_is_deterministic_and_exposes_telemetry() {
+    let run = || {
+        let (scene, car) = vehicle_test_scene();
+        let (mut world, root) = make_vehicle_world(scene, vehicle_runtime_settings());
+        world.start();
+        let input = raf_script::InputSnapshot {
+            keys_held: vec!["w".into()],
+            ..Default::default()
+        };
+        assert!(world.advance_fixed(45, &input));
+        let node = world.scene.get(car).expect("live chassis");
+        let result = (
+            node.position,
+            node.rotation,
+            node.rigid_body.velocity,
+            node.rigid_body.angular_velocity,
+            world.vehicle_telemetry().to_vec(),
+        );
+        drop(world);
+        let _ = std::fs::remove_dir_all(root);
+        result
+    };
+    let first = run();
+    let second = run();
+    assert_eq!(first.0, second.0);
+    assert_eq!(first.1, second.1);
+    assert_eq!(first.2, second.2);
+    assert_eq!(first.3, second.3);
+    assert_eq!(first.4, second.4);
+
+    let telemetry = &first.4;
+    assert_eq!(telemetry.len(), 1);
+    let vehicle = telemetry[0];
+    assert!(vehicle.valid, "{vehicle:?}");
+    assert!(vehicle.is_finite());
+    assert_eq!(vehicle.mass, 1_200.0);
+    assert_eq!(vehicle.wheel_count, 4);
+    assert!(vehicle.forward_speed.abs() > 0.1, "{vehicle:?}");
+    assert!(vehicle.engine_rpm >= 800.0, "{vehicle:?}");
+    assert!(vehicle.contact_count() > 0, "{vehicle:?}");
+    assert!(first.2.z.abs() > 0.01, "vehicle did not move: {:?}", first.2);
+}
+
+#[test]
+fn physics_vehicle_without_positive_mass_reports_telemetry_issue() {
+    let (scene, car) = vehicle_test_scene();
+    let (mut world, root) = make_vehicle_world(scene, vehicle_runtime_settings());
+    world.start();
+    world.scene.get_mut(car).unwrap().rigid_body.mass = 0.0;
+    world.advance_fixed(1, &raf_script::InputSnapshot::default());
+    let telemetry = world.vehicle_telemetry();
+    assert_eq!(telemetry.len(), 1);
+    assert!(!telemetry[0].valid);
+    assert_eq!(
+        telemetry[0].issue,
+        Some(raf_core::scene::vehicle::VehicleIssue::InvalidMass)
+    );
+    assert_eq!(telemetry[0].mass, 0.0);
+    drop(world);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+struct TerrainTestPlane {
+    base: f32,
+    slope_x: f32,
+    slope_z: f32,
+    friction: f32,
+}
+
+impl crate::terrain::TerrainQuery for TerrainTestPlane {
+    fn sample_at(&self, x: f32, z: f32) -> Option<crate::terrain::TerrainSample> {
+        let height = self.base + self.slope_x * x + self.slope_z * z;
+        let normal = Vec3::new(-self.slope_x, 1.0, -self.slope_z).normalize();
+        Some(crate::terrain::TerrainSample {
+            height_m: height,
+            normal,
+            slope_degrees: normal.y.clamp(-1.0, 1.0).acos().to_degrees(),
+            node: uuid::Uuid::nil(),
+            chunk: raf_core::terrain::ChunkCoord::new(0, 0),
+            lod: 0,
+            layer_index: 0,
+            layer_friction: self.friction,
+            layer_restitution: 0.0,
+        })
+    }
 }

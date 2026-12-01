@@ -1,5 +1,6 @@
 use std::fmt;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::capabilities::GraphicsMemoryBudget;
 use crate::frame_graph::{
@@ -10,6 +11,7 @@ use crate::handles::MeshHandle;
 use crate::memory_ledger::{
     GraphicsLedgerSnapshot, GraphicsResourceFamily, GraphicsResourceLedger, LedgerAdmission,
 };
+use crate::product::{BakedLighting, ClusterLights};
 use crate::resource_registry::{MeshRegistry, ResourceAdmission};
 use crate::{ResourcePatch, Workload};
 
@@ -76,10 +78,26 @@ pub struct FramePlan {
     pub output: Output,
     pub graph: CompiledFrameGraph,
     pub target_bytes: u64,
+    /// True when the plan carries the linear HDR scene target and tonemap pass.
+    pub hdr: bool,
 }
 
 impl FramePlan {
     pub fn new(extent: [u32; 2], output: Output, budget: u64) -> Result<Self> {
+        Self::new_with_hdr(extent, output, budget, false)
+    }
+
+    /// Builds the graph with the backend's selected scene-output mode.
+    ///
+    /// HDR plans render scene geometry into a linear `Rgba16Float` target and
+    /// run one fullscreen tonemap pass into the presentation/capture color.
+    /// Overlays always draw after the tonemap and stay display-referred.
+    pub fn new_with_hdr(
+        extent: [u32; 2],
+        output: Output,
+        budget: u64,
+        hdr: bool,
+    ) -> Result<Self> {
         let [w, h] = extent;
         if w == 0 || h == 0 {
             return Err(Error::Invalid("zero-sized target"));
@@ -91,13 +109,33 @@ impl FramePlan {
         let mut graph = FrameGraph::new(budget);
         let color_id = graph.import_texture(color).map_err(graph_error)?;
         let depth_id = graph.create_texture(depth).map_err(graph_error)?;
-        graph
-            .add_pass(
-                PassDesc::new("scene", PassKind::Graphics)
-                    .write(color_id, ResourceState::ColorAttachment)
-                    .write(depth_id, ResourceState::DepthAttachment),
-            )
-            .map_err(graph_error)?;
+        if hdr {
+            let hdr = GraphTextureDesc::new(w, h, GraphTextureFormat::Rgba16Float)
+                .with_usage(TextureUsage::RENDER_ATTACHMENT.union(TextureUsage::TEXTURE_BINDING));
+            let hdr_id = graph.create_texture(hdr).map_err(graph_error)?;
+            graph
+                .add_pass(
+                    PassDesc::new("scene", PassKind::Graphics)
+                        .write(hdr_id, ResourceState::ColorAttachment)
+                        .write(depth_id, ResourceState::DepthAttachment),
+                )
+                .map_err(graph_error)?;
+            graph
+                .add_pass(
+                    PassDesc::new("tonemap", PassKind::Graphics)
+                        .read(hdr_id)
+                        .write(color_id, ResourceState::ColorAttachment),
+                )
+                .map_err(graph_error)?;
+        } else {
+            graph
+                .add_pass(
+                    PassDesc::new("scene", PassKind::Graphics)
+                        .write(color_id, ResourceState::ColorAttachment)
+                        .write(depth_id, ResourceState::DepthAttachment),
+                )
+                .map_err(graph_error)?;
+        }
         graph
             .add_pass(
                 PassDesc::new("overlays", PassKind::Graphics)
@@ -127,23 +165,76 @@ impl FramePlan {
             output,
             graph,
             target_bytes,
+            hdr,
         })
     }
 }
 
 fn graph_error(error: crate::frame_graph::FrameGraphError) -> Error {
-    Error::Backend(error.to_string())
+    match error {
+        crate::frame_graph::FrameGraphError::BudgetExceeded { requested, budget } => {
+            Error::Budget {
+                requested,
+                available: budget,
+            }
+        }
+        other => Error::Backend(other.to_string()),
+    }
 }
 
-/// Maximum number of local point/spot lights one frame may carry.
-pub const MAX_LOCAL_LIGHTS: usize = 8;
+/// Maximum number of hero local point/spot lights one frame may carry.
+///
+/// Clustered candidates travel outside this table, so the hero budget stays a
+/// fixed uniform cost instead of growing with the scene light count.
+pub const MAX_LOCAL_LIGHTS: usize = 16;
 /// Vec4 slots reserved for local lights. Each light owns four slots so every
 /// authored field fits without compressing or reinterpreting channels.
 pub const LOCAL_LIGHT_VECS: usize = 4 * MAX_LOCAL_LIGHTS;
 /// Slot stride between one local light and the next.
 pub const LOCAL_LIGHT_STRIDE: usize = 4;
 
-#[derive(Clone, Copy, Debug)]
+/// Hard bound on bounded local spot-light shadow casters per frame.
+///
+/// The shadow atlas is fixed, so the count is a contract constant rather than
+/// a device setting. Four 512 squared tiles fit a 1024 squared atlas without
+/// overlap.
+pub const LOCAL_SHADOW_MAX_LIGHTS: usize = 4;
+/// Side of the fixed local-shadow atlas in texels.
+pub const LOCAL_SHADOW_ATLAS_SIDE: u32 = 1024;
+/// Side of one tile inside the local-shadow atlas.
+pub const LOCAL_SHADOW_TILE_SIDE: u32 = 512;
+/// Tiles per atlas row. Four tiles form a 2 x 2 grid.
+pub const LOCAL_SHADOW_TILE_GRID: u32 = 2;
+/// Vec4 words per local-shadow light: a light matrix plus three parameter rows
+/// and one padding row. The padding keeps every record 16-byte aligned.
+pub const LOCAL_SHADOW_VECS_PER_LIGHT: usize = 8;
+/// Header vector plus one record per possible shadow slot. Word 0 holds
+/// [count, atlas_side, tile_side, pcf_taps]; records start at index 1.
+pub const LOCAL_SHADOW_RECORD_VECS: usize =
+    1 + LOCAL_SHADOW_MAX_LIGHTS * LOCAL_SHADOW_VECS_PER_LIGHT;
+/// Bounded PCF tap count used by the GPU atlas. The CPU recovery path uses one
+/// documented tap.
+pub const LOCAL_SHADOW_PCF_TAPS: u32 = 4;
+
+/// Resident bytes of the fixed local-shadow depth atlas.
+pub const fn local_shadow_atlas_bytes(side: u32) -> u64 {
+    (side as u64) * (side as u64) * 4
+}
+
+/// Frame selector for the local spot-light shadow atlas.
+///
+/// The depth atlas itself lives in the executor; this value only says which
+/// lights were selected and which content identity the atlas was rendered
+/// from. `count` matches `local_shadow_records[0].x`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LocalShadowFrame {
+    pub count: u32,
+    /// Stable hash of the selected light matrices and caster transforms.
+    /// Executors skip the atlas render when it matches the retained content.
+    pub content_key: u64,
+}
+
+#[derive(Clone, Debug)]
 pub struct Frame {
     pub view_projection: [[f32; 4]; 4],
     pub eye: [f32; 3],
@@ -162,15 +253,28 @@ pub struct Frame {
     /// `[inner_cos, outer_cos, falloff, 0]`.
     /// `kind` is 0 for point and 1 for spot. Unused slots stay zero.
     pub lights: [[f32; 4]; LOCAL_LIGHT_VECS],
-    /// `x` is the number of active local lights in `0..=8`; `yzw` stay zero.
+    /// `x` is the number of active local lights in `0..=16`; `yzw` stay zero.
     pub light_counts: [f32; 4],
+    /// Clustered local lights bound read-only to the scene shader. Shared with
+    /// the producer so a frame never copies the candidate tables.
+    pub clusters: Arc<ClusterLights>,
     /// Top-left normalized scene viewport `[x, y, width, height]` inside the
     /// full target. Overlay batches always cover the whole target.
     pub viewport: [f32; 4],
     pub shadow: Option<ShadowFrame>,
     /// Effective map side and a key for its light projection and casters.
     pub shadow_map: Option<(u32, u64)>,
+    /// Bounded local spot-light shadow selection. `None` keeps the atlas
+    /// unbound/unrendered; every executor still binds a one-texel dummy depth
+    /// image and a zero record table so the shader never reads an empty slot.
+    pub local_shadows: Option<LocalShadowFrame>,
+    /// Fixed local-shadow record table: header plus one 8-vec4 record per slot.
+    /// Inactive frames keep the header count at zero.
+    pub local_shadow_records: [[f32; 4]; LOCAL_SHADOW_RECORD_VECS],
     pub scene_filter: bool,
+    /// Fixed-slot baked lightmaps and probes. An empty payload keeps the
+    /// dynamic-only path and binds the executor's documented dummy resources.
+    pub baked: Arc<BakedLighting>,
 }
 
 pub(crate) const SHADOW_MAP_SIDE: u32 = 1024;
@@ -212,6 +316,13 @@ pub struct RasterUniforms {
     /// `x` is the active local light count; the shader never reads an inactive
     /// slot, so a stopped light costs no shading work.
     pub light_counts: [f32; 4],
+    /// Cluster grid `[tiles_x, tiles_y, slices, near]`. All zero disables
+    /// clustered lighting for the frame.
+    pub cluster_grid: [f32; 4],
+    /// `[far, inv_log_ratio, max_per_cluster, cluster_count]`. `cluster_count`
+    /// is the number of resident cells; the shader stops before reading any
+    /// table when it is zero.
+    pub cluster_params: [f32; 4],
 }
 
 impl Frame {
@@ -220,6 +331,7 @@ impl Frame {
     pub fn uniforms(&self, extent: [u32; 2]) -> RasterUniforms {
         let [x, y, z] = self.eye;
         let scene = self.viewport_rect(extent);
+        let (cluster_grid, cluster_params) = self.clusters.grid_rows();
         RasterUniforms {
             view_projection: self.view_projection,
             light: self.light,
@@ -230,6 +342,8 @@ impl Frame {
             lighting: self.lighting_style,
             lights: self.lights,
             light_counts: self.light_counts,
+            cluster_grid,
+            cluster_params,
         }
     }
 
@@ -250,6 +364,23 @@ pub struct FrameMetrics {
     pub shadow_resident_bytes: u64,
     pub shadows_unsupported: bool,
     pub shadow_budget_denied: bool,
+    /// Resident bytes of the local spot-shadow atlas for this submit.
+    pub local_shadow_resident_bytes: u64,
+    pub local_shadows_unsupported: bool,
+    pub local_shadows_budget_denied: bool,
+    /// Number of atlas tiles rendered this submit.
+    pub local_shadow_tiles: u32,
+    /// True when this submit rendered the scene into the linear HDR target and
+    /// ran the tonemap pass exactly once.
+    pub hdr_output: bool,
+    pub tonemap_passes: u32,
+    /// Resident radiance/visibility page slots used by this submit.
+    pub baked_pages: u32,
+    /// Resident probe volume slots used by this submit.
+    pub baked_probe_volumes: u32,
+    /// True when the baked payload was dropped because it did not fit the
+    /// device budget. The frame still renders with dynamic lighting.
+    pub baked_lighting_degraded: bool,
 }
 
 /// One retained resident inside a layered composition.
@@ -275,6 +406,15 @@ pub trait Backend {
     fn shadow_bytes(&self) -> u64 {
         0
     }
+    /// True when the executor owns a local spot-light shadow atlas. Backends
+    /// that return false receive a documented zero/no-shadow frame instead of
+    /// an unbound atlas binding.
+    fn supports_local_shadows(&self) -> bool {
+        false
+    }
+    fn local_shadow_bytes(&self) -> u64 {
+        0
+    }
     fn supports_scene_filter(&self) -> bool {
         false
     }
@@ -283,6 +423,12 @@ pub trait Backend {
     }
     fn extra_target_bytes(&self) -> u64 {
         self.shadow_bytes() + self.filter_bytes()
+    }
+    /// True when the executor renders scene batches into a linear HDR target
+    /// and resolves it through the shared tonemap pass. False keeps the
+    /// existing RGBA8 scene target with exposure inside the scene shader.
+    fn supports_hdr_output(&self) -> bool {
+        false
     }
     /// True when the host should compose more than one resident through
     /// `draw_layers` for this device. Only executors with a real multi-layer
@@ -295,10 +441,31 @@ pub trait Backend {
     fn supports_frame_instance_patches(&self) -> bool {
         false
     }
+    /// True when the executor can replace a fixed mesh slot's vertices and
+    /// indices in place. Device callers fall back to a packet rebuild when
+    /// this is false.
+    fn supports_frame_mesh_patches(&self) -> bool {
+        false
+    }
     /// Upper bound for GPU textures retained across packet replacement.
     /// Executors without a cross-packet texture cache ignore it.
     fn set_texture_cache_budget(&mut self, bytes: u64) {
         let _ = bytes;
+    }
+    /// True when the executor binds real baked-lightmap page slots. Executors
+    /// without the feature still bind the documented dummy slot layout.
+    fn supports_baked_lighting(&self) -> bool {
+        false
+    }
+    /// Resident bytes currently owned by the baked-lightmap pool.
+    fn baked_bytes(&self) -> u64 {
+        0
+    }
+    /// Uploads changed baked slots. Executors must tolerate an empty payload
+    /// and must never require an upload for an unchanged revision.
+    fn upload_baked(&mut self, baked: &BakedLighting) -> Result<()> {
+        let _ = baked;
+        Ok(())
     }
     fn configure(&mut self, plan: &FramePlan) -> Result<()>;
     fn upload(&mut self, workload: &Workload) -> Result<Self::Resident>;
@@ -347,6 +514,7 @@ struct Resident<R> {
     native: Rc<R>,
     charge: LedgerAdmission,
     vertices: usize,
+    indices: usize,
     instances: usize,
     textures: Vec<[u32; 2]>,
     /// True when the prepared streams contain a scene-group batch. A packet
@@ -367,6 +535,16 @@ impl<R> Resident<R> {
             ResourcePatch::Vertices { first, data } => range_fits(first, data.len(), self.vertices),
             ResourcePatch::Instances { first, data } => {
                 range_fits(first, data.len(), self.instances)
+            }
+            ResourcePatch::Mesh {
+                vertex_first,
+                vertices,
+                index_first,
+                indices,
+            } => {
+                range_fits(vertex_first, vertices.len(), self.vertices)
+                    && range_fits(index_first, indices.len(), self.indices)
+                    && indices.len() % 3 == 0
             }
             ResourcePatch::Texture {
                 index,
@@ -395,6 +573,10 @@ struct ProductEffects {
     resident_shadow_bytes: u64,
     unsupported: bool,
     denied: bool,
+    baked_degraded: bool,
+    local_shadow_bytes: u64,
+    local_unsupported: bool,
+    local_denied: bool,
 }
 
 pub struct Device<B: Backend> {
@@ -437,6 +619,11 @@ impl<B: Backend> Device<B> {
         self.backend.supports_shadows()
     }
 
+    /// True when the active executor owns the bounded local spot-shadow atlas.
+    pub fn supports_local_shadows(&self) -> bool {
+        self.backend.supports_local_shadows()
+    }
+
     /// True when the active executor can draw ordered layers in one target
     /// acquisition. A false value keeps the single-packet composition path.
     pub fn supports_layers(&self) -> bool {
@@ -448,9 +635,20 @@ impl<B: Backend> Device<B> {
         self.backend.supports_frame_instance_patches()
     }
 
+    /// True when the active executor can replace fixed mesh slot geometry in
+    /// place. When false, product callers keep the rebuild path.
+    pub fn supports_frame_mesh_patches(&self) -> bool {
+        self.backend.supports_frame_mesh_patches()
+    }
+
     /// The target must be configured before querying its filter support.
     pub fn supports_scene_filter(&self) -> bool {
         self.backend.supports_scene_filter()
+    }
+
+    /// True when the configured plan renders through the linear HDR target.
+    pub fn supports_hdr_output(&self) -> bool {
+        self.backend.supports_hdr_output()
     }
 
     pub fn ledger(&self) -> GraphicsLedgerSnapshot {
@@ -466,7 +664,16 @@ impl<B: Backend> Device<B> {
             .gpu_bytes
             .saturating_sub(self.backend.extra_target_bytes())
             .saturating_sub(self.resources.metrics().resident_bytes);
-        let plan = FramePlan::new(extent, output, available)?;
+        let wants_hdr = self.backend.supports_hdr_output();
+        let plan = match FramePlan::new_with_hdr(extent, output, available, wants_hdr) {
+            Ok(plan) => plan,
+            // A tight budget keeps the proven UNORM path instead of failing to
+            // configure the surface. The executor already owns both pipelines.
+            Err(Error::Budget { .. }) if wants_hdr => {
+                FramePlan::new_with_hdr(extent, output, available, false)?
+            }
+            Err(error) => return Err(error),
+        };
         self.backend.configure(&plan)?;
         self.ledger.sync_resident(
             GraphicsResourceFamily::Transient,
@@ -514,6 +721,7 @@ impl<B: Backend> Device<B> {
                     native: Rc::new(native),
                     charge,
                     vertices: workload.vertices.len(),
+                    indices: workload.indices.len(),
                     instances: workload.instances.len(),
                     textures: workload
                         .textures
@@ -609,6 +817,7 @@ impl<B: Backend> Device<B> {
     }
 
     fn check_effects(&self, plan: &FramePlan, frame: &Frame) -> Result<()> {
+        frame.clusters.validate()?;
         let mut effect_bytes = 0;
         if frame.shadow.is_some() {
             if !self.backend.supports_shadows() {
@@ -620,12 +829,24 @@ impl<B: Backend> Device<B> {
             }
             effect_bytes += shadow_map_bytes(side);
         }
+        if frame.local_shadows.is_some() {
+            if !self.backend.supports_local_shadows() {
+                return Err(Error::Unsupported("local shadow atlas on this executor"));
+            }
+            effect_bytes += crate::device::local_shadow_atlas_bytes(
+                crate::device::LOCAL_SHADOW_ATLAS_SIDE,
+            );
+        }
         if frame.scene_filter {
             if !self.backend.supports_scene_filter() {
                 return Err(Error::Unsupported("scene filter on this executor"));
             }
             effect_bytes += filter_bytes(plan.extent);
         }
+        // Fixed-slot baked resources are bounded by the contract caps. The
+        // product path strips an over-budget payload before this check, so a
+        // bake never fails a frame on its own.
+        effect_bytes = effect_bytes.saturating_add(frame.baked.resident_bytes());
         let available = self
             .budget
             .gpu_bytes
@@ -662,14 +883,34 @@ impl<B: Backend> Device<B> {
             .resources
             .get(handle, self.frame)
             .ok_or(Error::Invalid("stale workload handle"))?;
+        // A broken or over-budget bake degrades to the dynamic path instead of
+        // failing the frame.
+        let fallback;
+        let frame = match self.backend.upload_baked(&frame.baked) {
+            Ok(()) => frame,
+            Err(_) => {
+                fallback = Frame {
+                    baked: Arc::new(BakedLighting::default()),
+                    ..frame.clone()
+                };
+                let _ = self.backend.upload_baked(&fallback.baked);
+                &fallback
+            }
+        };
         let before = self.backend.extra_target_bytes();
         let draw = self.backend.draw(&*resident.native, plan, frame);
         let after = self.backend.extra_target_bytes();
+        let hdr = plan.hdr;
         if before != after {
             self.ledger
                 .sync_resident(GraphicsResourceFamily::Transient, plan.target_bytes + after);
         }
-        self.commit_draw(draw)
+        let mut metrics = self.commit_draw(draw)?;
+        metrics.hdr_output = hdr;
+        metrics.tonemap_passes = u32::from(hdr);
+        metrics.baked_pages = frame.baked.page_count();
+        metrics.baked_probe_volumes = frame.baked.probe_volume_count();
+        Ok(metrics)
     }
 
     /// Draws ordered retained packets in one target acquisition and one submit.
@@ -706,14 +947,32 @@ impl<B: Backend> Device<B> {
                 scene: *scene,
             })
             .collect();
+        let fallback;
+        let frame = match self.backend.upload_baked(&frame.baked) {
+            Ok(()) => frame,
+            Err(_) => {
+                fallback = Frame {
+                    baked: Arc::new(BakedLighting::default()),
+                    ..frame.clone()
+                };
+                let _ = self.backend.upload_baked(&fallback.baked);
+                &fallback
+            }
+        };
         let before = self.backend.extra_target_bytes();
         let draw = self.backend.draw_layers(&layers, plan, frame);
         let after = self.backend.extra_target_bytes();
+        let hdr = plan.hdr;
         if before != after {
             self.ledger
                 .sync_resident(GraphicsResourceFamily::Transient, plan.target_bytes + after);
         }
-        self.commit_draw(draw)
+        let mut metrics = self.commit_draw(draw)?;
+        metrics.hdr_output = hdr;
+        metrics.tonemap_passes = u32::from(hdr);
+        metrics.baked_pages = frame.baked.page_count();
+        metrics.baked_probe_volumes = frame.baked.probe_volume_count();
+        Ok(metrics)
     }
 
     /// Removes quality effects the product frame may omit. The metrics keep the
@@ -742,11 +1001,53 @@ impl<B: Backend> Device<B> {
         {
             frame.scene_filter = false;
         }
+        let filter_resident = if frame.scene_filter {
+            filter_bytes(plan.extent)
+        } else {
+            0
+        };
+        let baked_degraded = frame.baked.resident_bytes()
+            > available.saturating_sub(resident_shadow_bytes.saturating_add(filter_resident));
+        if baked_degraded {
+            // A bake that does not fit degrades to the ambient/dynamic path
+            // instead of failing the frame or evicting shadow quality.
+            frame.baked = Arc::new(BakedLighting::default());
+        }
+        let local_requested = frame.local_shadows.is_some();
+        let local_unsupported = local_requested && !self.backend.supports_local_shadows();
+        let local_bytes = crate::device::local_shadow_atlas_bytes(crate::device::LOCAL_SHADOW_ATLAS_SIDE);
+        let local_denied = local_requested
+            && !local_unsupported
+            && local_bytes
+                > available.saturating_sub(
+                    resident_shadow_bytes
+                        .saturating_add(filter_resident)
+                        .saturating_add(if baked_degraded {
+                            0
+                        } else {
+                            frame.baked.resident_bytes()
+                        }),
+                );
+        if local_unsupported || local_denied {
+            // Local shadows are an optional quality effect. The scene keeps
+            // dynamic local lighting and the atlas bindings stay on their
+            // documented one-texel dummy path.
+            frame.local_shadows = None;
+            frame.local_shadow_records[0] = [0.; 4];
+        }
         ProductEffects {
             side,
             resident_shadow_bytes,
             unsupported,
             denied,
+            baked_degraded,
+            local_shadow_bytes: if frame.local_shadows.is_some() {
+                local_bytes
+            } else {
+                0
+            },
+            local_unsupported,
+            local_denied,
         }
     }
 
@@ -770,6 +1071,13 @@ impl<B: Backend> Device<B> {
         metrics.shadow_resident_bytes = effects.resident_shadow_bytes;
         metrics.shadows_unsupported = effects.unsupported;
         metrics.shadow_budget_denied = effects.denied;
+        metrics.baked_lighting_degraded = effects.baked_degraded;
+        metrics.local_shadow_resident_bytes = effects.local_shadow_bytes;
+        metrics.local_shadows_unsupported = effects.local_unsupported;
+        metrics.local_shadows_budget_denied = effects.local_denied;
+        metrics.local_shadow_tiles = frame
+            .local_shadows
+            .map_or(0, |local| local.count.min(crate::device::LOCAL_SHADOW_MAX_LIGHTS as u32));
         Ok(metrics)
     }
 
@@ -790,6 +1098,8 @@ impl<B: Backend> Device<B> {
             // Nothing to depth-test, shadow or spatially filter: a UI-only
             // composition keeps the clear and paints the overlays.
             frame.shadow = None;
+            frame.local_shadows = None;
+            frame.local_shadow_records[0] = [0.; 4];
             frame.scene_filter = false;
         }
         let plan = self
@@ -806,6 +1116,13 @@ impl<B: Backend> Device<B> {
         metrics.shadow_resident_bytes = effects.resident_shadow_bytes;
         metrics.shadows_unsupported = effects.unsupported;
         metrics.shadow_budget_denied = effects.denied;
+        metrics.baked_lighting_degraded = effects.baked_degraded;
+        metrics.local_shadow_resident_bytes = effects.local_shadow_bytes;
+        metrics.local_shadows_unsupported = effects.local_unsupported;
+        metrics.local_shadows_budget_denied = effects.local_denied;
+        metrics.local_shadow_tiles = frame
+            .local_shadows
+            .map_or(0, |local| local.count.min(crate::device::LOCAL_SHADOW_MAX_LIGHTS as u32));
         Ok(metrics)
     }
 

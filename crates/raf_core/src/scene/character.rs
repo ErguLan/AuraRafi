@@ -27,6 +27,12 @@ pub struct CharacterState {
     pub support_uuid: Option<Uuid>,
     pub support_position: Option<Vec3>,
     pub vertical_velocity: f32,
+    /// Terrain node supporting the capsule, when the ground is a terrain page.
+    pub terrain_support_uuid: Option<Uuid>,
+    /// Terrain surface height at the last support point.
+    pub terrain_support_height_m: Option<f32>,
+    /// Terrain surface normal at the last support point.
+    pub terrain_support_normal: Vec3,
 }
 
 impl Default for CharacterController {

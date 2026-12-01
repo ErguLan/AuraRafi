@@ -1,12 +1,20 @@
 //! Host operations for collision filters and authored constraints.
 use crate::{NodeHandle, ScriptContext, ScriptError, ScriptResult};
 use glam::Vec3;
-use raf_core::scene::joint::{JointKind, JointMotor, PhysicsJoint};
+use raf_core::scene::joint::{JointKind, JointMotor, PhysicsJoint, MAX_JOINTS_PER_BODY};
 
-const JOINTS_PER_ENTITY: usize = 32;
+const JOINTS_PER_ENTITY: usize = MAX_JOINTS_PER_BODY;
 
 fn invalid(message: &str) -> ScriptError {
     ScriptError::InvalidArgument(message.into())
+}
+
+/// Stable slug used by scripts and the inspector. Accepts every authored kind,
+/// including the extended solver kinds.
+pub fn joint_kind_from_slug(slug: &str) -> Option<JointKind> {
+    JointKind::ALL
+        .into_iter()
+        .find(|kind| kind.slug().eq_ignore_ascii_case(slug.trim()))
 }
 
 impl NodeHandle {
@@ -123,6 +131,35 @@ impl NodeHandle {
             joint.rest_length = rest_length;
             joint.stiffness = stiffness;
             joint.damping = damping;
+        })
+    }
+
+    /// Extended settings for the newer solver kinds. `None` clears the field;
+    /// `motor_target` is radians for a motor, `twist_limits` radians for a
+    /// cone-twist and `break_force` N/N m for a breakable link.
+    pub fn configure_joint_extended(
+        &self,
+        ctx: &mut ScriptContext<'_>,
+        index: usize,
+        motor_target: Option<f32>,
+        twist_limits: Option<[f32; 2]>,
+        break_force: Option<f32>,
+    ) -> ScriptResult<()> {
+        if motor_target.is_some_and(|value| !value.is_finite()) {
+            return Err(invalid("Joint motor target must be finite"));
+        }
+        if let Some([min, max]) = twist_limits {
+            if !min.is_finite() || !max.is_finite() || min > max {
+                return Err(invalid("Joint twist limits must be finite and ordered"));
+            }
+        }
+        if break_force.is_some_and(|value| !value.is_finite() || value <= 0.0) {
+            return Err(invalid("Joint break force must be finite and positive"));
+        }
+        self.edit_joint(ctx, index, |joint| {
+            joint.motor_target = motor_target;
+            joint.twist_limits = twist_limits;
+            joint.break_force = break_force;
         })
     }
 

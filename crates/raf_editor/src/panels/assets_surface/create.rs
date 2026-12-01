@@ -23,7 +23,7 @@ pub fn build_assets_create_menu_surface(palette: StudioUiPalette) -> UiSurface {
         ),
         (
             "animation",
-            UiIconId::Play,
+            UiIconId::Clock,
             "animation.tab",
             "animations.open",
         ),
@@ -53,7 +53,7 @@ pub fn build_assets_create_menu_surface(palette: StudioUiPalette) -> UiSurface {
         ),
         (
             "generate",
-            UiIconId::File,
+            UiIconId::Agent,
             "app.generate_local_icon",
             "assets.generate-local-icon",
         ),

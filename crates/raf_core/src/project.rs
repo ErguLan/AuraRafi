@@ -394,9 +394,20 @@ impl Project {
         initial_view: EditorViewMode,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut project = Self::create(name, project_type, parent_dir)?;
-        if project_type == ProjectType::Game && project.settings.default_editor_view != initial_view
-        {
+        if project_type != ProjectType::Game {
+            return Ok(project);
+        }
+        let mut changed = false;
+        if project.settings.default_editor_view != initial_view {
             project.settings.default_editor_view = initial_view;
+            changed = true;
+        }
+        if initial_view.is_2d() {
+            project.settings.runtime.view_mode = crate::runtime_config::RuntimeViewMode::TwoD;
+            project.configure_initial_2d_camera()?;
+            changed = true;
+        }
+        if changed {
             project.save()?;
         }
         Ok(project)
@@ -495,6 +506,54 @@ impl Project {
             )
         })?;
         Ok(project)
+    }
+
+    /// The Hub 2D option is not just an editor preference: it also prepares
+    /// the seeded scene camera with the same front-facing orthographic framing
+    /// the editor uses, then keeps it bound by UUID. No engine-owned camera is
+    /// created at Play time.
+    fn configure_initial_2d_camera(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        let Some(uuid) = self.settings.runtime.active_camera else {
+            return Ok(());
+        };
+        let sessions = ProjectSessionRegistry::load_or_legacy(&self.path, self.project_type);
+        let session = sessions
+            .active()
+            .ok_or_else(|| "new 2D project has no active session".to_string())?;
+        let scene_path = session.path(&self.path, &session.scene_file);
+        let raw = std::fs::read_to_string(&scene_path).map_err(|error| {
+            format!(
+                "could not read initial 2D scene '{}': {error}",
+                scene_path.display()
+            )
+        })?;
+        let mut scene: crate::scene::SceneGraph = ron::from_str(&raw).map_err(|error| {
+            format!(
+                "could not parse initial 2D scene '{}': {error}",
+                scene_path.display()
+            )
+        })?;
+        let Some(id) = scene
+            .iter()
+            .find(|(_, node)| node.uuid == uuid)
+            .map(|(id, _)| id)
+        else {
+            return Err(format!("initial camera {uuid} is missing from the seeded scene").into());
+        };
+        let camera = scene
+            .get_mut(id)
+            .ok_or_else(|| format!("initial camera {uuid} is missing from the seeded scene"))?;
+        camera.name = "2D Camera".to_string();
+        camera.position = glam::Vec3::new(0.0, 0.0, 10.0);
+        camera.rotation = glam::Vec3::ZERO;
+        camera.game_camera = Some(crate::runtime_config::GameCamera::two_d());
+        scene.save_ron(&scene_path).map_err(|error| {
+            format!(
+                "could not initialize 2D camera in '{}': {error}",
+                scene_path.display()
+            )
+        })?;
+        Ok(())
     }
 
     /// Save the project metadata to its directory.
@@ -687,6 +746,59 @@ mod tests {
         assert!(error.contains(&expected_path.to_string_lossy().to_string()));
 
         std::fs::remove_dir_all(&root).expect("remove isolated test project");
+    }
+
+    #[test]
+    fn a_game_created_with_the_2d_initial_view_seeds_a_bound_orthographic_camera() {
+        let root = std::env::temp_dir().join(format!("raf-project-2d-{}", Uuid::new_v4()));
+        let project = Project::create_with_initial_view(
+            "TwoD",
+            ProjectType::Game,
+            &root,
+            EditorViewMode::View2d,
+        )
+        .expect("2D project should be created");
+
+        assert_eq!(
+            project.settings.runtime.view_mode,
+            crate::runtime_config::RuntimeViewMode::TwoD
+        );
+        assert_eq!(project.settings.default_editor_view, EditorViewMode::View2d);
+        assert_eq!(
+            Project::load(&project.path)
+                .unwrap()
+                .settings
+                .runtime
+                .view_mode,
+            crate::runtime_config::RuntimeViewMode::TwoD
+        );
+        let active = project
+            .settings
+            .runtime
+            .active_camera
+            .expect("2D project should bind its camera");
+
+        let sessions = ProjectSessionRegistry::load_or_legacy(&project.path, ProjectType::Game);
+        let session = sessions.active().expect("Main session");
+        let scene: crate::scene::SceneGraph = ron::from_str(
+            &std::fs::read_to_string(session.path(&project.path, &session.scene_file)).unwrap(),
+        )
+        .expect("2D template scene");
+        assert_eq!(scene.len(), 1);
+        let (_, camera) = scene.iter().next().unwrap();
+        assert_eq!(camera.uuid, active);
+        assert_eq!(camera.name, "2D Camera");
+        assert_eq!(camera.position, glam::Vec3::new(0.0, 0.0, 10.0));
+        assert_eq!(camera.rotation, glam::Vec3::ZERO);
+        let lens = camera.game_camera.as_ref().expect("camera component");
+        assert!(lens.orthographic);
+        assert_eq!(lens.ortho_scale, 10.0);
+        assert_eq!(
+            crate::runtime_config::two_d_camera_issue(&scene, &project.settings.runtime),
+            None
+        );
+
+        std::fs::remove_dir_all(&root).expect("remove isolated 2D project");
     }
 
     #[test]

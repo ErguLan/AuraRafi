@@ -11,7 +11,7 @@ pub mod native;
     not(target_arch = "wasm32"),
     any(feature = "vulkan", feature = "dx12", feature = "metal")
 ))]
-mod shaders;
+pub(crate) mod shaders;
 
 #[cfg(all(feature = "dx12", windows))]
 pub mod dx12;

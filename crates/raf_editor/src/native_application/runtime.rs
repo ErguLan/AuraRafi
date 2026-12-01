@@ -79,12 +79,16 @@ impl NativeEditorApplication {
                     }
                 }
                 Err(failure) => {
+                    let console_only = failure.is_console_only();
                     let notice = failure.notice();
                     if let Some(workbench) = &mut self.workbench {
                         workbench.log_runtime_entry(failure.console_entry());
-                        workbench.set_runtime_notice(Some(notice.clone()));
+                        if console_only {
+                            workbench.focus_console();
+                        }
+                        workbench.set_runtime_notice((!console_only).then_some(notice.clone()));
                     }
-                    self.runtime_notice = Some(notice);
+                    self.runtime_notice = (!console_only).then_some(notice);
                 }
             }
         } else {

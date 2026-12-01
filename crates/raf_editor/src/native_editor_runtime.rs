@@ -21,7 +21,10 @@ use crate::editor_command_registry::{EditorCommandAvailability, EditorCommandReg
 use crate::editor_layout::{
     EditorFrameLayout, EditorLayoutRequest, EDITOR_DOCK_MAX_HEIGHT, EDITOR_DOCK_MIN_HEIGHT,
 };
+use crate::lighting_bake_authoring::EditorLightingBake;
+use crate::navigation::EditorNavigation;
 use crate::nodes_history::NodeGraphHistory;
+use crate::terrain_authoring::EditorTerrainAuthoring;
 use crate::panels::viewport_controller::{NativeGameViewportController, NativeViewportUpdate};
 use crate::scene_history::SceneHistory;
 
@@ -74,6 +77,13 @@ pub struct NativeEditorRuntime {
     node_drag_before: Option<raf_nodes::NodeGraph>,
     node_graph_history: NodeGraphHistory,
     node_validation: Option<NodeGraphValidation>,
+    /// Session-local navigation graph and transient debug flags. Never saved
+    /// into the scene document.
+    navigation: EditorNavigation,
+    /// Terrain authoring drafts, cached page stats and bake worker.
+    terrain: EditorTerrainAuthoring,
+    /// Baked-lighting worker, last output summary and renderer diagnostics.
+    lighting_bake: EditorLightingBake,
 }
 
 #[derive(Clone)]
@@ -141,11 +151,38 @@ impl NativeEditorRuntime {
             node_drag_before: None,
             node_graph_history: NodeGraphHistory::default(),
             node_validation: None,
+            navigation: EditorNavigation::default(),
+            terrain: EditorTerrainAuthoring::default(),
+            lighting_bake: EditorLightingBake::default(),
         }
     }
 
     pub fn node_graph(&self) -> &raf_nodes::NodeGraph {
         &self.node_graph
+    }
+
+    pub fn navigation(&self) -> &EditorNavigation {
+        &self.navigation
+    }
+
+    pub fn navigation_mut(&mut self) -> &mut EditorNavigation {
+        &mut self.navigation
+    }
+
+    pub fn terrain(&self) -> &EditorTerrainAuthoring {
+        &self.terrain
+    }
+
+    pub fn terrain_mut(&mut self) -> &mut EditorTerrainAuthoring {
+        &mut self.terrain
+    }
+
+    pub fn lighting_bake(&self) -> &EditorLightingBake {
+        &self.lighting_bake
+    }
+
+    pub fn lighting_bake_mut(&mut self) -> &mut EditorLightingBake {
+        &mut self.lighting_bake
     }
 
     pub(crate) fn take_agent_node_graph(&mut self) -> raf_nodes::NodeGraph {
@@ -920,6 +957,16 @@ impl NativeEditorRuntime {
                 crate::application_menu::command::SEARCH_OPEN => {
                     self.request_ui_frame();
                 }
+                "navigation.bake" | "navigation.info" | "navigation.debug" => {
+                    let command = crate::commands::parser::ParsedCommand {
+                        raw: format!("/{}", envelope.id),
+                        name: envelope.id.clone(),
+                        args: std::collections::BTreeMap::new(),
+                        positional: Vec::new(),
+                        structured_args: None,
+                    };
+                    let _ = crate::navigation::execute_editor_command(self, scene, &command);
+                }
                 _ => {}
             }
         }
@@ -950,6 +997,9 @@ impl NativeEditorRuntime {
         self.history = SceneHistory::default();
         self.attached_undo = None;
         self.clipboard.clear();
+        self.navigation.clear();
+        self.terrain = EditorTerrainAuthoring::default();
+        self.lighting_bake = EditorLightingBake::default();
         self.graphics.request_frame(
             FrameInvalidation::DOCUMENT | FrameInvalidation::UI | FrameInvalidation::CAMERA,
         );
@@ -1159,6 +1209,9 @@ impl NativeEditorRuntime {
 
     pub fn set_project_asset_root(&mut self, project_root: Option<&Path>) {
         self.game_viewport.set_project_asset_root(project_root);
+        self.navigation.set_project_root(project_root);
+        self.terrain.set_project_root(project_root);
+        self.lighting_bake.set_project_root(project_root);
         self.cached_game_canvas = None;
         self.graphics
             .request_frame(FrameInvalidation::ASSET_UPLOAD | FrameInvalidation::EXPLICIT);
@@ -1290,6 +1343,19 @@ impl NativeEditorRuntime {
         if selected.is_empty() {
             return;
         }
+        // Terrain roots and regions are only removable through their dedicated
+        // terrain commands. The generic delete explains where to go instead of
+        // failing silently.
+        if let Some(id) = selected
+            .iter()
+            .find(|id| scene.terrain_deletion_block_reason(**id).is_some())
+        {
+            if let Some(reason) = scene.terrain_deletion_block_reason(*id) {
+                self.terrain_mut().set_error(reason);
+                self.request_ui_frame();
+                return;
+            }
+        }
         let before = scene.clone();
         let mut removed = false;
         for id in selected {
@@ -1341,6 +1407,19 @@ impl NativeEditorRuntime {
     /// Window-focus state last applied to the frame scheduler.
     pub fn window_focused(&self) -> bool {
         self.graphics.window_focused()
+    }
+
+    /// Stops scheduling frames while the window is minimized and requests a
+    /// fresh frame when it is restored.
+    pub fn set_suspended(&mut self, suspended: bool) {
+        self.graphics.set_suspended(suspended);
+        if !suspended {
+            self.request_ui_frame();
+        }
+    }
+
+    pub fn window_suspended(&self) -> bool {
+        self.graphics.suspended()
     }
 
     pub fn set_continuous_ui_motion(&mut self, active: bool) {
@@ -1458,6 +1537,24 @@ impl NativeEditorRuntime {
     }
 
     pub fn begin_frame(&mut self, now_seconds: f64) -> bool {
+        // One bounded, non-blocking poll per frame. Installing a finished
+        // worker snapshot never waits for the bake itself.
+        if self.navigation.poll_panel_job() {
+            self.request_canvas_frame();
+        }
+        if self.terrain.poll_job().is_some() {
+            self.game_viewport_mut().invalidate_terrain_preview();
+            self.request_canvas_frame();
+        }
+        if let Some(finished) = self.lighting_bake.poll_job() {
+            if let Ok(summary) = &finished.outcome {
+                self.game_viewport_mut()
+                    .set_baked_reference(Some(summary.reference.clone()));
+                self.game_viewport_mut()
+                    .set_baked_scene_name(Some(summary.scene.clone()));
+            }
+            self.request_canvas_frame();
+        }
         if self.active_frame.is_some() {
             return true;
         }
@@ -1513,6 +1610,9 @@ impl NativeEditorRuntime {
         self.game_viewport.set_camera_helper_pixel_scale(
             source_size[0] as f32 / self.layout.canvas.width.max(1.0),
         );
+        let (navigation_static, navigation_agents) = self.navigation.overlay_lines();
+        self.game_viewport
+            .set_navigation_debug_lines(navigation_static, navigation_agents);
         let output =
             self.game_viewport
                 .render(&mut self.graphics, preview.unwrap_or(scene), source_size);

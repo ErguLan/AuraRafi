@@ -13,8 +13,12 @@ use super::{
 
 pub(super) struct Target {
     pub framebuffers: Vec<vk::Framebuffer>,
+    /// Color-only load framebuffers for overlays after the tonemap.
+    overlay_framebuffers: Vec<vk::Framebuffer>,
     pub extent: vk::Extent2D,
     depth: Image,
+    /// Linear scene target when the plan requests HDR output.
+    hdr: Option<Image>,
     color: Color,
     gpu: Rc<Gpu>,
 }
@@ -34,6 +38,7 @@ impl Target {
         surface: Option<&Surface>,
         pipelines: &Pipelines,
         size: [u32; 2],
+        hdr: bool,
     ) -> Result<Self> {
         let [width, height] = size;
         let extent = vk::Extent2D { width, height };
@@ -47,6 +52,17 @@ impl Target {
                 vk::ImageAspectFlags::COLOR,
             )?),
         };
+        let hdr = if hdr {
+            Some(Image::new(
+                gpu,
+                size,
+                pipelines.scene_format,
+                vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED,
+                vk::ImageAspectFlags::COLOR,
+            )?)
+        } else {
+            None
+        };
         let depth = Image::new(
             gpu,
             size,
@@ -57,16 +73,23 @@ impl Target {
         let mut target = Self {
             gpu: Rc::clone(gpu),
             depth,
+            hdr,
             color,
             extent,
             framebuffers: Vec::new(),
+            overlay_framebuffers: Vec::new(),
         };
-        let views = match &target.color {
-            Color::Offscreen(image) => std::slice::from_ref(&image.view),
-            Color::Window(window) => &window.views,
+        let color_views: Vec<vk::ImageView> = match &target.color {
+            Color::Offscreen(image) => vec![image.view],
+            Color::Window(window) => window.views.clone(),
+        };
+        let views: Vec<vk::ImageView> = if target.hdr.is_some() {
+            vec![target.hdr.as_ref().unwrap().view]
+        } else {
+            color_views.clone()
         };
         for view in views {
-            let attachments = [*view, target.depth.view];
+            let attachments = [view, target.depth.view];
             let info = vk::FramebufferCreateInfo::default()
                 .render_pass(pipelines.render_pass)
                 .attachments(&attachments)
@@ -77,7 +100,49 @@ impl Target {
                 .framebuffers
                 .push(unsafe { gpu.device.create_framebuffer(&info, None) }.map_err(vk_error)?);
         }
+        for view in color_views {
+            let attachments = [view];
+            let info = vk::FramebufferCreateInfo::default()
+                .render_pass(pipelines.color_pass)
+                .attachments(&attachments)
+                .width(width)
+                .height(height)
+                .layers(1);
+            target.overlay_framebuffers.push(
+                unsafe { gpu.device.create_framebuffer(&info, None) }.map_err(vk_error)?,
+            );
+        }
         Ok(target)
+    }
+
+    pub fn hdr_view(&self) -> Option<vk::ImageView> {
+        self.hdr.as_ref().map(|image| image.view)
+    }
+
+    pub fn hdr_image(&self) -> Option<vk::Image> {
+        self.hdr.as_ref().map(|image| image.raw)
+    }
+
+    pub fn overlay_framebuffer(&self, index: usize) -> vk::Framebuffer {
+        self.overlay_framebuffers
+            .get(index)
+            .copied()
+            .unwrap_or(vk::Framebuffer::null())
+    }
+
+    pub fn color_views(&self) -> Vec<vk::ImageView> {
+        match &self.color {
+            Color::Offscreen(image) => vec![image.view],
+            Color::Window(window) => window.views.clone(),
+        }
+    }
+
+    pub fn scene_framebuffer(&self, index: usize) -> vk::Framebuffer {
+        if self.hdr.is_some() {
+            self.framebuffers[0]
+        } else {
+            self.framebuffers[index]
+        }
     }
 
     pub fn offscreen(&self) -> Result<&Image> {
@@ -126,6 +191,9 @@ impl Target {
 impl Drop for Target {
     fn drop(&mut self) {
         for framebuffer in self.framebuffers.drain(..) {
+            unsafe { self.gpu.device.destroy_framebuffer(framebuffer, None) };
+        }
+        for framebuffer in self.overlay_framebuffers.drain(..) {
             unsafe { self.gpu.device.destroy_framebuffer(framebuffer, None) };
         }
     }

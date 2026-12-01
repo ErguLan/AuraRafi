@@ -31,6 +31,15 @@ impl NativeEditorApplication {
                     initial_view,
                 ) {
                     Ok(project) => {
+                        if let Err(error) = raf_assets::terrain::seed_project_terrain(&project) {
+                            tracing::warn!(%error, "native terrain template seed failed");
+                            if let Some(studio) = self.studio.as_mut() {
+                                studio.set_create_error(format!(
+                                    "Project was created, but terrain initialization failed: {error}"
+                                ));
+                            }
+                            continue;
+                        }
                         remember_project(&project);
                         if with_agent {
                             self.open_agents(Some(project.path));

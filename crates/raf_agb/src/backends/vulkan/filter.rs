@@ -34,7 +34,7 @@ impl FilterPass {
             source: Image::new(
                 gpu,
                 extent,
-                raster.format,
+                raster.scene_format,
                 vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED,
                 vk::ImageAspectFlags::COLOR,
             )?,

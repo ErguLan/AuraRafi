@@ -17,7 +17,9 @@ use super::{
     AssetFilter, AssetSort, AssetViewMode, AssetsMotion, AssetsStatus, AssetsStatusKind,
     ASSET_CARD_GAP, ASSET_CARD_HEIGHT, ASSET_CARD_PITCH, ASSET_CARD_WIDTH,
     ASSET_GRID_FALLBACK_WIDTH, ASSET_GRID_PADDING_X, ASSET_LIST_PITCH, ASSET_LIST_ROW_GAP,
-    ASSET_LIST_ROW_HEIGHT, ASSET_SELECTION_BAR_HEIGHT, ASSET_TOOLBAR_HEIGHT,
+    ASSET_LIST_ROW_HEIGHT, ASSET_SCROLLBAR_GUTTER, ASSET_SELECTION_BAR_HEIGHT,
+    ASSET_TOOLBAR_CREATE_WIDTH, ASSET_TOOLBAR_GAP, ASSET_TOOLBAR_HEIGHT,
+    ASSET_TOOLBAR_ICON_BUTTON_SIZE, ASSET_TOOLBAR_IMPORT_WIDTH, ASSET_TOOLBAR_PADDING_X,
 };
 
 /// Virtual assets that are always available in a Game project. They are
@@ -116,108 +118,178 @@ pub(super) fn asset_toolbar(
     pending: bool,
     visible_count: usize,
     total_count: usize,
+    compact: bool,
 ) -> UiNode {
     let tokens = palette.tokens();
-    let toolbar = UiNode::new("assets.toolbar", UiNodeKind::Toolbar)
+    let mut toolbar = UiNode::new("assets.toolbar", UiNodeKind::Toolbar)
         .with_class("assets-toolbar")
         .with_layout(UiLayout {
             flow: UiFlow::Row,
             align_items: UiAlign::Center,
-            gap: 6.0,
-            padding: UiSpacing::xy(10.0, 3.0),
+            gap: ASSET_TOOLBAR_GAP,
+            padding: UiSpacing::xy(ASSET_TOOLBAR_PADDING_X, 3.0),
             ..UiLayout::fixed(0.0, ASSET_TOOLBAR_HEIGHT).with_width_mode(UiSizeMode::Fill)
+        });
+
+    let mut import = UiNode::new("assets.import-trigger", UiNodeKind::Button)
+        .with_class("asset-action asset-import-trigger")
+        .with_icon(
+            UiIcon::new(UiIconId::File)
+                .with_size(UiIconSize::Custom(16))
+                .with_tint(tokens.text),
+        )
+        .with_tooltip_key("electronics.footprint.import_file")
+        .with_accessibility_label_key("electronics.footprint.import_file")
+        .with_layout(UiLayout::fixed(
+            if compact {
+                ASSET_TOOLBAR_ICON_BUTTON_SIZE
+            } else {
+                ASSET_TOOLBAR_IMPORT_WIDTH
+            },
+            ASSET_TOOLBAR_ICON_BUTTON_SIZE,
+        ))
+        .focusable()
+        .with_event(UiEventBinding::command(
+            UiEventKind::Click,
+            "assets.import-open",
+        ))
+        .with_event(UiEventBinding::command(
+            UiEventKind::KeyPress("enter".to_string()),
+            "assets.import-open",
+        ))
+        .with_event(UiEventBinding::command(
+            UiEventKind::KeyPress("space".to_string()),
+            "assets.import-open",
+        ));
+    if !compact {
+        import = import
+            .with_text_key("electronics.footprint.import_file")
+            .with_text_style(UiTextStyle::button(tokens.text));
+    }
+    toolbar = toolbar.with_child(import);
+
+    let mut create = UiNode::new("assets.create-trigger", UiNodeKind::Button)
+        .with_class(if create_open {
+            "asset-action asset-create-trigger asset-create-trigger-open"
+        } else {
+            "asset-action asset-create-trigger"
         })
-        .with_child(
-            // Primary entry point for the declarative import modal. The host
-            // listens for `assets.import-open`, opens the modal and focuses
-            // `assets.import.name`. The actual file dialog/drop path remains
-            // native because RafUI surfaces never touch the filesystem.
-            UiNode::new("assets.import-trigger", UiNodeKind::Button)
-                .with_class("asset-action asset-import-trigger")
-                .with_text_key("electronics.footprint.import_file")
-                .with_accessibility_label_key("electronics.footprint.import_file")
-                .with_icon(UiIcon::new(UiIconId::Add).with_size(UiIconSize::Small))
-                .with_layout(UiLayout::fixed(88.0, 26.0))
-                .focusable()
-                .with_event(UiEventBinding::command(
-                    UiEventKind::Click,
-                    "assets.import-open",
-                ))
-                .with_event(UiEventBinding::command(
-                    UiEventKind::KeyPress("enter".to_string()),
-                    "assets.import-open",
-                ))
-                .with_event(UiEventBinding::command(
-                    UiEventKind::KeyPress("space".to_string()),
-                    "assets.import-open",
-                )),
+        .with_icon(
+            UiIcon::new(UiIconId::Add)
+                .with_size(UiIconSize::Custom(16))
+                .with_tint(tokens.text),
         )
-        .with_child(
-            UiNode::new("assets.create-trigger", UiNodeKind::Button)
-                .with_class(if create_open {
-                    "asset-action asset-create-trigger asset-create-trigger-open"
-                } else {
-                    "asset-action asset-create-trigger"
-                })
-                .with_text_key("app.assets_create")
-                .with_accessibility_label_key("app.assets_create")
-                .with_layout(UiLayout::fixed(84.0, 26.0))
-                .focusable()
-                .with_event(UiEventBinding::command(
-                    UiEventKind::Click,
-                    "assets.create-menu.toggle",
-                ))
-                .with_event(UiEventBinding::command(
-                    UiEventKind::KeyPress("enter".to_string()),
-                    "assets.create-menu.toggle",
-                ))
-                .with_event(UiEventBinding::command(
-                    UiEventKind::KeyPress("space".to_string()),
-                    "assets.create-menu.toggle",
-                )),
-        )
-        .with_child(
-            UiNode::new("assets.refresh", UiNodeKind::Button)
-                .with_class(if pending {
-                    "asset-action asset-action-busy"
-                } else {
-                    "asset-action"
-                })
-                .with_icon(UiIcon::new(UiIconId::Refresh).with_size(UiIconSize::Small))
-                .with_tooltip_key("app.refresh_assets")
-                .with_accessibility_label_key("app.refresh_assets")
-                .with_layout(UiLayout::fixed(26.0, 26.0))
-                .focusable()
-                .with_event(UiEventBinding::command(
-                    UiEventKind::Click,
-                    "assets.refresh",
-                ))
-                .with_event(UiEventBinding::command(
-                    UiEventKind::KeyPress("enter".to_string()),
-                    "assets.refresh",
-                ))
-                .with_event(UiEventBinding::command(
-                    UiEventKind::KeyPress("space".to_string()),
-                    "assets.refresh",
-                )),
-        )
-        .with_child(breadcrumb(palette, filter))
-        .with_child(
-            UiNode::new("assets.toolbar.spacer", UiNodeKind::Panel)
-                .with_layout(UiLayout::fixed(0.0, 1.0).with_width_mode(UiSizeMode::Fill)),
-        )
-        .with_child(
+        .with_tooltip_key("app.assets_create")
+        .with_accessibility_label_key("app.assets_create")
+        .with_layout(UiLayout::fixed(
+            if compact {
+                ASSET_TOOLBAR_ICON_BUTTON_SIZE
+            } else {
+                ASSET_TOOLBAR_CREATE_WIDTH
+            },
+            ASSET_TOOLBAR_ICON_BUTTON_SIZE,
+        ))
+        .focusable()
+        .with_event(UiEventBinding::command(
+            UiEventKind::Click,
+            "assets.create-menu.toggle",
+        ))
+        .with_event(UiEventBinding::command(
+            UiEventKind::KeyPress("enter".to_string()),
+            "assets.create-menu.toggle",
+        ))
+        .with_event(UiEventBinding::command(
+            UiEventKind::KeyPress("space".to_string()),
+            "assets.create-menu.toggle",
+        ));
+    if !compact {
+        create = create
+            .with_text_key("app.assets_create")
+            .with_text_style(UiTextStyle::button(tokens.text));
+    }
+    toolbar = toolbar.with_child(create);
+
+    toolbar = toolbar.with_child(
+        UiNode::new("assets.refresh", UiNodeKind::Button)
+            .with_class(if pending {
+                "asset-action asset-action-busy"
+            } else {
+                "asset-action"
+            })
+            .with_icon(
+                UiIcon::new(UiIconId::Refresh)
+                    .with_size(UiIconSize::Custom(16))
+                    .with_tint(tokens.text_muted),
+            )
+            .with_tooltip_key("app.refresh_assets")
+            .with_accessibility_label_key("app.refresh_assets")
+            .with_layout(UiLayout::fixed(
+                ASSET_TOOLBAR_ICON_BUTTON_SIZE,
+                ASSET_TOOLBAR_ICON_BUTTON_SIZE,
+            ))
+            .focusable()
+            .with_event(UiEventBinding::command(
+                UiEventKind::Click,
+                "assets.refresh",
+            ))
+            .with_event(UiEventBinding::command(
+                UiEventKind::KeyPress("enter".to_string()),
+                "assets.refresh",
+            ))
+            .with_event(UiEventBinding::command(
+                UiEventKind::KeyPress("space".to_string()),
+                "assets.refresh",
+            )),
+    );
+
+    if !compact {
+        toolbar = toolbar.with_child(breadcrumb(palette, filter));
+    }
+    toolbar = toolbar.with_child(
+        UiNode::new("assets.toolbar.spacer", UiNodeKind::Panel).with_layout(UiLayout {
+            grow: 1.0,
+            ..UiLayout::fixed(0.0, 1.0).with_width_mode(UiSizeMode::Fill)
+        }),
+    );
+
+    if !compact {
+        toolbar = toolbar.with_child(
             UiNode::new("assets.count", UiNodeKind::Label)
                 .with_class("asset-count")
                 .with_text_value(format!("{visible_count} / {total_count}"))
                 .with_text_style(UiTextStyle::body(tokens.text_muted))
                 .with_text_overflow(UiTextOverflow::Ellipsis)
                 .with_layout(UiLayout::fit_content()),
-        )
-        .with_child(
+        );
+    }
+
+    if compact {
+        toolbar = toolbar.with_child(
+            UiNode::new("assets.sort", UiNodeKind::Button)
+                .with_class("asset-action")
+                .with_icon(
+                    UiIcon::new(UiIconId::Filter)
+                        .with_size(UiIconSize::Custom(16))
+                        .with_tint(tokens.text_muted),
+                )
+                .with_tooltip_key(sort.label_key())
+                .with_accessibility_label_key(sort.label_key())
+                .with_layout(UiLayout::fixed(
+                    ASSET_TOOLBAR_ICON_BUTTON_SIZE,
+                    ASSET_TOOLBAR_ICON_BUTTON_SIZE,
+                ))
+                .focusable()
+                .with_event(UiEventBinding::command(
+                    UiEventKind::Click,
+                    "assets.sort.toggle",
+                )),
+        );
+    } else {
+        toolbar = toolbar.with_child(
             UiNode::new("assets.sort", UiNodeKind::Button)
                 .with_class("asset-action")
                 .with_text_key(sort.label_key())
+                .with_text_style(UiTextStyle::button(tokens.text))
                 .with_accessibility_label_key(sort.label_key())
                 .with_layout(UiLayout::fit_content().with_text_safe_area(true))
                 .focusable()
@@ -225,49 +297,61 @@ pub(super) fn asset_toolbar(
                     UiEventKind::Click,
                     "assets.sort.toggle",
                 )),
-        )
-        .with_child(
-            UiNode::new("assets.view", UiNodeKind::Button)
-                .with_class("asset-action")
-                .with_icon(
-                    UiIcon::new(if view == AssetViewMode::Grid {
-                        UiIconId::Menu
-                    } else {
-                        UiIconId::Grid
-                    })
-                    .with_size(UiIconSize::Small),
-                )
-                .with_tooltip_key(if view == AssetViewMode::Grid {
-                    "app.assets_view_list"
-                } else {
-                    "app.assets_view_grid"
-                })
-                .with_accessibility_label_key(if view == AssetViewMode::Grid {
-                    "app.assets_view_list"
-                } else {
-                    "app.assets_view_grid"
-                })
-                .with_layout(UiLayout::fixed(26.0, 26.0))
-                .focusable()
-                .with_event(UiEventBinding::command(
-                    UiEventKind::Click,
-                    "assets.view.toggle",
-                )),
-        )
-        .with_child(
-            UiNode::new("assets.open-folder", UiNodeKind::Button)
-                .with_class("asset-action")
-                .with_icon(UiIcon::new(UiIconId::Folder).with_size(UiIconSize::Small))
-                .with_tooltip_key("app.open_folder")
-                .with_accessibility_label_key("app.open_folder")
-                .with_layout(UiLayout::fixed(26.0, 26.0))
-                .focusable()
-                .with_event(UiEventBinding::command(
-                    UiEventKind::Click,
-                    "assets.open-folder",
-                )),
         );
-    toolbar
+    }
+
+    toolbar = toolbar.with_child(
+        UiNode::new("assets.view", UiNodeKind::Button)
+            .with_class("asset-action")
+            .with_icon(
+                UiIcon::new(if view == AssetViewMode::Grid {
+                    UiIconId::Menu
+                } else {
+                    UiIconId::Grid
+                })
+                .with_size(UiIconSize::Custom(16))
+                .with_tint(tokens.text_muted),
+            )
+            .with_tooltip_key(if view == AssetViewMode::Grid {
+                "app.assets_view_list"
+            } else {
+                "app.assets_view_grid"
+            })
+            .with_accessibility_label_key(if view == AssetViewMode::Grid {
+                "app.assets_view_list"
+            } else {
+                "app.assets_view_grid"
+            })
+            .with_layout(UiLayout::fixed(
+                ASSET_TOOLBAR_ICON_BUTTON_SIZE,
+                ASSET_TOOLBAR_ICON_BUTTON_SIZE,
+            ))
+            .focusable()
+            .with_event(UiEventBinding::command(
+                UiEventKind::Click,
+                "assets.view.toggle",
+            )),
+    );
+    toolbar.with_child(
+        UiNode::new("assets.open-folder", UiNodeKind::Button)
+            .with_class("asset-action")
+            .with_icon(
+                UiIcon::new(UiIconId::Folder)
+                    .with_size(UiIconSize::Custom(16))
+                    .with_tint(tokens.text_muted),
+            )
+            .with_tooltip_key("app.open_folder")
+            .with_accessibility_label_key("app.open_folder")
+            .with_layout(UiLayout::fixed(
+                ASSET_TOOLBAR_ICON_BUTTON_SIZE,
+                ASSET_TOOLBAR_ICON_BUTTON_SIZE,
+            ))
+            .focusable()
+            .with_event(UiEventBinding::command(
+                UiEventKind::Click,
+                "assets.open-folder",
+            )),
+    )
 }
 
 fn breadcrumb(palette: StudioUiPalette, filter: AssetFilter) -> UiNode {
@@ -502,7 +586,7 @@ pub(super) fn asset_card(
         format!("assets.context-menu:{row}"),
     ))
     .with_style(UiStyle {
-        fill: tokens.surface,
+        fill: tokens.surface_raised,
         border: if highlighted {
             tokens.accent
         } else {
@@ -666,6 +750,25 @@ fn card_actions_row(palette: StudioUiPalette, id: &str, row: &str) -> UiNode {
             UiNode::new(format!("{id}.spacer"), UiNodeKind::Panel)
                 .with_layout(UiLayout::fixed(0.0, 1.0).with_width_mode(UiSizeMode::Fill)),
         );
+    if is_builtin_row(row) && !is_builtin_light_row(row) {
+        actions = actions.with_child(
+            UiNode::new(format!("{id}.insert"), UiNodeKind::Button)
+                .with_class("asset-card-action")
+                .with_layout(UiLayout::fixed(20.0, 20.0))
+                .with_icon(
+                    UiIcon::new(UiIconId::Add)
+                        .with_size(UiIconSize::Custom(16))
+                        .with_tint(tokens.text),
+                )
+                .with_tooltip_key("assets.insert")
+                .with_accessibility_label_key("assets.insert")
+                .focusable()
+                .with_event(UiEventBinding::command(
+                    UiEventKind::Click,
+                    asset_open_command(row),
+                )),
+        );
+    }
     if !is_builtin_row(row) {
         for (suffix, icon, label_key, command) in [
             (
@@ -1061,7 +1164,7 @@ pub fn asset_grid_columns(viewport_width: f32) -> usize {
     if !viewport_width.is_finite() {
         return 1;
     }
-    let content = (viewport_width - ASSET_GRID_PADDING_X * 2.0).max(0.0);
+    let content = (viewport_width - ASSET_GRID_PADDING_X * 2.0 - ASSET_SCROLLBAR_GUTTER).max(0.0);
     (((content + ASSET_CARD_GAP) / (ASSET_CARD_WIDTH + ASSET_CARD_GAP)).floor() as usize).max(1)
 }
 
@@ -1278,7 +1381,7 @@ pub(super) fn asset_matches(row: &str, query: &str, filter: AssetFilter) -> bool
 
 pub(super) fn asset_icon(name: &str) -> UiIconId {
     if raf_assets::animation_asset::is_animation_asset(name) {
-        return UiIconId::Play;
+        return UiIconId::Clock;
     }
     if name.starts_with("builtin://interface/") || name.to_ascii_lowercase().ends_with(".ui.ron") {
         return UiIconId::Frame;
@@ -1312,9 +1415,11 @@ pub(super) fn asset_icon(name: &str) -> UiIconId {
         Some(extension) if is_script_file(&format!("asset.{extension}")) => UiIconId::Script,
         Some("pcb") => UiIconId::Pcb,
         Some("sch") | Some("kicad_sch") => UiIconId::Schematic,
+        Some("wav") | Some("mp3") | Some("ogg") | Some("flac") => UiIconId::Play,
         Some("png") | Some("jpg") | Some("jpeg") | Some("bmp") | Some("tga") | Some("webp")
-        | Some("svg") | Some("obj") | Some("gltf") | Some("glb") | Some("fbx") | Some("stl")
-        | Some("wav") | Some("mp3") | Some("ogg") | Some("flac") => UiIconId::Assets,
+        | Some("svg") | Some("obj") | Some("gltf") | Some("glb") | Some("fbx") | Some("stl") => {
+            UiIconId::Assets
+        }
         _ => UiIconId::File,
     }
 }

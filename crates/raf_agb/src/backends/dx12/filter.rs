@@ -29,8 +29,8 @@ pub(super) fn supported(support: D3D12_FORMAT_SUPPORT1) -> bool {
     )
 }
 
-pub(super) fn capability(device: &ID3D12Device) -> EffectSupport {
-    if supported(super::format_support(device, COLOR)) {
+pub(super) fn capability(device: &ID3D12Device, format: DXGI_FORMAT) -> EffectSupport {
+    if supported(super::format_support(device, format)) {
         EffectSupport::yes()
     } else {
         EffectSupport::no("the adapter cannot read the scene color format")
@@ -53,11 +53,11 @@ pub(super) struct FilterPass {
 }
 
 impl FilterPass {
-    pub fn new(device: &ID3D12Device, extent: [u32; 2]) -> Result<Self> {
+    pub fn new(device: &ID3D12Device, extent: [u32; 2], format: DXGI_FORMAT) -> Result<Self> {
         let source = image(
             device,
             extent,
-            COLOR,
+            format,
             D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
             SOURCE_STATE,
         )?;
@@ -102,7 +102,7 @@ impl FilterPass {
             device.CreateRenderTargetView(&source, None, rtv);
             device.CreateShaderResourceView(
                 &source,
-                Some(&view(COLOR)),
+                Some(&view(format)),
                 srv_heap.GetCPUDescriptorHandleForHeapStart(),
             );
         }

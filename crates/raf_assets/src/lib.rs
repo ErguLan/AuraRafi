@@ -11,10 +11,13 @@ pub mod browser;
 pub mod authoring_catalog;
 pub mod image_asset;
 pub mod importer;
+pub mod material_document;
 pub mod ingress;
+pub mod lighting;
 pub mod model_asset;
 pub mod primitive_manifest;
 pub mod primitives;
+pub mod terrain;
 
 pub use browser::AssetBrowser;
 pub use image_asset::{decode_image, image_output_dimensions, DecodedImage};
@@ -23,9 +26,10 @@ pub use importer::{
     ImportReport, ModelImportMetadata,
 };
 pub use model_asset::{
-    load_static_model, ImportedMesh, ImportedModel, ModelBounds, ModelDependency,
-    ModelDependencyKind, ModelMaterial, MAX_MODEL_FILE_BYTES, MAX_MODEL_MATERIALS,
-    MAX_MODEL_NODE_DEPTH, MAX_MODEL_TEXTURES, MAX_MODEL_TRIANGLES,
+    load_static_model, load_static_model_with_embedded_images, ImportedImage, ImportedMesh,
+    ImportedModel, ModelBounds, ModelDependency, ModelDependencyKind, ModelMaterial,
+    MAX_MODEL_FILE_BYTES, MAX_MODEL_MATERIALS, MAX_MODEL_NODE_DEPTH, MAX_MODEL_TEXTURES,
+    MAX_MODEL_TRIANGLES,
 };
 pub use ingress::{
     decode_texture, thumbnail, AssetIngressError, DecodedTexture, TextureDecodeLimits,

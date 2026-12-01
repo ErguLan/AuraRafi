@@ -1,6 +1,7 @@
 //! The retained rendering contract that editor surfaces can emit directly.
 //! Native code and the benchmark reference remain behind the executor boundary.
 
+mod baked;
 mod contract;
 mod coverage;
 mod encode;
@@ -11,6 +12,7 @@ pub mod startup;
 /// One resident in a layered composition. Re-exported here because `device` is
 /// an implementation module; backends and hosts compose through `product`.
 pub use crate::device::Layer;
+pub use baked::*;
 pub use contract::*;
 pub use coverage::{Coverage, Feature, CAD_COVERAGE, COVERAGE};
 pub use paint_style::{
@@ -27,7 +29,7 @@ use std::{
 
 use crate::{
     capabilities::GraphicsMemoryBudget, handles::MeshHandle, AdapterInfo, Backend, Device, Error,
-    FrameMetrics, Instance, Output, ResourcePatch, Result,
+    FrameMetrics, Instance, Output, ResourcePatch, Result, Vertex,
 };
 
 use self::encode::InstanceStyle;
@@ -51,11 +53,22 @@ pub struct MeshSpan {
     pub indices: Option<Range<u32>>,
 }
 
+/// One in-place replacement of a retained [`MeshSlot`](crate::product::MeshSlot).
+#[derive(Clone, Copy, Debug)]
+pub struct MeshSlotPatch<'a> {
+    pub slot: u32,
+    pub vertices: &'a [Vertex],
+    /// Slot-local triangle indices. AGB offsets them into the packet stream and
+    /// pads the remaining capacity with degenerate triangles.
+    pub indices: &'a [u32],
+}
+
 struct Entry {
     native: MeshHandle,
     revision: u64,
     clear: [f32; 4],
     meshes: HashMap<(u32, bool), MeshSpan>,
+    slots: HashMap<u32, MeshSlotSpan>,
     instances: HashMap<usize, Range<u32>>,
     instance_styles: HashMap<usize, InstanceStyle>,
 }
@@ -96,6 +109,13 @@ impl<B: Backend> ProductDevice<B> {
         self.device.supports_shadows()
     }
 
+    /// True when the executor owns the bounded local spot-shadow atlas.
+    /// Backends that return false keep local lighting but never sample a
+    /// shadow atlas.
+    pub fn supports_local_shadows(&self) -> bool {
+        self.device.supports_local_shadows()
+    }
+
     pub fn supports_scene_filter(&self) -> bool {
         self.device.supports_scene_filter()
     }
@@ -110,6 +130,11 @@ impl<B: Backend> ProductDevice<B> {
     /// packet. Upper layers keep the full-packet fingerprint when false.
     pub fn supports_frame_instance_patches(&self) -> bool {
         self.device.supports_frame_instance_patches()
+    }
+
+    /// True when the executor accepts fixed mesh-slot geometry patches.
+    pub fn supports_frame_mesh_patches(&self) -> bool {
+        self.device.supports_frame_mesh_patches()
     }
 
     pub fn ledger(&self) -> crate::memory_ledger::GraphicsLedgerSnapshot {
@@ -150,6 +175,7 @@ impl<B: Backend> ProductDevice<B> {
                 revision,
                 clear: encoded.clear,
                 meshes: encoded.meshes,
+                slots: encoded.slots,
                 instances: encoded.instances,
                 instance_styles: encoded.instance_styles,
             },
@@ -200,7 +226,11 @@ impl<B: Backend> ProductDevice<B> {
                     {
                         return Err(Error::Invalid("instance patch contains a non-finite value"));
                     }
-                    instance.raster_kind = style.raster_kind;
+                    // The packet owns the material and pipeline bits, while
+                    // the high byte is a per-frame baked-slot selection that
+                    // must survive an instance patch.
+                    instance.raster_kind = (style.raster_kind & !baked::RASTER_BAKED_MASK)
+                        | (instance.raster_kind & baked::RASTER_BAKED_MASK);
                     encode::multiply(&mut instance.tint, style.tint);
                     data.push(instance);
                 }
@@ -236,10 +266,81 @@ impl<B: Backend> ProductDevice<B> {
         Ok(())
     }
 
+    /// Replaces the geometry of retained mesh slots without rebuilding the
+    /// packet. `vertices` and `indices` are slot-local; this method offsets the
+    /// indices into the prepared stream and pads the index capacity with
+    /// degenerate triangles, so a smaller LOD never leaves stale triangles
+    /// addressable by the fixed draw.
+    pub fn patch_frame_meshes(
+        &mut self,
+        handle: PacketHandle,
+        patches: &[MeshSlotPatch<'_>],
+    ) -> Result<()> {
+        if !self.device.supports_frame_mesh_patches() {
+            return Err(Error::Unsupported("mesh slot patches on this executor"));
+        }
+        let mut prepared: Vec<(u32, &[Vertex], u32, Vec<u32>)> =
+            Vec::with_capacity(patches.len());
+        {
+            let entry = self.entry(handle)?;
+            for patch in patches {
+                let span = entry
+                    .slots
+                    .get(&patch.slot)
+                    .ok_or(Error::Invalid("mesh slot patch on an unknown slot"))?;
+                let capacity_vertices = span.vertices.len();
+                let capacity_indices = span.indices.len();
+                if patch.vertices.len() > capacity_vertices
+                    || patch.indices.len() > capacity_indices
+                    || patch.indices.len() % 3 != 0
+                    || patch
+                        .vertices
+                        .iter()
+                        .any(|vertex| {
+                            !vertex
+                                .position
+                                .iter()
+                                .chain(&vertex.uv)
+                                .chain(&vertex.rgba)
+                                .chain(&vertex.normal)
+                                .chain(&vertex.uv1)
+                                .all(|value| value.is_finite())
+                        })
+                    || patch
+                        .indices
+                        .iter()
+                        .any(|index| *index as usize >= patch.vertices.len().max(1))
+                {
+                    return Err(Error::Invalid("mesh slot patch exceeds its capacity"));
+                }
+                let mut indices = Vec::with_capacity(capacity_indices);
+                indices.extend(
+                    patch
+                        .indices
+                        .iter()
+                        .map(|index| span.vertices.start + *index),
+                );
+                indices.resize(capacity_indices, span.vertices.start);
+                prepared.push((span.vertices.start, patch.vertices, span.indices.start, indices));
+            }
+        }
+        for (vertex_first, vertices, index_first, indices) in prepared {
+            self.device.patch(
+                handle.native,
+                ResourcePatch::Mesh {
+                    vertex_first,
+                    vertices,
+                    index_first,
+                    indices: &indices,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     /// Locates a source mesh in the prepared native streams. A mesh used by
     /// both pipelines has a separate unlit and lit span.
-    pub fn mesh_span(
-        &self,
+    pub fn mesh_span(        &self,
         handle: PacketHandle,
         mesh: u32,
         lit: bool,

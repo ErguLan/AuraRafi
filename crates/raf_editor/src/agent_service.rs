@@ -656,6 +656,10 @@ impl AgentService {
                     let changed = match action {
                         AgentEditorAction::Undo => document.history.undo(&mut document.scene),
                         AgentEditorAction::Redo => document.history.redo(&mut document.scene),
+                        AgentEditorAction::RefreshAssets => {
+                            workspace.catalog.refresh();
+                            false
+                        }
                     };
                     if changed {
                         ledger.observe_document(crate::scene_history::scene_fingerprint(
@@ -1063,6 +1067,7 @@ impl ToolExecutor for DurableExecutor<'_> {
                 result.changed |= match action {
                     AgentEditorAction::Undo => self.history.undo(self.inner.scene),
                     AgentEditorAction::Redo => self.history.redo(self.inner.scene),
+                    AgentEditorAction::RefreshAssets => false,
                 };
             }
             if result.changed {

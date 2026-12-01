@@ -2,6 +2,7 @@
 use crate::audio::RuntimeAudio;
 use crate::loading::{failure_diagnostic, stage_diagnostic, PreparationLoading};
 use crate::surface::player_surface;
+use crate::terrain_frame::TerrainFrameCache;
 use raf_core::{i18n::t, InputKey, InputOwner, InputRegionId, InputRouter, InputSnapshot};
 use raf_render::api_graphic_basic::device::{BasicBackendType, BasicDevice};
 use raf_render::api_graphic_basic::frame_scheduler::{
@@ -109,6 +110,7 @@ pub struct PlayerSession {
     router: InputRouter,
     renderer: Option<SceneRenderer>,
     device: Option<BasicDevice>,
+    terrain_frame: TerrainFrameCache,
     audio: RuntimeAudio,
     root: Option<PathBuf>,
     status: RuntimeStatus,
@@ -195,6 +197,7 @@ impl PlayerSession {
             router: InputRouter::default(),
             renderer: None,
             device: None,
+            terrain_frame: TerrainFrameCache::default(),
             root: None,
             status: RuntimeStatus {
                 instance,
@@ -523,6 +526,7 @@ impl PlayerSession {
                 world.set_focused(self.focused);
                 self.cached_canvas = None;
                 self.surface_key = None;
+                self.terrain_frame.clear();
                 self.router.cancel_all();
                 let mut renderer = SceneRenderer::new(1, 1);
                 renderer.set_asset_root(Some(root.join("assets")));
@@ -1390,7 +1394,9 @@ impl PlayerSession {
         let revision = world
             .presentation_revision()
             .wrapping_mul(31)
-            .wrapping_add(self.game_ui.revision());
+            .wrapping_add(self.game_ui.revision())
+            .wrapping_mul(31)
+            .wrapping_add(world.terrain().render_revision());
         let particles_animating = world.project_settings().particle_runtime.enabled
             && world.scene.iter().any(|(_, node)| {
                 node.particle_system.as_ref().is_some_and(|component| {
@@ -1455,7 +1461,8 @@ impl PlayerSession {
         };
         let render_started = Instant::now();
         let build_started = Instant::now();
-        let mut frame = self.renderer.as_mut()?.build_frame(
+        let terrain_frame = self.terrain_frame.frame(world.terrain());
+        let mut frame = self.renderer.as_mut()?.build_frame_with_terrain(
             &world.scene,
             &camera,
             source_size[0] as f32,
@@ -1465,6 +1472,7 @@ impl PlayerSession {
             raf_render::scene_renderer::SCENE_LIGHT_DIRECTION.normalize(),
             options,
             None,
+            terrain_frame,
         );
         self.diagnostic_scene_build_ms += build_started.elapsed().as_secs_f64() * 1000.0;
         self.last_scene_stats = frame.stats.clone();

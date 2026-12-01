@@ -77,6 +77,20 @@ impl Gpu {
         .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE | vk::FormatFeatureFlags::COLOR_ATTACHMENT)
     }
 
+    pub fn supports_hdr_color(&self, format: vk::Format) -> bool {
+        unsafe {
+            self.instance
+                .raw
+                .get_physical_device_format_properties(self.physical, format)
+        }
+        .optimal_tiling_features
+        .contains(
+            vk::FormatFeatureFlags::SAMPLED_IMAGE
+                | vk::FormatFeatureFlags::COLOR_ATTACHMENT
+                | vk::FormatFeatureFlags::COLOR_ATTACHMENT_BLEND,
+        )
+    }
+
     pub fn supports_sampled_depth(&self, format: vk::Format) -> bool {
         unsafe {
             self.instance

@@ -16,9 +16,20 @@ struct CpuShadowDepth {
 }
 
 #[derive(Debug, Clone)]
+pub struct ShadowCasterMaterial {
+    /// Alpha cutoff used by `MaterialAlphaMode::Mask`.
+    pub alpha_cutoff: f32,
+    /// Project-relative base-color texture that carries the mask.
+    pub base_color_texture: Option<Arc<str>>,
+}
+
+#[derive(Debug, Clone)]
 pub struct ShadowCaster {
     pub mesh: Arc<BasicMesh>,
     pub model: Mat4,
+    /// Present only for Mask casters; the shadow pass carries the cutoff and
+    /// base-color texture so cutout silhouettes match the visible surface.
+    pub material: Option<ShadowCasterMaterial>,
 }
 
 #[derive(Debug)]
@@ -44,6 +55,9 @@ pub struct ShadowFrame {
     pub settings: ShadowSettings,
     pub camera: Vec3,
     pub improved: bool,
+    /// Frame-local `BasicCommandList` material row for each caster, aligned
+    /// with `geometry.casters`. Only Mask casters carry one.
+    pub materials: Vec<Option<usize>>,
 }
 
 /// Fits the visible receiver cone to one square map. Depth remains conservatively
@@ -153,6 +167,14 @@ impl ShadowGeometry {
             mix(Arc::as_ptr(&caster.mesh) as usize as u64);
             for n in caster.model.to_cols_array() {
                 mix(n.to_bits() as u64);
+            }
+            if let Some(material) = &caster.material {
+                mix(material.alpha_cutoff.to_bits() as u64);
+                if let Some(texture) = &material.base_color_texture {
+                    for byte in texture.as_bytes() {
+                        mix(*byte as u64);
+                    }
+                }
             }
         }
         key
@@ -557,6 +579,7 @@ pub(crate) mod tests {
             .map(|_| ShadowCaster {
                 mesh: Arc::clone(&mesh),
                 model: Mat4::from_scale(Vec3::splat(100.0)),
+                material: None,
             })
             .collect();
         let geometry = ShadowGeometry::new(original.geometry.view_projection, 512, casters);

@@ -320,21 +320,25 @@ impl ParticleRenderer {
                 position: Vec3::new(-0.5, -0.5, 0.0),
                 normal: Vec3::Z,
                 uv: [u0, v1],
+                uv1: [u0, v1],
             },
             BasicVertex {
                 position: Vec3::new(0.5, -0.5, 0.0),
                 normal: Vec3::Z,
                 uv: [u1, v1],
+                uv1: [u1, v1],
             },
             BasicVertex {
                 position: Vec3::new(0.5, 0.5, 0.0),
                 normal: Vec3::Z,
                 uv: [u1, v0],
+                uv1: [u1, v0],
             },
             BasicVertex {
                 position: Vec3::new(-0.5, 0.5, 0.0),
                 normal: Vec3::Z,
                 uv: [u0, v0],
+                uv1: [u0, v0],
             },
         ];
         let mesh = Arc::new(BasicMesh::new(vertices, vec![0, 1, 2, 0, 2, 3]));

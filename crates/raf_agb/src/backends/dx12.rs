@@ -1,8 +1,10 @@
 mod filter;
+mod local_shadow;
 mod memory;
 mod patch;
 mod pipeline;
 mod shadow;
+mod tonemap;
 mod viewport;
 mod window;
 
@@ -20,6 +22,12 @@ use windows::Win32::{
 };
 
 use crate::{
+    product::{
+        BakedLighting, ClusterLights, BAKED_PAGE_BYTES, BAKED_PAGE_DIMENSION, BAKED_PROBE_VECS,
+        BAKED_SLOT_TABLE_BYTES, CLUSTER_LIGHT_VECS, MAX_BAKED_PAGES, MAX_BAKED_PROBE_RECORDS,
+        MAX_BAKED_PROBE_VOLUMES, MAX_CLUSTER_CELLS, MAX_CLUSTER_LIGHTS,
+        MAX_CLUSTER_LIGHTS_PER_CELL,
+    },
     AdapterInfo, Backend, Batch, Error, Frame, FrameMetrics, FramePlan, Instance, Output,
     RasterUniforms, ResourcePatch, Result, Vertex, Workload,
 };
@@ -28,10 +36,17 @@ use memory::{buffer, copy_from_upload, copy_to_readback, footprint, image, trans
 use pipeline::{Pipelines, Stage};
 
 const COLOR: DXGI_FORMAT = DXGI_FORMAT_R8G8B8A8_UNORM;
+const HDR_COLOR: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
 const DEPTH: DXGI_FORMAT = DXGI_FORMAT_D32_FLOAT;
 const LIST: D3D12_COMMAND_LIST_TYPE = D3D12_COMMAND_LIST_TYPE_DIRECT;
-// Constant buffers must be 256-byte aligned and sized; the shader frame is 160 bytes.
+// Constant buffers must be 256-byte aligned and sized. The shader frame is
+// `size_of::<RasterUniforms>()` bytes and grows with the hero light table.
 const CAMERA_BYTES: u64 = ((size_of::<RasterUniforms>() as u64 + 255) / 256) * 256;
+const CLUSTER_LIGHT_BYTES: u64 =
+    (MAX_CLUSTER_LIGHTS * CLUSTER_LIGHT_VECS * size_of::<f32>()) as u64;
+const CLUSTER_COUNT_BYTES: u64 = (MAX_CLUSTER_CELLS * size_of::<u32>()) as u64;
+const CLUSTER_INDEX_BYTES: u64 =
+    (MAX_CLUSTER_CELLS * MAX_CLUSTER_LIGHTS_PER_CELL * size_of::<u32>()) as u64;
 const GEOMETRY_STATE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATES(
     D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER.0 | D3D12_RESOURCE_STATE_INDEX_BUFFER.0,
 );
@@ -74,26 +89,176 @@ pub struct Dx12 {
     window: Option<window::WindowTarget>,
     shadow: Option<shadow::ShadowPass>,
     filter: Option<filter::FilterPass>,
+    tonemap: Option<tonemap::TonemapPass>,
     pipelines: Pipelines,
     camera: ID3D12Resource,
+    cluster: ClusterBuffers,
     shadow_capability: EffectSupport,
     filter_capability: EffectSupport,
+    baked: BakedState,
+    /// Fixed local spot-shadow atlas, record table and caster pipelines.
+    local_shadow: local_shadow::LocalShadowPass,
+}
+
+/// Host-visible read-only tables the scene shader addresses as storage.
+///
+/// The allocations are fixed at the contract bounds so a resident never has to
+/// recreate them; frames only overwrite the used prefix.
+struct ClusterBuffers {
+    lights: ID3D12Resource,
+    counts: ID3D12Resource,
+    indices: ID3D12Resource,
+}
+
+const BAKED_DESCRIPTORS: u32 = 10;
+const BAKED_PROBE_STRIDE: u64 =
+    (MAX_BAKED_PROBE_RECORDS * BAKED_PROBE_VECS * size_of::<[f32; 4]>()) as u64;
+const BAKED_PROBE_BYTES: u64 = MAX_BAKED_PROBE_VOLUMES as u64 * BAKED_PROBE_STRIDE;
+
+struct BakedPageSlot {
+    image: ID3D12Resource,
+    hash: u64,
+}
+
+/// Device-level fixed baked-lightmap slots. The descriptor heap is stable, so
+/// a new bake rewrites descriptors and page images only.
+struct BakedState {
+    heap: ID3D12DescriptorHeap,
+    gpu_handle: u64,
+    dummy: ID3D12Resource,
+    radiance: Vec<Option<BakedPageSlot>>,
+    visibility: Vec<Option<BakedPageSlot>>,
+    slots: ID3D12Resource,
+    probes: ID3D12Resource,
+    revision: u64,
+    bytes: u64,
+}
+
+impl BakedState {
+    fn new(device: &ID3D12Device) -> Result<Self> {
+        let dummy = image(
+            device,
+            [1, 1],
+            COLOR,
+            D3D12_RESOURCE_FLAG_NONE,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+        )?;
+        let mut slots = buffer(
+            device,
+            BAKED_SLOT_TABLE_BYTES,
+            D3D12_HEAP_TYPE_UPLOAD,
+            D3D12_RESOURCE_STATE_GENERIC_READ,
+        )?;
+        write(
+            &slots,
+            |mapped| mapped.fill(0),
+            BAKED_SLOT_TABLE_BYTES as usize,
+        )?;
+        let mut probes = buffer(
+            device,
+            BAKED_PROBE_BYTES.max(16),
+            D3D12_HEAP_TYPE_UPLOAD,
+            D3D12_RESOURCE_STATE_GENERIC_READ,
+        )?;
+        write(
+            &probes,
+            |mapped| mapped.fill(0),
+            BAKED_PROBE_BYTES.max(16) as usize,
+        )?;
+        let heap = heap(
+            device,
+            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            BAKED_DESCRIPTORS,
+            D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+        )?;
+        let gpu_handle = unsafe { heap.GetGPUDescriptorHandleForHeapStart() }.ptr;
+        let state = Self {
+            heap,
+            gpu_handle,
+            dummy,
+            radiance: (0..MAX_BAKED_PAGES).map(|_| None).collect(),
+            visibility: (0..MAX_BAKED_PAGES).map(|_| None).collect(),
+            slots,
+            probes,
+            revision: u64::MAX,
+            bytes: 0,
+        };
+        state.write_descriptors(device)?;
+        Ok(state)
+    }
+
+    fn write_descriptors(&self, device: &ID3D12Device) -> Result<()> {
+        let start = unsafe { self.heap.GetCPUDescriptorHandleForHeapStart() }.ptr;
+        let step = unsafe {
+            device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+        } as usize;
+        let handle = |slot: u32| D3D12_CPU_DESCRIPTOR_HANDLE {
+            ptr: start + slot as usize * step,
+        };
+        for slot in 0..MAX_BAKED_PAGES {
+            let radiance = self.radiance[slot]
+                .as_ref()
+                .map_or(&self.dummy, |page| &page.image);
+            let visibility = self.visibility[slot]
+                .as_ref()
+                .map_or(&self.dummy, |page| &page.image);
+            unsafe {
+                device.CreateShaderResourceView(
+                    radiance,
+                    None,
+                    handle((slot as u32) * 2),
+                );
+                device.CreateShaderResourceView(
+                    visibility,
+                    None,
+                    handle((slot as u32) * 2 + 1),
+                );
+            }
+        }
+        raw_buffer_view(
+            device,
+            &self.slots,
+            BAKED_SLOT_TABLE_BYTES,
+            handle(8),
+        );
+        raw_buffer_view(
+            device,
+            &self.probes,
+            BAKED_PROBE_BYTES.max(16),
+            handle(9),
+        );
+        Ok(())
+    }
 }
 
 pub struct Resident {
     geometry: ID3D12Resource,
     vertices: [D3D12_VERTEX_BUFFER_VIEW; 2],
     indices: Option<D3D12_INDEX_BUFFER_VIEW>,
-    heaps: [Option<ID3D12DescriptorHeap>; 1],
+    heaps: [Option<ID3D12DescriptorHeap>; 2],
     textures: Vec<ID3D12Resource>,
+    _material_table: ID3D12Resource,
+    material_address: u64,
     descriptor_step: u64,
     descriptor_start: u64,
+    /// GPU handle of the first cluster SRV in the resident heap.
+    cluster_table: u64,
+    /// GPU handle of the four fixed terrain layer SRVs.
+    terrain_table: u64,
+    /// CPU/GPU handles of the two trailing local-shadow descriptors (t25/t26).
+    local_shadow_table_cpu: usize,
+    local_shadow_table: u64,
+    descriptor_groups: u32,
     batches: Vec<Batch>,
     shadow_batches: Vec<Batch>,
+    local_shadow_batches: Vec<Batch>,
 }
 
 struct Target {
     colors: Vec<ID3D12Resource>,
+    hdr: Option<ID3D12Resource>,
+    hdr_rtv: D3D12_CPU_DESCRIPTOR_HANDLE,
+    _hdr_rtv_heap: Option<ID3D12DescriptorHeap>,
     _depth: ID3D12Resource,
     _rtv: ID3D12DescriptorHeap,
     _dsv: ID3D12DescriptorHeap,
@@ -177,8 +342,34 @@ impl Dx12 {
                 D3D12_HEAP_TYPE_UPLOAD,
                 D3D12_RESOURCE_STATE_GENERIC_READ,
             )?;
+            let cluster = ClusterBuffers {
+                lights: buffer(
+                    &device,
+                    CLUSTER_LIGHT_BYTES.max(4),
+                    D3D12_HEAP_TYPE_UPLOAD,
+                    D3D12_RESOURCE_STATE_GENERIC_READ,
+                )?,
+                counts: buffer(
+                    &device,
+                    CLUSTER_COUNT_BYTES.max(4),
+                    D3D12_HEAP_TYPE_UPLOAD,
+                    D3D12_RESOURCE_STATE_GENERIC_READ,
+                )?,
+                indices: buffer(
+                    &device,
+                    CLUSTER_INDEX_BYTES.max(4),
+                    D3D12_HEAP_TYPE_UPLOAD,
+                    D3D12_RESOURCE_STATE_GENERIC_READ,
+                )?,
+            };
+            let baked = BakedState::new(&device)?;
             let shadow_capability = shadow::capability(&device);
-            let filter_capability = filter::capability(&device);
+            let local_shadow = local_shadow::LocalShadowPass::new(
+                &device,
+                pipelines.root(),
+                shadow_capability.available,
+            )?;
+            let filter_capability = filter::capability(&device, COLOR);
             let info = AdapterInfo {
                 backend: "Direct3D 12",
                 name,
@@ -200,13 +391,17 @@ impl Dx12 {
                 completed: 0,
                 pipelines,
                 camera,
+                cluster,
                 info,
                 target: None,
                 window: None,
                 shadow: None,
                 filter: None,
+                tonemap: None,
                 shadow_capability,
                 filter_capability,
+                baked,
+                local_shadow,
             })
         }
     }
@@ -222,7 +417,21 @@ impl Dx12 {
         if self.target.is_none() {
             EffectSupport::no("configure an output before the scene filter")
         } else {
-            self.filter_capability
+            let format = if self
+                .target
+                .as_ref()
+                .is_some_and(|target| target.hdr.is_some())
+            {
+                HDR_COLOR
+            } else {
+                COLOR
+            };
+            let queried = filter::capability(&self.device, format);
+            if queried.available {
+                self.filter_capability
+            } else {
+                queried
+            }
         }
     }
 
@@ -258,7 +467,24 @@ impl Backend for Dx12 {
         self.shadow_capability.available && self.info.max_texture >= crate::device::SHADOW_MAP_SIDE
     }
 
+    fn supports_local_shadows(&self) -> bool {
+        self.local_shadow.supported()
+            && self.info.max_texture >= crate::LOCAL_SHADOW_ATLAS_SIDE
+    }
+
+    fn local_shadow_bytes(&self) -> u64 {
+        self.local_shadow.bytes()
+    }
+
+    fn supports_hdr_output(&self) -> bool {
+        self.pipelines.hdr().is_some()
+    }
+
     fn supports_frame_instance_patches(&self) -> bool {
+        true
+    }
+
+    fn supports_frame_mesh_patches(&self) -> bool {
         true
     }
 
@@ -276,6 +502,129 @@ impl Backend for Dx12 {
         self.filter.as_ref().map_or(0, filter::FilterPass::bytes)
     }
 
+    fn supports_baked_lighting(&self) -> bool {
+        true
+    }
+
+    fn baked_bytes(&self) -> u64 {
+        self.baked.bytes
+    }
+
+    fn upload_baked(&mut self, payload: &BakedLighting) -> Result<()> {
+        if self.baked.revision == payload.revision {
+            return Ok(());
+        }
+        self.begin()?;
+        let device = &self.device;
+        let BakedState {
+            radiance,
+            visibility,
+            slots,
+            probes,
+            ..
+        } = &mut self.baked;
+        write(
+            slots,
+            |mapped| {
+                let bytes = bytemuck::cast_slice(&payload.slots);
+                mapped[..bytes.len()].copy_from_slice(bytes);
+            },
+            BAKED_SLOT_TABLE_BYTES as usize,
+        )?;
+        for (index, volume) in payload.probes.iter().enumerate() {
+            let Some(volume) = volume else {
+                continue;
+            };
+            let bytes = bytemuck::cast_slice(volume.records.as_slice());
+            if bytes.len() as u64 > BAKED_PROBE_STRIDE {
+                return Err(Error::Invalid("baked probe volume exceeds its slot"));
+            }
+            write(
+                probes,
+                |mapped| {
+                    let start = index as usize * BAKED_PROBE_STRIDE as usize;
+                    mapped[start..start + bytes.len()].copy_from_slice(bytes);
+                },
+                BAKED_PROBE_BYTES.max(16) as usize,
+            )?;
+        }
+        let mut staging = Vec::new();
+        for (slot, pages) in [
+            (&mut *radiance, &payload.radiance),
+            (&mut *visibility, &payload.visibility),
+        ] {
+            for index in 0..MAX_BAKED_PAGES {
+                let next = pages[index].as_ref();
+                let next_hash = next.map(|page| page.content_hash);
+                let current_hash = slot[index].as_ref().map(|page| page.hash);
+                if current_hash == next_hash {
+                    continue;
+                }
+                match next {
+                    Some(page) => {
+                        let texture = image(
+                            device,
+                            [BAKED_PAGE_DIMENSION, BAKED_PAGE_DIMENSION],
+                            COLOR,
+                            D3D12_RESOURCE_FLAG_NONE,
+                            D3D12_RESOURCE_STATE_COPY_DEST,
+                        )?;
+                        let (layout, bytes) = footprint(device, &texture);
+                        let upload = buffer(
+                            device,
+                            bytes,
+                            D3D12_HEAP_TYPE_UPLOAD,
+                            D3D12_RESOURCE_STATE_GENERIC_READ,
+                        )?;
+                        let row = (BAKED_PAGE_DIMENSION * 4) as usize;
+                        let pitch = layout.Footprint.RowPitch as usize;
+                        write(
+                            &upload,
+                            |mapped| {
+                                for (src, dst) in
+                                    page.rgba.chunks_exact(row).zip(mapped.chunks_mut(pitch))
+                                {
+                                    dst[..row].copy_from_slice(src);
+                                }
+                            },
+                            bytes as usize,
+                        )?;
+                        unsafe {
+                            copy_from_upload(&self.list, &texture, &upload, layout);
+                            transition(
+                                &self.list,
+                                &texture,
+                                D3D12_RESOURCE_STATE_COPY_DEST,
+                                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                            );
+                        }
+                        staging.push(upload);
+                        slot[index] = Some(BakedPageSlot {
+                            image: texture,
+                            hash: page.content_hash,
+                        });
+                    }
+                    None => slot[index] = None,
+                }
+            }
+        }
+        let page_count = self.baked.radiance.iter().flatten().count()
+            + self.baked.visibility.iter().flatten().count();
+        self.baked.bytes = page_count as u64 * BAKED_PAGE_BYTES
+            + payload
+                .probes
+                .iter()
+                .flatten()
+                .count()
+                .saturating_mul(BAKED_PROBE_STRIDE as usize) as u64;
+        self.submit()?;
+        self.wait()?;
+        drop(staging);
+        self.baked.write_descriptors(&self.device)?;
+        self.baked.revision = payload.revision;
+        Ok(())
+    }
+
     fn configure(&mut self, plan: &FramePlan) -> Result<()> {
         if self.window.is_some() != (plan.output == Output::Present) {
             return Err(Error::Invalid(
@@ -284,6 +633,7 @@ impl Backend for Dx12 {
         }
         self.wait()?;
         self.filter = None;
+        self.shadow = None;
         let colors = if let Some(window) = &mut self.window {
             // ResizeBuffers requires all existing back-buffer references released.
             self.target = None;
@@ -304,6 +654,30 @@ impl Backend for Dx12 {
             D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE,
             D3D12_RESOURCE_STATE_DEPTH_WRITE,
         )?;
+        let (hdr, hdr_rtv, hdr_rtv_heap) = if plan.hdr {
+            let hdr = image(
+                &self.device,
+                plan.extent,
+                HDR_COLOR,
+                D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                D3D12_RESOURCE_STATE_RENDER_TARGET,
+            )?;
+            let heap = heap(
+                &self.device,
+                D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+                1,
+                D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+            )?;
+            let handle = unsafe { heap.GetCPUDescriptorHandleForHeapStart() };
+            unsafe { self.device.CreateRenderTargetView(&hdr, None, handle) };
+            (Some(hdr), handle, Some(heap))
+        } else {
+            (
+                None,
+                D3D12_CPU_DESCRIPTOR_HANDLE { ptr: 0 },
+                None,
+            )
+        };
         let rtv = heap(
             &self.device,
             D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
@@ -335,8 +709,16 @@ impl Backend for Dx12 {
                 })
                 .collect();
             self.device.CreateDepthStencilView(&depth, None, dsv_handle);
+            self.tonemap = if plan.hdr {
+                Some(tonemap::TonemapPass::new(&self.device)?)
+            } else {
+                None
+            };
             self.target = Some(Target {
                 colors,
+                hdr,
+                hdr_rtv,
+                _hdr_rtv_heap: hdr_rtv_heap,
                 _depth: depth,
                 _rtv: rtv,
                 _dsv: dsv,
@@ -376,8 +758,7 @@ impl Backend for Dx12 {
             D3D12_RESOURCE_STATE_COPY_DEST,
         )?;
         let mut images = Vec::with_capacity(workload.textures.len());
-        for texture in &workload.textures {
-            let image = image(
+        for texture in &workload.textures {            let image = image(
                 &self.device,
                 texture.size,
                 COLOR,
@@ -404,13 +785,31 @@ impl Backend for Dx12 {
             )?;
             images.push((image, staging, layout));
         }
-        // One extra descriptor is reserved for the directional shadow map. Direct3D 12
-        // allows one shader-visible view heap per list, so scene draws bind the map
-        // through this heap instead of a second one.
+        let groups = workload.texture_group_table();
+        let materials = workload.material_table_bytes();
+        let material_table = buffer(
+            &self.device,
+            materials.len() as u64,
+            D3D12_HEAP_TYPE_UPLOAD,
+            D3D12_RESOURCE_STATE_GENERIC_READ,
+        )?;
+        write(
+            &material_table,
+            |mapped| mapped[..materials.len()].copy_from_slice(&materials),
+            materials.len(),
+        )?;
+        let material_address = unsafe { material_table.GetGPUVirtualAddress() };
+        // One descriptor is reserved for the directional shadow map and three
+        // more for the clustered light tables. Each material group owns six
+        // contiguous SRVs: t1 base, t2 unused, t3 normal, t4 metallic-roughness,
+        // t5 emissive, t6 occlusion.
+        let cluster_base = groups.len() as u32 * pipeline::MATERIAL_TEXTURE_DESCRIPTORS + 1;
+        let terrain_base = cluster_base + pipeline::CLUSTER_DESCRIPTORS;
+        let local_shadow_base = terrain_base + pipeline::TERRAIN_DESCRIPTORS;
         let heap = heap(
             &self.device,
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            images.len() as u32 + 1,
+            local_shadow_base + pipeline::LOCAL_SHADOW_DESCRIPTORS,
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         )?;
         self.begin()?;
@@ -428,7 +827,7 @@ impl Backend for Dx12 {
                 GEOMETRY_STATE,
             );
             let start = heap.GetCPUDescriptorHandleForHeapStart().ptr;
-            for (index, (image, staging, layout)) in images.iter().enumerate() {
+            for (image, staging, layout) in images.iter() {
                 copy_from_upload(&self.list, image, staging, *layout);
                 transition(
                     &self.list,
@@ -436,19 +835,71 @@ impl Backend for Dx12 {
                     D3D12_RESOURCE_STATE_COPY_DEST,
                     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                 );
+            }
+            for (group_index, group) in groups.iter().enumerate() {
+                let textures = [
+                    group[0],
+                    group[0],
+                    group[1],
+                    group[2],
+                    group[3],
+                    group[4],
+                ];
+                for (slot, texture) in textures.into_iter().enumerate() {
+                    let image = &images[texture as usize].0;
+                    let descriptor = (group_index as u32 * pipeline::MATERIAL_TEXTURE_DESCRIPTORS
+                        + slot as u32) as u64;
+                    self.device.CreateShaderResourceView(
+                        image,
+                        None,
+                        D3D12_CPU_DESCRIPTOR_HANDLE {
+                            ptr: start + (descriptor * descriptor_step) as usize,
+                        },
+                    );
+                }
+            }
+            for (slot, (table, bytes)) in [
+                (&self.cluster.lights, CLUSTER_LIGHT_BYTES),
+                (&self.cluster.counts, CLUSTER_COUNT_BYTES),
+                (&self.cluster.indices, CLUSTER_INDEX_BYTES),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                raw_buffer_view(
+                    &self.device,
+                    table,
+                    bytes,
+                    D3D12_CPU_DESCRIPTOR_HANDLE {
+                        ptr: start
+                            + (u64::from(cluster_base) + slot as u64) as usize
+                                * descriptor_step as usize,
+                    },
+                );
+            }
+            for (slot, texture) in workload.terrain_layers.iter().enumerate() {
+                let image = &images[*texture as usize].0;
                 self.device.CreateShaderResourceView(
                     image,
                     None,
                     D3D12_CPU_DESCRIPTOR_HANDLE {
-                        ptr: start + index * descriptor_step as usize,
+                        ptr: start
+                            + (u64::from(terrain_base) + slot as u64) as usize
+                                * descriptor_step as usize,
                     },
                 );
             }
+            self.local_shadow.write_descriptors(
+                &self.device,
+                start + local_shadow_base as usize * descriptor_step as usize,
+                descriptor_step,
+            );
         }
         self.submit()?;
         self.wait()?;
         let address = unsafe { geometry.GetGPUVirtualAddress() };
         let descriptor_start = unsafe { heap.GetGPUDescriptorHandleForHeapStart() }.ptr;
+        let descriptor_cpu_start = unsafe { heap.GetCPUDescriptorHandleForHeapStart() }.ptr;
         Ok(Resident {
             geometry,
             vertices: [
@@ -468,12 +919,36 @@ impl Backend for Dx12 {
                 SizeInBytes: indices.len() as u32,
                 Format: DXGI_FORMAT_R32_UINT,
             }),
-            heaps: [Some(heap)],
+            heaps: [Some(heap), Some(self.baked.heap.clone())],
             textures: images.into_iter().map(|(image, _, _)| image).collect(),
+            _material_table: material_table,
+            material_address,
             descriptor_step,
             descriptor_start,
+            cluster_table: descriptor_start
+                + (u64::from(groups.len() as u32)
+                    * u64::from(pipeline::MATERIAL_TEXTURE_DESCRIPTORS)
+                    + 1)
+                    * descriptor_step,
+            terrain_table: descriptor_start
+                + (u64::from(groups.len() as u32)
+                    * u64::from(pipeline::MATERIAL_TEXTURE_DESCRIPTORS)
+                    + 1
+                    + u64::from(pipeline::CLUSTER_DESCRIPTORS))
+                    * descriptor_step,
+            local_shadow_table_cpu: descriptor_cpu_start
+                + (local_shadow_base as usize) * descriptor_step as usize,
+            local_shadow_table: descriptor_start
+                + (u64::from(groups.len() as u32)
+                    * u64::from(pipeline::MATERIAL_TEXTURE_DESCRIPTORS)
+                    + 1
+                    + u64::from(pipeline::CLUSTER_DESCRIPTORS)
+                    + u64::from(pipeline::TERRAIN_DESCRIPTORS))
+                    * descriptor_step,
+            descriptor_groups: groups.len() as u32,
             batches: workload.batches.clone(),
             shadow_batches: workload.shadow_batches.clone(),
+            local_shadow_batches: workload.local_shadow_batches.clone(),
         })
     }
 
@@ -508,13 +983,18 @@ impl Backend for Dx12 {
             .map_or(Ok(0), window::WindowTarget::current_index)?;
         self.wait()?;
         let extent = self.target.as_ref().ok_or(Error::SurfaceOutdated)?.extent;
+        let hdr = plan.hdr && self.target.as_ref().is_some_and(|target| target.hdr.is_some());
         if frame.scene_filter {
             let recreate = self
                 .filter
                 .as_ref()
                 .map_or(true, |pass| pass.extent() != extent);
             if recreate {
-                self.filter = Some(filter::FilterPass::new(&self.device, extent)?);
+                self.filter = Some(filter::FilterPass::new(
+                    &self.device,
+                    extent,
+                    if hdr { HDR_COLOR } else { COLOR },
+                )?);
             }
         } else {
             self.filter = None;
@@ -524,6 +1004,7 @@ impl Backend for Dx12 {
             .map_or((crate::device::SHADOW_MAP_SIDE, None), |(side, key)| {
                 (side, Some(key))
             });
+        let hdr = plan.hdr && self.target.as_ref().is_some_and(|target| target.hdr.is_some());
         let shadow_upload = if let Some(parameters) = frame.shadow {
             if self
                 .shadow
@@ -535,6 +1016,7 @@ impl Backend for Dx12 {
                     &self.device,
                     self.pipelines.root(),
                     side,
+                    hdr,
                 )?);
             }
             self.shadow.as_mut().unwrap().prepare(parameters)
@@ -542,6 +1024,12 @@ impl Backend for Dx12 {
             self.shadow = None;
             0
         };
+        let cluster_upload = write_cluster_tables(&self.cluster, &frame.clusters)?;
+        // Always sync the record table: the zeroed inactive header must land
+        // before a disabled frame, not only when a selection exists.
+        let local_shadow_upload = self
+            .local_shadow
+            .prepare(&frame.local_shadow_records)?;
         self.begin()?;
         let target = self.target.as_ref().ok_or(Error::SurfaceOutdated)?;
         let full = viewport::PixelRect::full(target.extent);
@@ -564,8 +1052,23 @@ impl Backend for Dx12 {
             .partition_point(|batch| batch.mode.is_scene());
         let rtv = target.rtvs[index];
         let mut shadow_draws = 0;
+        let mut local_shadow_draws = 0;
         let mut filter_draws = 0;
         unsafe {
+            if let Some(active) = frame.local_shadows {
+                self.local_shadow.write_descriptors(
+                    &self.device,
+                    resident.local_shadow_table_cpu,
+                    resident.descriptor_step,
+                );
+                local_shadow_draws = self.local_shadow.record(
+                    list,
+                    pipelines.root(),
+                    resident,
+                    active.count,
+                    active.content_key,
+                );
+            }
             if self.window.is_some() {
                 transition(
                     list,
@@ -581,7 +1084,89 @@ impl Backend for Dx12 {
                         shadow.record(list, pipelines.root(), resident, depth_key.is_some());
                 }
             }
-            if let Some(filter) = filter {
+            if hdr {
+                // Scene radiance resolves into the linear target (or the HDR
+                // filter source), then one tonemap pass writes display sRGB.
+                let (scene_rtv, scene_resource) = match filter {
+                    Some(filter) => {
+                        transition(
+                            list,
+                            filter.source(),
+                            filter::SOURCE_STATE,
+                            D3D12_RESOURCE_STATE_RENDER_TARGET,
+                        );
+                        (filter.rtv(), filter.source())
+                    }
+                    None => (
+                        target.hdr_rtv,
+                        target.hdr.as_ref().ok_or(Error::SurfaceOutdated)?,
+                    ),
+                };
+                filter_draws = u32::from(filter.is_some());
+                list.OMSetRenderTargets(1, Some(&scene_rtv), false, Some(&target.dsv));
+                set_view(list, full);
+                list.ClearRenderTargetView(scene_rtv, &frame.clear, None);
+                list.ClearDepthStencilView(target.dsv, D3D12_CLEAR_FLAG_DEPTH, 1., 0, &[]);
+                bind_scene(
+                    list,
+                    pipelines,
+                    resident,
+                    camera,
+                    shadow,
+                    self.baked.gpu_handle,
+                );
+                set_view(list, scene);
+                draw_batches(
+                    list,
+                    pipelines,
+                    shadow,
+                    resident,
+                    &resident.batches[..scene_end],
+                    pipelines.hdr(),
+                );
+                transition(
+                    list,
+                    scene_resource,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                    tonemap::HDR_SOURCE_STATE,
+                );
+                if let Some(tonemap) = &self.tonemap {
+                    tonemap.bind_source(&self.device, scene_resource);
+                    tonemap.record(
+                        list,
+                        rtv,
+                        target.extent,
+                        frame.environment[3],
+                        frame.lighting_style[1] > 0.5,
+                    );
+                }
+                transition(
+                    list,
+                    scene_resource,
+                    tonemap::HDR_SOURCE_STATE,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                );
+                // Overlays draw into the tonemapped color target and never
+                // pass through exposure or the shoulder.
+                list.OMSetRenderTargets(1, Some(&rtv), true, Some(&target.dsv));
+                set_view(list, full);
+                bind_scene(
+                    list,
+                    pipelines,
+                    resident,
+                    camera,
+                    shadow,
+                    self.baked.gpu_handle,
+                );
+                draw_batches(
+                    list,
+                    pipelines,
+                    shadow,
+                    resident,
+                    &resident.batches[scene_end..],
+                    None,
+                );
+            } else if let Some(filter) = filter {
                 filter_draws = 1;
                 transition(
                     list,
@@ -593,7 +1178,14 @@ impl Backend for Dx12 {
                 set_view(list, full);
                 list.ClearRenderTargetView(filter.rtv(), &frame.clear, None);
                 list.ClearDepthStencilView(target.dsv, D3D12_CLEAR_FLAG_DEPTH, 1., 0, &[]);
-                bind_scene(list, pipelines, resident, camera, shadow);
+                bind_scene(
+                    list,
+                    pipelines,
+                    resident,
+                    camera,
+                    shadow,
+                    self.baked.gpu_handle,
+                );
                 set_view(list, scene);
                 draw_batches(
                     list,
@@ -601,6 +1193,7 @@ impl Backend for Dx12 {
                     shadow,
                     resident,
                     &resident.batches[..scene_end],
+                    None,
                 );
                 transition(
                     list,
@@ -614,9 +1207,23 @@ impl Backend for Dx12 {
                 set_view(list, full);
                 list.ClearRenderTargetView(rtv, &frame.clear, None);
                 list.ClearDepthStencilView(target.dsv, D3D12_CLEAR_FLAG_DEPTH, 1., 0, &[]);
-                bind_scene(list, pipelines, resident, camera, shadow);
+                bind_scene(
+                    list,
+                    pipelines,
+                    resident,
+                    camera,
+                    shadow,
+                    self.baked.gpu_handle,
+                );
                 filter.draw(list);
-                bind_scene(list, pipelines, resident, camera, shadow);
+                bind_scene(
+                    list,
+                    pipelines,
+                    resident,
+                    camera,
+                    shadow,
+                    self.baked.gpu_handle,
+                );
                 set_view(list, full);
                 draw_batches(
                     list,
@@ -624,13 +1231,21 @@ impl Backend for Dx12 {
                     shadow,
                     resident,
                     &resident.batches[scene_end..],
+                    None,
                 );
             } else {
                 list.OMSetRenderTargets(1, Some(&rtv), true, Some(&target.dsv));
                 set_view(list, full);
                 list.ClearRenderTargetView(rtv, &frame.clear, None);
                 list.ClearDepthStencilView(target.dsv, D3D12_CLEAR_FLAG_DEPTH, 1., 0, &[]);
-                bind_scene(list, pipelines, resident, camera, shadow);
+                bind_scene(
+                    list,
+                    pipelines,
+                    resident,
+                    camera,
+                    shadow,
+                    self.baked.gpu_handle,
+                );
                 for pass in &plan.graph.order {
                     let (batches, rect) = match pass {
                         0 => (&resident.batches[..scene_end], scene),
@@ -638,7 +1253,7 @@ impl Backend for Dx12 {
                         _ => break,
                     };
                     set_view(list, rect);
-                    draw_batches(list, pipelines, shadow, resident, batches);
+                    draw_batches(list, pipelines, shadow, resident, batches, None);
                 }
             }
             if self.window.is_some() {
@@ -660,10 +1275,14 @@ impl Backend for Dx12 {
         Ok(FrameMetrics {
             draw_calls: (resident.batches.len() as u32)
                 .saturating_add(shadow_draws)
+                .saturating_add(local_shadow_draws)
                 .saturating_add(filter_draws),
             submits: 1,
-            upload_bytes: shadow_upload,
+            upload_bytes: shadow_upload
+                .saturating_add(cluster_upload)
+                .saturating_add(local_shadow_upload),
             shadow_draw_calls: shadow_draws,
+            local_shadow_tiles: frame.local_shadows.map_or(0, |active| active.count),
             ..Default::default()
         })
     }
@@ -752,14 +1371,43 @@ unsafe fn bind_scene(
     resident: &Resident,
     camera: u64,
     shadow: Option<&shadow::ShadowPass>,
+    baked_handle: u64,
 ) {
     let shadow_slot = D3D12_GPU_DESCRIPTOR_HANDLE {
-        ptr: resident.descriptor_start + resident.textures.len() as u64 * resident.descriptor_step,
+        ptr: resident.descriptor_start
+            + u64::from(resident.descriptor_groups)
+                * u64::from(pipeline::MATERIAL_TEXTURE_DESCRIPTORS)
+                * resident.descriptor_step,
     };
     unsafe {
         list.SetGraphicsRootSignature(pipelines.root());
         list.SetDescriptorHeaps(&resident.heaps);
         list.SetGraphicsRootConstantBufferView(pipeline::ROOT_FRAME_CBV, camera);
+        list.SetGraphicsRootConstantBufferView(pipeline::ROOT_MATERIAL_CBV, resident.material_address);
+        list.SetGraphicsRootDescriptorTable(
+            pipeline::ROOT_CLUSTER_TABLE,
+            D3D12_GPU_DESCRIPTOR_HANDLE {
+                ptr: resident.cluster_table,
+            },
+        );
+        list.SetGraphicsRootDescriptorTable(
+            pipeline::ROOT_BAKED_TABLE,
+            D3D12_GPU_DESCRIPTOR_HANDLE {
+                ptr: baked_handle,
+            },
+        );
+        list.SetGraphicsRootDescriptorTable(
+            pipeline::ROOT_TERRAIN_TABLE,
+            D3D12_GPU_DESCRIPTOR_HANDLE {
+                ptr: resident.terrain_table,
+            },
+        );
+        list.SetGraphicsRootDescriptorTable(
+            pipeline::ROOT_LOCAL_SHADOW_TABLE,
+            D3D12_GPU_DESCRIPTOR_HANDLE {
+                ptr: resident.local_shadow_table,
+            },
+        );
         list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         pipeline::bind_geometry(list, resident);
         if let Some(shadow) = shadow {
@@ -769,12 +1417,59 @@ unsafe fn bind_scene(
     }
 }
 
+/// Overwrites the used prefix of the fixed cluster tables. Empty payloads keep
+/// the previous bytes; the shader never reads them while `cluster_count` is 0.
+fn write_cluster_tables(target: &ClusterBuffers, clusters: &ClusterLights) -> Result<u64> {
+    let mut uploaded = 0u64;
+    for (buffer, bytes) in [
+        (&target.lights, clusters.light_bytes()),
+        (&target.counts, clusters.count_bytes()),
+        (&target.indices, clusters.index_bytes()),
+    ] {
+        if bytes.is_empty() {
+            continue;
+        }
+        write(
+            buffer,
+            |mapped| mapped[..bytes.len()].copy_from_slice(bytes),
+            bytes.len(),
+        )?;
+        uploaded = uploaded.saturating_add(bytes.len() as u64);
+    }
+    Ok(uploaded)
+}
+
+/// Shader-visible raw buffer view. Naga lowers read-only WGSL storage arrays to
+/// `ByteAddressBuffer`, which Direct3D requires to be a raw view.
+fn raw_buffer_view(
+    device: &ID3D12Device,
+    resource: &ID3D12Resource,
+    bytes: u64,
+    handle: D3D12_CPU_DESCRIPTOR_HANDLE,
+) {
+    let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+        Format: DXGI_FORMAT_R32_TYPELESS,
+        ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+            Buffer: D3D12_BUFFER_SRV {
+                FirstElement: 0,
+                NumElements: (bytes / 4).min(u64::from(u32::MAX)) as u32,
+                StructureByteStride: 0,
+                Flags: D3D12_BUFFER_SRV_FLAG_RAW,
+            },
+        },
+    };
+    unsafe { device.CreateShaderResourceView(resource, Some(&desc), handle) };
+}
+
 unsafe fn draw_batches(
     list: &ID3D12GraphicsCommandList,
     pipelines: &Pipelines,
     shadow: Option<&shadow::ShadowPass>,
     resident: &Resident,
     batches: &[Batch],
+    hdr: Option<&pipeline::HdrPipelines>,
 ) {
     let mut last_texture = u32::MAX;
     let mut stage = None;
@@ -812,22 +1507,35 @@ unsafe fn draw_batches(
                             pipelines.scene_transparent_two_sided()
                         }
                     }
-                    Stage::Scene => pipelines.scene(),
-                    Stage::SceneTwoSided => pipelines.scene_two_sided(),
-                    Stage::SceneTransparent => pipelines.scene_transparent(),
-                    Stage::SceneTransparentTwoSided => pipelines.scene_transparent_two_sided(),
-                    Stage::ReadDepth => pipelines.read_depth(),
-                    Stage::Overlay => pipelines.overlay(),
+                    Stage::Scene => hdr.map_or_else(|| pipelines.scene(), |hdr| &hdr.scene),
+                    Stage::SceneTwoSided => {
+                        hdr.map_or_else(|| pipelines.scene_two_sided(), |hdr| &hdr.scene_two_sided)
+                    }
+                    Stage::SceneTransparent => hdr
+                        .map_or_else(|| pipelines.scene_transparent(), |hdr| &hdr.scene_transparent),
+                    Stage::SceneTransparentTwoSided => hdr.map_or_else(
+                        || pipelines.scene_transparent_two_sided(),
+                        |hdr| &hdr.scene_transparent_two_sided,
+                    ),
+                    Stage::ReadDepth => {
+                        hdr.map_or_else(|| pipelines.read_depth(), |hdr| &hdr.read_depth)
+                    }
+                    Stage::Overlay => hdr.map_or_else(|| pipelines.overlay(), |hdr| &hdr.scene_overlay),
                 };
                 list.SetPipelineState(pipeline);
             }
-            if batch.texture != last_texture {
-                last_texture = batch.texture;
+            if batch.texture_group != last_texture {
+                last_texture = batch.texture_group;
+                let group = batch
+                    .texture_group
+                    .min(resident.descriptor_groups.saturating_sub(1));
+                let offset = u64::from(group)
+                    * u64::from(pipeline::MATERIAL_TEXTURE_DESCRIPTORS)
+                    * resident.descriptor_step;
                 list.SetGraphicsRootDescriptorTable(
                     pipeline::ROOT_MATERIAL_TABLE,
                     D3D12_GPU_DESCRIPTOR_HANDLE {
-                        ptr: resident.descriptor_start
-                            + u64::from(batch.texture) * resident.descriptor_step,
+                        ptr: resident.descriptor_start + offset,
                     },
                 );
             }
@@ -886,3 +1594,4 @@ fn dx_error(error: windows::core::Error) -> Error {
         _ => Error::Backend(error.to_string()),
     }
 }
+

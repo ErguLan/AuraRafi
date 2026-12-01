@@ -79,6 +79,12 @@ pub(super) fn execute(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>)
                 "false" | "0" | "off" | "no"
             );
         }
+        if let Some(value) = text_argument(command, "casts_shadows") {
+            light.casts_shadows = !matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "false" | "0" | "off" | "no"
+            );
+        }
         light.validate().map_err(str::to_string)?;
 
         let id = if let Some(id) = target {

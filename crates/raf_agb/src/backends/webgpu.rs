@@ -4,8 +4,11 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::HtmlCanvasElement;
 
 use crate::{
-    capabilities::GraphicsMemoryBudget, fixtures, AdapterInfo, Backend, DrawMode, Error, Frame,
-    FrameMetrics, FramePlan, Instance, Output, ResourcePatch, Result, Vertex, Workload,
+    capabilities::GraphicsMemoryBudget, fixtures, product::{
+        BakedLighting, BAKED_PROBE_VECS, MAX_BAKED_PROBE_RECORDS,
+        MAX_BAKED_PROBE_VOLUMES,
+    }, AdapterInfo, Backend, DrawMode, Error,
+    Frame, FrameMetrics, FramePlan, Instance, Output, ResourcePatch, Result, Vertex, Workload,
 };
 
 #[wasm_bindgen(module = "/web/backend.js")]
@@ -14,7 +17,7 @@ extern "C" {
     type BrowserResident;
 
     #[wasm_bindgen(js_name = openGpu)]
-    fn open_gpu(canvas: HtmlCanvasElement, shader: &str) -> Promise;
+    fn open_gpu(canvas: HtmlCanvasElement, shader: &str, tonemap: &str) -> Promise;
 
     #[wasm_bindgen(method, getter, js_name = adapterName)]
     fn adapter_name(this: &BrowserGpu) -> String;
@@ -29,7 +32,12 @@ extern "C" {
     #[wasm_bindgen(method, getter, js_name = lossSignal)]
     fn loss_signal(this: &BrowserGpu) -> Promise;
     #[wasm_bindgen(method, catch)]
-    fn configure(this: &BrowserGpu, width: u32, height: u32) -> std::result::Result<(), JsValue>;
+    fn configure(
+        this: &BrowserGpu,
+        width: u32,
+        height: u32,
+        hdr: bool,
+    ) -> std::result::Result<(), JsValue>;
     #[wasm_bindgen(method, catch, js_name = uploadGeometry)]
     fn upload_geometry(
         this: &BrowserGpu,
@@ -37,6 +45,9 @@ extern "C" {
         instances: &[u8],
         indices: &[u8],
         draws: &[u32],
+        groups: &[u32],
+        materials: &[u8],
+        terrain_layers: &[u32],
     ) -> std::result::Result<BrowserResident, JsValue>;
     #[wasm_bindgen(method, catch, js_name = uploadTexture)]
     fn upload_texture(
@@ -54,6 +65,22 @@ extern "C" {
         offset: u32,
         bytes: &[u8],
     ) -> std::result::Result<(), JsValue>;
+    #[wasm_bindgen(method, catch, js_name = patchIndices)]
+    fn patch_indices(
+        this: &BrowserGpu,
+        resident: &BrowserResident,
+        offset: u32,
+        bytes: &[u8],
+    ) -> std::result::Result<(), JsValue>;
+    #[wasm_bindgen(method, catch, js_name = uploadBaked)]
+    fn upload_baked(
+        this: &BrowserGpu,
+        mask: u32,
+        slots: &[u8],
+        probes: &[u8],
+        pages: &[u8],
+        revision: f64,
+    ) -> std::result::Result<(), JsValue>;
     #[wasm_bindgen(method, catch, js_name = patchTexture)]
     fn patch_texture(
         this: &BrowserGpu,
@@ -70,6 +97,10 @@ extern "C" {
         view: &[f32],
         clear: &[f32],
         viewport: &[u32],
+        cluster_lights: &[u8],
+        cluster_counts: &[u8],
+        cluster_indices: &[u8],
+        tonemap: &[f32],
     ) -> std::result::Result<(), JsValue>;
     #[wasm_bindgen(method, js_name = waitAsync)]
     fn wait_async(this: &BrowserGpu) -> Promise;
@@ -83,6 +114,8 @@ pub struct WebGpu {
     raw: BrowserGpu,
     info: AdapterInfo,
     last_camera: Option<crate::RasterUniforms>,
+    baked_revision: u64,
+    baked_bytes: u64,
 }
 pub struct Resident {
     raw: BrowserResident,
@@ -91,9 +124,13 @@ pub struct Resident {
 
 impl WebGpu {
     pub async fn open(canvas: HtmlCanvasElement) -> std::result::Result<Self, JsValue> {
-        let raw: BrowserGpu = JsFuture::from(open_gpu(canvas, crate::SHADER))
-            .await?
-            .unchecked_into();
+        let raw: BrowserGpu = JsFuture::from(open_gpu(
+            canvas,
+            crate::SHADER,
+            crate::TONEMAP_SHADER,
+        ))
+        .await?
+        .unchecked_into();
         let info = AdapterInfo {
             backend: "WebGPU",
             name: raw.adapter_name(),
@@ -107,6 +144,8 @@ impl WebGpu {
             raw,
             info,
             last_camera: None,
+            baked_revision: u64::MAX,
+            baked_bytes: 0,
         })
     }
 
@@ -140,12 +179,75 @@ impl Backend for WebGpu {
         true
     }
 
+    fn supports_baked_lighting(&self) -> bool {
+        true
+    }
+
+    fn baked_bytes(&self) -> u64 {
+        self.baked_bytes
+    }
+
+    fn upload_baked(&mut self, payload: &BakedLighting) -> Result<()> {
+        if self.baked_revision == payload.revision {
+            return Ok(());
+        }
+        let mut mask = 0u32;
+        let mut pages = Vec::new();
+        for slot in 0..crate::product::MAX_BAKED_PAGES {
+            if let Some(page) = &payload.radiance[slot] {
+                mask |= 1 << (slot * 2);
+                pages.extend_from_slice(&page.rgba);
+            }
+            if let Some(page) = &payload.visibility[slot] {
+                mask |= 1 << (slot * 2 + 1);
+                pages.extend_from_slice(&page.rgba);
+            }
+        }
+        let probe_stride =
+            MAX_BAKED_PROBE_RECORDS * BAKED_PROBE_VECS * std::mem::size_of::<[f32; 4]>();
+        let mut probes = vec![0u8; MAX_BAKED_PROBE_VOLUMES * probe_stride];
+        for (index, volume) in payload.probes.iter().enumerate() {
+            let Some(volume) = volume else {
+                continue;
+            };
+            let bytes = bytemuck::cast_slice(volume.records.as_slice());
+            if bytes.len() > probe_stride {
+                return Err(Error::Invalid("baked probe volume exceeds its slot"));
+            }
+            let start = index * probe_stride;
+            probes[start..start + bytes.len()].copy_from_slice(bytes);
+        }
+        let slots: &[u8] = bytemuck::cast_slice(&payload.slots);
+        self.raw
+            .upload_baked(
+                mask,
+                slots,
+                &probes,
+                &pages,
+                payload.revision as f64,
+            )
+            .map_err(js_error)?;
+        self.baked_revision = payload.revision;
+        self.baked_bytes = pages.len() as u64
+            + probes.len() as u64
+            + std::mem::size_of_val(payload.slots.as_slice()) as u64;
+        Ok(())
+    }
+
+    fn supports_frame_mesh_patches(&self) -> bool {
+        true
+    }
+
+    fn supports_hdr_output(&self) -> bool {
+        true
+    }
+
     fn configure(&mut self, plan: &FramePlan) -> Result<()> {
         if plan.output != Output::Present {
             return Err(Error::Invalid("browser probe uses a canvas target"));
         }
         self.raw
-            .configure(plan.extent[0], plan.extent[1])
+            .configure(plan.extent[0], plan.extent[1], plan.hdr)
             .map_err(js_error)
     }
 
@@ -166,7 +268,7 @@ impl Backend for WebGpu {
                         DrawMode::SceneTransparent => 4,
                         DrawMode::SceneTransparentTwoSided => 5,
                     },
-                    batch.texture,
+                    batch.texture_group,
                     range.start,
                     range.len() as u32,
                     batch.instances.start,
@@ -176,6 +278,12 @@ impl Backend for WebGpu {
                 ]
             })
             .collect();
+        let groups = workload
+            .texture_group_table()
+            .into_iter()
+            .flatten()
+            .collect::<Vec<u32>>();
+        let materials = workload.material_table_bytes();
         let raw = self
             .raw
             .upload_geometry(
@@ -183,6 +291,9 @@ impl Backend for WebGpu {
                 bytemuck::cast_slice(&workload.instances),
                 bytemuck::cast_slice(&workload.indices),
                 &draws,
+                &groups,
+                &materials,
+                &workload.terrain_layers,
             )
             .map_err(js_error)?;
         let resident = Resident {
@@ -219,6 +330,26 @@ impl Backend for WebGpu {
                 first * size_of::<Instance>() as u32,
                 bytemuck::cast_slice(data),
             ),
+            ResourcePatch::Mesh {
+                vertex_first,
+                vertices,
+                index_first,
+                indices,
+            } => self
+                .raw
+                .patch_buffer(
+                    &resident.raw,
+                    false,
+                    vertex_first * size_of::<Vertex>() as u32,
+                    bytemuck::cast_slice(vertices),
+                )
+                .and_then(|_| {
+                    self.raw.patch_indices(
+                        &resident.raw,
+                        index_first * size_of::<u32>() as u32,
+                        bytemuck::cast_slice(indices),
+                    )
+                }),
             ResourcePatch::Texture {
                 index,
                 origin,
@@ -240,7 +371,7 @@ impl Backend for WebGpu {
         if self.raw.lost() {
             return Err(Error::DeviceLost);
         }
-        if plan.graph.order.as_slice() != [0, 1, 2] {
+        if plan.graph.order.as_slice() != [0, 1, 2] && plan.graph.order.as_slice() != [0, 1, 2, 3] {
             return Err(Error::Invalid("unexpected browser pass order"));
         }
         let uniforms = frame.uniforms(plan.extent);
@@ -251,14 +382,38 @@ impl Backend for WebGpu {
             &[]
         };
         let scene = frame.viewport_rect(plan.extent);
+        let clusters = &frame.clusters;
+        let tonemap = [
+            frame.environment[3],
+            if frame.lighting_style[1] > 0.5 {
+                1.0
+            } else {
+                0.0
+            },
+            0.0,
+            0.0,
+        ];
         self.raw
-            .draw(&resident.raw, view, &frame.clear, &scene.pixels)
+            .draw(
+                &resident.raw,
+                view,
+                &frame.clear,
+                &scene.pixels,
+                clusters.light_bytes(),
+                clusters.count_bytes(),
+                clusters.index_bytes(),
+                &tonemap,
+            )
             .map_err(js_error)?;
         self.last_camera = Some(uniforms);
         Ok(FrameMetrics {
             draw_calls: resident.draws,
             submits: 1,
-            upload_bytes: std::mem::size_of_val(view) as u64,
+            upload_bytes: (std::mem::size_of_val(view)
+                + clusters.light_bytes().len()
+                + clusters.count_bytes().len()
+                + clusters.index_bytes().len()
+                + tonemap.len() * size_of::<f32>()) as u64,
             gpu_ms: None,
             ..Default::default()
         })

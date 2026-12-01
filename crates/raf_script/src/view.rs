@@ -2,6 +2,9 @@
 use raf_core::project::{
     GeometryDetailMode, ProjectSettings, TextureQualityMode, ViewportResolutionMode,
 };
+use raf_core::runtime_config::RuntimeViewMode;
+use raf_core::scene::vehicle::{VehicleControls, VehicleTelemetry};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -128,6 +131,19 @@ fn apply_override(
     Ok(())
 }
 
+/// Session-local vehicle control requests and the last runtime telemetry.
+/// Never persisted or shared between players.
+#[derive(Debug, Clone, Default)]
+pub struct VehicleScriptState {
+    /// Script overrides. A body present here ignores the generic input mapping
+    /// until it is cleared or reset.
+    pub controls: BTreeMap<Uuid, VehicleControls>,
+    /// Telemetry copied from the fixed-step solver after the previous tick.
+    pub telemetry: BTreeMap<Uuid, VehicleTelemetry>,
+    /// Bodies whose retained solver state should be cleared at the next tick.
+    pub resets: Vec<Uuid>,
+}
+
 #[derive(Debug, Default)]
 pub struct RuntimeViewState {
     /// Optional per-session gravity override, consumed at a physics boundary.
@@ -136,12 +152,15 @@ pub struct RuntimeViewState {
     pub character_defaults: Option<[f32; 3]>,
     pub game_ui: raf_ui::game_ui::UiGameRuntime,
     pub active_camera: Option<Uuid>,
+    /// Persisted runtime presentation contract for the current project.
+    pub view_mode: RuntimeViewMode,
     /// Editor view available only to scripts executed by the editor console.
     /// Runtime Play scripts leave this unset and cannot move the authoring camera.
     pub editor_view: Option<raf_core::project::EditorViewMode>,
     /// One-shot request produced by `set_viewport_view_mode` for the editor host.
     pub requested_editor_view: Option<raf_core::project::EditorViewMode>,
     pub role: ScriptRole,
+    pub vehicle: VehicleScriptState,
     pub services: crate::services::RuntimeServices,
     pub quality_base: RuntimeQuality,
     pub quality_overrides: RuntimeQualityOverrides,

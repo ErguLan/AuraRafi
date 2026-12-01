@@ -15,15 +15,18 @@ use glam::{Mat4, Vec3};
 use raf_agb::{
     product::{
         Camera, Command, FrameUniforms, Grid, Line, Material, Mesh, PacketHandle, PacketKey,
-        Pipeline, ProductDevice, ProductPacket, SkyBackdrop,
+        Pipeline, ProductDevice, ProductPacket, SkyBackdrop, MAX_PACKET_MESH_SLOTS,
     },
     Backend, Instance, Texture, Vertex,
 };
 
-use crate::api_graphic_basic::command_list::{BasicLine, BasicScreenTriangle, GraphicCommand};
+use crate::api_graphic_basic::command_list::{
+    is_transient_overlay, BasicLine, BasicScreenTriangle, GraphicCommand,
+};
 use crate::api_graphic_basic::device::SceneFrameMetrics;
 use crate::api_graphic_basic::mesh::BasicVertex;
 use crate::api_graphic_basic::pipeline::BasicPipelineKind;
+use crate::api_graphic_basic::mesh_material::MATERIAL_TEXTURE_SLOTS;
 use crate::engine_time::Instant;
 use crate::scene_renderer::SceneRenderFrame;
 
@@ -31,12 +34,18 @@ use crate::scene_renderer::SceneRenderFrame;
 /// the combined scene/CAD/RafUI packet; the layered path keeps the scene here
 /// and prepares the RafUI half under its own key.
 pub const PRODUCT_SCENE_PACKET_KEY: PacketKey = PacketKey(1);
+/// Packet key reserved for the transient editor overlay layer (gizmos,
+/// selection outlines, helpers, grid, screen-space handles). It draws after
+/// the retained scene with the same camera and depth target.
+pub const PRODUCT_OVERLAY_PACKET_KEY: PacketKey = PacketKey(3);
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 struct MeshKey {
     identity: usize,
     vertices: usize,
     indices: usize,
+    colors: usize,
+    layer_weights: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -62,7 +71,7 @@ pub struct ProductFrameBuilder {
     /// Stable scene texture pixels. Rebuilding the packet reuses the Arc
     /// instead of cloning the full RGBA payload for every mesh command.
     texture_payloads: HashMap<TextureKey, Arc<Vec<u8>>>,
-    material_ids: HashMap<Option<u32>, u32>,
+    material_ids: HashMap<ProductMaterialKey, u32>,
     extent: [u32; 2],
     pixel_extent_used: bool,
     composed_clear: Option<[f32; 4]>,
@@ -75,6 +84,44 @@ pub struct ProductFrameBuilder {
     instance_bindings: Vec<InstanceBinding>,
     /// Packet command ordinals that own directional-shadow instances.
     shadow_bindings: Vec<ShadowBinding>,
+    /// Packet command ordinals that own local-shadow atlas caster instances.
+    local_shadow_bindings: Vec<ShadowBinding>,
+    /// Stable fixed geometry slots, indexed by insertion order.
+    slot_ids: HashMap<u64, u32>,
+    slot_order: Vec<u64>,
+    slot_records: HashMap<u64, SlotRecord>,
+    mesh_slot_bindings: Vec<MeshSlotBinding>,
+    /// When true, transient overlay commands are omitted from this packet.
+    /// Layered editor composition puts them in the dedicated overlay packet.
+    split_transient_overlays: bool,
+}
+
+#[derive(Clone, Debug)]
+struct SlotRecord {
+    material: u32,
+    instance: Instance,
+    vertices: Vec<Vertex>,
+    indices: Vec<u32>,
+    capacity_vertices: u32,
+    capacity_indices: u32,
+    /// True for predeclared terrain slots: the capacity is fixed by the
+    /// renderer and never grows with a later LOD.
+    declared: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MeshSlotBinding {
+    source_command: usize,
+    slot: u32,
+    key: u64,
+}
+
+/// Geometry replacement for one retained terrain slot.
+#[derive(Clone, Debug)]
+pub struct DynamicMeshSlotPatch {
+    pub slot: u32,
+    pub vertices: Vec<Vertex>,
+    pub indices: Vec<u32>,
 }
 
 /// One dynamic instance update addressed by its retained packet command.
@@ -95,7 +142,22 @@ struct InstanceBinding {
 struct ShadowBinding {
     product_command: usize,
     mesh: usize,
+    material: Option<usize>,
     count: usize,
+}
+
+/// Deduplication key for a prepared product material.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+struct ProductMaterialKey {
+    textures: [Option<u32>; 5],
+    factors: [u32; 4],
+    params: [u32; 4],
+    emissive: [u32; 4],
+    terrain: [u32; 4],
+    double_sided: bool,
+    alpha_mode: u8,
+    authored: bool,
+    terrain_layers: bool,
 }
 
 impl Default for ProductFrameBuilder {
@@ -122,7 +184,22 @@ impl ProductFrameBuilder {
             source: None,
             instance_bindings: Vec::new(),
             shadow_bindings: Vec::new(),
+            local_shadow_bindings: Vec::new(),
+            slot_ids: HashMap::new(),
+            slot_order: Vec::new(),
+            slot_records: HashMap::new(),
+            mesh_slot_bindings: Vec::new(),
+            split_transient_overlays: false,
         }
+    }
+
+    /// Omits transient editor overlays from this builder's scene packet.
+    ///
+    /// The layered editor compositor builds those commands in a dedicated
+    /// overlay packet so gizmos and selection outlines can move every frame
+    /// without re-uploading the static world.
+    pub fn set_split_transient_overlays(&mut self, split: bool) {
+        self.split_transient_overlays = split;
     }
 
     /// Key of the retained packet on the product device.
@@ -203,6 +280,11 @@ impl ProductFrameBuilder {
         self.source = None;
         self.instance_bindings.clear();
         self.shadow_bindings.clear();
+        self.local_shadow_bindings.clear();
+        self.slot_ids.clear();
+        self.slot_order.clear();
+        self.slot_records.clear();
+        self.mesh_slot_bindings.clear();
     }
 
     /// Rebuilds scene geometry while retaining the shared texture payloads.
@@ -225,6 +307,8 @@ impl ProductFrameBuilder {
         self.source = None;
         self.instance_bindings.clear();
         self.shadow_bindings.clear();
+        self.local_shadow_bindings.clear();
+        self.mesh_slot_bindings.clear();
     }
 
     /// Replace the packet with a target clear and no scene geometry.
@@ -255,15 +339,133 @@ impl ProductFrameBuilder {
         self.source = None;
         self.instance_bindings.clear();
         self.shadow_bindings.clear();
+        self.local_shadow_bindings.clear();
+        self.slot_ids.clear();
+        self.slot_order.clear();
+        self.slot_records.clear();
+        self.mesh_slot_bindings.clear();
+        self.packet.terrain_layers = None;
         self.packet.commands.push(Command::Clear(clear));
         self.materialized = true;
         Ok(())
+    }
+
+    /// Builds the transient editor overlay packet.
+    ///
+    /// Only line, grid and screen-space overlay commands are copied. The packet
+    /// shares the scene camera uniforms and draws after the retained world with
+    /// the same depth target, so moving gizmos and selection outlines never
+    /// invalidate the world packet. Returns false when the frame has no
+    /// overlays.
+    pub fn append_overlay(
+        &mut self,
+        frame: &SceneRenderFrame,
+        revision: u64,
+        clear: [f32; 4],
+        placement: Option<[f32; 4]>,
+    ) -> Result<bool, String> {
+        if revision < self.revision {
+            return Err(format!(
+                "overlay composition revision {revision} is older than the prepared revision {}",
+                self.revision
+            ));
+        }
+        self.reset_packet();
+        self.mesh_ids.clear();
+        self.texture_ids.clear();
+        self.material_ids.clear();
+        self.instance_bindings.clear();
+        self.shadow_bindings.clear();
+        self.local_shadow_bindings.clear();
+        self.mesh_slot_bindings.clear();
+        self.slot_ids.clear();
+        self.slot_order.clear();
+        self.slot_records.clear();
+        self.revision = revision;
+        self.composed_clear = Some(clear);
+        self.placement = placement;
+        self.extent = [frame.width, frame.height];
+        self.pixel_extent_used = false;
+        self.materialized = false;
+        self.source = None;
+        self.packet.terrain_layers = None;
+        self.packet.commands.push(Command::Clear(clear));
+        let mut appended = false;
+        for (offset, command) in frame.commands.commands().iter().enumerate() {
+            let index = offset + 1;
+            match command {
+                GraphicCommand::DrawLine {
+                    start,
+                    end,
+                    color,
+                    width,
+                    no_depth_test,
+                    depth_bias,
+                } => {
+                    let line = product_line(
+                        &BasicLine {
+                            start: *start,
+                            end: *end,
+                            color: *color,
+                            width: *width,
+                            depth_bias: *depth_bias,
+                        },
+                        *no_depth_test,
+                        index,
+                    )?;
+                    self.packet.commands.push(Command::DrawLine(line));
+                    appended = true;
+                }
+                GraphicCommand::DrawLineBatch {
+                    lines,
+                    no_depth_test,
+                } => {
+                    let lines = lines
+                        .iter()
+                        .map(|line| product_line(line, *no_depth_test, index))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    self.packet.commands.push(Command::DrawLineBatch(lines));
+                    appended = true;
+                }
+                GraphicCommand::DrawGrid {
+                    grid_y,
+                    spacing,
+                    no_depth_test,
+                } => {
+                    self.packet
+                        .commands
+                        .push(Command::DrawGrid(product_grid(
+                            *grid_y,
+                            *spacing,
+                            *no_depth_test,
+                            index,
+                        )?));
+                    appended = true;
+                }
+                GraphicCommand::DrawScreenTriangleBatch { triangles } => {
+                    self.packet
+                        .commands
+                        .push(Command::SetPipeline(Pipeline::OVERLAY));
+                    self.push_screen_triangles(
+                        triangles,
+                        [frame.width, frame.height],
+                        placement,
+                        index,
+                    )?;
+                    appended = true;
+                }
+                _ => {}
+            }
+        }
+        self.materialized = true;
+        Ok(appended)
     }
 
     /// Keeps the packet's vector capacity so a rebuild reuses its allocations.
     fn reset_packet(&mut self) {
         self.packet.commands.clear();
         self.packet.meshes.clear();
+        self.packet.mesh_slots.clear();
         self.packet.materials.clear();
         self.packet.textures.clear();
         self.packet.texture_ids.clear();
@@ -349,7 +551,10 @@ impl ProductFrameBuilder {
         &self,
         frame: &SceneRenderFrame,
     ) -> Result<Option<Vec<DynamicInstanceBatch>>, String> {
-        if self.instance_bindings.is_empty() && self.shadow_bindings.is_empty() {
+        if self.instance_bindings.is_empty()
+            && self.shadow_bindings.is_empty()
+            && self.local_shadow_bindings.is_empty()
+        {
             return Ok(Some(Vec::new()));
         }
         let mut by_source = HashMap::with_capacity(self.instance_bindings.len());
@@ -368,15 +573,26 @@ impl ProductFrameBuilder {
                     transform,
                     color,
                     ..
-                } => vec![product_instance(*transform, *color, *mesh_id)?],
+                } => {
+                    let slot = frame.commands.baked_slot(source_command);
+                    let mut instance = product_instance(*transform, *color, *mesh_id)?;
+                    instance.set_baked_slot(slot);
+                    vec![instance]
+                }
                 GraphicCommand::DrawMeshBatch {
                     mesh_id, instances, ..
-                } => instances
-                    .iter()
-                    .map(|instance| {
-                        product_instance(instance.transform, instance.color, *mesh_id)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
+                } => {
+                    let slot = frame.commands.baked_slot(source_command);
+                    instances
+                        .iter()
+                        .map(|instance| {
+                            let mut product =
+                                product_instance(instance.transform, instance.color, *mesh_id)?;
+                            product.set_baked_slot(slot);
+                            Ok(product)
+                        })
+                        .collect::<Result<Vec<_>, String>>()?
+                }
                 _ => return Ok(None),
             };
             if instances.len() != binding.count {
@@ -396,8 +612,23 @@ impl ProductFrameBuilder {
         if shadow_groups.len() != self.shadow_bindings.len() {
             return Ok(None);
         }
-        for ((mesh, instances), binding) in shadow_groups.into_iter().zip(&self.shadow_bindings) {
-            if mesh != binding.mesh || instances.len() != binding.count {
+        for ((mesh, material, instances), binding) in shadow_groups.into_iter().zip(&self.shadow_bindings) {
+            if mesh != binding.mesh || material != binding.material || instances.len() != binding.count {
+                return Ok(None);
+            }
+            patches.push(DynamicInstanceBatch {
+                product_command: binding.product_command,
+                instances,
+            });
+        }
+        let local_groups = local_shadow_instance_groups(frame);
+        if local_groups.len() != self.local_shadow_bindings.len() {
+            return Ok(None);
+        }
+        for ((mesh, material, instances), binding) in
+            local_groups.into_iter().zip(&self.local_shadow_bindings)
+        {
+            if mesh != binding.mesh || material != binding.material || instances.len() != binding.count {
                 return Ok(None);
             }
             patches.push(DynamicInstanceBatch {
@@ -441,12 +672,35 @@ impl ProductFrameBuilder {
         self.material_ids.clear();
         self.instance_bindings.clear();
         self.shadow_bindings.clear();
+        self.local_shadow_bindings.clear();
+        self.mesh_slot_bindings.clear();
+        self.slot_ids.clear();
+        self.slot_order.clear();
+        self.slot_records.clear();
         self.revision = revision;
         self.composed_clear = clear;
         self.placement = placement;
         self.extent = [frame.width, frame.height];
         self.pixel_extent_used = false;
         self.materialized = false;
+        self.declare_slots(frame);
+        self.packet.terrain_layers = match frame.commands.terrain_layers() {
+            Some(layers) if layers.iter().all(Option::is_some) => {
+                let mut indices = [0u32; 4];
+                for (slot, texture) in indices.iter_mut().zip(layers) {
+                    *slot = match texture {
+                        Some(texture) => self
+                            .texture_index(frame, Some(texture), 0)?
+                            .ok_or_else(|| {
+                                "terrain layer texture is not registered".to_string()
+                            })?,
+                        None => 0,
+                    };
+                }
+                Some(indices)
+            }
+            _ => None,
+        };
 
         let mut recorded = frame.commands.commands().iter();
         let Some(first) = recorded.next() else {
@@ -474,6 +728,9 @@ impl ProductFrameBuilder {
         let mut pipeline = BasicPipelineKind::FlatColor;
         for (offset, command) in recorded.enumerate() {
             let index = offset + 1;
+            if self.split_transient_overlays && is_transient_overlay(command) {
+                continue;
+            }
             match command {
                 GraphicCommand::Clear { .. } => {
                     return Err(format!(
@@ -496,11 +753,13 @@ impl ProductFrameBuilder {
                     transform,
                     color,
                     texture_id,
+                    material,
                 } => {
-                    let instance = product_instance(*transform, *color, *mesh_id)?;
+                    let slot = frame.commands.baked_slot(index);
+                    let mut instance = product_instance(*transform, *color, *mesh_id)?;
+                    instance.set_baked_slot(slot);
                     let mesh = self.mesh_index(frame, *mesh_id)?;
-                    let texture = self.texture_index(frame, *texture_id, *mesh_id)?;
-                    let material = self.material_index(texture)?;
+                    let material = self.material_index(Some(frame), *texture_id, *material, *mesh_id)?;
                     let product_command = self.packet.commands.len();
                     self.packet.commands.push(Command::DrawMesh {
                         mesh,
@@ -513,9 +772,76 @@ impl ProductFrameBuilder {
                         count: 1,
                     });
                 }
+                GraphicCommand::DrawMeshSlot {
+                    mesh_id,
+                    transform,
+                    color,
+                    material,
+                    slot_key,
+                    ..
+                } => {
+                    let mesh = frame
+                        .commands
+                        .mesh_arc(*mesh_id)
+                        .ok_or_else(|| format!("scene mesh {mesh_id} is not registered"))?;
+                    if mesh
+                        .colors
+                        .as_deref()
+                        .is_some_and(|colors| colors.len() != mesh.vertices.len())
+                    {
+                        return Err(format!(
+                            "scene mesh {mesh_id} has {} vertex colors for {} vertices",
+                            mesh.colors.as_ref().map_or(0, |colors| colors.len()),
+                            mesh.vertices.len()
+                        ));
+                    }
+                    if mesh.indices.len() % 3 != 0
+                        || mesh
+                            .indices
+                            .iter()
+                            .any(|index| *index as usize >= mesh.vertices.len())
+                    {
+                        return Err(format!("scene mesh {mesh_id} is not a triangle list"));
+                    }
+                    let vertices = mesh
+                        .vertices
+                        .iter()
+                        .enumerate()
+                        .map(|(index, vertex)| {
+                            product_vertex(
+                                vertex,
+                                mesh.color(index).as_ref(),
+                                mesh.layer_weights_at(index).as_ref(),
+                                *mesh_id,
+                            )
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let material =
+                        self.material_index(Some(frame), None, *material, *mesh_id)?;
+                    let mut instance = product_instance(*transform, *color, *mesh_id)?;
+                    instance.set_baked_slot(frame.commands.baked_slot(index));
+                    let slot = self.push_mesh_slot(
+                        *slot_key,
+                        material,
+                        instance,
+                        vertices,
+                        mesh.indices.clone(),
+                    )?;
+                    self.packet.commands.push(Command::DrawMeshSlot {
+                        slot,
+                        material,
+                        instance,
+                    });
+                    self.mesh_slot_bindings.push(MeshSlotBinding {
+                        source_command: index,
+                        slot,
+                        key: *slot_key,
+                    });
+                }
                 GraphicCommand::DrawMeshBatch {
                     mesh_id,
                     texture_id,
+                    material,
                     instances,
                 } => {
                     if instances.is_empty() {
@@ -524,15 +850,18 @@ impl ProductFrameBuilder {
                         ));
                     }
                     let mesh = self.mesh_index(frame, *mesh_id)?;
-                    let texture = self.texture_index(frame, *texture_id, *mesh_id)?;
-                    let material = self.material_index(texture)?;
+                    let material = self.material_index(Some(frame), *texture_id, *material, *mesh_id)?;
                     let count = instances.len();
+                    let baked_slot = frame.commands.baked_slot(index);
                     let instances = instances
                         .iter()
                         .map(|instance| {
-                            product_instance(instance.transform, instance.color, *mesh_id)
+                            let mut product =
+                                product_instance(instance.transform, instance.color, *mesh_id)?;
+                            product.set_baked_slot(baked_slot);
+                            Ok(product)
                         })
-                        .collect::<Result<Vec<_>, _>>()?;
+                        .collect::<Result<Vec<_>, String>>()?;
                     let product_command = self.packet.commands.len();
                     self.packet.commands.push(Command::DrawMeshBatch {
                         mesh,
@@ -612,6 +941,8 @@ impl ProductFrameBuilder {
         }
 
         self.append_shadow_casters(frame)?;
+        self.append_local_shadow_casters(frame)?;
+        self.append_mesh_slots();
         self.source = Some(frame.clone());
         self.materialized = true;
         Ok(())
@@ -725,9 +1056,24 @@ impl ProductFrameBuilder {
             identity: Arc::as_ptr(mesh) as usize,
             vertices: mesh.vertices.len(),
             indices: mesh.indices.len(),
+            colors: mesh.colors.as_ref().map_or(0, |colors| colors.len()),
+            layer_weights: mesh
+                .layer_weights
+                .as_ref()
+                .map_or(0, |weights| weights.len()),
         };
         if let Some(index) = self.mesh_ids.get(&key) {
             return Ok(*index);
+        }
+        let colors = mesh.colors.as_deref();
+        if let Some(colors) = colors {
+            if colors.len() != mesh.vertices.len() {
+                return Err(format!(
+                    "scene mesh {mesh_id} has {} vertex colors for {} vertices",
+                    colors.len(),
+                    mesh.vertices.len()
+                ));
+            }
         }
         let triangle_vertices = if mesh.indices.is_empty() {
             mesh.vertices.len()
@@ -749,7 +1095,15 @@ impl ProductFrameBuilder {
         let vertices = mesh
             .vertices
             .iter()
-            .map(|vertex| product_vertex(vertex, mesh_id))
+            .enumerate()
+            .map(|(index, vertex)| {
+                product_vertex(
+                    vertex,
+                    colors.and_then(|colors| colors.get(index)),
+                    mesh.layer_weights_at(index).as_ref(),
+                    mesh_id,
+                )
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let index = count_u32(self.packet.meshes.len(), "mesh")?;
         self.packet.meshes.push(Mesh {
@@ -760,23 +1114,278 @@ impl ProductFrameBuilder {
         Ok(index)
     }
 
-    fn append_shadow_casters(&mut self, frame: &SceneRenderFrame) -> Result<(), String> {
-        let Some(shadow) = &frame.commands.shadows else {
+    fn push_mesh_slot(
+        &mut self,
+        key: u64,
+        material: u32,
+        instance: Instance,
+        vertices: Vec<Vertex>,
+        indices: Vec<u32>,
+    ) -> Result<u32, String> {
+        let slot = if let Some(slot) = self.slot_ids.get(&key).copied() {
+            slot
+        } else {
+            if self.slot_order.len() >= MAX_PACKET_MESH_SLOTS {
+                return Err(format!(
+                    "terrain mesh slot table exceeds the {MAX_PACKET_MESH_SLOTS} slot bound"
+                ));
+            }
+            let slot = self.slot_order.len() as u32;
+            self.slot_order.push(key);
+            self.slot_ids.insert(key, slot);
+            slot
+        };
+        let capacity_vertices = vertices.len().max(3) as u32;
+        let capacity_indices = indices.len().max(3).next_multiple_of(3) as u32;
+        let record = self.slot_records.entry(key).or_insert_with(|| SlotRecord {
+            material,
+            instance,
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            capacity_vertices,
+            capacity_indices,
+            declared: false,
+        });
+        if record.declared {
+            // A predeclared slot has a fixed upload window. The renderer keeps
+            // over-capacity chunks on the rebuild path, so this is a contract
+            // violation rather than a silent truncation.
+            if vertices.len() > record.capacity_vertices as usize
+                || indices.len() > record.capacity_indices as usize
+            {
+                return Err(format!(
+                    "terrain slot {key:#x} geometry exceeds its declared capacity"
+                ));
+            }
+        } else {
+            record.capacity_vertices = record.capacity_vertices.max(capacity_vertices);
+            record.capacity_indices = record.capacity_indices.max(capacity_indices);
+        }
+        record.material = material;
+        record.instance = instance;
+        record.vertices = vertices;
+        record.indices = indices;
+        Ok(slot)
+    }
+
+    /// Reserves every predeclared slot before any draw is encoded.
+    ///
+    /// The table is part of the packet topology, so a chunk load, unload or LOD
+    /// upgrade only replaces geometry inside an existing slot. The renderer
+    /// sizes capacities from the terrain sampling, and the packet builder
+    /// refuses a slot table that exceeds the contract bound.
+    fn declare_slots(&mut self, frame: &SceneRenderFrame) {
+        for declaration in frame.commands.mesh_slot_declarations() {
+            if self.slot_ids.contains_key(&declaration.key) {
+                continue;
+            }
+            if self.slot_order.len() >= MAX_PACKET_MESH_SLOTS {
+                break;
+            }
+            let slot = self.slot_order.len() as u32;
+            self.slot_order.push(declaration.key);
+            self.slot_ids.insert(declaration.key, slot);
+            let (vertices, indices) = empty_slot_geometry();
+            self.slot_records.insert(
+                declaration.key,
+                SlotRecord {
+                    material: 0,
+                    instance: Instance::new(Mat4::IDENTITY, [1.0; 4]),
+                    vertices,
+                    indices,
+                    capacity_vertices: declaration.capacity_vertices,
+                    capacity_indices: declaration.capacity_indices,
+                    declared: true,
+                },
+            );
+        }
+    }
+
+    /// Emits every retained slot into the packet so slot indices stay stable
+    /// across revisions even when a chunk is not currently visible.
+    fn append_mesh_slots(&mut self) {
+        for key in &self.slot_order {
+            let Some(record) = self.slot_records.get(key) else {
+                continue;
+            };
+            self.packet.mesh_slots.push(raf_agb::product::MeshSlot {
+                key: *key,
+                vertices: record.vertices.clone(),
+                indices: record.indices.clone(),
+                capacity_vertices: record.capacity_vertices,
+                capacity_indices: record.capacity_indices,
+            });
+        }
+    }
+
+    /// Geometry replacements for retained terrain slots. Returns `None` when
+    /// slot membership or command order changed and the packet must rebuild.
+    pub fn dynamic_mesh_slot_patches(
+        &self,
+        frame: &SceneRenderFrame,
+    ) -> Result<Option<Vec<DynamicMeshSlotPatch>>, String> {
+        if self.mesh_slot_bindings.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let mut by_source = HashMap::with_capacity(self.mesh_slot_bindings.len());
+        for binding in &self.mesh_slot_bindings {
+            by_source.insert(binding.source_command, *binding);
+        }
+        let mut patches = Vec::new();
+        let mut consumed = 0usize;
+        for (source_command, command) in frame.commands.commands().iter().enumerate() {
+            let Some(binding) = by_source.get(&source_command) else {
+                continue;
+            };
+            let GraphicCommand::DrawMeshSlot { mesh_id, slot_key, .. } = command else {
+                return Ok(None);
+            };
+            if *slot_key != binding.key {
+                return Ok(None);
+            }
+            let Some(mesh) = frame.commands.mesh_arc(*mesh_id) else {
+                return Ok(None);
+            };
+            let Some(record) = self.slot_records.get(&binding.key) else {
+                return Ok(None);
+            };
+            if mesh.indices.len() > record.capacity_indices as usize
+                || mesh.vertices.len() > record.capacity_vertices as usize
+            {
+                return Ok(None);
+            }
+            let vertices = mesh
+                .vertices
+                .iter()
+                .enumerate()
+                .map(|(index, vertex)| {
+                    product_vertex(
+                        vertex,
+                        mesh.color(index).as_ref(),
+                        mesh.layer_weights_at(index).as_ref(),
+                        *mesh_id,
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if vertices != record.vertices || mesh.indices != record.indices {
+                patches.push(DynamicMeshSlotPatch {
+                    slot: binding.slot,
+                    vertices,
+                    indices: mesh.indices.clone(),
+                });
+            }
+            consumed += 1;
+        }
+        if consumed != self.mesh_slot_bindings.len() {
+            return Ok(None);
+        }
+        Ok(Some(patches))
+    }
+
+    /// Records geometry that the device accepted through
+    /// `patch_frame_meshes`, so an idle frame does not re-upload the same slot
+    /// and a later device reconstruction starts from the latest terrain.
+    pub fn note_mesh_slot_patches(
+        &mut self,
+        frame: &SceneRenderFrame,
+        patches: &[DynamicMeshSlotPatch],
+    ) {
+        for patch in patches {
+            let Some(key) = self
+                .slot_ids
+                .iter()
+                .find_map(|(key, slot)| (*slot == patch.slot).then_some(*key))
+            else {
+                continue;
+            };
+            if let Some(record) = self.slot_records.get_mut(&key) {
+                record.vertices.clone_from(&patch.vertices);
+                record.indices.clone_from(&patch.indices);
+            }
+        }
+        if !patches.is_empty() {
+            self.source = Some(frame.clone());
+        }
+    }
+
+    /// Retained local-shadow atlas casters. Mirrors the directional caster
+    /// grouping, but uses the dedicated `DrawLocalShadowBatch` command so the
+    /// executor can render the same batches under any active tile.
+    fn append_local_shadow_casters(&mut self, frame: &SceneRenderFrame) -> Result<(), String> {
+        let Some(local) = frame.commands.local_shadow_casters.as_ref() else {
             return Ok(());
         };
-        let material = self.material_index(None)?;
-        let mut batches = Vec::<(u32, usize, Vec<Instance>)>::new();
-        let mut batch_by_mesh = HashMap::new();
-        for caster in &shadow.geometry.casters {
+        let mut batches = Vec::<(u32, usize, Option<usize>, u32, Vec<Instance>)>::new();
+        let mut batch_by_key = HashMap::new();
+        for (caster_index, caster) in local.casters.iter().enumerate() {
+            let frame_material = frame
+                .commands
+                .local_shadow_materials
+                .get(caster_index)
+                .copied()
+                .flatten();
+            let material = self.material_index(Some(frame), None, frame_material, 0)?;
             let mesh = self.register_mesh(&caster.mesh, self.packet.meshes.len())?;
-            let batch = *batch_by_mesh.entry(mesh).or_insert_with(|| {
+            let key = (mesh, frame_material);
+            let batch = *batch_by_key.entry(key).or_insert_with(|| {
                 let index = batches.len();
-                batches.push((mesh, Arc::as_ptr(&caster.mesh) as usize, Vec::new()));
+                batches.push((
+                    mesh,
+                    Arc::as_ptr(&caster.mesh) as usize,
+                    frame_material,
+                    material,
+                    Vec::new(),
+                ));
                 index
             });
-            batches[batch].2.push(Instance::new(caster.model, [1.; 4]));
+            batches[batch].4.push(Instance::new(caster.model, [1.; 4]));
         }
-        for (mesh, mesh_identity, instances) in batches {
+        for (mesh, mesh_identity, frame_material, material, instances) in batches {
+            let count = instances.len();
+            let product_command = self.packet.commands.len();
+            self.packet.commands.push(Command::DrawLocalShadowBatch {
+                mesh,
+                material,
+                instances,
+            });
+            self.local_shadow_bindings.push(ShadowBinding {
+                product_command,
+                mesh: mesh_identity,
+                material: frame_material,
+                count,
+            });
+        }
+        Ok(())
+    }
+
+    fn append_shadow_casters(&mut self, frame: &SceneRenderFrame) -> Result<(), String> {        let Some(shadow) = &frame.commands.shadows else {
+            return Ok(());
+        };
+        let mut batches = Vec::<(u32, usize, Option<usize>, u32, Vec<Instance>)>::new();
+        let mut batch_by_key = HashMap::new();
+        for (caster_index, caster) in shadow.geometry.casters.iter().enumerate() {
+            let frame_material = shadow
+                .materials
+                .get(caster_index)
+                .copied()
+                .flatten();
+            let material = self.material_index(Some(frame), None, frame_material, 0)?;
+            let mesh = self.register_mesh(&caster.mesh, self.packet.meshes.len())?;
+            let key = (mesh, frame_material);
+            let batch = *batch_by_key.entry(key).or_insert_with(|| {
+                let index = batches.len();
+                batches.push((
+                    mesh,
+                    Arc::as_ptr(&caster.mesh) as usize,
+                    frame_material,
+                    material,
+                    Vec::new(),
+                ));
+                index
+            });
+            batches[batch].4.push(Instance::new(caster.model, [1.; 4]));
+        }
+        for (mesh, mesh_identity, frame_material, material, instances) in batches {
             let count = instances.len();
             let product_command = self.packet.commands.len();
             self.packet.commands.push(Command::DrawShadowBatch {
@@ -787,6 +1396,7 @@ impl ProductFrameBuilder {
             self.shadow_bindings.push(ShadowBinding {
                 product_command,
                 mesh: mesh_identity,
+                material: frame_material,
                 count,
             });
         }
@@ -854,18 +1464,121 @@ impl ProductFrameBuilder {
         Ok(Some(index))
     }
 
-    fn material_index(&mut self, texture: Option<u32>) -> Result<u32, String> {
-        if let Some(index) = self.material_ids.get(&texture) {
+    fn material_index(
+        &mut self,
+        frame: Option<&SceneRenderFrame>,
+        texture_id: Option<usize>,
+        material_id: Option<usize>,
+        mesh_id: usize,
+    ) -> Result<u32, String> {
+        let authored = material_id.is_some();
+        let (textures, factors, params, emissive, terrain, double_sided, alpha_mode, terrain_layers) =
+            match (frame, material_id) {
+            (Some(frame), Some(material_id)) => {
+                let material = frame
+                    .commands
+                    .material(material_id)
+                    .copied()
+                    .ok_or_else(|| {
+                        format!(
+                            "scene mesh {mesh_id} references unknown material {material_id}"
+                        )
+                    })?;
+                let mut textures = [None; MATERIAL_TEXTURE_SLOTS];
+                for (slot, texture) in textures.iter_mut().zip(material.textures) {
+                    *slot = self.texture_index(frame, texture, mesh_id)?;
+                }
+                let alpha_mode = match material.alpha_mode {
+                    raf_core::scene::MaterialAlphaMode::Opaque => 0,
+                    raf_core::scene::MaterialAlphaMode::Mask => 1,
+                    raf_core::scene::MaterialAlphaMode::Blend => 2,
+                };
+                (
+                    textures,
+                    [
+                        material.metallic,
+                        material.roughness,
+                        material.normal_scale,
+                        material.occlusion_strength,
+                    ],
+                    [
+                        material.tiling[0],
+                        material.tiling[1],
+                        material.alpha_cutoff,
+                        f32::from(alpha_mode),
+                    ],
+                    [material.emissive[0], material.emissive[1], material.emissive[2], 0.0],
+                    material.terrain_tiling,
+                    material.double_sided,
+                    alpha_mode,
+                    material.terrain_layers,
+                )
+            }
+            (frame, _) => {
+                let base = match frame {
+                    Some(frame) => self.texture_index(frame, texture_id, mesh_id)?,
+                    None => None,
+                };
+                let defaults = Material::default();
+                (
+                    [base, None, None, None, None],
+                    [defaults.metallic, defaults.roughness, defaults.normal_scale, defaults.occlusion_strength],
+                    [
+                        defaults.tiling[0],
+                        defaults.tiling[1],
+                        defaults.alpha_cutoff,
+                        f32::from(defaults.alpha_mode.code() as u8),
+                    ],
+                    [defaults.emissive[0], defaults.emissive[1], defaults.emissive[2], 0.0],
+                    defaults.terrain_tiling,
+                    defaults.double_sided,
+                    0,
+                    defaults.terrain_layers,
+                )
+            }
+        };
+        let key = ProductMaterialKey {
+            textures,
+            factors: factors.map(f32::to_bits),
+            params: params.map(f32::to_bits),
+            emissive: emissive.map(f32::to_bits),
+            terrain: terrain.map(f32::to_bits),
+            double_sided,
+            alpha_mode,
+            authored,
+            terrain_layers,
+        };
+        if let Some(index) = self.material_ids.get(&key) {
             return Ok(*index);
         }
         let index = count_u32(self.packet.materials.len(), "material")?;
         self.packet.materials.push(Material {
-            texture,
+            texture: textures[0],
+            normal_texture: textures[1],
+            metallic_roughness_texture: textures[2],
+            emissive_texture: textures[3],
+            occlusion_texture: textures[4],
             // The per-instance tint already carries the scene color. The
             // encoder multiplies both, so a white material avoids tinting twice.
             tint: [1.0; 4],
+            metallic: factors[0],
+            roughness: factors[1],
+            normal_scale: factors[2],
+            emissive: [emissive[0], emissive[1], emissive[2]],
+            occlusion_strength: factors[3],
+            alpha_mode: match alpha_mode {
+                1 => raf_agb::product::MaterialAlphaMode::Mask,
+                2 => raf_agb::product::MaterialAlphaMode::Blend,
+                _ => raf_agb::product::MaterialAlphaMode::Opaque,
+            },
+            alpha_cutoff: params[2],
+            double_sided,
+            tiling: [params[0], params[1]],
+            authored,
+            terrain_layers,
+            terrain_tiling: terrain,
         });
-        self.material_ids.insert(texture, index);
+        self.material_ids.insert(key, index);
         Ok(index)
     }
 
@@ -887,7 +1600,7 @@ impl ProductFrameBuilder {
                 "scene frame command {command}: screen triangle batch is empty"
             ));
         }
-        let material = self.material_index(None)?;
+        let material = self.material_index(None, None, None, 0)?;
         let mut vertices = Vec::with_capacity(triangles.len() * 3);
         for triangle in triangles {
             let rgba = linear_rgba(triangle.color);
@@ -908,6 +1621,8 @@ impl ProductFrameBuilder {
                     uv: [0.0; 2],
                     rgba,
                     normal: [0.0; 3],
+                    uv1: [0.0; 2],
+                    layer_weights: [0.0; 4],
                 });
             }
         }
@@ -967,20 +1682,51 @@ pub fn append_cpu_canvas(
 /// Shadow casters grouped exactly like [`ProductFrameBuilder::append_shadow_casters`].
 /// The pointer is the retained mesh identity; it remains stable while the
 /// renderer's shadow geometry is reused.
-fn shadow_instance_groups(frame: &SceneRenderFrame) -> Vec<(usize, Vec<Instance>)> {
+fn shadow_instance_groups(frame: &SceneRenderFrame) -> Vec<(usize, Option<usize>, Vec<Instance>)> {
     let Some(shadow) = &frame.commands.shadows else {
         return Vec::new();
     };
-    let mut groups = Vec::<(usize, Vec<Instance>)>::new();
-    let mut group_by_mesh = HashMap::new();
-    for caster in &shadow.geometry.casters {
+    let mut groups = Vec::<(usize, Option<usize>, Vec<Instance>)>::new();
+    let mut group_by_key = HashMap::new();
+    for (caster_index, caster) in shadow.geometry.casters.iter().enumerate() {
         let mesh = Arc::as_ptr(&caster.mesh) as *const () as usize;
-        let index = *group_by_mesh.entry(mesh).or_insert_with(|| {
+        let material = shadow.materials.get(caster_index).copied().flatten();
+        let key = (mesh, material);
+        let index = *group_by_key.entry(key).or_insert_with(|| {
             let index = groups.len();
-            groups.push((mesh, Vec::new()));
+            groups.push((mesh, material, Vec::new()));
             index
         });
-        groups[index].1.push(Instance::new(caster.model, [1.; 4]));
+        groups[index].2.push(Instance::new(caster.model, [1.; 4]));
+    }
+    groups
+}
+
+/// Local-shadow casters grouped exactly like
+/// [`ProductFrameBuilder::append_local_shadow_casters`].
+fn local_shadow_instance_groups(
+    frame: &SceneRenderFrame,
+) -> Vec<(usize, Option<usize>, Vec<Instance>)> {
+    let Some(local) = &frame.commands.local_shadow_casters else {
+        return Vec::new();
+    };
+    let mut groups = Vec::<(usize, Option<usize>, Vec<Instance>)>::new();
+    let mut group_by_key = HashMap::new();
+    for (caster_index, caster) in local.casters.iter().enumerate() {
+        let mesh = Arc::as_ptr(&caster.mesh) as *const () as usize;
+        let material = frame
+            .commands
+            .local_shadow_materials
+            .get(caster_index)
+            .copied()
+            .flatten();
+        let key = (mesh, material);
+        let index = *group_by_key.entry(key).or_insert_with(|| {
+            let index = groups.len();
+            groups.push((mesh, material, Vec::new()));
+            index
+        });
+        groups[index].2.push(Instance::new(caster.model, [1.; 4]));
     }
     groups
 }
@@ -1092,6 +1838,16 @@ pub fn scene_frame_uniforms(frame: &SceneRenderFrame) -> FrameUniforms {
     }
     uniforms.entity_lights = frame.commands.entity_lights.words;
     uniforms.entity_light_counts[0] = frame.commands.entity_lights.count as f32;
+    uniforms.clusters = std::sync::Arc::clone(&frame.commands.entity_lights.cluster.gpu);
+    uniforms.baked = std::sync::Arc::clone(&frame.commands.baked.gpu);
+    // Selection is frame state. The records always travel with the uniform so
+    // a changed slot allocation updates without a packet rebuild.
+    let mut local_shadow_records = [[0.0f32; 4]; raf_agb::LOCAL_SHADOW_RECORD_VECS];
+    if let Some(local) = frame.commands.local_shadows.as_ref() {
+        local_shadow_records = local.records;
+        uniforms.local_shadow_key = local.content_key;
+    }
+    uniforms.local_shadows = local_shadow_records;
     // `scene_filter` has no authored environment toggle; the composing host
     // owns it and the device gate owns capability removal.
     uniforms.scene_filter = false;
@@ -1187,18 +1943,38 @@ fn product_instance(transform: Mat4, color: [u8; 4], mesh_id: usize) -> Result<I
     Ok(Instance::new(transform, linear_rgba(color)))
 }
 
-fn product_vertex(vertex: &BasicVertex, mesh_id: usize) -> Result<Vertex, String> {
+fn product_vertex(
+    vertex: &BasicVertex,
+    color: Option<&[f32; 4]>,
+    layers: Option<&[f32; 4]>,
+    mesh_id: usize,
+) -> Result<Vertex, String> {
     if !vertex.position.is_finite()
         || !vertex.normal.is_finite()
         || !vertex.uv.iter().all(|value| value.is_finite())
+        || !vertex.uv1.iter().all(|value| value.is_finite())
     {
         return Err(format!("scene mesh {mesh_id} has non-finite vertex data"));
+    }
+    let rgba = color.copied().unwrap_or([1.0; 4]);
+    if !rgba.iter().all(|value| value.is_finite()) {
+        return Err(format!(
+            "scene mesh {mesh_id} has a non-finite vertex color"
+        ));
+    }
+    let layer_weights = layers.copied().unwrap_or([0.0; 4]);
+    if !layer_weights.iter().all(|value| value.is_finite()) {
+        return Err(format!(
+            "scene mesh {mesh_id} has non-finite terrain layer weights"
+        ));
     }
     Ok(Vertex {
         position: vertex.position.to_array(),
         uv: vertex.uv,
-        rgba: [1.0; 4],
+        rgba,
         normal: vertex.normal.to_array(),
+        uv1: vertex.uv1,
+        layer_weights,
     })
 }
 
@@ -1242,6 +2018,22 @@ fn product_grid(y: f32, spacing: f32, no_depth_test: bool, command: usize) -> Re
     })
 }
 
+/// Product vertices matching [`BasicMesh::degenerate`], used to seed a
+/// predeclared slot before its first chunk arrives.
+fn empty_slot_geometry() -> (Vec<Vertex>, Vec<u32>) {
+    let mesh = crate::api_graphic_basic::mesh::BasicMesh::degenerate();
+    let vertices = mesh
+        .vertices
+        .iter()
+        .enumerate()
+        .map(|(index, vertex)| {
+            product_vertex(vertex, None, mesh.layer_weights_at(index).as_ref(), 0)
+                .expect("the degenerate slot mesh is always valid")
+        })
+        .collect();
+    (vertices, mesh.indices)
+}
+
 fn count(value: usize) -> u32 {
     value.min(u32::MAX as usize) as u32
 }
@@ -1252,3 +2044,4 @@ fn count_u32(value: usize, table: &str) -> Result<u32, String> {
 
 #[cfg(test)]
 mod tests;
+

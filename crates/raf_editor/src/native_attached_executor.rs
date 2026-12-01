@@ -13,14 +13,19 @@ use raf_core::performance::{
     DEFAULT_WINDOW_SECONDS,
 };
 use raf_core::project::{Project, ProjectType};
+use raf_core::scene::ParticleQuality;
 use raf_core::scene::{SceneGraph, SceneNodeId};
-use raf_core::session::ProjectSessionRegistry;
+use raf_core::session::{ProjectSession, ProjectSessionRegistry, SessionId};
 use raf_core::{
     ArtifactRef, CommandEndpoint, CommandSource, EngineCommandRequest, EngineCommandResponse,
     Language, TransactionId, TransactionLedger, UndoToken,
 };
+use raf_runtime::manifest::{RuntimeHostSettings, RuntimeManifest};
+use raf_runtime::{RuntimeControl, RuntimeStatus};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::agent_artifacts::capture_viewport_artifact;
 use crate::agent_context::{resolve_target, AgentObservationContext};
@@ -30,12 +35,17 @@ use crate::attached::{AttachedCommandHost, PendingAttachedCommand};
 use crate::commands::game::{
     GameCommandContext, GameViewportPort, HeadlessGameViewportPort, SceneSelectionState,
 };
-use crate::commands::gateway::{CommandGateway, ParsedCommandExecutor};
+use crate::commands::gateway::{response_from_output, CommandGateway, ParsedCommandExecutor};
 use crate::commands::output::CommandOutput;
 use crate::commands::parser::ParsedCommand;
+use crate::commands::sessions::{SessionCommandContext, SessionCommandEvent};
 use crate::electronics_controller::NativeElectronicsEditor;
 use crate::native_editor_runtime::NativeEditorRuntime;
+use crate::native_game_runtime::NativeRuntimeController;
 use crate::native_project_controller::save_project_document;
+use crate::native_runtime_log::{
+    read_bounded_tail, resolve_player_executable, PlayerExecutableKind,
+};
 use crate::native_workbench::NativeGameWorkbench;
 use crate::performance_telemetry;
 
@@ -58,6 +68,7 @@ struct NativeElectronicsUiCommandExecutor<'a> {
 pub(crate) struct AttachedPollResult {
     pub changed: bool,
     pub document_saved: bool,
+    pub project_settings_changed: bool,
     pub open_project: Option<PathBuf>,
 }
 
@@ -430,10 +441,11 @@ pub(crate) fn poll_attached_commands(
     pending: Vec<PendingAttachedCommand>,
     attached_ledger: &mut TransactionLedger,
     runtime: Option<&mut NativeEditorRuntime>,
+    game_runtime: Option<&mut NativeRuntimeController>,
     mut workbench: Option<&mut NativeGameWorkbench>,
     scene: &mut SceneGraph,
     mut electronics: Option<&mut NativeElectronicsEditor>,
-    project: Option<&Project>,
+    mut project: Option<&mut Project>,
     project_assets: &[String],
     catalog_pending: bool,
     catalog_error: Option<&str>,
@@ -445,16 +457,69 @@ pub(crate) fn poll_attached_commands(
     }
     let mut any_changed = false;
     let mut document_saved = false;
+    let mut project_settings_changed = false;
     let mut open_project = None;
     let mut runtime = runtime;
+    let mut game_runtime = game_runtime;
     let save_queue = workbench
         .as_deref()
         .map(NativeGameWorkbench::agent_save_queue);
     for command in pending {
         let request_id = command.request.id;
         if command.request.name.starts_with("runtime.") {
-            attached_host.respond(command, EngineCommandResponse::error(request_id, "Manual runtime control required",
-                "Use native Play controls or the local console. Agent/CLI/MCP runtime activation is disabled."));
+            let node_graph = runtime
+                .as_deref()
+                .map(|runtime| runtime.node_graph().clone());
+            let response = execute_attached_runtime(
+                &command.request,
+                project.as_deref(),
+                scene,
+                node_graph.as_ref(),
+                settings,
+                game_runtime.as_deref_mut(),
+                attached_ledger.revision(),
+                language,
+            );
+            attached_host.respond(command, response);
+            continue;
+        }
+        if is_project_settings_command(&command.request.name) {
+            let response = match project.as_deref_mut() {
+                Some(project) => execute_attached_project_settings(
+                    &command.request,
+                    project,
+                    scene,
+                    attached_ledger.revision(),
+                ),
+                None => EngineCommandResponse::error(
+                    request_id,
+                    "Project settings",
+                    "No project is open in the attached editor.",
+                ),
+            };
+            project_settings_changed |= response.changed;
+            attached_host.respond(command, response);
+            continue;
+        }
+        if is_attached_session_write_command(&command.request.name) {
+            let response = execute_attached_session_write(
+                &command.request,
+                project.as_deref(),
+                attached_ledger.revision(),
+            );
+            attached_host.respond(command, response);
+            continue;
+        }
+        if is_asset_admin_command(&command.request.name) {
+            let response = execute_attached_asset_admin(
+                &command.request,
+                project.as_deref(),
+                scene,
+                workbench.as_deref_mut(),
+                attached_ledger.revision(),
+            );
+            any_changed |= response.changed;
+            attached_host.respond(command, response);
             continue;
         }
         if command
@@ -509,7 +574,7 @@ pub(crate) fn poll_attached_commands(
         if is_project_save_command(&command.request.name) {
             let response = execute_attached_project_save(
                 &command.request,
-                project,
+                project.as_deref(),
                 runtime.as_deref(),
                 scene,
                 electronics.as_deref_mut(),
@@ -531,7 +596,7 @@ pub(crate) fn poll_attached_commands(
                 &command.request,
                 runtime.as_deref_mut(),
                 scene,
-                project,
+                project.as_deref(),
                 &selected,
                 attached_ledger.revision(),
                 language,
@@ -542,7 +607,7 @@ pub(crate) fn poll_attached_commands(
         if is_visual_review_command(&command.request.name) {
             let response = execute_attached_visual_review(
                 &command.request,
-                project,
+                project.as_deref(),
                 settings,
                 attached_ledger.revision(),
                 language,
@@ -554,7 +619,7 @@ pub(crate) fn poll_attached_commands(
             let response = execute_attached_performance(
                 &command.request,
                 runtime.as_deref_mut(),
-                project,
+                project.as_deref(),
                 scene,
                 attached_ledger.revision(),
             );
@@ -569,7 +634,7 @@ pub(crate) fn poll_attached_commands(
             let context = AgentObservationContext {
                 scene,
                 selection: &selection,
-                project,
+                project: project.as_deref(),
                 assets: project_assets,
                 active_session: "attached",
                 revision: attached_ledger.revision(),
@@ -603,7 +668,7 @@ pub(crate) fn poll_attached_commands(
             let response = match workbench.as_deref_mut() {
                 Some(workbench) => workbench.execute_asset_command(
                     &command.request,
-                    project,
+                    project.as_deref(),
                     attached_ledger.revision(),
                 ),
                 None => EngineCommandResponse::error(
@@ -618,7 +683,7 @@ pub(crate) fn poll_attached_commands(
         let attached_revision = attached_ledger.revision();
         if let Some(response) = execute_attached_metadata(
             &command.request,
-            project,
+            project.as_deref(),
             scene,
             &selected,
             attached_ledger,
@@ -642,6 +707,40 @@ pub(crate) fn poll_attached_commands(
             );
             continue;
         };
+
+        if is_navigation_command(&command.request.name) {
+            let response = execute_attached_navigation(
+                &command.request,
+                runtime,
+                scene,
+                attached_ledger.revision(),
+            );
+            attached_host.respond(command, response);
+            continue;
+        }
+
+        if is_terrain_command(&command.request.name) {
+            let response = execute_attached_terrain(
+                &command.request,
+                runtime,
+                scene,
+                attached_ledger.revision(),
+            );
+            attached_host.respond(command, response);
+            continue;
+        }
+
+        if is_lighting_bake_command(&command.request.name) {
+            let response = execute_attached_lighting_bake(
+                &command.request,
+                runtime,
+                scene,
+                project.as_deref(),
+                attached_ledger.revision(),
+            );
+            attached_host.respond(command, response);
+            continue;
+        }
 
         if is_attached_undo_command(&command.request.name) {
             if project.is_none() {
@@ -719,7 +818,7 @@ pub(crate) fn poll_attached_commands(
                 "No project is open",
                 "Open a project before sending attached CLI/MCP authoring commands.",
             )
-        } else if project.is_some_and(|project| {
+        } else if project.as_deref().is_some_and(|project| {
             project.project_type == raf_core::project::ProjectType::Electronics
         }) {
             let Some(editor) = electronics.as_deref_mut() else {
@@ -751,7 +850,7 @@ pub(crate) fn poll_attached_commands(
                 scene,
                 selection: &mut selection,
                 viewport: runtime.game_viewport_mut(),
-                assets_root: project.map(|p| p.path.join("assets")),
+                assets_root: project.as_deref().map(|p| p.path.join("assets")),
             };
             let mut gateway = CommandGateway {
                 executor,
@@ -798,8 +897,1817 @@ pub(crate) fn poll_attached_commands(
     AttachedPollResult {
         changed: any_changed,
         document_saved,
+        project_settings_changed,
         open_project,
     }
+}
+
+fn is_navigation_command(name: &str) -> bool {
+    matches!(
+        name.trim_start_matches('/').to_ascii_lowercase().as_str(),
+        "navigation.bake" | "navigation.info" | "navigation.debug"
+    )
+}
+
+fn attached_param_string(value: &Value) -> String {
+    match value {
+        Value::String(value) => value.clone(),
+        Value::Bool(value) => value.to_string(),
+        Value::Number(value) => value.to_string(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// Routes CLI/MCP `navigation.*` through the same editor command surface used
+/// by the console. The navigation owner is session-local; no scene mutation or
+/// undo entry is created.
+fn execute_attached_navigation(
+    request: &EngineCommandRequest,
+    runtime: &mut NativeEditorRuntime,
+    scene: &mut SceneGraph,
+    revision: u64,
+) -> EngineCommandResponse {
+    let normalized = request.name.trim_start_matches('/').to_ascii_lowercase();
+    let mut args = std::collections::BTreeMap::new();
+    if let Value::Object(params) = &request.params {
+        for (key, value) in params {
+            args.insert(key.clone(), attached_param_string(value));
+        }
+    }
+    if request.dry_run {
+        args.insert("dry_run".to_string(), "true".to_string());
+    }
+    let positional = ["action", "state", "mode"]
+        .iter()
+        .find_map(|key| args.get(*key).cloned())
+        .into_iter()
+        .collect();
+    let parsed = ParsedCommand {
+        raw: format!("/{normalized}"),
+        name: normalized,
+        args,
+        positional,
+        structured_args: Some(request.params.clone()),
+    };
+    let output = crate::navigation::execute_editor_command(runtime, scene, &parsed);
+    let mut response = response_from_output(request.id, output);
+    response.revision = revision;
+    response.metrics = serde_json::json!({"attached": true, "navigation": true});
+    response
+}
+
+fn is_terrain_command(name: &str) -> bool {
+    name.trim_start_matches('/')
+        .to_ascii_lowercase()
+        .starts_with("terrain.")
+}
+
+fn is_lighting_bake_command(name: &str) -> bool {
+    name.trim_start_matches('/').to_ascii_lowercase().as_str() == "lighting.bake"
+}
+
+fn parsed_attached_command(request: &EngineCommandRequest, normalized: String) -> ParsedCommand {
+    let mut args = std::collections::BTreeMap::new();
+    if let Value::Object(params) = &request.params {
+        for (key, value) in params {
+            args.insert(key.clone(), attached_param_string(value));
+        }
+    }
+    if request.dry_run {
+        args.insert("dry_run".to_string(), "true".to_string());
+    }
+    let positional = ["path", "asset", "terrain", "action"]
+        .iter()
+        .find_map(|key| args.get(*key).cloned())
+        .into_iter()
+        .collect();
+    ParsedCommand {
+        raw: format!("/{normalized}"),
+        name: normalized,
+        args,
+        positional,
+        structured_args: Some(request.params.clone()),
+    }
+}
+
+/// Routes CLI/MCP terrain authoring through the same command surface as the
+/// Console. Road edits mutate the live scene; asset commands write pages.
+fn execute_attached_terrain(
+    request: &EngineCommandRequest,
+    runtime: &mut NativeEditorRuntime,
+    scene: &mut SceneGraph,
+    revision: u64,
+) -> EngineCommandResponse {
+    let normalized = request.name.trim_start_matches('/').to_ascii_lowercase();
+    let parsed = parsed_attached_command(request, normalized);
+    let root = runtime.terrain().project_root().map(Path::to_path_buf);
+    let before = scene.clone();
+    let output = crate::commands::terrain::execute_with_scene(&parsed, root.as_deref(), scene);
+    if output.changed && parsed.name == "terrain.road" {
+        runtime.record_scene_change(before, scene);
+        runtime.graphics_mut().request_frame(
+            raf_render::api_graphic_basic::FrameInvalidation::DOCUMENT
+                | raf_render::api_graphic_basic::FrameInvalidation::UI,
+        );
+    } else if output.changed {
+        runtime.game_viewport_mut().invalidate_terrain_preview();
+        runtime.request_canvas_frame();
+    }
+    let mut response = response_from_output(request.id, output);
+    response.revision = revision;
+    response.metrics = serde_json::json!({"attached": true, "terrain": true});
+    response
+}
+
+/// Routes CLI/MCP lighting bakes to the bounded worker. Dry runs validate the
+/// complete request without writing files.
+fn execute_attached_lighting_bake(
+    request: &EngineCommandRequest,
+    runtime: &mut NativeEditorRuntime,
+    scene: &SceneGraph,
+    project: Option<&raf_core::project::Project>,
+    revision: u64,
+) -> EngineCommandResponse {
+    let normalized = request.name.trim_start_matches('/').to_ascii_lowercase();
+    let parsed = parsed_attached_command(request, normalized);
+    let Some(project) = project else {
+        let mut response = EngineCommandResponse::error(
+            request.id,
+            "lighting.bake",
+            "Lighting bake requires an open project with an assets directory.",
+        );
+        response.revision = revision;
+        return response;
+    };
+    if parsed
+        .arg("dry_run")
+        .is_some_and(|value| matches!(value, "true" | "1" | "yes" | "on"))
+    {
+        let output =
+            crate::commands::lighting_bake::execute(&parsed, Some(project.path.as_path()), scene);
+        let mut response = response_from_output(request.id, output);
+        response.revision = revision;
+        response.metrics = serde_json::json!({"attached": true, "lighting_bake": true});
+        return response;
+    }
+    let request_bake = match crate::commands::lighting_bake::request_from_command(
+        &parsed,
+        Some(project.path.as_path()),
+    ) {
+        Ok(request) => request,
+        Err(error) => {
+            let mut response = EngineCommandResponse::error(request.id, "lighting.bake", error);
+            response.revision = revision;
+            return response;
+        }
+    };
+    if request_bake.bakeset_path.is_file() && !request_bake.overwrite {
+        let mut response = EngineCommandResponse::error(
+            request.id,
+            "lighting.bake",
+            format!(
+                "Bakeset '{}' already exists; pass overwrite=true to replace it.",
+                request_bake.reference
+            ),
+        );
+        response.revision = revision;
+        return response;
+    }
+    if runtime.lighting_bake().is_running() {
+        let mut response = EngineCommandResponse::error(
+            request.id,
+            "lighting.bake",
+            "A lighting bake is already running.",
+        );
+        response.revision = revision;
+        return response;
+    }
+    if let Err(error) = runtime
+        .lighting_bake_mut()
+        .start(request_bake.clone(), scene.clone())
+    {
+        let mut response = EngineCommandResponse::error(request.id, "lighting.bake", error);
+        response.revision = revision;
+        return response;
+    }
+    runtime
+        .lighting_bake_mut()
+        .set_reference(request_bake.reference.clone());
+    runtime
+        .lighting_bake_mut()
+        .set_scene(request_bake.config.scene_name.clone());
+    runtime.request_ui_frame();
+    let output = CommandOutput::info(
+        "lighting.bake",
+        vec![format!(
+            "Baking '{}' on a worker; progress is available in the Lighting Bake panel.",
+            request_bake.reference
+        )],
+        serde_json::json!({
+            "ok": true,
+            "job": "lighting.bake",
+            "started": true,
+            "path": request_bake.reference,
+            "request": request_bake.config_json(),
+        }),
+    );
+    let mut response = response_from_output(request.id, output);
+    response.revision = revision;
+    response.metrics = serde_json::json!({"attached": true, "lighting_bake": true});
+    response
+}
+
+fn is_project_settings_command(name: &str) -> bool {
+    matches!(
+        name.trim_start_matches('/').to_ascii_lowercase().as_str(),
+        "project.settings.set"
+    )
+}
+
+fn is_attached_session_write_command(name: &str) -> bool {
+    matches!(
+        name.trim_start_matches('/').to_ascii_lowercase().as_str(),
+        "session.create" | "session.duplicate" | "session.rename" | "session.mount_ui"
+    )
+}
+
+fn is_asset_admin_command(name: &str) -> bool {
+    matches!(
+        name.trim_start_matches('/').to_ascii_lowercase().as_str(),
+        "assets.delete" | "assets.refresh"
+    )
+}
+
+fn execute_attached_session_write(
+    request: &EngineCommandRequest,
+    project: Option<&Project>,
+    revision: u64,
+) -> EngineCommandResponse {
+    let Some(project) = project else {
+        return EngineCommandResponse::error(
+            request.id,
+            "Session command",
+            "No project is open in the attached editor.",
+        );
+    };
+    let normalized = request.name.trim_start_matches('/').to_ascii_lowercase();
+    let mut registry = ProjectSessionRegistry::load_or_legacy(&project.path, project.project_type);
+    let mut events = Vec::new();
+    let parsed = ParsedCommand {
+        raw: normalized.clone(),
+        name: normalized.clone(),
+        args: std::collections::BTreeMap::new(),
+        positional: Vec::new(),
+        structured_args: Some(request.params.clone()),
+    };
+    let output = crate::commands::sessions::execute(
+        &normalized,
+        &parsed,
+        &mut SessionCommandContext {
+            project: Some(project),
+            registry: &mut registry,
+            events: &mut events,
+        },
+    );
+    for event in events {
+        let SessionCommandEvent::Activate(id) = event;
+        registry.set_active(id);
+    }
+    let ok = !matches!(output.level, crate::commands::output::CommandLevel::Error);
+    let mut response = metadata_response(
+        request.id,
+        &output.title,
+        output.lines,
+        output.json,
+        revision,
+    );
+    response.ok = ok;
+    // Session registry and UI-document changes are project files, not scene
+    // history. The attached scene revision intentionally stays unchanged.
+    response.changed = false;
+    if let Some(object) = response.data.as_object_mut() {
+        object.insert("browser_changed".to_string(), Value::Bool(output.changed));
+    }
+    response
+}
+
+fn execute_attached_project_settings(
+    request: &EngineCommandRequest,
+    project: &mut Project,
+    scene: &SceneGraph,
+    revision: u64,
+) -> EngineCommandResponse {
+    let patch =
+        request.params.get("settings").cloned().unwrap_or_else(|| {
+            Value::Object(request.params.as_object().cloned().unwrap_or_default())
+        });
+    if let Err(error) = project_settings_patch_is_object(&patch) {
+        return EngineCommandResponse::error(request.id, "Project settings", error);
+    }
+    if request.dry_run {
+        let mut response = metadata_response(
+            request.id,
+            "Project settings preview",
+            vec!["No project file was written.".to_string()],
+            serde_json::json!({"preview": true, "patch": patch, "changed": false}),
+            revision,
+        );
+        response.diff = Some(serde_json::json!({
+            "operation": "project.settings.set",
+            "preview": true,
+        }));
+        return response;
+    }
+    if !request.confirm {
+        return EngineCommandResponse::error(
+            request.id,
+            "Project settings",
+            "project.settings.set requires confirm=true.",
+        );
+    }
+    match apply_project_settings_patch(project, scene, &patch) {
+        Ok(applied) => {
+            let changed = applied
+                .get("changed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut lines = vec![if changed {
+                "Project settings were saved.".to_string()
+            } else {
+                "Project settings already matched the request.".to_string()
+            }];
+            if let Some(keys) = applied.get("changed_keys").and_then(Value::as_array) {
+                if !keys.is_empty() {
+                    lines.push(format!(
+                        "changed: {}",
+                        keys.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+            }
+            let mut response = metadata_response(
+                request.id,
+                "Project settings",
+                lines,
+                applied.clone(),
+                revision,
+            );
+            response.changed = changed;
+            response.diff = changed.then(|| {
+                serde_json::json!({
+                    "operation": "project.settings.set",
+                    "changed_keys": applied.get("changed_keys"),
+                    "settings": applied.get("settings"),
+                })
+            });
+            response
+        }
+        Err(error) => EngineCommandResponse::error(request.id, "Project settings", error),
+    }
+}
+
+fn execute_attached_asset_admin(
+    request: &EngineCommandRequest,
+    project: Option<&Project>,
+    scene: &SceneGraph,
+    workbench: Option<&mut NativeGameWorkbench>,
+    revision: u64,
+) -> EngineCommandResponse {
+    let Some(project) = project else {
+        return EngineCommandResponse::error(
+            request.id,
+            "Assets",
+            "No project is open in the attached editor.",
+        );
+    };
+    let normalized = request.name.trim_start_matches('/').to_ascii_lowercase();
+    if normalized == "assets.refresh" {
+        let mut workbench = workbench;
+        let refreshed = workbench
+            .as_deref_mut()
+            .map(|workbench| {
+                workbench.refresh_asset_catalog();
+                true
+            })
+            .unwrap_or(false);
+        let count = workbench
+            .as_deref()
+            .map(|workbench| workbench.agent_assets().len())
+            .unwrap_or_default();
+        let mut response = metadata_response(
+            request.id,
+            "Asset catalog",
+            vec![if refreshed {
+                format!("Asset catalog refresh scheduled; {count} known asset(s).")
+            } else {
+                "The native workbench is not ready; the refresh was not scheduled.".to_string()
+            }],
+            serde_json::json!({
+                "ok": true,
+                "refreshed": refreshed,
+                "assets": count,
+                "catalog_pending": workbench
+                    .as_deref()
+                    .is_some_and(NativeGameWorkbench::agent_catalog_pending),
+            }),
+            revision,
+        );
+        response.warnings = (!refreshed)
+            .then(|| "The asset catalog worker is unavailable in this host.".to_string())
+            .into_iter()
+            .collect();
+        return response;
+    }
+
+    let target = request
+        .params
+        .get("path")
+        .or_else(|| request.params.get("target"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let Some(target) = target else {
+        return EngineCommandResponse::error(
+            request.id,
+            "Delete asset",
+            "assets.delete requires path=<project-relative asset>.",
+        );
+    };
+    let relative = match crate::commands::game::normalize_asset_reference(target) {
+        Ok(relative) => relative,
+        Err(error) => return EngineCommandResponse::error(request.id, "Delete asset", error),
+    };
+    if relative.starts_with('/') || relative.contains(':') {
+        return EngineCommandResponse::error(
+            request.id,
+            "Delete asset",
+            "Asset paths must be project-relative.",
+        );
+    }
+    let assets_root = project.path.join("assets");
+    let path = match raf_core::project_store::confined_path(&assets_root, Path::new(&relative)) {
+        Ok(path) => path,
+        Err(_) => {
+            return EngineCommandResponse::error(
+                request.id,
+                "Delete asset",
+                format!("Asset path '{target}' is outside the project assets directory."),
+            )
+        }
+    };
+    if !path.is_file() {
+        return EngineCommandResponse::error(
+            request.id,
+            "Delete asset",
+            format!(
+                "Asset '{relative}' was not found under {}.",
+                assets_root.display()
+            ),
+        );
+    }
+    let references = asset_scene_references(scene, &relative);
+    let force = request
+        .params
+        .get("force")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !references.is_empty() && !force {
+        return EngineCommandResponse::error(
+            request.id,
+            "Delete asset",
+            format!(
+                "Asset '{relative}' is still referenced by {} scene entit(ies): {}. Pass force=true to delete it anyway.",
+                references.len(),
+                references.join(", ")
+            ),
+        );
+    }
+    if request.dry_run {
+        let mut response = metadata_response(
+            request.id,
+            "Delete asset preview",
+            vec![format!("Would delete assets/{relative}.")],
+            serde_json::json!({
+                "ok": true,
+                "preview": true,
+                "path": relative,
+                "references": references,
+                "changed": false,
+            }),
+            revision,
+        );
+        response.diff = Some(serde_json::json!({
+            "operation": "assets.delete",
+            "path": relative,
+            "preview": true,
+        }));
+        return response;
+    }
+    if !request.confirm {
+        return EngineCommandResponse::error(
+            request.id,
+            "Delete asset",
+            "assets.delete requires confirm=true.",
+        );
+    }
+    if let Err(error) = std::fs::remove_file(&path) {
+        return EngineCommandResponse::error(
+            request.id,
+            "Delete asset",
+            format!("Could not delete assets/{relative}: {error}"),
+        );
+    }
+    let refreshed = workbench
+        .map(|workbench| {
+            workbench.refresh_asset_catalog();
+            true
+        })
+        .unwrap_or(false);
+    let mut response = metadata_response(
+        request.id,
+        "Delete asset",
+        vec![
+            format!("Deleted assets/{relative}."),
+            format!("Scene references: {}.", references.len()),
+        ],
+        serde_json::json!({
+            "ok": true,
+            "deleted": relative.clone(),
+            "path": relative.clone(),
+            "references": references,
+            "catalog_refreshed": refreshed,
+            "changed": true,
+        }),
+        revision,
+    );
+    response.changed = true;
+    response.artifacts.push(ArtifactRef {
+        id: relative.clone(),
+        kind: "asset/deleted".to_string(),
+        uri: format!("assets/{relative}"),
+        label: Some("deleted_asset".to_string()),
+    });
+    response
+}
+
+/// Finds scene entities that still point at a project-relative asset.
+pub(crate) fn asset_scene_references(scene: &SceneGraph, relative: &str) -> Vec<String> {
+    let target = crate::commands::game::normalize_asset_reference(relative)
+        .unwrap_or_else(|_| relative.replace('\\', "/"))
+        .to_ascii_lowercase();
+    let matches = |value: &str| {
+        let value = crate::commands::game::normalize_asset_reference(value)
+            .unwrap_or_else(|_| value.replace('\\', "/"))
+            .to_ascii_lowercase();
+        value == target || value.ends_with(&format!("/{target}"))
+    };
+    let mut references = Vec::new();
+    for (_, node) in scene.iter() {
+        let used = node
+            .source_asset
+            .as_deref()
+            .is_some_and(|value| matches(value))
+            || node
+                .base_color_texture
+                .as_deref()
+                .is_some_and(|value| matches(value))
+            || node
+                .mesh_asset
+                .as_ref()
+                .is_some_and(|mesh| matches(&mesh.path))
+            || node
+                .animation_asset
+                .as_deref()
+                .is_some_and(|value| matches(value))
+            || node
+                .particle_system
+                .as_ref()
+                .is_some_and(|system| matches(&system.asset))
+            || matches(&node.audio_source.clip)
+            || node.scripts.iter().any(|script| matches(script));
+        if used {
+            references.push(node.name.clone());
+        }
+    }
+    references.sort();
+    references.dedup();
+    references.truncate(64);
+    references
+}
+
+fn project_settings_patch_is_object(patch: &Value) -> Result<(), String> {
+    if patch.is_object() {
+        Ok(())
+    } else {
+        Err("settings must be a JSON object with whitelisted keys.".to_string())
+    }
+}
+
+const PROJECT_SETTING_KEYS: &[&str] = &[
+    "fixed_hz",
+    "enable_physics",
+    "enable_audio",
+    "active_camera",
+    "world_streaming_enabled",
+    "particle_runtime",
+    "render_profile",
+];
+
+/// Applies only the project-settings whitelist and persists `project.ron`.
+///
+/// `render_profile` is the one composite entry: it maps to the existing
+/// viewport resolution, geometry detail and texture quality policies instead of
+/// introducing a second, unused render setting.
+pub(crate) fn apply_project_settings_patch(
+    project: &mut Project,
+    scene: &SceneGraph,
+    patch: &Value,
+) -> Result<Value, String> {
+    let object = patch
+        .as_object()
+        .ok_or_else(|| "settings must be a JSON object.".to_string())?;
+    if let Some(unknown) = object
+        .keys()
+        .find(|key| !PROJECT_SETTING_KEYS.contains(&key.as_str()))
+    {
+        return Err(format!(
+            "Unsupported project setting '{unknown}'. Allowed: {}.",
+            PROJECT_SETTING_KEYS.join(", ")
+        ));
+    }
+    if object.is_empty() {
+        return Err(format!(
+            "At least one project setting is required. Allowed: {}.",
+            PROJECT_SETTING_KEYS.join(", ")
+        ));
+    }
+    let before = serde_json::to_value(&project.settings).unwrap_or(Value::Null);
+    let mut changed_keys = Vec::new();
+
+    if let Some(value) = object.get("fixed_hz") {
+        let fixed_hz = value
+            .as_u64()
+            .and_then(|value| u32::try_from(value).ok())
+            .ok_or_else(|| "fixed_hz must be an integer from 15 to 120.".to_string())?;
+        if !(15..=120).contains(&fixed_hz) {
+            return Err(format!(
+                "fixed_hz must be between 15 and 120, received {fixed_hz}."
+            ));
+        }
+        if project.settings.runtime.fixed_hz != fixed_hz {
+            project.settings.runtime.fixed_hz = fixed_hz;
+            changed_keys.push("fixed_hz");
+        }
+    }
+    for (key, changed_key) in [
+        ("enable_physics", "enable_physics"),
+        ("enable_audio", "enable_audio"),
+        ("world_streaming_enabled", "world_streaming_enabled"),
+    ] {
+        let Some(value) = object.get(key) else {
+            continue;
+        };
+        let value = value
+            .as_bool()
+            .ok_or_else(|| format!("{key} must be a boolean."))?;
+        let changed = match key {
+            "enable_physics" => std::mem::replace(&mut project.settings.enable_physics, value),
+            "enable_audio" => std::mem::replace(&mut project.settings.enable_audio, value),
+            _ => std::mem::replace(&mut project.settings.world_streaming_enabled, value),
+        };
+        if changed != value {
+            changed_keys.push(changed_key);
+        }
+    }
+    if let Some(value) = object.get("active_camera") {
+        let target = match value {
+            Value::Null => None,
+            Value::String(value)
+                if value.trim().is_empty()
+                    || matches!(
+                        value.trim().to_ascii_lowercase().as_str(),
+                        "none" | "null" | "clear"
+                    ) =>
+            {
+                None
+            }
+            Value::String(value) => Some(value.trim()),
+            _ => {
+                return Err(
+                    "active_camera must be a camera target string, an empty string, or null."
+                        .to_string(),
+                )
+            }
+        };
+        let camera = match target {
+            Some(target) => {
+                let id =
+                    raf_core::agent_context::resolve_target(scene, target).ok_or_else(|| {
+                        format!("active_camera target '{target}' was not found in the live scene.")
+                    })?;
+                let node = scene
+                    .get(id)
+                    .ok_or_else(|| "active_camera target is no longer valid.".to_string())?;
+                if node.game_camera.is_none() {
+                    return Err(format!(
+                        "Entity '{}' has no Game camera component. Add one with game.camera action=add.",
+                        node.name
+                    ));
+                }
+                Some(node.uuid)
+            }
+            None => None,
+        };
+        if project.settings.runtime.active_camera != camera {
+            project.settings.runtime.active_camera = camera;
+            changed_keys.push("active_camera");
+        }
+    }
+    if let Some(value) = object.get("particle_runtime") {
+        if let Some(enabled) = value.as_bool() {
+            if project.settings.particle_runtime.enabled != enabled {
+                project.settings.particle_runtime.enabled = enabled;
+                changed_keys.push("particle_runtime.enabled");
+            }
+        } else {
+            let object = value.as_object().ok_or_else(|| {
+                "particle_runtime must be a boolean or an object with enabled, quality, max_particles, time_scale and wind.".to_string()
+            })?;
+            let mut settings = project.settings.particle_runtime.clone();
+            if let Some(value) = object.get("enabled") {
+                settings.enabled = value
+                    .as_bool()
+                    .ok_or_else(|| "particle_runtime.enabled must be a boolean.".to_string())?;
+            }
+            if let Some(value) = object.get("quality") {
+                let raw = value
+                    .as_str()
+                    .ok_or_else(|| "particle_runtime.quality must be a string.".to_string())?
+                    .trim()
+                    .to_ascii_lowercase();
+                settings.quality =
+                    match raw.as_str() {
+                        "potato" => ParticleQuality::Potato,
+                        "low" => ParticleQuality::Low,
+                        "medium" | "adaptive" => ParticleQuality::Medium,
+                        "high" => ParticleQuality::High,
+                        "epic" | "detailed" => ParticleQuality::Epic,
+                        _ => return Err(
+                            "particle_runtime.quality must be potato, low, medium, high or epic."
+                                .to_string(),
+                        ),
+                    };
+            }
+            if let Some(value) = object.get("max_particles") {
+                let max_particles = value
+                    .as_u64()
+                    .and_then(|value| u32::try_from(value).ok())
+                    .ok_or_else(|| {
+                        "particle_runtime.max_particles must be an integer from 0 to 250000."
+                            .to_string()
+                    })?;
+                if max_particles > 250_000 {
+                    return Err(
+                        "particle_runtime.max_particles must be between 0 and 250000.".to_string(),
+                    );
+                }
+                settings.max_particles = max_particles;
+            }
+            if let Some(value) = object.get("time_scale") {
+                let time_scale = value.as_f64().ok_or_else(|| {
+                    "particle_runtime.time_scale must be a finite number.".to_string()
+                })? as f32;
+                if !time_scale.is_finite() || !(0.0..=4.0).contains(&time_scale) {
+                    return Err("particle_runtime.time_scale must be between 0 and 4.".to_string());
+                }
+                settings.time_scale = time_scale;
+            }
+            if let Some(value) = object.get("wind") {
+                let wind = value.as_array().ok_or_else(|| {
+                    "particle_runtime.wind must be a three-number array.".to_string()
+                })?;
+                if wind.len() != 3 {
+                    return Err("particle_runtime.wind must contain 3 numbers.".to_string());
+                }
+                for (index, value) in wind.iter().enumerate() {
+                    let component = value.as_f64().ok_or_else(|| {
+                        "particle_runtime.wind must contain finite numbers.".to_string()
+                    })? as f32;
+                    if !component.is_finite() || !(-20.0..=20.0).contains(&component) {
+                        return Err(format!(
+                            "particle_runtime.wind[{index}] must be between -20 and 20."
+                        ));
+                    }
+                    settings.wind[index] = component;
+                }
+            }
+            if settings != project.settings.particle_runtime {
+                project.settings.particle_runtime = settings;
+                changed_keys.push("particle_runtime");
+            }
+        }
+    }
+    if let Some(value) = object.get("render_profile") {
+        let profile = value
+            .as_str()
+            .ok_or_else(|| "render_profile must be a string.".to_string())?
+            .trim()
+            .to_ascii_lowercase();
+        let (resolution, detail, texture) = match profile.as_str() {
+            "efficient" | "performance" | "low" => (
+                raf_core::project::ViewportResolutionMode::Efficient,
+                raf_core::project::GeometryDetailMode::Efficient,
+                raf_core::project::TextureQualityMode::Efficient,
+            ),
+            "adaptive" | "balanced" | "medium" => (
+                raf_core::project::ViewportResolutionMode::Adaptive,
+                raf_core::project::GeometryDetailMode::Adaptive,
+                raf_core::project::TextureQualityMode::Adaptive,
+            ),
+            "detailed" | "quality" | "high" => (
+                raf_core::project::ViewportResolutionMode::FullResolution,
+                raf_core::project::GeometryDetailMode::Detailed,
+                raf_core::project::TextureQualityMode::Detailed,
+            ),
+            _ => return Err("render_profile must be efficient, adaptive or detailed.".to_string()),
+        };
+        let changed = project.settings.viewport_resolution != resolution
+            || project.settings.geometry_detail != detail
+            || project.settings.texture_quality != texture;
+        project.settings.viewport_resolution = resolution;
+        project.settings.geometry_detail = detail;
+        project.settings.texture_quality = texture;
+        if changed {
+            changed_keys.push("render_profile");
+        }
+    }
+
+    if changed_keys
+        .iter()
+        .any(|key| key.starts_with("particle_runtime"))
+    {
+        changed_keys.retain(|key| !key.starts_with("particle_runtime"));
+        changed_keys.push("particle_runtime");
+    }
+
+    if !changed_keys.is_empty() {
+        crate::native_project_controller::save_project_settings(project)
+            .map_err(|error| format!("Could not save project.ron: {error}"))?;
+    }
+    let after = serde_json::to_value(&project.settings).unwrap_or(Value::Null);
+    Ok(serde_json::json!({
+        "ok": true,
+        "changed": !changed_keys.is_empty(),
+        "changed_keys": changed_keys,
+        "before": before,
+        "settings": after,
+        "render_profile": render_profile_name(&project.settings),
+    }))
+}
+
+fn render_profile_name(settings: &raf_core::project::ProjectSettings) -> &'static str {
+    use raf_core::project::{GeometryDetailMode, TextureQualityMode, ViewportResolutionMode};
+    match (
+        settings.viewport_resolution,
+        settings.geometry_detail,
+        settings.texture_quality,
+    ) {
+        (
+            ViewportResolutionMode::Efficient,
+            GeometryDetailMode::Efficient,
+            TextureQualityMode::Efficient,
+        ) => "efficient",
+        (
+            ViewportResolutionMode::FullResolution,
+            GeometryDetailMode::Detailed,
+            TextureQualityMode::Detailed,
+        ) => "detailed",
+        _ => "adaptive",
+    }
+}
+
+fn execute_attached_runtime(
+    request: &EngineCommandRequest,
+    project: Option<&Project>,
+    scene: &SceneGraph,
+    node_graph: Option<&raf_nodes::NodeGraph>,
+    settings: &EngineSettings,
+    mut live: Option<&mut NativeRuntimeController>,
+    revision: u64,
+    _language: Language,
+) -> EngineCommandResponse {
+    let normalized = request.name.trim_start_matches('/').to_ascii_lowercase();
+    match normalized.as_str() {
+        "runtime.capture" => {
+            let Some(project) = project else {
+                return EngineCommandResponse::error(
+                    request.id,
+                    "Runtime capture",
+                    "A Game project must be open for runtime.capture.",
+                );
+            };
+            if project.project_type != ProjectType::Game {
+                return EngineCommandResponse::error(
+                    request.id,
+                    "Runtime capture",
+                    "runtime.capture is available only for Game projects.",
+                );
+            }
+            if let Some(selected) = request.params.get("project").and_then(Value::as_str) {
+                if !selected.trim().is_empty()
+                    && selected
+                        .trim()
+                        .trim_end_matches(['/', '\\'])
+                        .replace('\\', "/")
+                        != project.path.to_string_lossy().replace('\\', "/")
+                {
+                    return EngineCommandResponse::error(
+                        request.id,
+                        "Runtime capture",
+                        "runtime.capture operates on the attached project. The project parameter must match it or be omitted.",
+                    );
+                }
+            }
+            if request.dry_run {
+                return metadata_response(
+                    request.id,
+                    "Runtime capture preview",
+                    vec!["No player process was started.".to_string()],
+                    json!({
+                        "ok": true,
+                        "preview": true,
+                        "frames": request.params.get("frames").and_then(Value::as_u64).unwrap_or(1),
+                    }),
+                    revision,
+                );
+            }
+            match run_headless_capture(project, scene, node_graph, settings, &request.params) {
+                Ok(outcome) => {
+                    let mut data = outcome.report.clone();
+                    if let Some(object) = data.as_object_mut() {
+                        object.insert(
+                            "output_dir".into(),
+                            Value::String(outcome.output_dir_uri.clone()),
+                        );
+                        object.insert(
+                            "report_path".into(),
+                            Value::String(outcome.report_uri.clone()),
+                        );
+                        object.insert("frames".into(), json!(outcome.frames.clone()));
+                        object.insert("label".into(), json!(outcome.label.clone()));
+                        let hash = object
+                            .get("last_frame_hash")
+                            .cloned()
+                            .unwrap_or(Value::Null);
+                        object.insert("content_hash".into(), hash);
+                    }
+                    let mut response = metadata_response(
+                        request.id,
+                        "Runtime capture",
+                        vec![
+                            format!(
+                                "{} frame(s) at {}x{}, {} fixed tick(s), camera_ready={}, backend={}.",
+                                outcome.frame_count,
+                                outcome.width,
+                                outcome.height,
+                                outcome.fixed_ticks,
+                                outcome.camera_ready,
+                                outcome.backend,
+                            ),
+                            format!(
+                                "content hash: {} → {}",
+                                outcome.first_frame_hash, outcome.last_frame_hash
+                            ),
+                            format!("Saved under {}.", outcome.output_dir_uri),
+                        ],
+                        data,
+                        revision,
+                    );
+                    response.artifacts = outcome
+                        .frames
+                        .iter()
+                        .enumerate()
+                        .map(|(index, uri)| ArtifactRef {
+                            id: format!("runtime-frame-{index}"),
+                            kind: "image/png".to_string(),
+                            uri: uri.clone(),
+                            label: Some(
+                                outcome
+                                    .label
+                                    .clone()
+                                    .unwrap_or_else(|| "runtime_capture".to_string()),
+                            ),
+                        })
+                        .collect();
+                    response.metrics = json!({
+                        "attached": true,
+                        "observation": true,
+                        "artifact": true,
+                        "headless": true,
+                        "frames": outcome.frame_count,
+                    });
+                    response
+                }
+                Err(error) => EngineCommandResponse::error(request.id, "Runtime capture", error),
+            }
+        }
+        "runtime.state" => {
+            let Some(project) = project else {
+                return EngineCommandResponse::error(
+                    request.id,
+                    "Runtime state",
+                    "A Game project must be open for runtime.state.",
+                );
+            };
+            let status = live
+                .as_deref()
+                .filter(|controller| controller.has_instances())
+                .and_then(NativeRuntimeController::selected_status);
+            let data = runtime_state_value(project, scene, status);
+            let source = data.get("source").and_then(Value::as_str).unwrap_or("none");
+            let fixed_ticks = data.get("fixed_ticks").and_then(Value::as_u64).unwrap_or(0);
+            let camera_ready = data
+                .get("camera_ready")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            metadata_response(
+                request.id,
+                "Runtime state",
+                vec![format!(
+                    "source={source}, fixed_ticks={fixed_ticks}, camera_ready={camera_ready}, entities={}.",
+                    data.get("entity_count").and_then(Value::as_u64).unwrap_or(0)
+                )],
+                data,
+                revision,
+            )
+        }
+        "runtime.play" | "runtime.resume" | "runtime.pause" | "runtime.step" | "runtime.stop" => {
+            let action = match normalized.as_str() {
+                "runtime.pause" => "pause",
+                "runtime.step" => "step",
+                "runtime.stop" => "stop",
+                _ => "play",
+            };
+            if request.dry_run {
+                return metadata_response(
+                    request.id,
+                    "Runtime control preview",
+                    vec![format!(
+                        "Would apply runtime.{action}; no process was started."
+                    )],
+                    json!({"ok": true, "preview": true, "action": action}),
+                    revision,
+                );
+            }
+            if !request.confirm {
+                return EngineCommandResponse::error(
+                    request.id,
+                    "Runtime control",
+                    format!(
+                        "runtime.{action} requires confirm=true because it starts or controls runtime execution."
+                    ),
+                );
+            }
+            let Some(project) = project else {
+                return EngineCommandResponse::error(
+                    request.id,
+                    "Runtime control",
+                    "A Game project must be open for runtime control.",
+                );
+            };
+            if project.project_type != ProjectType::Game {
+                return EngineCommandResponse::error(
+                    request.id,
+                    "Runtime control",
+                    "Runtime control is available only for Game projects.",
+                );
+            }
+            let headless = request
+                .params
+                .get("headless")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let mut warnings = Vec::new();
+            let mut live_applied = false;
+            let mut live_error = None;
+            if !headless {
+                if let Some(controller) = live.as_deref_mut() {
+                    if controller.has_instances() {
+                        let control = match action {
+                            "pause" => Some(RuntimeControl::Pause),
+                            "step" => Some(RuntimeControl::Step),
+                            "stop" => Some(RuntimeControl::Stop),
+                            _ => Some(RuntimeControl::Resume),
+                        };
+                        if let Some(control) = control {
+                            match controller.control(control) {
+                                Ok(()) => live_applied = true,
+                                Err(error) => live_error = Some(error),
+                            }
+                        }
+                    }
+                }
+                if !live_applied && live_error.is_none() {
+                    if matches!(action, "play" | "step") {
+                        warnings.push(
+                            "No live editor runtime is active; a bounded headless player run was used instead."
+                                .to_string(),
+                        );
+                    } else {
+                        return EngineCommandResponse::error(
+                            request.id,
+                            "Runtime control",
+                            "No live editor runtime is active for pause or stop. Start one with runtime.play, or set headless=true for a bounded capture.",
+                        );
+                    }
+                }
+            }
+            if let Some(error) = live_error {
+                return EngineCommandResponse::error(request.id, "Runtime control", error);
+            }
+            if live_applied {
+                let status = live
+                    .as_deref()
+                    .and_then(NativeRuntimeController::selected_status);
+                let data = runtime_state_value(project, scene, status);
+                let phase = data
+                    .get("phase")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let mut response = metadata_response(
+                    request.id,
+                    "Runtime control",
+                    vec![format!("Live runtime.{action} applied; phase={phase}.")],
+                    json!({
+                        "ok": true,
+                        "action": action,
+                        "mode": "live",
+                        "applied": true,
+                        "state": data,
+                    }),
+                    revision,
+                );
+                response.metrics = json!({"attached": true, "runtime": true, "live": true});
+                return response;
+            }
+            if matches!(action, "pause" | "stop") {
+                let status = live
+                    .as_deref()
+                    .and_then(NativeRuntimeController::selected_status);
+                let data = runtime_state_value(project, scene, status);
+                warnings.push(
+                    "Headless execution is bounded; there is no persistent process to pause or stop."
+                        .to_string(),
+                );
+                let mut response = metadata_response(
+                    request.id,
+                    "Runtime control",
+                    vec![format!(
+                        "runtime.{action} has no persistent headless process to control."
+                    )],
+                    json!({
+                        "ok": true,
+                        "action": action,
+                        "mode": "headless",
+                        "applied": false,
+                        "state": data,
+                    }),
+                    revision,
+                );
+                response.warnings = warnings;
+                return response;
+            }
+            let mut params = request.params.clone();
+            if params.get("frames").is_none() {
+                params["frames"] = json!(if action == "step" { 1 } else { 30 });
+            }
+            match run_headless_capture(project, scene, node_graph, settings, &params) {
+                Ok(outcome) => {
+                    let mut data = outcome.report.clone();
+                    if let Some(object) = data.as_object_mut() {
+                        object.insert(
+                            "output_dir".into(),
+                            Value::String(outcome.output_dir_uri.clone()),
+                        );
+                        object.insert("frames".into(), json!(outcome.frames.clone()));
+                        object.insert("mode".into(), Value::String("headless".into()));
+                        object.insert("action".into(), Value::String(action.into()));
+                        object.insert("applied".into(), Value::Bool(true));
+                    }
+                    let mut response = metadata_response(
+                        request.id,
+                        "Runtime control",
+                        vec![format!(
+                            "Headless runtime.{action} executed {} frame(s); {} fixed tick(s), camera_ready={}.",
+                            outcome.frame_count, outcome.fixed_ticks, outcome.camera_ready
+                        )],
+                        data,
+                        revision,
+                    );
+                    response.warnings = warnings;
+                    response.artifacts = outcome
+                        .frames
+                        .iter()
+                        .enumerate()
+                        .map(|(index, uri)| ArtifactRef {
+                            id: format!("runtime-frame-{index}"),
+                            kind: "image/png".to_string(),
+                            uri: uri.clone(),
+                            label: Some("runtime_control".to_string()),
+                        })
+                        .collect();
+                    response.metrics = json!({
+                        "attached": true,
+                        "runtime": true,
+                        "headless": true,
+                        "frames": outcome.frame_count,
+                    });
+                    response
+                }
+                Err(error) => EngineCommandResponse::error(request.id, "Runtime control", error),
+            }
+        }
+        other => EngineCommandResponse::error(
+            request.id,
+            "Runtime",
+            format!("Unknown attached runtime command '{other}'."),
+        ),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RuntimeCaptureOutcome {
+    pub report: Value,
+    pub report_uri: String,
+    pub output_dir_uri: String,
+    pub frames: Vec<String>,
+    pub frame_count: u32,
+    pub width: u32,
+    pub height: u32,
+    pub fixed_ticks: u64,
+    pub camera_ready: bool,
+    pub backend: String,
+    pub first_frame_hash: String,
+    pub last_frame_hash: String,
+    pub label: Option<String>,
+}
+
+/// Runs the real `aurarafi-player --headless` capture path for one bounded,
+/// deterministic session. The live authoring scene is snapshotted; Play never
+/// writes runtime changes back into the project document.
+pub(crate) fn run_headless_capture(
+    project: &Project,
+    scene: &SceneGraph,
+    node_graph: Option<&raf_nodes::NodeGraph>,
+    settings: &EngineSettings,
+    params: &Value,
+) -> Result<RuntimeCaptureOutcome, String> {
+    if project.project_type != ProjectType::Game {
+        return Err("Headless runtime capture is available only for Game projects.".to_string());
+    }
+    let frames = parse_optional_u32(params, "frames")?.unwrap_or(1);
+    if frames == 0 || frames > 100_000 {
+        return Err("frames must be between 1 and 100000.".to_string());
+    }
+    let (width, height) = capture_size(params)?;
+    if width == 0 || height == 0 || width > 3840 || height > 2160 {
+        return Err("width and height must be between 1 and 3840x2160.".to_string());
+    }
+    let fixed_hz = parse_optional_u32(params, "fixed_hz")?
+        .unwrap_or(project.settings.runtime.fixed_hz.clamp(15, 120));
+    if !(15..=120).contains(&fixed_hz) {
+        return Err("fixed_hz must be between 15 and 120.".to_string());
+    }
+    let label = params
+        .get("label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .map(str::to_string);
+    let output_relative = params
+        .get("out")
+        .or_else(|| params.get("output"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            value
+                .replace('\\', "/")
+                .trim_start_matches("./")
+                .to_string()
+        })
+        .unwrap_or_else(|| {
+            format!(
+                ".aura_rafi/agent_artifacts/runtime-{}",
+                uuid::Uuid::new_v4().simple()
+            )
+        });
+    let output_dir =
+        raf_core::project_store::confined_path(&project.path, Path::new(&output_relative))
+            .map_err(|_| {
+                "out must be a project-relative directory without '.' or '..' components."
+                    .to_string()
+            })?;
+    std::fs::create_dir_all(&output_dir)
+        .map_err(|error| format!("runtime capture directory: {error}"))?;
+
+    let session = runtime_capture_session(project)?;
+    let manifest_node_graph = match node_graph {
+        Some(graph) => Some(graph.clone()),
+        None => read_session_node_graph(project, &session)?,
+    };
+    let mut host_settings = RuntimeHostSettings::from_engine(settings);
+    host_settings.language = settings.language;
+    let manifest = RuntimeManifest {
+        project_id: project.id,
+        session_id: Some(session.id.0),
+        development_slot: 0,
+        save_root_grant: settings.runtime_save_roots.get(&project.id).cloned(),
+        node_graph: manifest_node_graph,
+        protocol: 1,
+        instance: uuid::Uuid::new_v4(),
+        project_root: project.path.clone(),
+        project_name: project.name.clone(),
+        ui_document_file: Some(session.ui_document_file.clone()),
+        scene: scene.clone(),
+        project_settings: project.settings.clone(),
+        host_settings,
+    };
+    let manifest_path = output_dir.join("runtime.ron");
+    manifest.write(&manifest_path)?;
+
+    let input_path = write_capture_input(project, &output_dir, params)?;
+    let report_path = output_dir.join("report.json");
+    let stdout_path = output_dir.join("player.stdout.log");
+    let stderr_path = output_dir.join("player.stderr.log");
+    let player = headless_player_executable()?;
+    let mut command = Command::new(&player);
+    command
+        .arg("--headless")
+        .arg("--manifest")
+        .arg(&manifest_path)
+        .arg("--frames")
+        .arg(frames.to_string())
+        .arg("--size")
+        .arg(format!("{width}x{height}"))
+        .arg("--out")
+        .arg(&output_dir)
+        .arg("--report")
+        .arg(&report_path)
+        .arg("--fixed-hz")
+        .arg(fixed_hz.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(
+            std::fs::File::create(&stdout_path)
+                .map_err(|error| format!("runtime stdout log: {error}"))?,
+        ))
+        .stderr(Stdio::from(
+            std::fs::File::create(&stderr_path)
+                .map_err(|error| format!("runtime stderr log: {error}"))?,
+        ));
+    if let Some(input_path) = &input_path {
+        command.arg("--input").arg(input_path);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    run_player_with_timeout(
+        &mut command,
+        &stdout_path,
+        &stderr_path,
+        Duration::from_secs(120),
+    )?;
+
+    let report_bytes = std::fs::read(&report_path).map_err(|error| {
+        format!(
+            "The headless player exited without a readable report ({error}). {}",
+            player_log_tail(&stdout_path, &stderr_path)
+        )
+    })?;
+    let report: Value = serde_json::from_slice(&report_bytes)
+        .map_err(|error| format!("The headless report is not valid JSON: {error}"))?;
+    let mut frame_paths = std::fs::read_dir(&output_dir)
+        .map_err(|error| format!("runtime capture output: {error}"))?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            (name.starts_with("frame_") && name.ends_with(".png")).then_some(entry.path())
+        })
+        .collect::<Vec<_>>();
+    frame_paths.sort();
+    if frame_paths.is_empty() {
+        return Err(format!(
+            "The headless player produced no PNG frames. {}",
+            player_log_tail(&stdout_path, &stderr_path)
+        ));
+    }
+    let frames_uri = frame_paths
+        .iter()
+        .take(frames as usize)
+        .map(|path| project_relative_uri(&project.path, path))
+        .collect::<Vec<_>>();
+    let report_uri = project_relative_uri(&project.path, &report_path);
+    let output_dir_uri = project_relative_uri(&project.path, &output_dir);
+    let backend = report
+        .get("backend")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_string();
+    let fixed_ticks = report
+        .get("fixed_ticks")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let camera_ready = report
+        .get("camera_ready")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let first_frame_hash = report
+        .get("first_frame_hash")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let last_frame_hash = report
+        .get("last_frame_hash")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let created_at = chrono::Utc::now().to_rfc3339();
+    let last = json!({
+        "protocol": "aurarafi.runtime.last/1",
+        "project_id": project.id,
+        "label": label.clone(),
+        "created_at": created_at,
+        "output_dir": output_dir_uri.clone(),
+        "report_path": report_uri.clone(),
+        "frames": frames_uri.clone(),
+        "report": report,
+    });
+    let last_bytes = serde_json::to_vec_pretty(&last)
+        .map_err(|error| format!("runtime last report: {error}"))?;
+    let last_path = project
+        .path
+        .join(".aura_rafi/agent_artifacts/runtime-last.json");
+    raf_core::project_store::write_atomic(&last_path, &last_bytes)?;
+
+    Ok(RuntimeCaptureOutcome {
+        report: last["report"].clone(),
+        report_uri,
+        output_dir_uri,
+        frames: frames_uri,
+        frame_count: frames,
+        width,
+        height,
+        fixed_ticks,
+        camera_ready,
+        backend,
+        first_frame_hash,
+        last_frame_hash,
+        label,
+    })
+}
+
+fn runtime_capture_session(project: &Project) -> Result<ProjectSession, String> {
+    let registry = ProjectSessionRegistry::load_or_legacy(&project.path, project.project_type);
+    if let Some(id) = project.settings.runtime.startup_session {
+        return registry
+            .sessions
+            .iter()
+            .find(|session| session.id == SessionId(id))
+            .cloned()
+            .ok_or_else(|| "configured runtime startup session no longer exists".to_string());
+    }
+    registry
+        .active()
+        .cloned()
+        .ok_or_else(|| "project has no active session".to_string())
+}
+
+fn read_session_node_graph(
+    project: &Project,
+    session: &ProjectSession,
+) -> Result<Option<raf_nodes::NodeGraph>, String> {
+    let path = session.path(&project.path, &session.nodes_file);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(&path).map_err(|error| format!("runtime node graph: {error}"))?;
+    if bytes.len() > 1024 * 1024 {
+        return Err("Runtime node graph exceeds 1 MiB.".to_string());
+    }
+    ron::de::from_bytes(&bytes)
+        .map(Some)
+        .map_err(|error| format!("runtime node graph: {error}"))
+}
+
+fn capture_size(params: &Value) -> Result<(u32, u32), String> {
+    if let Some(value) = params.get("size").and_then(Value::as_str) {
+        let (width, height) = value
+            .split_once('x')
+            .or_else(|| value.split_once('X'))
+            .ok_or_else(|| "size must use WIDTHxHEIGHT, for example 640x360.".to_string())?;
+        let width = width
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| "size width must be an integer.".to_string())?;
+        let height = height
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| "size height must be an integer.".to_string())?;
+        return Ok((width, height));
+    }
+    let width = parse_optional_u32(params, "width")?.unwrap_or(640);
+    let height = parse_optional_u32(params, "height")?.unwrap_or(360);
+    Ok((width, height))
+}
+
+fn parse_optional_u32(params: &Value, key: &str) -> Result<Option<u32>, String> {
+    let Some(value) = params.get(key) else {
+        return Ok(None);
+    };
+    value
+        .as_u64()
+        .and_then(|value| u32::try_from(value).ok())
+        .map(Some)
+        .ok_or_else(|| format!("{key} must be a non-negative integer."))
+}
+
+fn write_capture_input(
+    project: &Project,
+    output_dir: &Path,
+    params: &Value,
+) -> Result<Option<PathBuf>, String> {
+    if let Some(path) = params.get("input_file").and_then(Value::as_str) {
+        return resolve_capture_input_path(project, path).map(Some);
+    }
+    let Some(input) = params.get("input") else {
+        return Ok(None);
+    };
+    let frames = match input {
+        Value::String(text) if text.trim_start().starts_with('[') || text.trim_start().starts_with('{') => {
+            serde_json::from_str::<Value>(text)
+                .map_err(|error| format!("input is not valid JSON: {error}"))?
+        }
+        Value::String(path) => return resolve_capture_input_path(project, path).map(Some),
+        Value::Array(_) => input.clone(),
+        Value::Object(object) if object.get("frames").is_some_and(Value::is_array) => {
+            object["frames"].clone()
+        }
+        Value::Object(_) => Value::Array(vec![input.clone()]),
+        _ => {
+            return Err(
+                "input must be a JSON frame array, an object with frames, or a project-relative file path."
+                    .to_string(),
+            )
+        }
+    };
+    let frames = match frames {
+        Value::Array(frames) => frames,
+        _ => return Err("input.frames must be an array.".to_string()),
+    };
+    if frames.len() > 100_000 {
+        return Err("input exceeds 100000 frames.".to_string());
+    }
+    let bytes = serde_json::to_vec_pretty(&Value::Array(frames))
+        .map_err(|error| format!("input frames: {error}"))?;
+    if bytes.len() > 4 * 1024 * 1024 {
+        return Err("input frames exceed the 4 MiB headless limit.".to_string());
+    }
+    let path = output_dir.join("input.json");
+    std::fs::write(&path, bytes).map_err(|error| format!("input frames: {error}"))?;
+    Ok(Some(path))
+}
+
+fn resolve_capture_input_path(project: &Project, raw: &str) -> Result<PathBuf, String> {
+    let relative = raw.trim().replace('\\', "/");
+    let path = raf_core::project_store::confined_path(&project.path, Path::new(&relative))
+        .map_err(|_| "input path must be project-relative.".to_string())?;
+    if !path.is_file() {
+        return Err(format!(
+            "input file '{relative}' was not found in the project."
+        ));
+    }
+    Ok(path)
+}
+
+fn headless_player_executable() -> Result<PathBuf, String> {
+    if let Some(raw) = std::env::var_os("AURARAFI_PLAYER") {
+        let path = PathBuf::from(raw);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(format!(
+            "AURARAFI_PLAYER does not point to a file: {}",
+            path.display()
+        ));
+    }
+    let editor =
+        std::env::current_exe().map_err(|error| format!("resolve editor executable: {error}"))?;
+    let player = resolve_player_executable(&editor);
+    if player.kind == PlayerExecutableKind::Dedicated && player.path.is_file() {
+        Ok(player.path)
+    } else {
+        Err(format!(
+            "aurarafi-player was not found beside the editor ({}). Build the player binary or set AURARAFI_PLAYER.",
+            player.path.display()
+        ))
+    }
+}
+
+fn run_player_with_timeout(
+    command: &mut Command,
+    stdout_path: &Path,
+    stderr_path: &Path,
+    timeout: Duration,
+) -> Result<(), String> {
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("start aurarafi-player: {error}"))?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => {
+                return Err(format!(
+                    "aurarafi-player exited with {status}. {}",
+                    player_log_tail(stdout_path, stderr_path)
+                ))
+            }
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "aurarafi-player did not finish within {} seconds. {}",
+                    timeout.as_secs(),
+                    player_log_tail(stdout_path, stderr_path)
+                ));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("aurarafi-player wait failed: {error}"));
+            }
+        }
+    }
+}
+
+fn player_log_tail(stdout_path: &Path, stderr_path: &Path) -> String {
+    let stdout = read_bounded_tail(stdout_path, 4 * 1024);
+    let stderr = read_bounded_tail(stderr_path, 4 * 1024);
+    let mut tail = String::new();
+    if !stdout.trim().is_empty() {
+        tail.push_str("stdout: ");
+        tail.push_str(stdout.trim());
+        tail.push(' ');
+    }
+    if !stderr.trim().is_empty() {
+        tail.push_str("stderr: ");
+        tail.push_str(stderr.trim());
+    }
+    if tail.chars().count() > 2048 {
+        tail = tail.chars().take(2048).collect();
+    }
+    tail
+}
+
+fn project_relative_uri(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+pub(crate) fn read_last_runtime_report(project: &Project) -> Option<Value> {
+    let path = project
+        .path
+        .join(".aura_rafi/agent_artifacts/runtime-last.json");
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() > 1024 * 1024 {
+        return None;
+    }
+    serde_json::from_slice::<Value>(&bytes).ok()
+}
+
+/// Compact runtime snapshot shared by attached `runtime.state` and the Agent
+/// runtime tool. A live status wins; otherwise the newest headless report is
+/// used without starting a process.
+pub(crate) fn runtime_state_value(
+    project: &Project,
+    scene: &SceneGraph,
+    status: Option<&RuntimeStatus>,
+) -> Value {
+    let last = read_last_runtime_report(project);
+    let last_report = last
+        .as_ref()
+        .and_then(|value| value.get("report"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let last_report_path = last
+        .as_ref()
+        .and_then(|value| value.get("report_path"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let fixed_ticks = status
+        .map(|status| status.fixed_ticks)
+        .or_else(|| last_report.get("fixed_ticks").and_then(Value::as_u64))
+        .unwrap_or(0);
+    let camera_ready = status
+        .map(|status| status.camera_ready)
+        .or_else(|| last_report.get("camera_ready").and_then(Value::as_bool))
+        .unwrap_or(false);
+    let phase = status
+        .map(|status| format!("{:?}", status.phase))
+        .or_else(|| {
+            last_report
+                .get("phase")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "not_started".to_string());
+    let mut script_errors = Vec::new();
+    if let Some(error) = status.and_then(|status| status.last_error.clone()) {
+        script_errors.push(error);
+    }
+    if let Some(diagnostics) = last_report.get("diagnostics").and_then(Value::as_array) {
+        for diagnostic in diagnostics.iter().filter_map(Value::as_str) {
+            if diagnostic.to_ascii_lowercase().contains("error")
+                || diagnostic.to_ascii_lowercase().contains("script")
+            {
+                script_errors.push(diagnostic.to_string());
+            }
+            if script_errors.len() >= 16 {
+                break;
+            }
+        }
+    }
+    script_errors.truncate(16);
+    let active_camera = active_camera_value(project, scene);
+    let source = if status.is_some() {
+        "live"
+    } else if !last_report.is_null() {
+        "headless"
+    } else {
+        "none"
+    };
+    json!({
+        "ok": true,
+        "source": source,
+        "project_id": project.id,
+        "project_name": project.name,
+        "phase": phase,
+        "fixed_ticks": fixed_ticks,
+        "elapsed_seconds": status.map(|status| status.elapsed_seconds).unwrap_or(0.0),
+        "script_instances": status.map(|status| status.script_instances).unwrap_or(0),
+        "entity_count": scene.all_live_ids().len(),
+        "active_camera": active_camera,
+        "view_mode": project.settings.runtime.view_mode.slug(),
+        "camera_2d_issue": raf_core::runtime_config::two_d_camera_issue(
+            scene,
+            &project.settings.runtime,
+        )
+        .map(|issue| json!({
+            "code": issue.code(),
+            "detail": issue.detail(),
+        })),
+        "script_errors": script_errors,
+        "camera_ready": camera_ready,
+        "budget": {
+            "fixed_hz": project.settings.runtime.fixed_hz,
+            "script_budget_ms": project.settings.runtime.script_budget_ms,
+            "script_operation_limit": project.settings.runtime.script_operation_limit,
+            "max_entities": project.settings.runtime.max_entities,
+            "physics": project.settings.enable_physics,
+            "audio": project.settings.enable_audio,
+        },
+        "backend": status
+            .map(|_| Value::Null)
+            .unwrap_or_else(|| last_report.get("backend").cloned().unwrap_or(Value::Null)),
+        "last_report_path": last_report_path,
+        "last_report": last_report,
+    })
+}
+
+fn active_camera_value(project: &Project, scene: &SceneGraph) -> Value {
+    let Some(uuid) = project.settings.runtime.active_camera else {
+        return Value::Null;
+    };
+    let Some((id, node)) = scene.iter().find(|(_, node)| node.uuid == uuid) else {
+        return json!({"uuid": uuid, "exists": false});
+    };
+    json!({
+        "id": id.0,
+        "uuid": node.uuid,
+        "name": node.name,
+        "exists": true,
+        "has_camera_component": node.game_camera.is_some(),
+    })
 }
 
 /// Commands answered by the attached bridge itself. They describe the live
@@ -2022,8 +3930,9 @@ fn execute_attached_metadata(
                     "workspace": {"files": files, "directories": directories, "internal_metadata_skipped": true},
                     "scene": scene_data,
                     "assets": {"imported": project_assets.len(), "used": used_assets, "unused": project_assets.len().saturating_sub(used_assets), "catalog_pending": catalog_pending},
-                    "runtime_enabled": false,
+                    "runtime_enabled": true,
                     "play_enabled": false,
+                    "runtime_access": "headless_capture_and_confirm_gated_control",
                 }),
                 revision,
             )
@@ -2713,8 +4622,9 @@ fn editor_status_response(
             "entity_count": entity_count,
             "capabilities": capabilities,
             "session": active_session,
-            "runtime_enabled": false,
+            "runtime_enabled": true,
             "play_enabled": false,
+            "runtime_access": "headless_capture_and_confirm_gated_control",
         }),
         warnings: Vec::new(),
         diff: None,
@@ -2725,5 +4635,127 @@ fn editor_status_response(
         artifacts: Vec::new(),
         metrics: serde_json::Value::Null,
         verification: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Vec3;
+    use raf_core::project::ProjectType;
+    use raf_core::scene::Primitive;
+
+    fn test_project(name: &str) -> Project {
+        let root = std::env::temp_dir().join(format!(
+            "raf-runtime-{name}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        Project::create(name, ProjectType::Game, &root).unwrap()
+    }
+
+    #[test]
+    fn attached_navigation_commands_route_through_the_editor_surface() {
+        assert!(is_navigation_command("navigation.bake"));
+        assert!(is_navigation_command("/navigation.info"));
+        assert!(is_navigation_command("navigation.debug"));
+        assert!(!is_navigation_command("navigation.other"));
+        let project = test_project("NavAttached");
+        let mut runtime =
+            NativeEditorRuntime::new(crate::editor_layout::EditorLayoutRequest::game([
+                1280.0, 720.0,
+            ]));
+        runtime
+            .navigation_mut()
+            .set_project_root(Some(project.path.as_path()));
+        let mut scene = SceneGraph::new();
+        let floor = scene.add_root_with_primitive("Floor", Primitive::Plane);
+        scene.get_mut(floor).unwrap().scale = Vec3::new(24.0, 1.0, 24.0);
+        let mut request = EngineCommandRequest::new(
+            "navigation.bake",
+            json!({
+                "path": "navigation/main.rafnav",
+                "write": true,
+                "overwrite": true,
+                "cell_size": 0.5,
+                "tile_size": 4.0,
+            }),
+            CommandSource::Mcp,
+        );
+        request.confirm = true;
+        let response = execute_attached_navigation(&request, &mut runtime, &mut scene, 7);
+        assert!(response.ok, "{response:?}");
+        assert_eq!(response.data["written"], true);
+        assert_eq!(response.data["source"], "baked");
+        assert_eq!(response.revision, 7);
+        assert!(runtime.navigation().runtime().is_baked());
+
+        let info = execute_attached_navigation(
+            &EngineCommandRequest::new("navigation.info", json!({}), CommandSource::Cli),
+            &mut runtime,
+            &mut scene,
+            7,
+        );
+        assert!(info.ok);
+        assert_eq!(info.data["baked"], true);
+        assert_eq!(info.data["asset_loaded"], true);
+        assert_eq!(
+            info.data["asset_path"],
+            serde_json::json!("navigation/main.rafnav")
+        );
+        let _ = std::fs::remove_dir_all(&project.path);
+    }
+
+    #[test]
+    fn agent_harness_project_settings_apply_the_whitelist_and_report_state() {
+        let mut project = test_project("Settings");
+        let mut scene = SceneGraph::new();
+        let camera = scene.add_root_with_primitive("Camera", Primitive::Empty);
+        if let Some(node) = scene.get_mut(camera) {
+            node.game_camera = Some(raf_core::runtime_config::GameCamera::default());
+        }
+        let patch = json!({
+            "fixed_hz": 30,
+            "enable_physics": false,
+            "enable_audio": false,
+            "active_camera": "Camera",
+            "world_streaming_enabled": true,
+            "particle_runtime": {"enabled": false, "quality": "high", "max_particles": 2500, "time_scale": 0.5, "wind": [1.0, 0.0, -1.0]},
+            "render_profile": "efficient",
+        });
+        let applied = apply_project_settings_patch(&mut project, &scene, &patch).unwrap();
+        assert_eq!(applied["changed"], true);
+        assert_eq!(project.settings.runtime.fixed_hz, 30);
+        assert!(!project.settings.enable_physics);
+        assert!(!project.settings.enable_audio);
+        assert!(project.settings.world_streaming_enabled);
+        assert_eq!(
+            project.settings.runtime.active_camera,
+            scene.get(camera).map(|node| node.uuid)
+        );
+        assert_eq!(project.settings.particle_runtime.max_particles, 2_500);
+        assert_eq!(
+            project.settings.viewport_resolution,
+            raf_core::project::ViewportResolutionMode::Efficient
+        );
+        let saved = Project::load(&project.path).expect("project settings must persist");
+        assert_eq!(saved.settings.runtime.fixed_hz, 30);
+
+        let before = project.settings.runtime.fixed_hz;
+        let rejected =
+            apply_project_settings_patch(&mut project, &scene, &json!({"fixed_hz": 240}))
+                .expect_err("out-of-range fixed_hz must be rejected");
+        assert!(rejected.contains("between 15 and 120"));
+        assert_eq!(project.settings.runtime.fixed_hz, before);
+        let unknown = apply_project_settings_patch(&mut project, &scene, &json!({"unknown": true}))
+            .expect_err("unknown settings must be rejected");
+        assert!(unknown.contains("Unsupported project setting"));
+
+        let state = runtime_state_value(&project, &scene, None);
+        assert_eq!(state["source"], "none");
+        assert_eq!(state["entity_count"], 1);
+        assert_eq!(state["active_camera"]["name"], "Camera");
+        assert_eq!(state["budget"]["fixed_hz"], 30);
+        let _ = std::fs::remove_dir_all(&project.path);
     }
 }

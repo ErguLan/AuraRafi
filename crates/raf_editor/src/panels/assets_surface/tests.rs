@@ -61,6 +61,8 @@ fn asset_icons_follow_known_project_file_types() {
     assert_eq!(asset_icon("config.ron"), UiIconId::Project);
     assert_eq!(asset_icon("Building_A.glb"), UiIconId::Assets);
     assert_eq!(asset_icon("scripts/player.rs"), UiIconId::Script);
+    assert_eq!(asset_icon("audio/theme.wav"), UiIconId::Play);
+    assert_eq!(asset_icon("anims/walk.animation.json"), UiIconId::Clock);
     assert_eq!(asset_icon("readme.unknown"), UiIconId::File);
 }
 
@@ -550,10 +552,10 @@ fn the_import_modal_is_declarative_and_covers_every_option() {
         modal.root.accessibility_role,
         raf_ui::UiAccessibilityRole::Dialog
     );
-    assert_eq!(modal.root.material, raf_ui::UiSurfaceMaterial::ModalSurface);
+    assert_eq!(modal.root.material, raf_ui::UiSurfaceMaterial::Opaque);
     for id in [
-        "assets.import-modal.dropzone",
         "assets.import-modal.file",
+        "assets.import-modal.file.name",
         "assets.import-modal.preview",
         ASSETS_IMPORT_NAME_ID,
         "assets.import.scale",
@@ -589,6 +591,19 @@ fn the_import_modal_is_declarative_and_covers_every_option() {
         backdrop.root.material,
         raf_ui::UiSurfaceMaterial::BackdropScrim
     );
+}
+
+#[test]
+fn the_import_modal_keeps_the_dropzone_until_a_file_is_chosen() {
+    let palette = StudioUiPalette::IndustrialDark;
+    let state = AssetsImportModalState::default();
+    let modal = build_assets_import_modal_surface(palette, &state);
+    assert!(modal.root.find("assets.import-modal.dropzone").is_some());
+    assert!(modal.root.find("assets.import-modal.file").is_none());
+    assert!(modal
+        .root
+        .find("assets.import-modal.footer.confirm")
+        .is_some_and(|confirm| confirm.disabled));
 }
 
 #[test]

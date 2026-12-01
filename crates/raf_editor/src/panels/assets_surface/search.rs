@@ -5,7 +5,8 @@
 use raf_render::api_graphic_basic::ui_surface::{
     StudioUiPalette, UiAccessibilityRole, UiAlign, UiCompactMode, UiEventBinding, UiEventKind,
     UiFlow, UiFontWeight, UiIcon, UiIconId, UiIconSize, UiJustify, UiLayout, UiNode, UiNodeKind,
-    UiSizeMode, UiSpacing, UiStyle, UiTextOverflow, UiTextRole, UiTextStyle,
+    UiOverflow, UiScrollAxis, UiSizeMode, UiSpacing, UiStyle, UiTextOverflow, UiTextRole,
+    UiTextStyle,
 };
 
 use super::{AssetFilter, ASSET_SIDEBAR_WIDTH};
@@ -74,7 +75,7 @@ pub(super) fn asset_sidebar(
     asset_count: usize,
 ) -> UiNode {
     let tokens = palette.tokens();
-    let mut sidebar = UiNode::new("assets.sidebar", UiNodeKind::Panel)
+    let mut sidebar = UiNode::scroll_view("assets.sidebar", UiScrollAxis::Vertical)
         .with_class("assets-sidebar")
         .with_layout(UiLayout {
             flow: UiFlow::Column,
@@ -83,7 +84,13 @@ pub(super) fn asset_sidebar(
             height_mode: UiSizeMode::Fill,
             min_size: [ASSET_SIDEBAR_WIDTH, 0.0],
             gap: 2.0,
-            padding: UiSpacing::xy(8.0, 10.0),
+            padding: UiSpacing {
+                left: 8.0,
+                right: 14.0,
+                top: 10.0,
+                bottom: 10.0,
+            },
+            overflow: UiOverflow::ScrollY,
             ..UiLayout::default()
         })
         .with_style(UiStyle {
@@ -131,7 +138,7 @@ pub(super) fn asset_sidebar(
         ("audio", UiIconId::Play, "app.audio"),
         ("scripts", UiIconId::Script, "app.scripts_filter"),
         ("interfaces", UiIconId::Frame, "ui.designer.title"),
-        ("animations", UiIconId::Play, "animation.tab"),
+        ("animations", UiIconId::Clock, "animation.tab"),
     ] {
         sidebar = sidebar.with_child(asset_category_row(
             palette,
@@ -172,13 +179,11 @@ fn script_extension_chips(active_extension: &str) -> UiNode {
     let mut chips = UiNode::new("assets.script-languages", UiNodeKind::Panel)
         .with_class("asset-script-languages")
         .with_layout(UiLayout {
-            flow: UiFlow::Row,
+            flow: UiFlow::RowWrap,
             compact: UiCompactMode::Wrap,
             gap: 4.0,
             padding: UiSpacing::xy(0.0, 2.0),
-            // Fixed height on purpose: a wrapped row reports no intrinsic
-            // height, which would let the footer count overlap the last chip.
-            ..UiLayout::fixed(0.0, 52.0).with_width_mode(UiSizeMode::Fill)
+            ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
         });
     for (extension, label_key) in [
         ("all", "app.assets_lang_all"),
@@ -197,7 +202,7 @@ fn script_extension_chips(active_extension: &str) -> UiNode {
                 })
                 .with_text_key(label_key)
                 .with_accessibility_label_key(label_key)
-                .with_layout(UiLayout::fixed(84.0, 22.0))
+                .with_layout(UiLayout::fixed(74.0, 22.0))
                 .focusable()
                 .with_event(UiEventBinding::command(
                     UiEventKind::Click,

@@ -199,3 +199,21 @@ fn document_revision_advances_without_hashing_the_graph() {
     graph.get_mut(node).unwrap().name = "Renamed".to_string();
     assert_ne!(graph.document_revision(), added);
 }
+
+#[test]
+fn vehicle_component_round_trips_and_is_skipped_when_absent() {
+    let mut node = SceneNode::new("Car");
+    let without_vehicle = ron::ser::to_string(&node).expect("serialize plain node");
+    assert!(!without_vehicle.contains("vehicle"));
+
+    let mut vehicle = crate::scene::joint::VehicleConfig::default();
+    vehicle.max_steer_angle = 0.4;
+    node.vehicle = Some(vehicle);
+    let with_vehicle = ron::ser::to_string(&node).expect("serialize vehicle node");
+    assert!(with_vehicle.contains("vehicle"));
+
+    let parsed: SceneNode = ron::from_str(&with_vehicle).expect("deserialize vehicle node");
+    let parsed = parsed.vehicle.expect("vehicle component");
+    assert!((parsed.max_steer_angle - 0.4).abs() < f32::EPSILON);
+    assert_eq!(parsed.wheels.len(), 4);
+}

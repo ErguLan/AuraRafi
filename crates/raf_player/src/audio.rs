@@ -94,6 +94,36 @@ impl RuntimeAudio {
         let _ = (scene, settings);
     }
 
+    /// Effective priority of a playing voice. Used to steal the quietest,
+    /// least relevant voice instead of rejecting a new important sound.
+    #[cfg(target_os = "windows")]
+    fn voice_priority(&self, scene: &SceneGraph, name: &str) -> f32 {
+        let Some(meta) = self.meta.get(name) else {
+            return 0.0;
+        };
+        let spatial_gain = if meta.spatial && self.settings.spatial_audio {
+            match meta.entity.as_deref() {
+                Some(entity) => scene
+                    .iter()
+                    .find(|(id, node)| scene.is_valid_node(*id) && node.name == entity)
+                    .map(|(id, _)| {
+                        let position = scene.world_matrix(id).w_axis.truncate();
+                        spatial_curve(
+                            position.distance(self.listener),
+                            meta.min_distance,
+                            meta.max_distance,
+                            meta.rolloff,
+                        )
+                    })
+                    .unwrap_or(0.0),
+                None => 1.0,
+            }
+        } else {
+            1.0
+        };
+        self.settings.gain(meta.bus) * meta.base_volume * spatial_gain
+    }
+
     pub fn consume(
         &mut self,
         scene: &SceneGraph,
@@ -191,9 +221,6 @@ impl RuntimeAudio {
                 #[cfg(target_os = "windows")]
                 {
                     let limit = self.settings.max_voices.max(1) as usize;
-                    if self.voices.len() >= limit {
-                        return Err(format!("runtime audio voice budget exceeded ({limit})"));
-                    }
                     let position = scene.world_matrix(id).w_axis.truncate();
                     let spatial_gain = if source.spatial && self.settings.spatial_audio {
                         spatial_curve(
@@ -207,11 +234,36 @@ impl RuntimeAudio {
                     };
                     let gain =
                         self.settings.gain(source.bus) * source.volume * spatial_gain;
-                    self.voices.remove(&name);
-                    self.voices.insert(
-                        name.clone(),
-                        windows::Voice::open(&clip, source.looping, gain.clamp(0.0, 1.0))?,
-                    );
+                    // Open first so a decode/device failure never evicts a
+                    // healthy voice for a clip that cannot play.
+                    let voice = windows::Voice::open(
+                        &clip,
+                        source.looping,
+                        gain.clamp(0.0, 1.0),
+                    )?;
+                    let replacing = self.voices.remove(&name).is_some();
+                    if !replacing && self.voices.len() >= limit {
+                        let victim = self
+                            .voices
+                            .keys()
+                            .min_by(|left, right| {
+                                self.voice_priority(scene, left)
+                                    .partial_cmp(&self.voice_priority(scene, right))
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                            })
+                            .cloned();
+                        let Some(victim) = victim else {
+                            return Ok(());
+                        };
+                        if gain <= self.voice_priority(scene, &victim) {
+                            // The new sound is quieter than everything already
+                            // playing. Drop it instead of stealing a better one.
+                            return Ok(());
+                        }
+                        self.voices.remove(&victim);
+                        self.meta.remove(&victim);
+                    }
+                    self.voices.insert(name.clone(), voice);
                 }
                 self.meta.insert(
                     name,

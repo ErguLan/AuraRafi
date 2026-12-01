@@ -517,6 +517,11 @@ impl FrameScheduler {
         }
     }
 
+    /// True while the window is minimized and frame permits are withheld.
+    pub fn suspended(&self) -> bool {
+        self.suspended
+    }
+
     pub fn request(&mut self, reason: FrameInvalidation) {
         self.pending.insert(reason);
     }
@@ -823,6 +828,19 @@ mod tests {
         assert!(scheduler.request_frame(0.0).is_some());
         assert_eq!(scheduler.metrics().requested_target_fps, 0);
         assert_eq!(scheduler.metrics().target_fps, 60);
+    }
+
+    #[test]
+    fn minimized_window_withholds_permits_until_restored() {
+        let mut scheduler = FrameScheduler::default();
+        scheduler.set_suspended(true);
+        assert!(scheduler.suspended());
+        assert!(scheduler.request_frame(1.0).is_none());
+
+        scheduler.set_suspended(false);
+        assert!(!scheduler.suspended());
+        let permit = scheduler.request_frame(2.0).expect("restore permits a frame");
+        assert!(permit.reasons.contains(FrameInvalidation::WINDOW));
     }
 
     #[test]

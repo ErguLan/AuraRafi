@@ -1,4 +1,5 @@
 //! Lighting workbench presentation. World data, never synthetic hierarchy entities.
+use raf_core::config::Language;
 use raf_core::environment::{
     environment_presets, EnvironmentMode, EnvironmentPropertyKind as Kind, EnvironmentSettings,
     LightingTechnology, SkyMode, SunControl, ENVIRONMENT_PROPERTIES,
@@ -19,6 +20,7 @@ pub const SECTIONS: &[&str] = &[
     "shadows",
     "time",
     "performance",
+    "bake",
 ];
 pub fn value_key(path: &str) -> String {
     format!("lighting.value.{path}")
@@ -85,6 +87,7 @@ fn section_icon(section: &str) -> UiIconId {
         "sky" => UiIconId::Sky,
         "shadows" => UiIconId::Shadows,
         "time" => UiIconId::Clock,
+        "bake" => UiIconId::Shaded,
         _ => UiIconId::Settings,
     }
 }
@@ -1017,6 +1020,7 @@ pub fn inspector(
     neutral_preview: bool,
     error: bool,
 ) -> UiSurface {
+    let bake = super::lighting_bake_section::LightingBakePanelHost::default();
     inspector_with_state(
         palette,
         env,
@@ -1024,6 +1028,8 @@ pub fn inspector(
         neutral_preview,
         error,
         &LightingUiState::default(),
+        &bake,
+        Language::English,
     )
 }
 
@@ -1034,6 +1040,8 @@ pub fn inspector_with_state(
     neutral_preview: bool,
     error: bool,
     ui: &LightingUiState<'_>,
+    bake: &super::lighting_bake_section::LightingBakePanelHost,
+    language: Language,
 ) -> UiSurface {
     let mut root = UiNode::new("lighting.inspector.content", UiNodeKind::Panel)
         .with_style(palette.panel_style())
@@ -1167,6 +1175,14 @@ pub fn inspector_with_state(
     }
     if section == "performance" {
         root = root.with_child(performance_summary(palette, env));
+    }
+    if section == "bake" {
+        root = root.with_child(super::lighting_bake_section::build_lighting_bake_section(
+            palette,
+            bake,
+            320.0,
+            language,
+        ));
     }
     for property in ENVIRONMENT_PROPERTIES.iter().filter(|p| match section {
         "sun" => p.path.starts_with("sun."),
@@ -1598,6 +1614,44 @@ mod tests {
     }
 
     #[test]
+    fn the_bake_lives_in_the_world_environment_context() {
+        assert!(SECTIONS.contains(&"bake"));
+        let surface = navigation(StudioUiPalette::IndustrialDark, "bake");
+        let nodes = collect_exact(&surface);
+        assert!(nodes.iter().any(|node| node.id == "lighting.section.bake"));
+    }
+
+    #[test]
+    fn the_bake_section_presents_the_bake_controls() {
+        let bake = super::super::lighting_bake_section::LightingBakePanelHost::default();
+        let section = super::super::lighting_bake_section::build_lighting_bake_section(
+            StudioUiPalette::IndustrialDark,
+            &bake,
+            320.0,
+            Language::English,
+        );
+        let mut nodes: Vec<&UiNode> = Vec::new();
+        collect(&section, &mut nodes);
+        for id in [
+            "lighting.bake.scope",
+            "lighting.bake.path",
+            "lighting.bake.scene",
+            "lighting.bake.quality.label",
+            "lighting.bake.rays",
+            "lighting.bake.page_size",
+            "lighting.bake.run",
+            "lighting.bake.cancel",
+            "lighting.bake.dry-run",
+            "lighting.bake.overwrite",
+        ] {
+            assert!(
+                nodes.iter().any(|node| node.id == id),
+                "missing bake node {id}"
+            );
+        }
+    }
+
+    #[test]
     fn sky_preview_live_position_and_performance_summary_surface_runtime_state() {
         // Sky section previews the authored gradient strips always and reports
         // star density in the header chip.
@@ -1970,6 +2024,8 @@ mod tests {
             false,
             false,
             &ui,
+            &crate::panels::lighting_bake_section::LightingBakePanelHost::default(),
+            Language::English,
         );
         let nodes = collect_exact(&surface);
         let trigger = nodes
@@ -2168,6 +2224,8 @@ mod tests {
             false,
             false,
             &ui,
+            &crate::panels::lighting_bake_section::LightingBakePanelHost::default(),
+            Language::English,
         );
         let nodes = collect_exact(&surface);
         assert!(nodes

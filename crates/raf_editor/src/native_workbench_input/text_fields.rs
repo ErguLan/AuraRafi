@@ -8,7 +8,16 @@ impl NativeGameWorkbench {
         selected: &[SceneNodeId],
         intents: &mut Vec<NativeWorkbenchIntent>,
     ) {
+        if self.handle_terrain_panel_text(key, value) {
+        } else if self.handle_lighting_bake_panel_text(key, value) {
+        } else {
         match key.as_str() {
+            "navigation.bake.path" => {
+                self.navigation_panel.set_reference(value.clone());
+            }
+            "navigation.traffic.json" => {
+                self.navigation_panel.set_traffic_json(value.clone());
+            }
             "electronics.footprint.query" => {
                 self.footprint_chooser.set_query(value.clone());
                 self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
@@ -137,10 +146,15 @@ impl NativeGameWorkbench {
             "project-settings.default_scene_name" => {
                 self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
             }
+            "project-settings.terrain.confirm.text" => {
+                self.terrain_remove_confirm = value.clone();
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+            }
             key if key.starts_with("project-settings.runtime.") => {
                 self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
             }
             _ => {}
+        }
         }
     }
 }
@@ -364,6 +378,92 @@ impl NativeGameWorkbench {
                 return true;
             }
         }
+        if name == "inspector.terrain.commit" {
+            if let Some(target) = selected.first().copied() {
+                let value = self
+                    .host
+                    .session()
+                    .interaction
+                    .controls
+                    .text("inspector.terrain.json")
+                    .to_string();
+                intents.push(NativeWorkbenchIntent::InspectorCommit {
+                    target,
+                    field: "terrain".to_string(),
+                    value,
+                });
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+            }
+            return true;
+        }
+        if name == "inspector.material.commit" {
+            if let Some(target) = selected.first().copied() {
+                let value = self
+                    .host
+                    .session()
+                    .interaction
+                    .controls
+                    .text("inspector.material.json")
+                    .to_string();
+                intents.push(NativeWorkbenchIntent::InspectorCommit {
+                    target,
+                    field: "material".to_string(),
+                    value,
+                });
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+            }
+            return true;
+        }
+        if let Some(raw_id) = name
+            .strip_prefix("inspector.material.document.commit:")
+            .or_else(|| name.strip_prefix("inspector.material.load:"))
+        {
+            if let Ok(id) = raw_id.parse::<usize>() {
+                let value = self
+                    .host
+                    .session()
+                    .interaction
+                    .controls
+                    .text("inspector.material.document.text")
+                    .to_string();
+                intents.push(NativeWorkbenchIntent::InspectorCommit {
+                    target: SceneNodeId(id),
+                    field: "material.document".to_string(),
+                    value,
+                });
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+            }
+            return true;
+        }
+        if let Some(raw_id) = name.strip_prefix("inspector.material.save:") {
+            if let Ok(id) = raw_id.parse::<usize>() {
+                let value = self
+                    .host
+                    .session()
+                    .interaction
+                    .controls
+                    .text("inspector.material.document.text")
+                    .to_string();
+                intents.push(NativeWorkbenchIntent::InspectorCommit {
+                    target: SceneNodeId(id),
+                    field: "material.save".to_string(),
+                    value,
+                });
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+            }
+            return true;
+        }
+        if let Some(raw_id) = name.strip_prefix("inspector.material.detach-document:") {
+            if let Ok(id) = raw_id.parse::<usize>() {
+                intents.push(NativeWorkbenchIntent::InspectorCommit {
+                    target: SceneNodeId(id),
+                    field: "material.document".to_string(),
+                    value: String::new(),
+                });
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+            }
+            return true;
+        }
         if name == "inspector.color.hex.commit" {
             let Some(target) = selected.first().copied() else {
                 return true;
@@ -566,6 +666,18 @@ pub(super) fn inspector_dropdown_from_trigger(id: &str) -> Option<InspectorDropd
         "inspector.collider.trigger" => Some(InspectorDropdown::Collider),
         "inspector.body-type.trigger" => Some(InspectorDropdown::BodyType),
         "inspector.base-color-texture.trigger" => Some(InspectorDropdown::Texture),
+        "inspector.material.document.trigger" => Some(InspectorDropdown::MaterialDocument),
+        "inspector.material.texture.base_color.trigger" => {
+            Some(InspectorDropdown::MaterialBaseColor)
+        }
+        "inspector.material.texture.metallic_roughness.trigger" => {
+            Some(InspectorDropdown::MaterialMetallicRoughness)
+        }
+        "inspector.material.texture.normal.trigger" => Some(InspectorDropdown::MaterialNormal),
+        "inspector.material.texture.emissive.trigger" => Some(InspectorDropdown::MaterialEmissive),
+        "inspector.material.texture.occlusion.trigger" => {
+            Some(InspectorDropdown::MaterialOcclusion)
+        }
         _ => None,
     }
 }

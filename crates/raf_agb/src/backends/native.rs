@@ -3,8 +3,9 @@
 use std::{fmt, str::FromStr};
 
 use crate::{
-    product::Layer, AdapterInfo, Backend, Error, Frame, FrameMetrics, FramePlan, Output,
-    ResourcePatch, Result, Workload,
+    product::{BakedLighting, Layer},
+    AdapterInfo, Backend, Error, Frame, FrameMetrics, FramePlan, Output, ResourcePatch, Result,
+    Workload,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -124,6 +125,38 @@ macro_rules! native_executors {
 
             fn supports_frame_instance_patches(&self) -> bool {
                 match &self.0 { $($(#[$cfg])* Executor::$api(backend) => backend.supports_frame_instance_patches(),)+ }
+            }
+
+            fn supports_frame_mesh_patches(&self) -> bool {
+                match &self.0 { $($(#[$cfg])* Executor::$api(backend) => backend.supports_frame_mesh_patches(),)+ }
+            }
+
+            fn supports_local_shadows(&self) -> bool {
+                match &self.0 { $($(#[$cfg])* Executor::$api(backend) => backend.supports_local_shadows(),)+ }
+            }
+
+            fn local_shadow_bytes(&self) -> u64 {
+                match &self.0 { $($(#[$cfg])* Executor::$api(backend) => backend.local_shadow_bytes(),)+ }
+            }
+
+            fn supports_hdr_output(&self) -> bool {
+                match &self.0 { $($(#[$cfg])* Executor::$api(backend) => backend.supports_hdr_output(),)+ }
+            }
+
+            fn set_texture_cache_budget(&mut self, bytes: u64) {
+                match &mut self.0 { $($(#[$cfg])* Executor::$api(backend) => backend.set_texture_cache_budget(bytes),)+ }
+            }
+
+            fn supports_baked_lighting(&self) -> bool {
+                match &self.0 { $($(#[$cfg])* Executor::$api(backend) => backend.supports_baked_lighting(),)+ }
+            }
+
+            fn baked_bytes(&self) -> u64 {
+                match &self.0 { $($(#[$cfg])* Executor::$api(backend) => backend.baked_bytes(),)+ }
+            }
+
+            fn upload_baked(&mut self, baked: &BakedLighting) -> Result<()> {
+                match &mut self.0 { $($(#[$cfg])* Executor::$api(backend) => backend.upload_baked(baked),)+ }
             }
 
             fn filter_bytes(&self) -> u64 {

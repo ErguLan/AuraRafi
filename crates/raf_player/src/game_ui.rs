@@ -387,6 +387,7 @@ impl GameUiPresenter {
                         position: Vec3::from_array(position),
                         normal: Vec3::Z,
                         uv,
+                        uv1: uv,
                     })
                     .collect(),
                     vec![0, 2, 1, 0, 3, 2],

@@ -215,6 +215,8 @@ impl<'a> Painter<'a> {
             uv: source.uv.to_array(),
             rgba: source.rgba,
             normal: [0.; 3],
+            uv1: [0.; 2],
+            layer_weights: [0.; 4],
         };
         let anchor = to_vertex(self.polygon[0]);
         for edge in self.polygon[1..].windows(2) {
@@ -223,9 +225,13 @@ impl<'a> Painter<'a> {
                 .extend([anchor, to_vertex(edge[0]), to_vertex(edge[1])]);
         }
         let end = self.workload.vertices.len() as u32;
+        let group = self
+            .workload
+            .ensure_texture_group([texture, 0, 0, 0, 0]);
         if let Some(batch) = self.workload.batches.last_mut().filter(|batch| {
             batch.mode == DrawMode::Overlay
                 && batch.texture == texture
+                && batch.texture_group == group
                 && batch.vertices.end == first
                 && batch.instances.start == self.instance
         }) {
@@ -235,6 +241,7 @@ impl<'a> Painter<'a> {
                 indices: None,
                 mode: DrawMode::Overlay,
                 texture,
+                texture_group: group,
                 vertices: first..end,
                 instances: self.instance..self.instance + 1,
             });

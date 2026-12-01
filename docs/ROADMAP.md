@@ -19,6 +19,18 @@ parte del alcance actual; quedan aquí para no perderlos.
   diagnóstico en vez de abortar el proceso.
 - [ ] **Archivos comunitarios y seguridad.** `CODE_OF_CONDUCT.md`,
   `SECURITY.md` y `.github/ISSUE_TEMPLATE/`. `docs/CONTRIBUTING.md` ya existe.
+- [ ] **Cierre de audio.** Decodificación MP3/OGG/FLAC, consola de mezcla en
+  vivo, render de waveform y oclusión espacial. La v1 actual es WAV PCM con
+  buses, atenuación 3D y presupuesto de 32–64 voces.
+- [ ] **Evidencia formal de rendimiento y device-loss.** Benchmark reproducible
+  por backend con frame times P50/P95, memoria, reconstrucciones de packet y
+  recuperación ante pérdida de dispositivo. No publicar cifras sin medición.
+- [ ] **Empaquetado standalone.** Distribución del player/editor sin toolchain,
+  assets versionados y actualizador. Hoy el cierre depende del árbol de
+  desarrollo y de un target local.
+- [ ] **Modularización del engine.** Separar runtime, player, editor y render
+  tras contratos estables; límites de dependencias entre crates y API pública
+  versionada. Complementa el punto de división de `raf_editor`.
 
 Follow-ups detectados al cerrar P0:
 
@@ -29,6 +41,80 @@ Follow-ups detectados al cerrar P0:
   editor y el renderer siguen pendientes de validación nativa.
 
 Auditoría P2 actual: [TEMP_TECH_AUDIT.md](TEMP_TECH_AUDIT.md).
+
+## 0.12 — cimientos nuevos en integración
+
+Los núcleos de los frentes nuevos están implementados y probados por crate. La
+integración visual, de runtime y de editor sigue en curso; no se anuncia como
+capacidad cerrada hasta que exista evidencia de extremo a extremo.
+
+- [x] Material v2 core + render v1: `MaterialAsset`/`MaterialRef`,
+  `SceneNode.material`, extracción glTF y precedencia sobre color/textura.
+  Alpha Mask/Blend, normal map tangente, metallic/roughness, emissive, AO,
+  tiling, 5 slots de textura, DX12/Vulkan/Metal/WebGPU, paridad CPU y autoría
+  por componente/Inspector. El loader `.rafmat` ya existe en `raf_assets`;
+  faltan HDR/tonemap real, integración del resolver en renderer/editor,
+  extracción de texturas `embedded:`, AO con UV1, sombra propia de casters Mask
+  y selector/preview de material en integración.
+- [x] Terreno core + runtime + render v1: manifiesto `.rterrain`, generador
+  determinista, heightfield con diagonal fija, páginas RTH1/RTW1, streamer por
+  anillos/LOD, `RuntimeTerrainSet` por nodo, colisión LOD0, cápsula y cajas
+  dinámicas; chunk mesh LOD0–3, faldones, vertex colors, culling y
+  `build_frame_with_terrain`. Play y el viewport del editor construyen el frame
+  desde las páginas residentes con caché por `render_revision`; el editor
+  actualiza el preview como máximo cada 100 ms. Además: loader de páginas en
+  disco, generación async, transform Y/yaw/escala uniforme, carve de carreteras,
+  RTW1 en runtime, cintas de carretera, texturas de capa con TerrainLit, sombras
+  LOD0 de terreno y tabla predeclarada de 81 slots con `patch_frame_meshes`.
+  Faltan UI de sculpt/paint/road (en integración), una sola tabla de capas por
+  frame, cruces cosidos, charts de lightmap de terreno y sombras de punto.
+- [x] Navegación core + integración: crate `raf_navigation` con bake por tiles,
+  A*/HPA*, funnel, ORCA, flow fields, tráfico y streaming; `RuntimeNavigation`
+  en el tick fijo; Rhai (`nav_*`, `crowd_*`, `traffic_*`), comandos
+  `navigation.bake/info/debug` y overlay transitorio de 4096 segmentos.
+  Persistencia `.rafnav` versionada con checksum, escritura atómica, dry-run,
+  carga preferida sobre re-bake, autoría Rhai de lanes/semáforos/cruces y
+  routeo CLI/MCP de `navigation.*`. Faltan panel visual de bake, edición visual
+  de lanes y chunking por tile para mundos grandes.
+- [x] Física extendida: joints spring/rope/weld/motor/distance/cone-twist/
+  breakable y `VehicleConfig`/`WheelConfig` con solver determinista.
+  `SceneNode.vehicle` serializa la configuración; el Inspector, consola/Agent
+  y Rhai autorían los 11 tipos y el vehículo. `RuntimeWorld` hace auto-step por
+  tick, mapea acciones `wheeled.*`, expone telemetría y Rhai controla/resetea
+  cualquier cuerpo con ruedas. La masa única es `RigidBody.mass`; el viewport
+  dibuja gizmos de ruedas/suspensión. Faltan mallas de rueda, modelo de neumático
+  completo, marcha atrás y tuning de neumáticos en el Inspector.
+- [x] Runtime harness: `runtime.capture/state/play/pause/step/stop`,
+  `project.settings.set`, sesiones y assets. Falta la verificación de punta a
+  punta con el player compilado.
+- [x] Audio: presupuesto por defecto de 32 voces (hasta 64) con robo de la voz
+  de menor prioridad. El trabajo restante queda diferido arriba.
+
+### Iluminación — base implementada, baked pendiente
+
+- [x] **Hero 16.** Potato 0, Low 8, Medium 12, High 16 luces en el uniform
+  (1200 B). Validación 16/17, Naga en `draw.wgsl` y `shadow.wgsl`.
+- [x] **Clustering CPU.** Rejilla 16×9×16 / 20×11×24, 48/112 candidatos,
+  8/12 por clúster, orden estable por influencia y UUID, luces `baked`
+  excluidas, 28 evaluaciones máximas en CPU.
+- [x] **Paquete estable.** Mover o cambiar una luz ya no entra en
+  `content_hash`; el frame uniform y los datos de clúster son de frame.
+- [x] **GPU clusters.** El shader enlaza las tablas de luces/clústeres en los
+  cuatro backends, con buffers fijos y fallback a hero-only si no se pueden
+  enlazar. El slice es logarítmico en CPU y GPU.
+- [ ] **Verificación y medición.** Metal/WebGPU están implementados pero no
+  verificados en este host; DX12/Vulkan solo pasaron comprobación de tipos. El
+  runtime usa High y Medium no tiene selector; el culling no se midió en
+  hardware.
+- [x] **Bake CPU determinista.** `.raflight.ron` + `.rafprobe` con BVH, atlas
+  shelf-packed, RGBM8, visibilidad de cielo, probes SH L1, hash de
+  invalidación, presupuestos y cancelación. 32 tests. El sol y el ambiente no
+  se hornean; solo su visibilidad. Sin GI, rebotes ni color bleeding.
+- [x] **Lightmaps + probes en runtime.** Caché `.raflight`/`.rafprobe`, pool
+  fijo (4+4 páginas y 2 volúmenes), bindings 11..20, muestreo RGBM/visibilidad/SH
+  L1, selección lightmap→probe→dinámica y paridad CPU. WGSL, SPIR-V y HLSL
+  validados. Faltan UI/comando de bake, sombras locales, charts por triángulo y
+  GI.
 
 ## Construction, visual Assets and Hierarchy: 0.12 engine closure
 

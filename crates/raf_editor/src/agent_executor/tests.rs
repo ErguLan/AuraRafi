@@ -66,6 +66,44 @@ fn simple_noun_prompts_still_expose_the_authoring_core_and_program_tools() {
 }
 
 #[test]
+fn agent_harness_runtime_prompt_exposes_capture_state_and_control_within_budget() {
+    let catalog = CommandCatalog::builtin();
+    let pack = AgentToolExecutor::build_tool_pack(
+        &catalog,
+        Language::English,
+        Some(ProjectType::Game),
+        AgentMode::Active,
+        "Itera el runtime con headless capture y fixed_hz para verificar el gameplay",
+    );
+    assert!(
+        pack.tools.len() <= 76,
+        "runtime pack exceeded the budget with {} tools",
+        pack.tools.len()
+    );
+    for name in ["runtime_capture", "runtime_state", "runtime_control"] {
+        assert!(
+            pack.tools.iter().any(|tool| tool.function.name == name),
+            "missing {name}"
+        );
+    }
+    let inspect = AgentToolExecutor::build_tool_pack(
+        &catalog,
+        Language::English,
+        Some(ProjectType::Game),
+        AgentMode::Inspect,
+        "runtime capture and runtime state",
+    );
+    assert!(inspect
+        .tools
+        .iter()
+        .any(|tool| tool.function.name == "runtime_capture"));
+    assert!(!inspect
+        .tools
+        .iter()
+        .any(|tool| tool.function.name == "runtime_control"));
+}
+
+#[test]
 fn program_tools_are_not_advertised_in_inspect_mode() {
     let catalog = CommandCatalog::builtin();
     let pack = AgentToolExecutor::build_tool_pack(

@@ -179,10 +179,10 @@ second world-lighting system: Sun, sky and ambient remain in
 `EnvironmentSettings`, while entity lights illuminate nearby geometry.
 
 - **Point**: emits in every direction from the entity origin.
-- **Spot**: emits along the entity's local -Z axis and uses an outer cone. The
-  current frame encoder derives a fixed 0.7 inner-to-outer falloff ratio;
-  `inner_cone_degrees` is authored and validated, but the exact inner angle is
-  not used by the shader yet.
+- **Spot**: emits along the entity's local -Z axis. The frame encoder forwards
+  both authored cone cosines, and the GPU and CPU paths apply a smoothstep
+  between the outer and inner angles. The local-light falloff exponent is
+  fixed at 2.0.
 - **Color**: three sRGB bytes. Shading converts them to linear RGB; intensity is
   a multiplier, not lux.
 - **Range**: reach in metres. Intensity reaches zero at that distance.
@@ -212,11 +212,26 @@ Entity lights do **not** cast shadows. There is one directional Sun shadow map
 for world lighting, not one shadow map per local light. Per-light shadows,
 cascades, contact shadows, GI and volumetrics are not implemented.
 
-The scene pipeline collects at most **8 enabled local lights per frame** and
-chooses them by influence around the camera focus. This is a per-profile budget:
-higher render profiles do not raise it yet, and a scene with more lights keeps
-the remaining components authored but unlit for that frame. The same bounded
-contract is shared by the GPU path and the CPU recovery path.
+The scene pipeline selects at most **16 enabled local lights per frame** as
+hero lights (Potato 0, Low 8, Medium 12, High 16), ordered by influence around
+the camera focus. On Medium and High it also builds a clustered grid for up to
+48/112 additional candidates, with 8/12 lights per cluster and at most 28
+evaluations per sample. The grid is built on the CPU, uploaded in fixed
+read-only storage buffers and indexed by the GPU shader with the same
+attenuation/cone path as the hero lights. The CPU recovery path uses the same
+logarithmic slice formula. If a backend cannot bind the cluster buffers, the
+frame falls back to hero-only with `cluster_count = 0`. DX12 and Vulkan compile;
+Metal and WebGPU bindings are implemented but were not verified on this host.
+
+Baked lighting is available as an asset and runtime path. `.raflight.ron` pages
+store RGBM8 static radiance and sky visibility; `.rafprobe` volumes store SH L1
+probes. The renderer uses a fixed pool (four radiance + four visibility pages
+and two probe volumes) and binds them at shader slots 11..20. Static nodes with
+a single chart UV use lightmap radiance plus visibility-scaled ambient; dynamic
+or chart-less nodes use probes; a missing bake falls back to dynamic lighting.
+Lights marked `baked` are excluded from the dynamic frame. There is no GI,
+bounce or colour bleeding, no editor bake command/UI yet, per-triangle charts
+fall back to probes, and local-light shadows are still pending.
 
 
 The Inspector displays degrees and hours. The Host API and command protocol use

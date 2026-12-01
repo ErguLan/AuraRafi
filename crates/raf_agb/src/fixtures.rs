@@ -2,6 +2,7 @@
 
 use glam::{Mat4, Quat, Vec3, Vec4};
 
+use crate::product::MaterialParameters;
 use crate::{Batch, DrawMode, Frame, Instance, Texture, Vertex, Workload};
 
 pub fn camera(extent: [u32; 2], orbit: f32) -> Frame {
@@ -19,9 +20,13 @@ pub fn camera(extent: [u32; 2], orbit: f32) -> Frame {
         lighting_style: [0.; 4],
         lights: [[0.; 4]; crate::product::LOCAL_LIGHT_VECS],
         light_counts: [0.; 4],
+        clusters: std::sync::Arc::new(crate::product::ClusterLights::default()),
+        baked: std::sync::Arc::new(crate::product::BakedLighting::default()),
         viewport: [0., 0., 1., 1.],
         shadow: None,
         shadow_map: None,
+        local_shadows: None,
+        local_shadow_records: [[0.; 4]; crate::device::LOCAL_SHADOW_RECORD_VECS],
         scene_filter: false,
     }
 }
@@ -49,6 +54,12 @@ pub fn scene(shadows: bool, repeat: u32) -> Workload {
         rgba: checker.into(),
         mipmaps: true,
     });
+    // Direct fixtures upload their texture list verbatim; index 0 is a white
+    // 1x1 image, so it doubles as the auxiliary-slot fallback.
+    workload.materials.push(MaterialParameters::default());
+    let ground_group = workload.ensure_texture_group([1, 0, 0, 0, 0]);
+    let cube_group = workload.ensure_texture_group([1, 0, 0, 0, 0]);
+    let shadow_group = workload.ensure_texture_group([0, 0, 0, 0, 0]);
     let ground = quad(
         &mut workload,
         [
@@ -69,6 +80,7 @@ pub fn scene(shadows: bool, repeat: u32) -> Workload {
         indices: None,
         instances: 0..1,
         texture: 1,
+        texture_group: ground_group,
     });
     let cube_start = workload.vertices.len() as u32;
     let corners = [
@@ -135,6 +147,7 @@ pub fn scene(shadows: bool, repeat: u32) -> Workload {
             indices: None,
             instances: start..workload.instances.len() as u32,
             texture: 0,
+            texture_group: shadow_group,
         });
     }
     let start = workload.instances.len() as u32;
@@ -147,6 +160,7 @@ pub fn scene(shadows: bool, repeat: u32) -> Workload {
         indices: None,
         instances: start..workload.instances.len() as u32,
         texture: 1,
+        texture_group: cube_group,
     });
     workload
 }
@@ -163,6 +177,8 @@ pub fn quad(
         uv: uv[i],
         rgba,
         normal: [0.; 3],
+            uv1: [0.; 2],
+            layer_weights: [0.; 4],
     }));
     first..workload.vertices.len() as u32
 }

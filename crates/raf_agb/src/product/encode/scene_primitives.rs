@@ -81,6 +81,7 @@ impl Encoder<'_> {
             ));
         }
         let vertices = self.add_vertices(vertices)?;
+        let group = self.white_group_with(self.white)?;
         self.batch(Batch {
             mode: if no_depth {
                 DrawMode::SceneNoDepth
@@ -91,6 +92,7 @@ impl Encoder<'_> {
             instances: instance..instance + 1,
             indices: None,
             texture: self.white,
+            texture_group: group,
         })
     }
 
@@ -110,6 +112,8 @@ fn line_vertices(line: Line) -> [Vertex; 6] {
         normal: endpoint,
         uv: [side * line.width_px, line.depth_bias],
         rgba: line.rgba,
+        uv1: [0.; 2],
+        layer_weights: [0.; 4],
     };
     let a = vertex(line.start, line.end, -1.);
     let b = vertex(line.end, line.start, 1.);

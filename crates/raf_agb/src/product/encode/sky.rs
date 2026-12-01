@@ -25,11 +25,15 @@ impl Encoder<'_> {
             return Err(Error::Invalid("invalid sky lighting parameters"));
         }
         let texture = sky.texture.map(|index| self.texture(index)).transpose()?;
+        let base = texture.unwrap_or(self.white);
+        let group = self.white_group_with(base)?;
         let triangle = [[-1., -1.], [3., -1.], [-1., 3.]].map(|[x, y]| Vertex {
             position: [x, y, 0.],
             uv: [0.; 2],
             rgba: [1.; 4],
             normal: [0.; 3],
+            uv1: [0.; 2],
+            layer_weights: [0.; 4],
         });
         let vertices = self.add_vertices(&triangle)?;
         // The sky batch reuses the instance stream. The columns are payload
@@ -54,7 +58,8 @@ impl Encoder<'_> {
             vertices,
             indices: None,
             instances: index..index + 1,
-            texture: texture.unwrap_or(self.white),
+            texture: base,
+            texture_group: group,
         })
     }
 }

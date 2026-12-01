@@ -22,9 +22,10 @@ use crate::api_graphic_basic::command_list::GraphicCommand;
 use crate::api_graphic_basic::device::SceneFrameOutput;
 use crate::api_graphic_basic::product_composition::{
     linear_rgba, prepare_product_packet, prepare_product_scene, scene_frame_uniforms,
-    ProductFrameBuilder,
+    ProductFrameBuilder, PRODUCT_OVERLAY_PACKET_KEY,
 };
 use crate::api_graphic_basic::ui_surface::DirectUiSurfaceHost;
+use crate::scene_renderer::SceneRenderFrame;
 
 use super::{EditorCanvasLayer, EditorComposedFrame, EditorCompositorMetrics, EditorUiLayer};
 
@@ -48,6 +49,12 @@ pub struct NativeEditorCompositor {
     ui_revision: u64,
     ui_fingerprint: Option<UiFingerprint>,
     ui_handle: Option<PacketHandle>,
+    // Transient editor overlays: rebuilt every frame, never part of the
+    // retained world packet.
+    overlay_builder: ProductFrameBuilder,
+    overlay_revision: u64,
+    overlay_handle: Option<PacketHandle>,
+    overlay_state: Option<u64>,
     layered: Option<bool>,
     clear_color: [u8; 4],
     metrics: EditorCompositorMetrics,
@@ -78,6 +85,10 @@ impl NativeEditorCompositor {
             ui_revision: 0,
             ui_fingerprint: None,
             ui_handle: None,
+            overlay_builder: ProductFrameBuilder::new(PRODUCT_OVERLAY_PACKET_KEY),
+            overlay_revision: 0,
+            overlay_handle: None,
+            overlay_state: None,
             layered: None,
             clear_color,
             metrics: EditorCompositorMetrics::default(),
@@ -99,6 +110,9 @@ impl NativeEditorCompositor {
         self.ui_fingerprint = None;
         self.ui_handle = None;
         self.ui_builder.clear();
+        self.overlay_handle = None;
+        self.overlay_builder.clear();
+        self.overlay_state = None;
         self.layered = None;
     }
 
@@ -175,6 +189,9 @@ impl NativeEditorCompositor {
         self.ui_fingerprint = None;
         self.ui_handle = None;
         self.ui_builder.clear();
+        self.overlay_handle = None;
+        self.overlay_builder.clear();
+        self.overlay_state = None;
         self.layered = Some(layered);
     }
 
@@ -193,12 +210,19 @@ impl NativeEditorCompositor {
         self.metrics.begin_frame();
         self.metrics.layered = false;
         let clear = linear_clear(self.clear_color);
-        let patchable = device.supports_frame_instance_patches();
+        let patchable = device.supports_frame_instance_patches()
+            && device.supports_frame_mesh_patches();
         for layer in ui_layers.iter_mut() {
             layer.host.refresh_paint_revision();
         }
-        let fingerprint =
-            CompositionFingerprint::new(&canvas_layer, &ui_layers[..], target_size, patchable);
+        self.builder.set_split_transient_overlays(false);
+        let fingerprint = CompositionFingerprint::new(
+            &canvas_layer,
+            &ui_layers[..],
+            target_size,
+            patchable,
+            false,
+        );
         let mut changed = self.fingerprint != Some(fingerprint) || self.handle.is_none();
 
         // Camera and viewport come from the canvas regardless of whether this
@@ -237,6 +261,27 @@ impl NativeEditorCompositor {
                             Ok(Some(_)) => {
                                 self.scene_instance_hash = Some(instance_hash);
                             }
+                            _ => changed = true,
+                        }
+                    }
+                    if !changed && device.supports_frame_mesh_patches() {
+                        match self.builder.dynamic_mesh_slot_patches(frame) {
+                            Ok(Some(patches)) if !patches.is_empty() => {
+                                let prepared = patches
+                                    .iter()
+                                    .map(|patch| raf_agb::product::MeshSlotPatch {
+                                        slot: patch.slot,
+                                        vertices: patch.vertices.as_slice(),
+                                        indices: patch.indices.as_slice(),
+                                    })
+                                    .collect::<Vec<_>>();
+                                if device.patch_frame_meshes(handle, &prepared).is_ok() {
+                                    self.builder.note_mesh_slot_patches(frame, &patches);
+                                } else {
+                                    changed = true;
+                                }
+                            }
+                            Ok(Some(_)) => {}
                             _ => changed = true,
                         }
                     }
@@ -320,6 +365,7 @@ impl NativeEditorCompositor {
                 &ui_layers[..],
                 target_size,
                 patchable,
+                false,
             ));
             self.metrics.canvas_layers = canvas_layers;
             self.metrics.ui_layers = ui_frames.len() as u32;
@@ -367,6 +413,62 @@ impl NativeEditorCompositor {
         })
     }
 
+    /// Builds and prepares the transient overlay packet for this frame.
+    ///
+    /// The overlay packet is intentionally rebuilt every frame: gizmos and
+    /// selection outlines move with the manipulated object. It is small
+    /// (lines and screen triangles only) and draws after the retained world
+    /// with the same camera and depth target, so the 88 MiB world packet stays
+    /// untouched.
+    fn prepare_overlay_layer<B: Backend>(
+        &mut self,
+        device: &mut ProductDevice<B>,
+        canvas: Option<&EditorCanvasLayer>,
+        target_size: [u32; 2],
+        clear: [f32; 4],
+    ) -> Result<Option<PacketHandle>, String> {
+        let Some(layer) = canvas else {
+            self.overlay_handle = None;
+            return Ok(None);
+        };
+        let SceneFrameOutput::Scene(frame) = layer.output.as_ref() else {
+            self.overlay_handle = None;
+            return Ok(None);
+        };
+        if !frame.commands.has_transient_overlays() {
+            self.overlay_handle = None;
+            self.overlay_state = None;
+            return Ok(None);
+        }
+        let rect = layer.target_rect.normalized(target_size);
+        if rect[2] <= 0.0 || rect[3] <= 0.0 {
+            self.overlay_handle = None;
+            self.overlay_state = None;
+            return Ok(None);
+        }
+        let state = overlay_state_key(frame, target_size, rect);
+        if self.overlay_state == Some(state) {
+            if let Some(handle) = self.overlay_handle {
+                return Ok(Some(handle));
+            }
+        }
+        let placement = (rect != [0.0, 0.0, 1.0, 1.0]).then_some(rect);
+        self.overlay_revision = self.overlay_revision.wrapping_add(1).max(1);
+        self.overlay_builder.set_split_transient_overlays(false);
+        self.overlay_builder.clear();
+        if !self
+            .overlay_builder
+            .append_overlay(frame, self.overlay_revision, clear, placement)?
+        {
+            self.overlay_handle = None;
+            return Ok(None);
+        }
+        let handle = prepare_product_packet(device, &mut self.overlay_builder, "overlay")?;
+        self.overlay_handle = Some(handle);
+        self.overlay_state = Some(state);
+        Ok(Some(handle))
+    }
+
     fn compose_layered<B, F>(
         &mut self,
         device: &mut ProductDevice<B>,
@@ -403,11 +505,13 @@ impl NativeEditorCompositor {
             device.info().backend,
         );
 
-        let patchable = device.supports_frame_instance_patches();
+        let patchable = device.supports_frame_instance_patches()
+            && device.supports_frame_mesh_patches();
         for layer in ui_layers.iter_mut() {
             layer.host.refresh_paint_revision();
         }
-        let scene_fingerprint = SceneFingerprint::new(&canvas_layer, patchable);
+        self.scene_builder.set_split_transient_overlays(true);
+        let scene_fingerprint = SceneFingerprint::new(&canvas_layer, patchable, true);
         let ui_fingerprint = UiFingerprint::new(&ui_layers[..], target_size);
         let mut scene_changed = canvas_layer.is_some()
             && (self.scene_fingerprint != Some(scene_fingerprint) || self.scene_handle.is_none());
@@ -526,6 +630,27 @@ impl NativeEditorCompositor {
                             _ => scene_changed = true,
                         }
                     }
+                    if !scene_changed && device.supports_frame_mesh_patches() {
+                        match self.scene_builder.dynamic_mesh_slot_patches(frame) {
+                            Ok(Some(patches)) if !patches.is_empty() => {
+                                let prepared = patches
+                                    .iter()
+                                    .map(|patch| raf_agb::product::MeshSlotPatch {
+                                        slot: patch.slot,
+                                        vertices: patch.vertices.as_slice(),
+                                        indices: patch.indices.as_slice(),
+                                    })
+                                    .collect::<Vec<_>>();
+                                if device.patch_frame_meshes(handle, &prepared).is_ok() {
+                                    self.scene_builder.note_mesh_slot_patches(frame, &patches);
+                                } else {
+                                    scene_changed = true;
+                                }
+                            }
+                            Ok(Some(_)) => {}
+                            _ => scene_changed = true,
+                        }
+                    }
                 }
             }
         }
@@ -625,11 +750,16 @@ impl NativeEditorCompositor {
             self.metrics.ui_packet_rebuilds = 1;
         }
 
-        let mut handles = Vec::with_capacity(2);
+        let overlay_handle =
+            self.prepare_overlay_layer(device, canvas_layer.as_ref(), target_size, clear)?;
+        let mut handles = Vec::with_capacity(3);
         if canvas_layer.is_some() {
             if let Some(handle) = self.scene_handle {
                 handles.push(handle);
             }
+        }
+        if let Some(handle) = overlay_handle {
+            handles.push(handle);
         }
         if let Some(handle) = self.ui_handle {
             handles.push(handle);
@@ -660,6 +790,8 @@ impl NativeEditorCompositor {
             tracing::info!(
                 scene_changed,
                 ui_changed,
+                overlay = overlay_handle.is_some(),
+                layers = handles.len(),
                 ui_ms = profile_ui_ms,
                 prepare_ms = profile_prepare_ms,
                 draw_ms = profile_draw_ms,
@@ -679,6 +811,24 @@ impl NativeEditorCompositor {
 
 fn linear_clear(color: [u8; 4]) -> [f32; 4] {
     linear_rgba(color)
+}
+
+/// Cached identity of the transient overlay layer. Camera movement leaves the
+/// world-space gizmo/selection/grid payload unchanged, so the overlay packet is
+/// reused until a handle actually moves or the canvas rect changes.
+fn overlay_state_key(frame: &SceneRenderFrame, target_size: [u32; 2], rect: [f32; 4]) -> u64 {
+    let mut hash = frame.commands.overlay_state_hash();
+    let mut mix = |value: u64| {
+        hash = (hash ^ value).wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    mix(frame.width as u64);
+    mix(frame.height as u64);
+    mix(target_size[0] as u64);
+    mix(target_size[1] as u64);
+    for value in rect {
+        mix(value.to_bits() as u64);
+    }
+    hash
 }
 
 /// Camera, lighting, shadows and canvas viewport shared by every packet.
@@ -868,9 +1018,10 @@ impl CompositionFingerprint {
         ui_layers: &[EditorUiLayer<'_>],
         target_size: [u32; 2],
         patchable: bool,
+        split_transient_overlays: bool,
     ) -> Self {
         Self {
-            scene: SceneFingerprint::new(canvas, patchable),
+            scene: SceneFingerprint::new(canvas, patchable, split_transient_overlays),
             ui: UiFingerprint::new(ui_layers, target_size),
         }
     }
@@ -885,9 +1036,13 @@ struct SceneFingerprint {
 }
 
 impl SceneFingerprint {
-    fn new(canvas: &Option<EditorCanvasLayer>, patchable: bool) -> Self {
+    fn new(
+        canvas: &Option<EditorCanvasLayer>,
+        patchable: bool,
+        split_transient_overlays: bool,
+    ) -> Self {
         Self {
-            canvas: CanvasFingerprint::new(canvas, patchable),
+            canvas: CanvasFingerprint::new(canvas, patchable, split_transient_overlays),
         }
     }
 }
@@ -908,7 +1063,11 @@ enum CanvasFingerprint {
 }
 
 impl CanvasFingerprint {
-    fn new(canvas: &Option<EditorCanvasLayer>, patchable: bool) -> Self {
+    fn new(
+        canvas: &Option<EditorCanvasLayer>,
+        patchable: bool,
+        split_transient_overlays: bool,
+    ) -> Self {
         let Some(layer) = canvas else {
             return Self::None;
         };
@@ -920,7 +1079,13 @@ impl CanvasFingerprint {
         ];
         match layer.output.as_ref() {
             SceneFrameOutput::Scene(frame) => Self::Scene {
-                content: if frame.commands.packet_reuse && patchable {
+                content: if split_transient_overlays {
+                    if frame.commands.packet_reuse && patchable {
+                        frame.commands.packet_structure_hash()
+                    } else {
+                        frame.commands.packet_content_hash()
+                    }
+                } else if frame.commands.packet_reuse && patchable {
                     frame.commands.structure_hash()
                 } else {
                     frame.commands.content_hash()
@@ -1125,16 +1290,19 @@ mod tests {
                     position: Vec3::ZERO,
                     normal: Vec3::Y,
                     uv: [0.0, 0.0],
+                    uv1: [0.0, 0.0],
                 },
                 BasicVertex {
                     position: Vec3::X,
                     normal: Vec3::Y,
                     uv: [1.0, 0.0],
+                    uv1: [1.0, 0.0],
                 },
                 BasicVertex {
                     position: Vec3::Y,
                     normal: Vec3::Y,
                     uv: [0.0, 1.0],
+                    uv1: [0.0, 1.0],
                 },
             ],
             vec![0, 1, 2],
@@ -1146,6 +1314,21 @@ mod tests {
             Mat4::from_translation(translation),
             [200, 40, 30, 255],
         );
+        Arc::new(SceneFrameOutput::Scene(Arc::new(SceneRenderFrame {
+            commands,
+            view_proj: Mat4::IDENTITY,
+            light_dir: Vec3::Y,
+            width: size[0],
+            height: size[1],
+            texture_cache_budget_bytes: 0,
+            stats: FrameStats::default(),
+        })))
+    }
+
+    fn retained_line_canvas(size: [u32; 2], end: Vec3) -> Arc<SceneFrameOutput> {
+        let mut commands = BasicCommandList::new();
+        commands.clear([12, 18, 24, 255]);
+        commands.draw_line(Vec3::ZERO, end, [255, 128, 40, 255], 1.5, false, 0.0);
         Arc::new(SceneFrameOutput::Scene(Arc::new(SceneRenderFrame {
             commands,
             view_proj: Mat4::IDENTITY,
@@ -1189,6 +1372,52 @@ mod tests {
                 key.to_string()
             })
             .expect("composition")
+    }
+
+    #[test]
+    fn overlay_packet_is_retained_until_its_payload_moves() {
+        let (mut device, state) = open_probe(true);
+        let mut ui = ui_host();
+        let mut compositor = NativeEditorCompositor::empty([9, 9, 10, 255]);
+        let size = [320, 200];
+
+        let first = compose(
+            &mut compositor,
+            &mut device,
+            Some(retained_line_canvas(size, Vec3::X)),
+            &mut ui,
+            size,
+        );
+        assert_eq!(first.metrics.layer_count, 3);
+        assert_eq!(first.metrics.scene_packet_rebuilds, 1);
+        assert_eq!(first.metrics.ui_packet_rebuilds, 1);
+        let uploads = state.borrow().uploads;
+        let before = state.borrow().draws.last().unwrap().clone();
+
+        let idle = compose(
+            &mut compositor,
+            &mut device,
+            Some(retained_line_canvas(size, Vec3::X)),
+            &mut ui,
+            size,
+        );
+        assert_eq!(idle.metrics.layer_count, 3);
+        assert_eq!(idle.metrics.scene_packet_rebuilds, 0);
+        assert_eq!(idle.metrics.ui_packet_rebuilds, 0);
+        assert_eq!(state.borrow().uploads, uploads);
+        assert_eq!(state.borrow().draws.last().unwrap().clone(), before);
+
+        // Moving only the overlay line must not rebuild the world packet.
+        let moved = compose(
+            &mut compositor,
+            &mut device,
+            Some(retained_line_canvas(size, Vec3::Y)),
+            &mut ui,
+            size,
+        );
+        assert_eq!(moved.metrics.layer_count, 3);
+        assert_eq!(moved.metrics.scene_packet_rebuilds, 0);
+        assert_eq!(moved.metrics.ui_packet_rebuilds, 0);
     }
 
     #[test]

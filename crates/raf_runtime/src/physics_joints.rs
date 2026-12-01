@@ -104,6 +104,9 @@ impl JointSolver {
         );
         for (owner, node) in scene.iter().filter(|(id, _)| scene.is_valid_node(*id)) {
             for (index, joint) in node.physics_joints.iter().enumerate() {
+                if joint.kind.uses_extended_solver() {
+                    continue;
+                }
                 if !joint.is_valid() {
                     return Err(format!("Invalid physics joint on {}", node.uuid));
                 }

@@ -55,6 +55,7 @@ pub(crate) use evidence::verify_postconditions;
 pub enum AgentEditorAction {
     Undo,
     Redo,
+    RefreshAssets,
 }
 
 #[derive(Debug, Clone)]
@@ -445,6 +446,30 @@ impl ToolExecutor for AgentToolExecutor<'_> {
 
         if name == "viewport_capture" {
             return self.execute_viewport_capture(arguments);
+        }
+
+        if name == "runtime_capture" {
+            return self.execute_runtime_capture(arguments);
+        }
+
+        if name == "runtime_state" {
+            return Ok(self.execute_runtime_state());
+        }
+
+        if name == "runtime_control" {
+            return self.execute_runtime_control(&arguments, mode);
+        }
+
+        if name == "project_settings_set" {
+            return self.execute_project_settings_set(&arguments, mode);
+        }
+
+        if name == "session_manage" {
+            return self.execute_session_manage(&arguments, mode);
+        }
+
+        if name == "assets_manage" {
+            return self.execute_assets_manage(&arguments, mode);
         }
 
         if name.starts_with("performance_") {

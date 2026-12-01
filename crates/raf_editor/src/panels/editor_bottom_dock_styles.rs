@@ -667,7 +667,9 @@ pub(crate) fn bottom_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
             UiStyleRule::new(
                 UiStyleSelector::Class("asset-card".to_string()),
                 UiStylePatch {
-                    fill: Some(tokens.surface),
+                    // Cards sit on the grid surface; a raised fill keeps their
+                    // edges readable without depending on hairline borders.
+                    fill: Some(tokens.surface_raised),
                     border: Some(tokens.border),
                     radius: Some(4.0),
                     text: Some(tokens.text),
@@ -951,7 +953,7 @@ pub(crate) fn bottom_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
             UiStyleRule::new(
                 UiStyleSelector::Class("assets-grid".to_string()),
                 UiStylePatch {
-                    fill: Some(tokens.surface),
+                    fill: Some(tokens.surface_alt),
                     text: Some(tokens.text),
                     ..UiStylePatch::default()
                 },

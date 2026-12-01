@@ -775,6 +775,9 @@ impl NativeEditorApplication {
                                 crate::agent_executor::AgentEditorAction::Redo => {
                                     runtime.redo(&mut self.scene)
                                 }
+                                crate::agent_executor::AgentEditorAction::RefreshAssets => {
+                                    workbench.refresh_asset_catalog()
+                                }
                             }
                         }
                         if revision_before != self.attached_ledger.revision() {

@@ -28,6 +28,23 @@ pub(super) fn update(
                 bytes: bytemuck::cast_slice(data),
             },
         ),
+        ResourcePatch::Mesh {
+            vertex_first,
+            vertices,
+            index_first,
+            indices,
+        } => (
+            &resident.geometry,
+            GEOMETRY_STATE,
+            Copy::Mesh {
+                vertex_offset: u64::from(vertex_first) * size_of::<Vertex>() as u64,
+                vertices: bytemuck::cast_slice(vertices),
+                index_offset: u64::from(resident.vertices[0].SizeInBytes)
+                    + u64::from(resident.vertices[1].SizeInBytes)
+                    + u64::from(index_first) * size_of::<u32>() as u64,
+                indices: bytemuck::cast_slice(indices),
+            },
+        ),
         ResourcePatch::Texture {
             index,
             origin,
@@ -60,6 +77,27 @@ pub(super) fn update(
                 backend
                     .list
                     .CopyBufferRegion(resource, offset, &staging, 0, bytes);
+            }
+            Copy::Mesh {
+                vertex_offset,
+                vertices,
+                index_offset,
+                indices,
+            } => {
+                backend.list.CopyBufferRegion(
+                    resource,
+                    vertex_offset,
+                    &staging,
+                    0,
+                    vertices.len() as u64,
+                );
+                backend.list.CopyBufferRegion(
+                    resource,
+                    index_offset,
+                    &staging,
+                    vertices.len() as u64,
+                    indices.len() as u64,
+                );
             }
             Copy::Image {
                 origin,
@@ -95,6 +133,12 @@ enum Copy<'a> {
         offset: u64,
         bytes: &'a [u8],
     },
+    Mesh {
+        vertex_offset: u64,
+        vertices: &'a [u8],
+        index_offset: u64,
+        indices: &'a [u8],
+    },
     Image {
         origin: [u32; 2],
         size: [u32; 2],
@@ -106,6 +150,13 @@ impl Copy<'_> {
     fn fill(&self, mapped: &mut [u8]) {
         match self {
             Self::Buffer { bytes, .. } => mapped.copy_from_slice(bytes),
+            Self::Mesh {
+                vertices, indices, ..
+            } => {
+                let split = vertices.len();
+                mapped[..split].copy_from_slice(vertices);
+                mapped[split..split + indices.len()].copy_from_slice(indices);
+            }
             Self::Image {
                 size: [width, height],
                 rgba,

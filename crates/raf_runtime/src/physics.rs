@@ -5,11 +5,53 @@ pub(super) mod shapes;
 pub(super) mod spatial;
 
 pub use crate::physics_dynamics::PhysicsImpact;
+pub use crate::physics_constraints::VehicleStepReport;
 pub use crate::physics_joints::JointBreak;
+pub use raf_core::scene::vehicle::{VehicleControls, VehicleState};
 use glam::Vec3;
+pub use raf_core::scene::joint::{VehicleConfig, WheelConfig};
 use raf_core::scene::{Aabb, ColliderType, RigidBodyType, SceneGraph, SceneNodeId};
 use shapes::BoxShape;
 pub use spatial::SpatialMetrics;
+
+/// Terrain raycast result used by vehicle suspension.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VehicleTerrainHit {
+    pub distance_m: f32,
+    pub point: Vec3,
+    pub normal: Vec3,
+}
+
+/// Terrain surface access for wheeled bodies.
+///
+/// `TerrainQuery` supplies deterministic surface samples (height, normal and
+/// material friction). The extra raycast is required by raycast suspension and
+/// is implemented by `crate::terrain::TerrainCollision`; miss results mean
+/// "no resident LOD0 terrain", never an invented plane.
+pub trait VehicleTerrainQuery: crate::terrain::TerrainQuery {
+    fn raycast_surface(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance_m: f32,
+    ) -> Option<VehicleTerrainHit>;
+}
+
+impl VehicleTerrainQuery for crate::terrain::TerrainCollision<'_> {
+    fn raycast_surface(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance_m: f32,
+    ) -> Option<VehicleTerrainHit> {
+        let hit = self.raycast(origin, direction, max_distance_m)?;
+        Some(VehicleTerrainHit {
+            distance_m: hit.distance_m,
+            point: hit.point,
+            normal: hit.normal,
+        })
+    }
+}
 
 #[derive(Default)]
 pub struct PhysicsWorld {
@@ -20,6 +62,7 @@ pub struct PhysicsWorld {
     candidates: Vec<SceneNodeId>,
     contacts: super::physics_contacts::ContactHistory,
     joints: crate::physics_joints::JointSolver,
+    constraints: crate::physics_constraints::ConstraintSolver,
     impacts: Vec<PhysicsImpact>,
 }
 impl PhysicsWorld {
@@ -131,6 +174,18 @@ impl PhysicsWorld {
         gravity: Vec3,
         advanced: bool,
     ) -> Result<(), String> {
+        self.step_with_terrain(scene, dt, gravity, advanced, None)
+    }
+
+    /// Fixed-step physics with an optional resident terrain surface.
+    pub fn step_with_terrain(
+        &mut self,
+        scene: &mut SceneGraph,
+        dt: f32,
+        gravity: Vec3,
+        advanced: bool,
+        terrain: Option<&dyn crate::terrain::TerrainQuery>,
+    ) -> Result<(), String> {
         self.contacts.events.clear();
         self.impacts.clear();
         if !dt.is_finite() || dt <= 0.0 || !gravity.is_finite() {
@@ -200,6 +255,7 @@ impl PhysicsWorld {
                     gravity,
                     dt,
                     advanced,
+                    terrain,
                     &mut self.candidates,
                 )?;
                 if scene.get(id).is_some_and(|node| !node.children.is_empty()) {
@@ -218,6 +274,7 @@ impl PhysicsWorld {
                     id,
                     gravity,
                     dt,
+                    terrain,
                     &mut self.candidates,
                     &mut self.impacts,
                 )?;
@@ -357,8 +414,11 @@ impl PhysicsWorld {
         }
         if advanced {
             self.joints.solve(scene, dt)?;
+            self.constraints.solve(scene, dt)?;
+            self.joints.breaks.append(&mut self.constraints.breaks);
         } else {
             self.joints.breaks.clear();
+            self.constraints.clear_breaks();
         }
         self.spatial.rebuild(scene, &self.colliders);
         self.update_character_bounds(scene, gravity, advanced);
@@ -373,6 +433,134 @@ impl PhysicsWorld {
     }
     pub fn joint_breaks(&self) -> &[JointBreak] {
         &self.joints.breaks
+    }
+
+    /// Step one authored vehicle. Call once per fixed tick for every vehicle.
+    ///
+    /// This is the narrow runtime hook that does not require a `SceneNode`
+    /// vehicle component yet. Suspension and tire impulses are applied directly
+    /// to the body and are integrated by the next [`Self::step`] call.
+    pub fn step_vehicle(
+        &mut self,
+        scene: &mut SceneGraph,
+        body: SceneNodeId,
+        config: &VehicleConfig,
+        controls: VehicleControls,
+        dt: f32,
+        gravity: Vec3,
+    ) -> Result<VehicleStepReport, String> {
+        self.step_vehicle_with_terrain(scene, body, config, controls, dt, gravity, None)
+    }
+
+    /// Steps one authored vehicle against AABB colliders and an optional
+    /// runtime terrain surface.
+    ///
+    /// Terrain suspension queries are scoped to this one call/tick and are
+    /// bounded per wheel and per tick. A terrain miss keeps the AABB fallback.
+    pub fn step_vehicle_with_terrain(
+        &mut self,
+        scene: &mut SceneGraph,
+        body: SceneNodeId,
+        config: &VehicleConfig,
+        controls: VehicleControls,
+        dt: f32,
+        gravity: Vec3,
+        terrain: Option<&dyn VehicleTerrainQuery>,
+    ) -> Result<VehicleStepReport, String> {
+        if !dt.is_finite() || dt <= 0.0 || !gravity.is_finite() {
+            return Err("Vehicle timestep and gravity must be finite".into());
+        }
+        self.refresh(scene).map_err(|errors| errors.join("; "))?;
+        self.spatial.rebuild(scene, &self.colliders);
+        self.constraints.step_vehicle(
+            scene,
+            body,
+            config,
+            &self.spatial,
+            controls,
+            dt,
+            gravity,
+            terrain,
+            true,
+        )
+    }
+
+    /// Refreshes body/spatial state once before a host loops over every
+    /// authored vehicle for the current fixed tick.
+    pub fn begin_vehicle_tick(
+        &mut self,
+        scene: &SceneGraph,
+        dt: f32,
+        gravity: Vec3,
+    ) -> Result<(), String> {
+        if !dt.is_finite() || dt <= 0.0 || !gravity.is_finite() {
+            return Err("Vehicle timestep and gravity must be finite".into());
+        }
+        self.refresh(scene).map_err(|errors| errors.join("; "))?;
+        self.spatial.rebuild(scene, &self.colliders);
+        self.constraints.begin_vehicle_tick();
+        Ok(())
+    }
+
+    /// Steps one scene-authored vehicle without cloning its configuration.
+    ///
+    /// The component is temporarily moved out of the node so the solver can
+    /// borrow it while mutating body velocities; it is always restored before
+    /// returning. Call [`Self::begin_vehicle_tick`] once per tick first.
+    pub fn step_authored_vehicle(
+        &mut self,
+        scene: &mut SceneGraph,
+        body: SceneNodeId,
+        controls: VehicleControls,
+        dt: f32,
+        gravity: Vec3,
+    ) -> Result<VehicleStepReport, String> {
+        self.step_authored_vehicle_with_terrain(scene, body, controls, dt, gravity, None)
+    }
+
+    /// Steps one scene-authored vehicle against AABB colliders and an optional
+    /// runtime terrain surface. Call `begin_vehicle_tick` once per fixed tick
+    /// first; terrain samples are cached only until that tick is reset.
+    pub fn step_authored_vehicle_with_terrain(
+        &mut self,
+        scene: &mut SceneGraph,
+        body: SceneNodeId,
+        controls: VehicleControls,
+        dt: f32,
+        gravity: Vec3,
+        terrain: Option<&dyn VehicleTerrainQuery>,
+    ) -> Result<VehicleStepReport, String> {
+        let config = scene
+            .get_mut(body)
+            .and_then(|node| node.vehicle.take())
+            .ok_or("Vehicle component is missing")?;
+        let result = self.constraints.step_vehicle(
+            scene,
+            body,
+            &config,
+            &self.spatial,
+            controls,
+            dt,
+            gravity,
+            terrain,
+            false,
+        );
+        if let Some(node) = scene.get_mut(body) {
+            node.vehicle = Some(config);
+        }
+        result
+    }
+
+    /// Retained vehicle state keyed by the body UUID. Intended for HUD/editor
+    /// telemetry; the data is not serialized by the scene graph yet.
+    pub fn vehicle_state(&self, body: uuid::Uuid) -> Option<&VehicleState> {
+        self.constraints.vehicle_state(body)
+    }
+
+    /// Clears retained vehicle state. The next step starts from gear 0 and
+    /// zero steering/suspension history.
+    pub fn reset_vehicle(&mut self, body: uuid::Uuid) -> bool {
+        self.constraints.reset_vehicle(body)
     }
 
     pub fn impacts(&self) -> &[PhysicsImpact] {
@@ -404,6 +592,61 @@ impl PhysicsWorld {
         }
     }
 }
+/// Maps the generic project input snapshot into vehicle controls.
+///
+/// The runtime never guesses keys. Binding an action or axis in the project
+/// input settings is the only way to drive a vehicle:
+/// - `wheeled.throttle` (axis or action, 0..1)
+/// - `wheeled.steer` (axis -1..1) or `wheeled.steer_left` / `wheeled.steer_right`
+/// - `wheeled.brake` (axis or action, 0..1)
+/// - `wheeled.handbrake` (axis or action, 0..1)
+///
+/// Analog axes win over their digital action for the same control. Absent
+/// bindings always produce zero.
+pub fn vehicle_controls_from_input(input: &raf_script::InputSnapshot) -> VehicleControls {
+    fn axis(input: &raf_script::InputSnapshot, name: &str) -> Option<f32> {
+        input
+            .axes
+            .get(name)
+            .copied()
+            .filter(|value| value.is_finite())
+    }
+    fn action(input: &raf_script::InputSnapshot, name: &str) -> bool {
+        input.keys_held.iter().any(|key| {
+            key.get(..7)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("action:"))
+                && key
+                    .get(7..)
+                    .is_some_and(|bound| bound.eq_ignore_ascii_case(name))
+        })
+    }
+    fn digital(input: &raf_script::InputSnapshot, name: &str) -> f32 {
+        if action(input, name) {
+            1.0
+        } else {
+            0.0
+        }
+    }
+
+    let throttle = axis(input, VehicleControls::THROTTLE_AXIS)
+        .unwrap_or_else(|| digital(input, VehicleControls::THROTTLE_ACTION));
+    let brake = axis(input, VehicleControls::BRAKE_AXIS)
+        .unwrap_or_else(|| digital(input, VehicleControls::BRAKE_ACTION));
+    let handbrake = axis(input, "wheeled.handbrake")
+        .unwrap_or_else(|| digital(input, VehicleControls::HANDBRAKE_ACTION));
+    let steer = axis(input, VehicleControls::STEER_AXIS).unwrap_or_else(|| {
+        digital(input, VehicleControls::STEER_RIGHT_ACTION)
+            - digital(input, VehicleControls::STEER_LEFT_ACTION)
+    });
+    VehicleControls {
+        throttle,
+        brake,
+        handbrake,
+        steer,
+    }
+    .sanitized()
+}
+
 fn skip_collision(scene: &SceneGraph, id: SceneNodeId, other: SceneNodeId) -> bool {
     id == other
         || is_trigger(scene, other)

@@ -7,6 +7,7 @@ use rhai::{Array, Engine, ImmutableString};
 
 pub(super) fn register(engine: &mut Engine) {
     super::rhai_joint_api::register(engine);
+    super::rhai_vehicle_api::register(engine);
     engine.register_fn(
         "configure_character",
         |h: &mut NodeHandle, radius: f64, height: f64| -> RhaiResult<()> {

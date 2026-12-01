@@ -104,6 +104,9 @@ fn load_model(root: &Path, reference: &MeshAssetRef) -> Result<Arc<MeshData>, St
         for uv in &source.uvs {
             mesh.uvs.push(*uv);
         }
+        for uv1 in &source.uv1s {
+            mesh.uv1s.push(*uv1);
+        }
         mesh.indices
             .extend(source.indices.iter().map(|index| base + *index));
     }
@@ -115,6 +118,9 @@ fn load_model(root: &Path, reference: &MeshAssetRef) -> Result<Arc<MeshData>, St
     }
     if mesh.uvs.len() != mesh.positions.len() {
         mesh.uvs.resize(mesh.positions.len(), [0.0, 0.0]);
+    }
+    if mesh.uv1s.len() != mesh.positions.len() {
+        mesh.uv1s.clone_from(&mesh.uvs);
     }
     Ok(Arc::new(mesh))
 }

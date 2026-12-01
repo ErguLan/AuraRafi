@@ -224,6 +224,12 @@ pub(super) fn localized_native_tool_description(
         "camera_activate" => Some("commands.camera_activate.desc"),
         "selection_get" => Some("commands.selection_get.desc"),
         "viewport_capture" => Some("commands.viewport_capture.desc"),
+        "runtime_capture" => Some("commands.runtime_capture.desc"),
+        "runtime_state" => Some("commands.runtime_state.desc"),
+        "runtime_control" => Some("commands.runtime_control.desc"),
+        "project_settings_set" => Some("commands.project_settings_set.desc"),
+        "session_manage" => Some("commands.session_manage.desc"),
+        "assets_manage" => Some("commands.assets_manage.desc"),
         "assets_catalog" => Some("commands.assets_catalog.desc"),
         "assets_recommend" => Some("commands.assets_recommend.desc"),
         "asset_inspect" => Some("commands.asset_inspect.desc"),
@@ -664,7 +670,8 @@ pub(super) fn light_schema() -> Value {
             "range": number_schema("Reach in metres; intensity reaches zero at this distance.", 0.05, 10000.0),
             "inner_cone_degrees": number_schema("Spot inner cone in degrees.", 0.0, 179.0),
             "outer_cone_degrees": number_schema("Spot outer cone in degrees; must exceed the inner cone.", 0.0, 179.0),
-            "enabled": boolean_schema("Light enabled state.")
+            "enabled": boolean_schema("Light enabled state."),
+            "casts_shadows": boolean_schema("Requests one of the four bounded local spot-shadow slots. Spot lights only; point-light cube shadows are not supported.")
         },
         "additionalProperties": false
     })
@@ -683,9 +690,9 @@ pub(super) fn light_color_schema() -> Value {
 pub(super) fn surface_schema() -> Value {
     serde_json::json!({
         "type": ["object", "null"],
-        "description": "Base-color surface. texture is project-relative under assets; tiling is [u,v]; unlit skips scene lighting; double_sided disables back-face culling; opacity is 0..1. Null restores the default surface.",
+        "description": "Base-color surface. texture is resolved under the project assets directory; a leading assets/ prefix is normalized once. tiling is [u,v]; unlit skips scene lighting; double_sided disables back-face culling; opacity is 0..1. Null restores the default surface.",
         "properties": {
-            "texture": string_schema("Base-color texture path such as assets/generated/wall.png."),
+            "texture": string_schema("Base-color texture path such as generated/wall.png (assets/generated/wall.png is also accepted and normalized)."),
             "tiling": {
                 "type": "array",
                 "description": "Texture repeat on U and V.",

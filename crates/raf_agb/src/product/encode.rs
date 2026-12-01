@@ -11,7 +11,11 @@ use glam::Mat4;
 
 use crate::{Batch, DrawMode, Error, Instance, Result, Texture, Vertex, Workload};
 
-use super::{Command, Cull, Depth, Feature, Material, Mesh, MeshSpan, Pipeline, ProductPacket};
+use crate::product::{
+    Command, Cull, Depth, Feature, Material, MaterialAlphaMode, MaterialParameters, Mesh, MeshSlotSpan,
+    MeshSpan, Pipeline, ProductPacket, TextureGroup, MATERIAL_TEXTURE_SLOTS, MAX_PACKET_MATERIALS,
+    MAX_PACKET_MESH_SLOTS, RASTER_BAKED_MASK, TERRAIN_LAYER_TEXTURE_SLOTS,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct InstanceStyle {
@@ -23,6 +27,7 @@ pub(super) struct Encoded {
     pub workload: Workload,
     pub clear: [f32; 4],
     pub meshes: HashMap<(u32, bool), MeshSpan>,
+    pub slots: HashMap<u32, MeshSlotSpan>,
     pub instances: HashMap<usize, Range<u32>>,
     pub instance_styles: HashMap<usize, InstanceStyle>,
 }
@@ -30,30 +35,54 @@ pub(super) struct Encoded {
 pub(super) fn encode(packet: ProductPacket, limit: u64) -> Result<Encoded> {
     let ProductPacket {
         meshes,
+        mesh_slots,
         materials,
         mut textures,
         mut texture_ids,
         texture_updates,
+        terrain_layers,
         commands,
     } = packet;
+    if mesh_slots.len() > MAX_PACKET_MESH_SLOTS {
+        return Err(Error::Invalid("packet mesh slot table exceeds the bound"));
+    }
     texture_ids.resize(textures.len(), 0);
     let white = u32::try_from(textures.len()).map_err(|_| Error::Invalid("too many textures"))?;
     textures.push(Texture::new([1, 1], vec![255; 4]).without_mipmaps());
     texture_ids.push(0);
     let overlay = Instance::new(Mat4::IDENTITY, [1.; 4]);
+    let mut workload = Workload {
+        textures,
+        texture_ids,
+        texture_updates,
+        instances: vec![overlay],
+        ..Workload::default()
+    };
+    // The implicit white texture is the last entry; an unset layer slot points
+    // there so every executor binds a valid image.
+    let mut layer_slots = [white; TERRAIN_LAYER_TEXTURE_SLOTS];
+    if let Some(layers) = terrain_layers {
+        for (slot, texture) in layer_slots.iter_mut().zip(layers) {
+            *slot = u32::try_from(texture)
+                .ok()
+                .filter(|index| (*index as usize) < workload.textures.len())
+                .ok_or(Error::Invalid("terrain layer references a missing texture"))?;
+        }
+    }
+    workload.terrain_layers = layer_slots;
+    // Index 0 is the legacy/no-material description. It is always present so
+    // shaders can treat a zero material id as "use the previous path".
+    workload.materials.push(MaterialParameters::default());
     let mut encoder = Encoder {
-        workload: Workload {
-            textures,
-            texture_ids,
-            texture_updates,
-            instances: vec![overlay],
-            ..Workload::default()
-        },
+        workload,
         meshes: &meshes,
         materials: &materials,
         mesh_cache: HashMap::new(),
+        slot_spans: HashMap::new(),
         instance_ranges: HashMap::new(),
         instance_styles: HashMap::new(),
+        group_ids: HashMap::new(),
+        material_ids: HashMap::new(),
         remaining: limit,
         limit,
         white,
@@ -65,6 +94,9 @@ pub(super) fn encode(packet: ProductPacket, limit: u64) -> Result<Encoded> {
         paint_scratch: styled_paint::PaintScratch::new(),
     };
     encoder.reserve(encoder.workload.bytes())?;
+    for (index, slot) in mesh_slots.into_iter().enumerate() {
+        encoder.mesh_slot(index as u32, slot)?;
+    }
     for (index, command) in commands.into_iter().enumerate() {
         encoder.command(index, command)?;
     }
@@ -72,10 +104,14 @@ pub(super) fn encode(packet: ProductPacket, limit: u64) -> Result<Encoded> {
         // A clear-only frame still needs valid vertex bindings on every API.
         encoder.add_vertices(&[vertex([0., 0.], [0., 0.], [0.; 4])])?;
     }
+    if encoder.workload.texture_groups.is_empty() {
+        encoder.white_group()?;
+    }
     Ok(Encoded {
         workload: encoder.workload,
         clear: encoder.clear,
         meshes: encoder.mesh_cache,
+        slots: encoder.slot_spans,
         instances: encoder.instance_ranges,
         instance_styles: encoder.instance_styles,
     })
@@ -86,8 +122,11 @@ struct Encoder<'a> {
     meshes: &'a [Mesh],
     materials: &'a [Material],
     mesh_cache: HashMap<(u32, bool), MeshSpan>,
+    slot_spans: HashMap<u32, MeshSlotSpan>,
     instance_ranges: HashMap<usize, Range<u32>>,
     instance_styles: HashMap<usize, InstanceStyle>,
+    group_ids: HashMap<[u32; MATERIAL_TEXTURE_SLOTS], u32>,
+    material_ids: HashMap<[u32; 16], u32>,
     remaining: u64,
     limit: u64,
     white: u32,
@@ -97,6 +136,25 @@ struct Encoder<'a> {
     shadow_receiver: bool,
     clear: [f32; 4],
     paint_scratch: styled_paint::PaintScratch,
+}
+
+/// Destination stream for one validated mesh batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShadowTarget {
+    Visible,
+    Sun,
+    Local,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ResolvedMaterial {
+    tint: [f32; 4],
+    group: u32,
+    material: u32,
+    textures: [u32; MATERIAL_TEXTURE_SLOTS],
+    transparent: bool,
+    two_sided: bool,
+    terrain_layers: bool,
 }
 
 impl Encoder<'_> {
@@ -134,19 +192,31 @@ impl Encoder<'_> {
                 mesh,
                 material,
                 std::slice::from_ref(&instance),
-                false,
+                ShadowTarget::Visible,
             )?,
             Command::DrawMeshBatch {
                 mesh,
                 material,
                 instances,
-            } => self.mesh(index, mesh, material, &instances, false)?,
+            } => self.mesh(index, mesh, material, &instances, ShadowTarget::Visible)?,
+            Command::DrawMeshSlot {
+                slot,
+                material,
+                instance,
+            } => self.mesh_slot_draw(slot, material, instance)?,
             Command::DrawShadowBatch {
                 mesh,
                 material,
                 instances,
             } => {
-                self.mesh(index, mesh, material, &instances, true)?;
+                self.mesh(index, mesh, material, &instances, ShadowTarget::Sun)?;
+            }
+            Command::DrawLocalShadowBatch {
+                mesh,
+                material,
+                instances,
+            } => {
+                self.mesh(index, mesh, material, &instances, ShadowTarget::Local)?;
             }
             Command::DrawLine(line) => self.line(line)?,
             Command::DrawLineBatch(lines) => {
@@ -186,8 +256,11 @@ impl Encoder<'_> {
             uv: [1.; 2],
             rgba: color,
             normal: [0.; 3],
+            uv1: [0.; 2],
+            layer_weights: [0.; 4],
         });
-        self.screen_batch(&vertices, self.white, DrawMode::SceneNoDepth)
+        let group = self.white_group_with(self.white)?;
+        self.screen_batch(&vertices, group, DrawMode::SceneNoDepth)
     }
 
     fn screen_triangles(
@@ -196,16 +269,127 @@ impl Encoder<'_> {
         material: u32,
         mode: DrawMode,
     ) -> Result<()> {
-        let (texture, tint) = self.material(material)?;
+        let resolved = self.material(material)?;
         for vertex in &mut vertices {
             validate_vertex(vertex)?;
             if !(0. ..=1.).contains(&vertex.position[2]) {
                 return Err(Error::Invalid("screen triangle depth outside clip volume"));
             }
-            multiply(&mut vertex.rgba, tint);
+            multiply(&mut vertex.rgba, resolved.tint);
             vertex.normal = [0.; 3];
         }
-        self.screen_batch(&vertices, texture, mode)
+        self.screen_batch(&vertices, resolved.group, mode)
+    }
+
+    /// Reserves one fixed stream range and writes the initial slot payload.
+    /// Unused capacity stays addressable: vertex padding is zeroed and index
+    /// padding repeats the slot's first vertex, producing degenerate triangles.
+    fn mesh_slot(&mut self, index: u32, slot: crate::product::MeshSlot) -> Result<()> {
+        let capacity_vertices = slot.capacity_vertices as usize;
+        let capacity_indices = slot.capacity_indices as usize;
+        if capacity_vertices == 0
+            || capacity_indices == 0
+            || capacity_indices % 3 != 0
+            || slot.vertices.len() > capacity_vertices
+            || slot.indices.len() > capacity_indices
+            || slot.indices.len() % 3 != 0
+            || slot
+                .indices
+                .iter()
+                .any(|value| *value as usize >= slot.vertices.len().max(1))
+        {
+            return Err(Error::Invalid("invalid packet mesh slot"));
+        }
+        for vertex in &slot.vertices {
+            validate_vertex(vertex)?;
+        }
+        let vertices = self.vertex_range(capacity_vertices)?;
+        self.workload.vertices.extend(slot.vertices.iter().copied());
+        self.workload.vertices.resize(
+            vertices.end as usize,
+            Vertex {
+                position: [0.; 3],
+                uv: [0.; 2],
+                rgba: [0.; 4],
+                normal: [0.; 3],
+                uv1: [0.; 2],
+                layer_weights: [0.; 4],
+            },
+        );
+        let indices = stream_range(self.workload.indices.len(), capacity_indices)?;
+        self.reserve(std::mem::size_of::<u32>() as u64 * capacity_indices as u64)?;
+        self.workload
+            .indices
+            .extend(slot.indices.iter().map(|value| vertices.start + *value));
+        self.workload.indices.resize(indices.end as usize, vertices.start);
+        self.slot_spans.insert(
+            index,
+            MeshSlotSpan {
+                key: slot.key,
+                vertices,
+                indices,
+            },
+        );
+        Ok(())
+    }
+
+    fn mesh_slot_draw(
+        &mut self,
+        slot: u32,
+        material: u32,
+        instance: Instance,
+    ) -> Result<()> {
+        if self.overlay || self.pipeline == Pipeline::OVERLAY {
+            return Err(Error::Unsupported(
+                "depth-tested meshes must precede overlays",
+            ));
+        }
+        let span = self
+            .slot_spans
+            .get(&slot)
+            .cloned()
+            .ok_or(Error::Invalid("unknown mesh slot"))?;
+        let resolved = self.material(material)?;
+        let tint = resolved.tint;
+        let transparent = self.pipeline.depth == Depth::ReadOnly
+            || resolved.transparent
+            || instance.tint[3] * tint[3] < 1.;
+        let two_sided = resolved.two_sided || self.pipeline.cull == Cull::None;
+        let mode = match (transparent, two_sided) {
+            (false, false) => DrawMode::Scene,
+            (false, true) => DrawMode::SceneTwoSided,
+            (true, false) => DrawMode::SceneTransparent,
+            (true, true) => DrawMode::SceneTransparentTwoSided,
+        };
+        if !instance
+            .transform
+            .as_flattened()
+            .iter()
+            .all(|value| value.is_finite())
+        {
+            return Err(Error::Invalid("non-finite instance transform"));
+        }
+        validate_color(instance.tint)?;
+        let raster_kind = if self.shadow_receiver { 256 } else { 0 }
+            | if two_sided { 512 } else { 0 }
+            | if !self.pipeline.lit { 1024 } else { 0 }
+            | if resolved.terrain_layers { 2048 } else { 0 }
+            | ((resolved.material & 0xFF) << 16);
+        let mut instance = instance;
+        instance.raster_kind = raster_kind | (instance.raster_kind & RASTER_BAKED_MASK);
+        multiply(&mut instance.tint, tint);
+        let instance_range = stream_range(self.workload.instances.len(), 1)?;
+        self.reserve(std::mem::size_of::<Instance>() as u64)?;
+        self.workload.instances.push(instance);
+        let batch = Batch {
+            mode,
+            vertices: span.vertices,
+            indices: Some(span.indices),
+            instances: instance_range,
+            texture: resolved.textures[0],
+            texture_group: resolved.group,
+        };
+        self.batch(batch)
     }
 
     fn mesh(
@@ -214,8 +398,9 @@ impl Encoder<'_> {
         mesh: u32,
         material: u32,
         instances: &[Instance],
-        caster: bool,
+        target: ShadowTarget,
     ) -> Result<()> {
+        let caster = target != ShadowTarget::Visible;
         if !caster && (self.overlay || self.pipeline == Pipeline::OVERLAY) {
             return Err(Error::Unsupported(
                 "depth-tested meshes must precede overlays",
@@ -224,25 +409,29 @@ impl Encoder<'_> {
         if instances.is_empty() {
             return Err(Error::Invalid("empty instance batch"));
         }
-        let (texture, tint) = self.material(material)?;
+        let resolved = self.material(material)?;
+        let tint = resolved.tint;
         // The batch mode is a pipeline state, so it must be decided from the
         // final per-instance tint before any range is merged. A mixed-alpha
         // batch keeps depth writes off for every instance; writing depth for
         // the opaque subset would let translucent neighbours occlude it.
         // Particle pipelines also test depth without writing it, even when a
-        // particular sprite tint is fully opaque.
+        // particular sprite tint is fully opaque. Material `Blend` follows the
+        // same rule even when the authored albedo happens to be opaque.
         let transparent = self.pipeline.depth == Depth::ReadOnly
+            || resolved.transparent
             || instances
                 .iter()
                 .any(|instance| instance.tint[3] * tint[3] < 1.);
-        let two_sided = self.pipeline.cull == Cull::None;
+        let two_sided = resolved.two_sided || self.pipeline.cull == Cull::None;
         let mode = match (transparent, two_sided) {
             (false, false) => DrawMode::Scene,
             (false, true) => DrawMode::SceneTwoSided,
             (true, false) => DrawMode::SceneTransparent,
             (true, true) => DrawMode::SceneTransparentTwoSided,
         };
-        let key = (mesh, caster || self.pipeline.lit);
+        let lit = caster || self.pipeline.lit || resolved.material > 0;
+        let key = (mesh, lit);
         let ranges = if let Some(range) = self.mesh_cache.get(&key) {
             range.clone()
         } else {
@@ -262,7 +451,7 @@ impl Encoder<'_> {
             let range = self.vertex_range(vertices.len())?;
             for vertex in vertices {
                 validate_vertex(vertex)?;
-                if self.pipeline.lit && vertex.normal == [0.; 3] {
+                if lit && vertex.normal == [0.; 3] {
                     return Err(Error::Invalid("lit mesh vertex has no normal"));
                 }
             }
@@ -295,12 +484,18 @@ impl Encoder<'_> {
             self.mesh_cache.insert(key, ranges.clone());
             ranges
         };
+        // Bits 16..23 carry the material table index. Bits 0..15 keep the
+        // existing raster-kind contract (line kinds, shadow receiver, culling)
+        // and bit 10 marks unlit material shading.
         let raster_kind = if self.shadow_receiver { 256 } else { 0 }
-            | if self.pipeline.cull == Cull::None {
-                512
+            | if two_sided { 512 } else { 0 }
+            | if !caster && !self.pipeline.lit {
+                1024
             } else {
                 0
-            };
+            }
+            | if resolved.terrain_layers { 2048 } else { 0 }
+            | ((resolved.material & 0xFF) << 16);
         self.instance_styles
             .insert(command, InstanceStyle { raster_kind, tint });
         let instance_range = stream_range(self.workload.instances.len(), instances.len())?;
@@ -320,7 +515,12 @@ impl Encoder<'_> {
             .instances
             .extend(instances.iter().map(|instance| {
                 let mut instance = *instance;
-                instance.raster_kind = raster_kind;
+                let baked = if caster {
+                    0
+                } else {
+                    instance.raster_kind & RASTER_BAKED_MASK
+                };
+                instance.raster_kind = raster_kind | baked;
                 multiply(&mut instance.tint, tint);
                 instance
             }));
@@ -332,21 +532,67 @@ impl Encoder<'_> {
             vertices: ranges.vertices,
             indices: ranges.indices,
             instances: instance_range,
-            texture,
+            texture: resolved.textures[0],
+            texture_group: resolved.group,
         };
-        if caster {
-            self.workload.shadow_batches.push(batch);
-            Ok(())
-        } else {
-            self.batch(batch)
+        match target {
+            ShadowTarget::Sun => self.workload.shadow_batches.push(batch),
+            ShadowTarget::Local => self.workload.local_shadow_batches.push(batch),
+            ShadowTarget::Visible => self.batch(batch)?,
         }
+        Ok(())
     }
 
     fn overlay_triangles(&mut self, vertices: &[Vertex], texture: u32) -> Result<()> {
-        self.screen_batch(vertices, texture, DrawMode::Overlay)
+        let group = self.white_group_with(texture)?;
+        self.screen_batch(vertices, group, DrawMode::Overlay)
     }
 
-    fn screen_batch(&mut self, vertices: &[Vertex], texture: u32, mode: DrawMode) -> Result<()> {
+    fn white_group_with(&mut self, base: u32) -> Result<u32> {
+        let group = [base, self.white, self.white, self.white, self.white];
+        self.ensure_group(group)
+    }
+
+    fn white_group(&mut self) -> Result<u32> {
+        let white = self.white;
+        let group = [white; MATERIAL_TEXTURE_SLOTS];
+        // Called after the implicit white texture exists.
+        self.ensure_group(group)
+    }
+
+    fn ensure_group(&mut self, textures: [u32; MATERIAL_TEXTURE_SLOTS]) -> Result<u32> {
+        if let Some(index) = self.group_ids.get(&textures) {
+            return Ok(*index);
+        }
+        let index = self.workload.texture_groups.len();
+        let index_u32 = u32::try_from(index).map_err(|_| Error::Invalid("too many texture groups"))?;
+        self.reserve(std::mem::size_of::<TextureGroup>() as u64)?;
+        self.workload.texture_groups.push(TextureGroup { textures });
+        self.group_ids.insert(textures, index_u32);
+        Ok(index_u32)
+    }
+
+    fn ensure_material(&mut self, parameters: MaterialParameters) -> Result<u32> {
+        // Four vec4 rows: factors, params, emissive and terrain tiling.
+        let key: [u32; 16] = bytemuck::cast(parameters);
+        if let Some(index) = self.material_ids.get(&key) {
+            return Ok(*index);
+        }
+        if self.workload.materials.len() >= MAX_PACKET_MATERIALS {
+            return Err(Error::Budget {
+                requested: self.workload.materials.len() as u64 + 1,
+                available: MAX_PACKET_MATERIALS as u64,
+            });
+        }
+        let index = u32::try_from(self.workload.materials.len())
+            .map_err(|_| Error::Invalid("too many materials"))?;
+        self.reserve(std::mem::size_of::<MaterialParameters>() as u64)?;
+        self.workload.materials.push(parameters);
+        self.material_ids.insert(key, index);
+        Ok(index)
+    }
+
+    fn screen_batch(&mut self, vertices: &[Vertex], group: u32, mode: DrawMode) -> Result<()> {
         if vertices.is_empty() || vertices.len() % 3 != 0 {
             return Err(Error::Invalid("invalid overlay triangle list"));
         }
@@ -357,12 +603,19 @@ impl Encoder<'_> {
         }
         let vertices = self.add_vertices(vertices)?;
         self.overlay |= mode == DrawMode::Overlay;
+        let texture = self
+            .workload
+            .texture_groups
+            .get(group as usize)
+            .map(|group| group.textures[0])
+            .unwrap_or(self.white);
         self.batch(Batch {
             mode,
             vertices,
             indices: None,
             instances: 0..1,
             texture,
+            texture_group: group,
         })
     }
 
@@ -380,7 +633,10 @@ impl Encoder<'_> {
 
     fn batch(&mut self, batch: Batch) -> Result<()> {
         if let Some(last) = self.workload.batches.last_mut() {
-            if last.mode == batch.mode && last.texture == batch.texture {
+            if last.mode == batch.mode
+                && last.texture == batch.texture
+                && last.texture_group == batch.texture_group
+            {
                 if last.indices.is_none()
                     && batch.indices.is_none()
                     && last.instances == batch.instances
@@ -403,17 +659,37 @@ impl Encoder<'_> {
         Ok(())
     }
 
-    fn material(&self, index: u32) -> Result<(u32, [f32; 4])> {
+    fn material(&mut self, index: u32) -> Result<ResolvedMaterial> {
         let material = self
             .materials
             .get(index as usize)
+            .copied()
             .ok_or(Error::Invalid("unknown material"))?;
-        validate_color(material.tint)?;
-        let texture = match material.texture {
-            Some(texture) => self.texture(texture)?,
-            None => self.white,
+        material.validate()?;
+        let mut textures = [self.white; MATERIAL_TEXTURE_SLOTS];
+        for (slot, texture) in textures
+            .iter_mut()
+            .zip(material.texture_slots().into_iter())
+        {
+            if let Some(texture) = texture {
+                *slot = self.texture(texture)?;
+            }
+        }
+        let group = self.ensure_group(textures)?;
+        let parameters = if material.authored {
+            self.ensure_material(material.parameters())?
+        } else {
+            0
         };
-        Ok((texture, material.tint))
+        Ok(ResolvedMaterial {
+            tint: material.tint,
+            group,
+            material: parameters,
+            textures,
+            transparent: material.authored && material.alpha_mode == MaterialAlphaMode::Blend,
+            two_sided: material.double_sided,
+            terrain_layers: material.authored && material.terrain_layers,
+        })
     }
 
     fn texture(&self, texture: u32) -> Result<u32> {
@@ -484,5 +760,7 @@ fn vertex([x, y]: [f32; 2], uv: [f32; 2], rgba: [f32; 4]) -> Vertex {
         uv,
         rgba,
         normal: [0.; 3],
+        uv1: uv,
+        layer_weights: [0.; 4],
     }
 }

@@ -77,6 +77,9 @@ This prevents a Game or Electronics parser from receiving project inspection
 commands. `engine.context` is a bounded external-Agent view containing the
 live project, active session, revision, supported commands, workspace counts,
 and a compact Game scene outline. CLI and MCP expose the same context contract.
+Game `navigation.bake`, `navigation.info` and `navigation.debug` are also routed
+before domain dispatch to the editor navigation owner, so attached CLI and MCP
+commands share the console behavior without creating scene mutations.
 
 ## Current semantic perception contract
 

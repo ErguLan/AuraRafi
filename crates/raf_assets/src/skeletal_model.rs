@@ -24,6 +24,7 @@ pub struct SkinVertex {
     pub position: Vec3,
     pub normal: Vec3,
     pub uv: [f32; 2],
+    pub uv1: [f32; 2],
     pub joints: [u16; 4],
     pub weights: [f32; 4],
 }
@@ -124,6 +125,7 @@ pub fn load(file: &Path, read_clips: bool) -> Result<SkeletalModel, String> {
             }
             let mut normals = reader.read_normals();
             let mut uvs = reader.read_tex_coords(0).map(|uvs| uvs.into_f32());
+            let mut uv1s = reader.read_tex_coords(1).map(|uvs| uvs.into_f32());
             let first = mesh.vertices.len() as u32;
             for ((position, joints), mut weights) in positions.zip(influences).zip(weights) {
                 if joints
@@ -149,13 +151,18 @@ pub fn load(file: &Path, read_clips: bool) -> Result<SkeletalModel, String> {
                     .map(Vec3::from_array)
                     .unwrap_or(Vec3::Y);
                 let uv = uvs.as_mut().and_then(Iterator::next).unwrap_or([0.0; 2]);
-                if !normal.is_finite() || !uv.iter().all(|value| value.is_finite()) {
+                let uv1 = uv1s.as_mut().and_then(Iterator::next).unwrap_or(uv);
+                if !normal.is_finite()
+                    || !uv.iter().all(|value| value.is_finite())
+                    || !uv1.iter().all(|value| value.is_finite())
+                {
                     return Err("Skin normal or texture coordinate is invalid".into());
                 }
                 mesh.vertices.push(SkinVertex {
                     position: Vec3::from_array(position),
                     normal,
                     uv,
+                    uv1,
                     joints,
                     weights,
                 });

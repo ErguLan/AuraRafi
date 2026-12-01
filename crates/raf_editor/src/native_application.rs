@@ -163,6 +163,9 @@ pub struct NativeEditorApplication {
     loading: Option<LoadingSurfaceHost>,
     show_loading: bool,
     startup_loading_presented: bool,
+    /// Builds the first project scene packet behind the Hub so opening a
+    /// project never presents its 88 MiB upload as a visible freeze.
+    project_warmup_pending: bool,
     startup_graphics_ready_ms: f32,
     electronics_canvas: Option<NativeElectronicsCanvas>,
     electronics_editor: Option<NativeElectronicsEditor>,
@@ -236,6 +239,7 @@ impl Default for NativeEditorApplication {
             loading: None,
             show_loading: false,
             startup_loading_presented: false,
+            project_warmup_pending: false,
             startup_graphics_ready_ms: 0.0,
             electronics_canvas: None,
             electronics_editor: None,

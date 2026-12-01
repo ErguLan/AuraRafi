@@ -189,6 +189,9 @@ impl SceneGraph {
             mix_render_fingerprint(&mut hash, u64::from(node.audio_source.enabled));
             mix_render_fingerprint(&mut hash, u64::from(node.spawn_marker.is_some()));
             mix_render_fingerprint(&mut hash, u64::from(node.linked_assembly.is_some()));
+            mix_render_fingerprint(&mut hash, u64::from(node.material.is_some()));
+            mix_render_fingerprint(&mut hash, u64::from(node.terrain.is_some()));
+            mix_render_fingerprint(&mut hash, u64::from(node.vehicle.is_some()));
             if let Some(asset) = node.source_asset.as_deref() {
                 mix_render_fingerprint(&mut hash, asset.len() as u64);
                 for byte in asset.as_bytes() {
@@ -328,6 +331,147 @@ fn mix_node_render_fingerprint(hash: &mut u64, index: usize, node: &SceneNode) {
             crate::scene::PivotMode::Corner => 2,
         },
     );
+    mix_material_fingerprint(hash, node.material.as_ref());
+    mix_terrain_fingerprint(hash, node.terrain.as_ref());
+    mix_vehicle_fingerprint(hash, node.vehicle.as_ref());
+}
+
+fn mix_string_fingerprint(hash: &mut u64, value: &str) {
+    mix_render_fingerprint(hash, value.len() as u64);
+    for byte in value.as_bytes() {
+        mix_render_fingerprint(hash, u64::from(*byte));
+    }
+}
+
+fn mix_material_fingerprint(hash: &mut u64, material: Option<&crate::scene::MaterialRef>) {
+    let Some(material) = material else {
+        mix_render_fingerprint(hash, 0);
+        return;
+    };
+    mix_render_fingerprint(hash, 1);
+    if let Some(path) = material.path.as_deref() {
+        mix_string_fingerprint(hash, path);
+    } else {
+        mix_render_fingerprint(hash, u64::MAX);
+    }
+    let asset = &material.asset;
+    mix_string_fingerprint(hash, &asset.name);
+    for value in asset.albedo {
+        mix_render_fingerprint(hash, value.to_bits() as u64);
+    }
+    for value in [
+        asset.metallic,
+        asset.roughness,
+        asset.normal_scale,
+        asset.occlusion_strength,
+        asset.alpha_cutoff,
+        asset.texture_tiling[0],
+        asset.texture_tiling[1],
+    ] {
+        mix_render_fingerprint(hash, value.to_bits() as u64);
+    }
+    for value in asset.emissive {
+        mix_render_fingerprint(hash, value.to_bits() as u64);
+    }
+    mix_render_fingerprint(
+        hash,
+        match asset.alpha_mode {
+            crate::scene::MaterialAlphaMode::Opaque => 0,
+            crate::scene::MaterialAlphaMode::Mask => 1,
+            crate::scene::MaterialAlphaMode::Blend => 2,
+        },
+    );
+    mix_render_fingerprint(hash, asset.double_sided as u64);
+    for texture in [
+        asset.base_color_texture.as_deref(),
+        asset.metallic_roughness_texture.as_deref(),
+        asset.normal_texture.as_deref(),
+        asset.emissive_texture.as_deref(),
+        asset.occlusion_texture.as_deref(),
+    ] {
+        if let Some(texture) = texture {
+            mix_string_fingerprint(hash, texture);
+        } else {
+            mix_render_fingerprint(hash, u64::MAX);
+        }
+    }
+    if let Some(content_hash) = asset.content_hash.as_deref() {
+        mix_string_fingerprint(hash, content_hash);
+    } else {
+        mix_render_fingerprint(hash, u64::MAX);
+    }
+}
+
+fn mix_terrain_fingerprint(hash: &mut u64, terrain: Option<&crate::terrain::TerrainComponent>) {
+    let Some(terrain) = terrain else {
+        mix_render_fingerprint(hash, 0);
+        return;
+    };
+    mix_render_fingerprint(hash, 1);
+    mix_string_fingerprint(hash, &terrain.asset.path);
+    mix_render_fingerprint(hash, terrain.seed);
+    for value in [
+        terrain.lod_bias,
+        terrain.view_distance_m,
+        terrain.height_exaggeration,
+    ] {
+        mix_render_fingerprint(hash, value.to_bits() as u64);
+    }
+    mix_render_fingerprint(hash, terrain.collision as u64);
+}
+
+fn mix_vehicle_fingerprint(
+    hash: &mut u64,
+    vehicle: Option<&crate::scene::joint::VehicleConfig>,
+) {
+    let Some(vehicle) = vehicle else {
+        mix_render_fingerprint(hash, 0);
+        return;
+    };
+    mix_render_fingerprint(hash, 1);
+    for value in [
+        vehicle.base_torque,
+        vehicle.final_drive,
+        vehicle.wheelbase,
+        vehicle.track,
+        vehicle.max_steer_angle,
+        vehicle.steer_speed,
+        vehicle.brake_torque,
+        vehicle.handbrake_torque,
+        vehicle.idle_rpm,
+        vehicle.max_engine_rpm,
+    ] {
+        mix_render_fingerprint(hash, value.to_bits() as u64);
+    }
+    mix_render_fingerprint(hash, vehicle.gears.len() as u64);
+    for gear in &vehicle.gears {
+        mix_render_fingerprint(hash, gear.to_bits() as u64);
+    }
+    mix_render_fingerprint(hash, vehicle.torque_curve.len() as u64);
+    for point in &vehicle.torque_curve {
+        mix_render_fingerprint(hash, point.rpm.to_bits() as u64);
+        mix_render_fingerprint(hash, point.torque.to_bits() as u64);
+    }
+    mix_render_fingerprint(hash, vehicle.wheels.len() as u64);
+    for wheel in &vehicle.wheels {
+        for value in [
+            wheel.local_position.x,
+            wheel.local_position.y,
+            wheel.local_position.z,
+            wheel.radius,
+            wheel.suspension_rest_length,
+            wheel.suspension_travel,
+            wheel.suspension_stiffness,
+            wheel.suspension_damping,
+            wheel.tire_friction,
+            wheel.anti_roll,
+        ] {
+            mix_render_fingerprint(hash, value.to_bits() as u64);
+        }
+        mix_render_fingerprint(hash, wheel.steer as u64);
+        mix_render_fingerprint(hash, wheel.drive as u64);
+        mix_render_fingerprint(hash, wheel.brake as u64);
+    }
 }
 
 fn mix_render_fingerprint(hash: &mut u64, value: u64) {

@@ -151,6 +151,16 @@ pub(super) fn build_tool_pack(
                 add_game_program_tools(&mut pack);
             }
             add_game_scripting_tools(&mut pack, catalog, language, mode);
+            if intent.runtime {
+                add_runtime_tools(&mut pack, mode);
+            } else if intent.gameplay && mode != AgentMode::Inspect {
+                // Gameplay iteration needs visual/runtime evidence even when
+                // the prompt never says "runtime" explicitly.
+                add_runtime_read_tools(&mut pack);
+            }
+            if intent.settings && mode != AgentMode::Inspect {
+                add_project_settings_tools(&mut pack);
+            }
         }
         Some(ProjectType::Electronics) => {
             pack.push_native("electronics_lab_simulate",
@@ -200,6 +210,14 @@ pub(super) fn build_tool_pack(
         }
         None => {}
     }
+    if project_type.is_some() && mode != AgentMode::Inspect {
+        if intent.sessions {
+            add_session_tools(&mut pack);
+        }
+        if intent.asset_manage {
+            add_asset_admin_tools(&mut pack);
+        }
+    }
 
     // Provider quality degrades sharply when every command is advertised.
     // Keep the contextual pack bounded and deterministic.
@@ -221,6 +239,9 @@ pub(super) fn build_tool_pack(
                     | "behavior_parameter"
                     | "prefab_capture"
                     | "prefab_instantiate"
+                    | "assembly_revert"
+                    | "assembly_update"
+                    | "assembly_make_unique"
             ) || (intent.authoring
                 && matches!(
                     tool.function.name.as_str(),
@@ -238,9 +259,10 @@ pub(super) fn build_tool_pack(
     // context blow-up while avoiding the old failure mode where a gameplay
     // prompt dropped scene_build or game_completion_audit from the same
     // turn.
-    // Mesh and Assembly authoring added required tools. The cap stays a
-    // hard context safeguard rather than silently returning everything.
-    const MAX_CONTEXTUAL_TOOLS: usize = 78;
+    // Mesh, Assembly and runtime tools share the same hard context safeguard.
+    // Runtime/asset/session helpers are intent-gated so they cannot displace
+    // the authoring core in unrelated turns.
+    const MAX_CONTEXTUAL_TOOLS: usize = 76;
     if pack.tools.len() > MAX_CONTEXTUAL_TOOLS {
         pack.tools.truncate(MAX_CONTEXTUAL_TOOLS);
         let visible = pack
@@ -779,9 +801,59 @@ impl AgentToolExecutor<'_> {
             .ok_or_else(|| "capabilities_call requires a catalog command name.".to_string())?
             .trim_start_matches('/')
             .to_ascii_lowercase();
+        let mut params = arguments
+            .get("params")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        if !params.is_object() {
+            return Err("capabilities_call.params must be a JSON object.".to_string());
+        }
+        match command_name.as_str() {
+            "project.settings.set" => {
+                return self.execute_project_settings_set(&params, mode);
+            }
+            "assets.delete" | "assets.refresh" => {
+                if let Some(object) = params.as_object_mut() {
+                    object.insert(
+                        "action".to_string(),
+                        serde_json::json!(if command_name == "assets.delete" {
+                            "delete"
+                        } else {
+                            "refresh"
+                        }),
+                    );
+                }
+                return self.execute_assets_manage(&params, mode);
+            }
+            "session.create" | "session.rename" | "session.duplicate" | "session.mount_ui" => {
+                let action = command_name.trim_start_matches("session.");
+                if let Some(object) = params.as_object_mut() {
+                    object.insert("action".to_string(), serde_json::json!(action));
+                }
+                return self.execute_session_manage(&params, mode);
+            }
+            "runtime.capture" => {
+                return self.execute_runtime_capture(params);
+            }
+            "runtime.state" => {
+                return Ok(self.execute_runtime_state());
+            }
+            "runtime.play" | "runtime.resume" | "runtime.pause" | "runtime.step"
+            | "runtime.stop" => {
+                if let Some(object) = params.as_object_mut() {
+                    object.insert(
+                        "action".to_string(),
+                        serde_json::json!(command_name.trim_start_matches("runtime.")),
+                    );
+                }
+                return self.execute_runtime_control(&params, mode);
+            }
+            _ => {}
+        }
         if command_name.starts_with("runtime.") {
             return Err(
-                "Runtime commands are not available through the authoring harness.".to_string(),
+                "Runtime commands are not available through this authoring capability path."
+                    .to_string(),
             );
         }
         let command = self
@@ -798,13 +870,6 @@ impl AgentToolExecutor<'_> {
             return Err(format!(
                 "Capability '{command_name}' is unavailable in Inspect mode."
             ));
-        }
-        let mut params = arguments
-            .get("params")
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({}));
-        if !params.is_object() {
-            return Err("capabilities_call.params must be a JSON object.".to_string());
         }
         if matches!(command.name.as_str(), "game.add" | "game.update") {
             normalize_scene_arguments(&mut params)?;
@@ -857,7 +922,18 @@ impl AgentToolExecutor<'_> {
             .collect::<Vec<_>>();
         matches.sort_by(|left, right| left.name.cmp(&right.name));
         for command in matches {
-            if command.name.starts_with("runtime.") {
+            if command.name.starts_with("runtime.")
+                && !matches!(
+                    command.name.as_str(),
+                    "runtime.capture"
+                        | "runtime.state"
+                        | "runtime.play"
+                        | "runtime.resume"
+                        | "runtime.pause"
+                        | "runtime.step"
+                        | "runtime.stop"
+                )
+            {
                 continue;
             }
             if command.domain != "shared" && Some(command.domain.as_str()) != domain {
@@ -907,6 +983,171 @@ impl AgentToolExecutor<'_> {
             }),
         )
     }
+}
+
+fn add_runtime_read_tools(pack: &mut AgentToolPack) {
+    pack.push_native(
+        "runtime_capture",
+        "Run the real aurarafi-player headless path for 1..=N deterministic frames and return PNG artifacts plus the report (fixed ticks, camera readiness, backend, timings, content hash). Use it to verify authored runtime behavior without opening a window or saving runtime changes back into the scene.",
+        object_schema(
+            Map::from_iter([
+                ("frames", integer_schema("Deterministic frames to capture.", 1, 100_000)),
+                ("width", integer_schema("Capture width in pixels.", 1, 3_840)),
+                ("height", integer_schema("Capture height in pixels.", 1, 2_160)),
+                ("size", string_schema("Optional WIDTHxHEIGHT shortcut.")),
+                ("fixed_hz", integer_schema("Fixed simulation frequency.", 15, 120)),
+                ("label", string_schema("Optional evidence label.")),
+                (
+                    "input",
+                    serde_json::json!({"description":"Inline frame array, an object with frames, or a project-relative JSON file path."}),
+                ),
+                (
+                    "input_file",
+                    string_schema("Project-relative headless input script path."),
+                ),
+                (
+                    "out",
+                    string_schema("Optional project-relative output directory."),
+                ),
+            ]
+            .map(|(key, value)| (key.to_string(), value))),
+            &[],
+        ),
+        AgentToolKind::Read,
+        None,
+    );
+    pack.push_native(
+        "runtime_state",
+        "Read the compact runtime snapshot: fixed ticks, entity count, active camera, script errors, budget, camera readiness and the last headless report. Never starts Play.",
+        object_schema(Map::new(), &[]),
+        AgentToolKind::Read,
+        None,
+    );
+}
+
+fn add_runtime_tools(pack: &mut AgentToolPack, mode: AgentMode) {
+    add_runtime_read_tools(pack);
+    if mode == AgentMode::Inspect {
+        return;
+    }
+    pack.push_native(
+        "runtime_control",
+        "Confirm-gated runtime control. play and step run the player with bounded frames; pause and stop control a live editor runtime when headless=false. Headless capture remains the default and never requires editor chrome. This tool never edits the scene.",
+        object_schema(
+            Map::from_iter([
+                (
+                    "action",
+                    enum_schema("Runtime action.", &["play", "pause", "step", "stop"]),
+                ),
+                (
+                    "confirm",
+                    boolean_schema("Must be true; starting or controlling runtime is an explicit side effect."),
+                ),
+                (
+                    "headless",
+                    boolean_schema("Use a bounded headless player run. Defaults to true."),
+                ),
+                ("frames", integer_schema("Frames for headless play or step.", 1, 100_000)),
+                ("width", integer_schema("Capture width in pixels.", 1, 3_840)),
+                ("height", integer_schema("Capture height in pixels.", 1, 2_160)),
+                ("size", string_schema("Optional WIDTHxHEIGHT shortcut.")),
+                ("label", string_schema("Optional evidence label.")),
+            ]
+            .map(|(key, value)| (key.to_string(), value))),
+            &["action", "confirm"],
+        ),
+        AgentToolKind::Mutation,
+        None,
+    );
+}
+
+fn add_project_settings_tools(pack: &mut AgentToolPack) {
+    pack.push_native(
+        "project_settings_set",
+        "Persist a whitelisted project setting. Allowed keys: fixed_hz, enable_physics, enable_audio, active_camera, world_streaming_enabled, particle_runtime and render_profile. Invalid values are rejected before project.ron is written.",
+        object_schema(
+            Map::from_iter([(
+                "settings".to_string(),
+                serde_json::json!({
+                    "type": "object",
+                    "description": "Whitelisted project settings.",
+                    "properties": {
+                        "fixed_hz": {"type":"integer","minimum":15,"maximum":120},
+                        "enable_physics": {"type":"boolean"},
+                        "enable_audio": {"type":"boolean"},
+                        "active_camera": {"type":["string","null"],"description":"Camera entity target, or null to clear."},
+                        "world_streaming_enabled": {"type":"boolean"},
+                        "particle_runtime": {"type":["boolean","object"],"description":"Boolean enable flag or an object with enabled, quality, max_particles, time_scale and wind."},
+                        "render_profile": {"type":"string","enum":["efficient","adaptive","detailed"]}
+                    },
+                    "additionalProperties": false
+                }),
+            )]),
+            &["settings"],
+        ),
+        AgentToolKind::Mutation,
+        None,
+    );
+}
+
+fn add_session_tools(pack: &mut AgentToolPack) {
+    pack.push_native(
+        "session_manage",
+        "Create, rename or duplicate a project session, or mount a validated RafUI document into the session-owned ui.ron. Mutations persist the session registry immediately.",
+        object_schema(
+            Map::from_iter([
+                (
+                    "action",
+                    enum_schema(
+                        "Session action.",
+                        &["create", "rename", "duplicate", "mount_ui"],
+                    ),
+                ),
+                ("name", string_schema("New session or duplicate name.")),
+                ("session", string_schema("Existing session id or exact name.")),
+                ("source", string_schema("Source session for duplicate.")),
+                (
+                    "kind",
+                    enum_schema("Session kind for create.", &["world", "interface", "electronics"]),
+                ),
+                (
+                    "path",
+                    string_schema("Project-relative UI document to mount; omit to use the session ui.ron."),
+                ),
+            ]
+            .map(|(key, value)| (key.to_string(), value))),
+            &["action"],
+        ),
+        AgentToolKind::Mutation,
+        None,
+    );
+}
+
+fn add_asset_admin_tools(pack: &mut AgentToolPack) {
+    pack.push_native(
+        "assets_manage",
+        "Refresh the worker-backed asset catalog or delete one project asset. Deletion requires an existing file, refuses still-referenced assets unless force=true, and normalizes a leading assets/ prefix exactly once.",
+        object_schema(
+            Map::from_iter([
+                (
+                    "action",
+                    enum_schema("Asset action.", &["refresh", "delete"]),
+                ),
+                (
+                    "path",
+                    string_schema("Project-relative asset path for delete."),
+                ),
+                (
+                    "force",
+                    boolean_schema("Delete even when scene entities still reference the asset."),
+                ),
+            ]
+            .map(|(key, value)| (key.to_string(), value))),
+            &["action"],
+        ),
+        AgentToolKind::Mutation,
+        None,
+    );
 }
 
 fn add_performance_tools(pack: &mut AgentToolPack) {

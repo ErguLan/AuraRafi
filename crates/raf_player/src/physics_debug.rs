@@ -62,6 +62,20 @@ pub(crate) fn stats(world: &RuntimeWorld) -> String {
         if impulse > 0.0 {
             result.push_str(&format!(" · J {impulse:.2} N·s"));
         }
+        if let Some(vehicle) = world
+            .vehicle_telemetry()
+            .iter()
+            .find(|telemetry| telemetry.valid)
+        {
+            result.push_str(&format!(
+                " · V {:.1} m/s · {:.0} rpm · G{} · {}/{}",
+                vehicle.forward_speed,
+                vehicle.engine_rpm,
+                vehicle.gear,
+                vehicle.contact_count(),
+                vehicle.wheel_count
+            ));
+        }
     }
     result
 }

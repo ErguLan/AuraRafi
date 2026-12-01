@@ -30,7 +30,7 @@ impl Bindings {
             sampler: vk::Sampler::null(),
         };
         let device = &gpu.device;
-        let entries = [
+        let mut entries = vec![
             binding(
                 0,
                 vk::DescriptorType::UNIFORM_BUFFER,
@@ -46,7 +46,90 @@ impl Bindings {
                 vk::DescriptorType::SAMPLER,
                 vk::ShaderStageFlags::FRAGMENT,
             ),
+            binding(
+                3,
+                vk::DescriptorType::SAMPLED_IMAGE,
+                vk::ShaderStageFlags::FRAGMENT,
+            ),
+            binding(
+                4,
+                vk::DescriptorType::SAMPLED_IMAGE,
+                vk::ShaderStageFlags::FRAGMENT,
+            ),
+            binding(
+                5,
+                vk::DescriptorType::SAMPLED_IMAGE,
+                vk::ShaderStageFlags::FRAGMENT,
+            ),
+            binding(
+                6,
+                vk::DescriptorType::SAMPLED_IMAGE,
+                vk::ShaderStageFlags::FRAGMENT,
+            ),
+            binding(
+                7,
+                vk::DescriptorType::UNIFORM_BUFFER,
+                vk::ShaderStageFlags::FRAGMENT,
+            ),
+            // Clustered light tables. The scene vertex and pixel stages both
+            // evaluate them, so the shadow receiver layout stays the same.
+            binding(
+                8,
+                vk::DescriptorType::STORAGE_BUFFER,
+                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+            ),
+            binding(
+                9,
+                vk::DescriptorType::STORAGE_BUFFER,
+                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+            ),
+            binding(
+                10,
+                vk::DescriptorType::STORAGE_BUFFER,
+                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+            ),
         ];
+        // Fixed baked-lightmap page slots (radiance/visibility alternating),
+        // the slot table and the probe record table. Every executor binds
+        // dummies for unused slots, so the layout never changes with a bake.
+        for index in 11..=18 {
+            entries.push(binding(
+                index,
+                vk::DescriptorType::SAMPLED_IMAGE,
+                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+            ));
+        }
+        for index in 19..=20 {
+            entries.push(binding(
+                index,
+                vk::DescriptorType::STORAGE_BUFFER,
+                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+            ));
+        }
+        // Bounded terrain layer albedo set. Bindings 21..=24 are fresh; the
+        // four textures share the scene sampler and every packet binds them
+        // (unused channels resolve to the implicit white image).
+        for index in 21..=24 {
+            entries.push(binding(
+                index,
+                vk::DescriptorType::SAMPLED_IMAGE,
+                vk::ShaderStageFlags::FRAGMENT,
+            ));
+        }
+        // Bounded local spot-shadow atlas (t25) and its fixed record table
+        // (t26). The caster vertex stage reads the records, so both stages are
+        // visible. A frame without local shadows binds the one-texel dummy and
+        // a zeroed table.
+        entries.push(binding(
+            25,
+            vk::DescriptorType::SAMPLED_IMAGE,
+            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+        ));
+        entries.push(binding(
+            26,
+            vk::DescriptorType::STORAGE_BUFFER,
+            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+        ));
         unsafe {
             objects.set_layout = device
                 .create_descriptor_set_layout(
@@ -56,7 +139,8 @@ impl Bindings {
                 .map_err(vk_error)?;
             objects.layout = device
                 .create_pipeline_layout(
-                    &vk::PipelineLayoutCreateInfo::default().set_layouts(&[objects.set_layout]),
+                    &vk::PipelineLayoutCreateInfo::default()
+                        .set_layouts(&[objects.set_layout]),
                     None,
                 )
                 .map_err(vk_error)?;
@@ -114,23 +198,43 @@ pub(super) struct Descriptors {
 }
 
 impl Descriptors {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         gpu: &Rc<Gpu>,
         bindings: Rc<Bindings>,
         camera: &Buffer,
+        materials: &Buffer,
+        clusters: &super::ClusterBuffers,
+        baked: &super::baked::BakedPass,
+        local_shadow: &super::local_shadow::Atlas,
         textures: &[Rc<Image>],
+        groups: &[[u32; 5]],
+        terrain_layers: &[u32; 4],
     ) -> Result<Self> {
         let device = &gpu.device;
-        let count = textures.len() as u32;
+        let count = groups.len().max(1) as u32;
         let sizes = [
-            vk::DescriptorType::UNIFORM_BUFFER,
-            vk::DescriptorType::SAMPLED_IMAGE,
-            vk::DescriptorType::SAMPLER,
-        ]
-        .map(|ty| vk::DescriptorPoolSize {
-            ty,
-            descriptor_count: count,
-        });
+            vk::DescriptorPoolSize {
+                ty: vk::DescriptorType::UNIFORM_BUFFER,
+                descriptor_count: count * 2,
+            },
+            vk::DescriptorPoolSize {
+                // Five material slots, eight fixed baked page slots, four
+                // terrain layer textures and one local-shadow atlas.
+                ty: vk::DescriptorType::SAMPLED_IMAGE,
+                descriptor_count: count * 18,
+            },
+            vk::DescriptorPoolSize {
+                ty: vk::DescriptorType::SAMPLER,
+                descriptor_count: count,
+            },
+            vk::DescriptorPoolSize {
+                // Three cluster tables, slot/probe tables and the local
+                // shadow record table.
+                ty: vk::DescriptorType::STORAGE_BUFFER,
+                descriptor_count: count * 6,
+            },
+        ];
         let pool = unsafe {
             device.create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
@@ -146,7 +250,7 @@ impl Descriptors {
             _bindings: bindings,
             sets: Vec::new(),
         };
-        let layouts = vec![descriptors._bindings.set_layout; textures.len()];
+        let layouts = vec![descriptors._bindings.set_layout; count as usize];
         descriptors.sets = unsafe {
             device.allocate_descriptor_sets(
                 &vk::DescriptorSetAllocateInfo::default()
@@ -158,18 +262,86 @@ impl Descriptors {
         let camera_info = [vk::DescriptorBufferInfo::default()
             .buffer(camera.raw)
             .range(super::CAMERA_BYTES as u64)];
+        let material_info = [vk::DescriptorBufferInfo::default()
+            .buffer(materials.raw)
+            .range(materials.size)];
+        let cluster_info = [
+            vk::DescriptorBufferInfo::default()
+                .buffer(clusters.lights.raw)
+                .range(clusters.lights.size),
+            vk::DescriptorBufferInfo::default()
+                .buffer(clusters.counts.raw)
+                .range(clusters.counts.size),
+            vk::DescriptorBufferInfo::default()
+                .buffer(clusters.indices.raw)
+                .range(clusters.indices.size),
+        ];
         let sampler_info =
             [vk::DescriptorImageInfo::default().sampler(descriptors._bindings.sampler)];
-        for (&set, image) in descriptors.sets.iter().zip(textures) {
-            let image_info = [vk::DescriptorImageInfo::default()
-                .image_view(image.view)
-                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+        let fallback = [0u32; 5];
+        for (index, &set) in descriptors.sets.iter().enumerate() {
+            let group = groups.get(index).unwrap_or(&fallback);
+            let image = |slot: usize| {
+                let texture = group[slot] as usize;
+                let image = textures
+                    .get(texture)
+                    .or_else(|| textures.first())
+                    .expect("workloads always upload at least one texture");
+                [vk::DescriptorImageInfo::default()
+                    .image_view(image.view)
+                    .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)]
+            };
+            let base = image(0);
+            let normal = image(1);
+            let metallic_roughness = image(2);
+            let emissive = image(3);
+            let occlusion = image(4);
+            let layer = |slot: usize| {
+                let texture = terrain_layers[slot] as usize;
+                let image = textures
+                    .get(texture)
+                    .or_else(|| textures.first())
+                    .expect("workloads always upload at least one texture");
+                [vk::DescriptorImageInfo::default()
+                    .image_view(image.view)
+                    .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)]
+            };
+            let layer_0 = layer(0);
+            let layer_1 = layer(1);
+            let layer_2 = layer(2);
+            let layer_3 = layer(3);
+            let atlas = [vk::DescriptorImageInfo::default()
+                .image_view(local_shadow.image.view)
+                .image_layout(vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL)];
+            let shadow_records = [vk::DescriptorBufferInfo::default()
+                .buffer(local_shadow.records.raw)
+                .range(super::local_shadow::records_bytes())];
             let writes = [
                 write(set, 0, vk::DescriptorType::UNIFORM_BUFFER).buffer_info(&camera_info),
-                write(set, 1, vk::DescriptorType::SAMPLED_IMAGE).image_info(&image_info),
+                write(set, 1, vk::DescriptorType::SAMPLED_IMAGE).image_info(&base),
                 write(set, 2, vk::DescriptorType::SAMPLER).image_info(&sampler_info),
+                write(set, 3, vk::DescriptorType::SAMPLED_IMAGE).image_info(&normal),
+                write(set, 4, vk::DescriptorType::SAMPLED_IMAGE)
+                    .image_info(&metallic_roughness),
+                write(set, 5, vk::DescriptorType::SAMPLED_IMAGE).image_info(&emissive),
+                write(set, 6, vk::DescriptorType::SAMPLED_IMAGE).image_info(&occlusion),
+                write(set, 7, vk::DescriptorType::UNIFORM_BUFFER).buffer_info(&material_info),
+                write(set, 8, vk::DescriptorType::STORAGE_BUFFER)
+                    .buffer_info(&cluster_info[..1]),
+                write(set, 9, vk::DescriptorType::STORAGE_BUFFER)
+                    .buffer_info(&cluster_info[1..2]),
+                write(set, 10, vk::DescriptorType::STORAGE_BUFFER)
+                    .buffer_info(&cluster_info[2..3]),
+                write(set, 21, vk::DescriptorType::SAMPLED_IMAGE).image_info(&layer_0),
+                write(set, 22, vk::DescriptorType::SAMPLED_IMAGE).image_info(&layer_1),
+                write(set, 23, vk::DescriptorType::SAMPLED_IMAGE).image_info(&layer_2),
+                write(set, 24, vk::DescriptorType::SAMPLED_IMAGE).image_info(&layer_3),
+                write(set, 25, vk::DescriptorType::SAMPLED_IMAGE).image_info(&atlas),
+                write(set, 26, vk::DescriptorType::STORAGE_BUFFER)
+                    .buffer_info(&shadow_records),
             ];
             unsafe { device.update_descriptor_sets(&writes, &[]) };
+            baked.write(set)?;
         }
         Ok(descriptors)
     }
@@ -194,32 +366,47 @@ impl Drop for Descriptors {
 
 pub(super) struct Pipelines {
     gpu: Rc<Gpu>,
+    /// Presentation/capture format. Tonemap and overlays write this format.
     pub format: vk::Format,
+    /// Scene attachment format. `Rgba16Float` in the HDR path.
+    pub scene_format: vk::Format,
     pub render_pass: vk::RenderPass,
+    /// Color-only load pass used for overlays after the tonemap.
+    pub color_pass: vk::RenderPass,
     pub bindings: Rc<Bindings>,
     scene: vk::Pipeline,
     scene_two_sided: vk::Pipeline,
     scene_transparent: vk::Pipeline,
     scene_transparent_two_sided: vk::Pipeline,
     read_depth: vk::Pipeline,
+    scene_overlay: vk::Pipeline,
     overlay: vk::Pipeline,
     cache: vk::PipelineCache,
 }
 
 impl Pipelines {
-    pub fn new(gpu: &Rc<Gpu>, format: vk::Format) -> Result<Self> {
+    pub fn new(gpu: &Rc<Gpu>, format: vk::Format, hdr: bool) -> Result<Self> {
         let bindings = Bindings::new(gpu)?;
-        let render_pass = create_render_pass(&gpu.device, format)?;
+        let scene_format = if hdr {
+            vk::Format::R16G16B16A16_SFLOAT
+        } else {
+            format
+        };
+        let render_pass = create_render_pass(&gpu.device, scene_format)?;
+        let color_pass = create_color_pass(&gpu.device, format)?;
         let mut pipelines = Self {
             gpu: Rc::clone(gpu),
             render_pass,
+            color_pass,
             bindings,
             format,
+            scene_format,
             scene: vk::Pipeline::null(),
             scene_two_sided: vk::Pipeline::null(),
             scene_transparent: vk::Pipeline::null(),
             scene_transparent_two_sided: vk::Pipeline::null(),
             read_depth: vk::Pipeline::null(),
+            scene_overlay: vk::Pipeline::null(),
             overlay: vk::Pipeline::null(),
             cache: vk::PipelineCache::null(),
         };
@@ -230,55 +417,97 @@ impl Pipelines {
         .map_err(vk_error)?;
         let (module, info) = super::super::shaders::source()?;
         let pixel = Shader::new(gpu, &module, &info, "paint", naga::ShaderStage::Fragment)?;
-        let scene = Shader::new(gpu, &module, &info, "scene", naga::ShaderStage::Vertex)?;
+        let pixel_linear = if hdr {
+            Some(Shader::new(
+                gpu,
+                &module,
+                &info,
+                "paint_linear",
+                naga::ShaderStage::Fragment,
+            )?)
+        } else {
+            None
+        };
+        let scene_entry_name = if hdr { "scene_linear" } else { "scene" };
+        let scene_entry = if hdr { c"scene_linear" } else { c"scene" };
+        let scene = Shader::new(gpu, &module, &info, scene_entry_name, naga::ShaderStage::Vertex)?;
         let overlay = Shader::new(gpu, &module, &info, "overlay", naga::ShaderStage::Vertex)?;
+        let scene_pixel = pixel_linear.as_ref().unwrap_or(&pixel);
+        let scene_pixel_entry = if hdr { c"paint_linear" } else { c"paint" };
         pipelines.scene = pipelines.create(
             &scene,
-            c"scene",
-            &pixel,
+            scene_entry,
+            scene_pixel,
+            scene_pixel_entry,
             true,
             true,
             vk::CullModeFlags::BACK,
         )?;
         pipelines.scene_two_sided = pipelines.create(
             &scene,
-            c"scene",
-            &pixel,
+            scene_entry,
+            scene_pixel,
+            scene_pixel_entry,
             true,
             true,
             vk::CullModeFlags::NONE,
         )?;
         pipelines.scene_transparent = pipelines.create(
             &scene,
-            c"scene",
-            &pixel,
+            scene_entry,
+            scene_pixel,
+            scene_pixel_entry,
             true,
             false,
             vk::CullModeFlags::BACK,
         )?;
         pipelines.scene_transparent_two_sided = pipelines.create(
             &scene,
-            c"scene",
-            &pixel,
+            scene_entry,
+            scene_pixel,
+            scene_pixel_entry,
             true,
             false,
             vk::CullModeFlags::NONE,
         )?;
         pipelines.read_depth = pipelines.create(
             &scene,
-            c"scene",
-            &pixel,
+            scene_entry,
+            scene_pixel,
+            scene_pixel_entry,
             true,
             false,
             vk::CullModeFlags::NONE,
         )?;
-        pipelines.overlay = pipelines.create(
+        pipelines.scene_overlay = pipelines.create_for(
             &overlay,
             c"overlay",
-            &pixel,
-            false,
-            false,
-            vk::CullModeFlags::NONE,
+            Some((scene_pixel, scene_pixel_entry)),
+            RasterTarget {
+                pass: pipelines.render_pass,
+                layout: pipelines.bindings.layout,
+                color: true,
+                depth_test: false,
+                depth_write: false,
+                vertex_stream: true,
+                blend: true,
+                cull: vk::CullModeFlags::NONE,
+            },
+        )?;
+        pipelines.overlay = pipelines.create_for(
+            &overlay,
+            c"overlay",
+            Some((&pixel, c"paint")),
+            RasterTarget {
+                pass: pipelines.color_pass,
+                layout: pipelines.bindings.layout,
+                color: true,
+                depth_test: false,
+                depth_write: false,
+                vertex_stream: true,
+                blend: true,
+                cull: vk::CullModeFlags::NONE,
+            },
         )?;
         Ok(pipelines)
     }
@@ -288,6 +517,7 @@ impl Pipelines {
         vertex: &Shader,
         entry: &std::ffi::CStr,
         fragment: &Shader,
+        fragment_entry: &std::ffi::CStr,
         depth: bool,
         depth_write: bool,
         cull: vk::CullModeFlags,
@@ -295,7 +525,7 @@ impl Pipelines {
         self.create_for(
             vertex,
             entry,
-            Some((fragment, c"paint")),
+            Some((fragment, fragment_entry)),
             RasterTarget {
                 pass: self.render_pass,
                 layout: self.bindings.layout,
@@ -311,6 +541,72 @@ impl Pipelines {
 
     pub(super) fn material_layout(&self) -> vk::DescriptorSetLayout {
         self.bindings.set_layout
+    }
+
+    /// Pipeline layout for passes that only need the material/local-shadow
+    /// set, such as the atlas caster pipelines.
+    pub(super) fn material_pipeline_layout(&self) -> vk::PipelineLayout {
+        self.bindings.layout
+    }
+
+    /// Records only the post-tonemap overlay batches into the presentation or
+    /// capture color pass. The pass loads the tonemapped scene instead of
+    /// clearing it.
+    pub(super) fn draw_overlays(
+        &self,
+        device: &ash::Device,
+        cmd: vk::CommandBuffer,
+        framebuffer: vk::Framebuffer,
+        extent: vk::Extent2D,
+        layers: &[Layer<'_, Resident>],
+    ) {
+        let rect = vk::Rect2D {
+            offset: vk::Offset2D::default(),
+            extent,
+        };
+        let full = ViewportRect::full([extent.width, extent.height]);
+        unsafe {
+            device.cmd_begin_render_pass(
+                cmd,
+                &vk::RenderPassBeginInfo::default()
+                    .render_pass(self.color_pass)
+                    .framebuffer(framebuffer)
+                    .render_area(rect),
+                vk::SubpassContents::INLINE,
+            );
+            device.cmd_set_viewport(cmd, 0, &[viewport(full)]);
+            device.cmd_set_scissor(cmd, 0, &[scissor(full)]);
+            for layer in layers {
+                let resident = layer.resident;
+                let scene_end = resident
+                    .batches
+                    .partition_point(|batch| batch.mode.is_scene());
+                let batches = &resident.batches[scene_end..];
+                if batches.is_empty() {
+                    continue;
+                }
+                bind_geometry(device, cmd, resident);
+                device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.overlay);
+                let mut texture = u32::MAX;
+                for batch in batches {
+                    if batch.texture_group != texture {
+                        texture = batch.texture_group;
+                        let set = (texture as usize)
+                            .min(resident.descriptors.sets.len().saturating_sub(1));
+                        device.cmd_bind_descriptor_sets(
+                            cmd,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            self.bindings.layout,
+                            0,
+                            &[resident.descriptors.sets[set]],
+                            &[],
+                        );
+                    }
+                    draw_batch(device, cmd, batch);
+                }
+            }
+            device.cmd_end_render_pass(cmd);
+        }
     }
 
     pub(super) fn create_for(
@@ -352,7 +648,7 @@ impl Pipelines {
             vk::Format::R32G32_SFLOAT,
             vk::Format::R32G32B32A32_SFLOAT,
         ];
-        let mut attributes = [vk::VertexInputAttributeDescription::default(); 10];
+        let mut attributes = [vk::VertexInputAttributeDescription::default(); 12];
         for (index, (&format, offset)) in formats.iter().zip([0, 12, 20]).enumerate() {
             attributes[index] = vk::VertexInputAttributeDescription {
                 location: index as u32,
@@ -380,6 +676,19 @@ impl Pipelines {
             binding: 1,
             format: vk::Format::R32_UINT,
             offset: std::mem::offset_of!(Instance, raster_kind) as u32,
+        };
+        attributes[10] = vk::VertexInputAttributeDescription {
+            location: 10,
+            binding: 0,
+            format: vk::Format::R32G32_SFLOAT,
+            offset: std::mem::offset_of!(Vertex, uv1) as u32,
+        };
+        // Terrain layer weights. Non-terrain vertices carry a zero vector.
+        attributes[11] = vk::VertexInputAttributeDescription {
+            location: 11,
+            binding: 0,
+            format: vk::Format::R32G32B32A32_SFLOAT,
+            offset: std::mem::offset_of!(Vertex, layer_weights) as u32,
         };
         let mut vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
         if target.vertex_stream {
@@ -542,7 +851,9 @@ impl Pipelines {
                                         self.scene_transparent_two_sided
                                     }
                                     DrawMode::DepthReadOnly => self.read_depth,
-                                    DrawMode::Overlay | DrawMode::SceneNoDepth => self.overlay,
+                                    DrawMode::Overlay | DrawMode::SceneNoDepth => {
+                                        self.scene_overlay
+                                    }
                                 });
                             device.cmd_bind_pipeline(
                                 cmd,
@@ -553,14 +864,16 @@ impl Pipelines {
                             device.cmd_set_viewport(cmd, 0, &[viewport(target)]);
                             device.cmd_set_scissor(cmd, 0, &[scissor(target)]);
                         }
-                        if batch.texture != texture {
-                            texture = batch.texture;
+                        if batch.texture_group != texture {
+                            texture = batch.texture_group;
+                            let set = (texture as usize)
+                                .min(resident.descriptors.sets.len().saturating_sub(1));
                             device.cmd_bind_descriptor_sets(
                                 cmd,
                                 vk::PipelineBindPoint::GRAPHICS,
                                 shadow.map_or(self.bindings.layout, |shadow| shadow.layout),
                                 0,
-                                &[resident.descriptors.sets[texture as usize]],
+                                &[resident.descriptors.sets[set]],
                                 &[],
                             );
                         }
@@ -592,6 +905,9 @@ impl Drop for Pipelines {
             if self.read_depth != vk::Pipeline::null() {
                 device.destroy_pipeline(self.read_depth, None);
             }
+            if self.scene_overlay != vk::Pipeline::null() {
+                device.destroy_pipeline(self.scene_overlay, None);
+            }
             if self.overlay != vk::Pipeline::null() {
                 device.destroy_pipeline(self.overlay, None);
             }
@@ -599,6 +915,7 @@ impl Drop for Pipelines {
                 device.destroy_pipeline_cache(self.cache, None);
             }
             device.destroy_render_pass(self.render_pass, None);
+            device.destroy_render_pass(self.color_pass, None);
         }
     }
 }
@@ -642,6 +959,47 @@ fn create_render_pass(device: &ash::Device, format: vk::Format) -> Result<vk::Re
             vk::AccessFlags::COLOR_ATTACHMENT_WRITE
                 | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
         )];
+    unsafe {
+        device.create_render_pass(
+            &vk::RenderPassCreateInfo::default()
+                .attachments(&attachments)
+                .subpasses(&passes)
+                .dependencies(&dependencies),
+            None,
+        )
+    }
+    .map_err(vk_error)
+}
+
+fn create_color_pass(device: &ash::Device, format: vk::Format) -> Result<vk::RenderPass> {
+    let attachments = [vk::AttachmentDescription::default()
+        .format(format)
+        .samples(vk::SampleCountFlags::TYPE_1)
+        .load_op(vk::AttachmentLoadOp::LOAD)
+        .store_op(vk::AttachmentStoreOp::STORE)
+        .final_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)];
+    let color = [vk::AttachmentReference {
+        attachment: 0,
+        layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+    }];
+    let passes = [vk::SubpassDescription::default()
+        .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
+        .color_attachments(&color)];
+    let stages = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT;
+    let dependencies = [
+        vk::SubpassDependency::default()
+            .src_subpass(vk::SUBPASS_EXTERNAL)
+            .dst_subpass(0)
+            .src_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
+            .dst_stage_mask(stages)
+            .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE),
+        vk::SubpassDependency::default()
+            .src_subpass(0)
+            .dst_subpass(vk::SUBPASS_EXTERNAL)
+            .src_stage_mask(stages)
+            .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags::BOTTOM_OF_PIPE),
+    ];
     unsafe {
         device.create_render_pass(
             &vk::RenderPassCreateInfo::default()
@@ -769,5 +1127,56 @@ impl Shader {
 impl Drop for Shader {
     fn drop(&mut self) {
         unsafe { self.gpu.device.destroy_shader_module(self.raw, None) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn baked_scene_shader_lowers_to_spirv() {
+        let (module, info) =
+            crate::backends::shaders::source().expect("scene WGSL must parse");
+        for (entry, stage) in [
+            ("scene_linear", naga::ShaderStage::Vertex),
+            ("paint_linear", naga::ShaderStage::Fragment),
+            ("scene", naga::ShaderStage::Vertex),
+            ("paint", naga::ShaderStage::Fragment),
+        ] {
+            let options = naga::back::spv::Options::default();
+            let select = naga::back::spv::PipelineOptions {
+                shader_stage: stage,
+                entry_point: entry.to_owned(),
+            };
+            let code = naga::back::spv::write_vec(&module, &info, &options, Some(&select))
+                .expect("SPIR-V lowering must succeed");
+            assert!(!code.is_empty(), "{entry} produced no SPIR-V");
+        }
+    }
+
+    #[test]
+    fn local_shadow_entries_lower_to_spirv() {
+        let source = concat!(
+            include_str!("../../shaders/draw.wgsl"),
+            include_str!("../../shaders/shadow.wgsl"),
+        );
+        let (module, info) =
+            crate::backends::shaders::parse(source).expect("local shadow WGSL must parse");
+        for (entry, stage) in [
+            ("local_shadow_depth_0", naga::ShaderStage::Vertex),
+            ("local_shadow_depth_1", naga::ShaderStage::Vertex),
+            ("local_shadow_depth_2", naga::ShaderStage::Vertex),
+            ("local_shadow_depth_3", naga::ShaderStage::Vertex),
+            ("shadow_caster", naga::ShaderStage::Fragment),
+            ("shadow_paint_linear", naga::ShaderStage::Fragment),
+        ] {
+            let options = naga::back::spv::Options::default();
+            let select = naga::back::spv::PipelineOptions {
+                shader_stage: stage,
+                entry_point: entry.to_owned(),
+            };
+            let code = naga::back::spv::write_vec(&module, &info, &options, Some(&select))
+                .expect("SPIR-V lowering must succeed");
+            assert!(!code.is_empty(), "{entry} produced no SPIR-V");
+        }
     }
 }

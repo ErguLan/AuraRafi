@@ -2,11 +2,38 @@
 
 use glam::Vec4;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClipVertex {
     pub position: Vec4,
     pub shade: f32,
     pub uv: [f32; 2],
+    /// Secondary UV carried through clipping for material occlusion.
+    pub uv1: [f32; 2],
+    /// World-space position carried through clipping for material shading.
+    pub world: [f32; 3],
+    /// World-space normal carried through clipping for material shading.
+    pub normal: [f32; 3],
+    /// Per-vertex linear RGBA. White keeps meshes without a color attribute
+    /// on the existing flat command-color path.
+    pub color: [f32; 4],
+    /// Per-vertex terrain layer weights. Zero for every non-terrain mesh and
+    /// for road ribbons inside a terrain chunk.
+    pub layers: [f32; 4],
+}
+
+impl Default for ClipVertex {
+    fn default() -> Self {
+        Self {
+            position: Vec4::ZERO,
+            shade: 0.0,
+            uv: [0.0; 2],
+            uv1: [0.0; 2],
+            world: [0.0; 3],
+            normal: [0.0; 3],
+            color: [1.0; 4],
+            layers: [0.0; 4],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -43,6 +70,26 @@ pub fn clip_triangle_to_near(input: [ClipVertex; 3]) -> ClippedTriangle {
                         previous.uv[0] + (current.uv[0] - previous.uv[0]) * t,
                         previous.uv[1] + (current.uv[1] - previous.uv[1]) * t,
                     ],
+                    uv1: [
+                        previous.uv1[0] + (current.uv1[0] - previous.uv1[0]) * t,
+                        previous.uv1[1] + (current.uv1[1] - previous.uv1[1]) * t,
+                    ],
+                    world: std::array::from_fn(|axis| {
+                        previous.world[axis]
+                            + (current.world[axis] - previous.world[axis]) * t
+                    }),
+                    normal: std::array::from_fn(|axis| {
+                        previous.normal[axis]
+                            + (current.normal[axis] - previous.normal[axis]) * t
+                    }),
+                    color: std::array::from_fn(|channel| {
+                        previous.color[channel]
+                            + (current.color[channel] - previous.color[channel]) * t
+                    }),
+                    layers: std::array::from_fn(|channel| {
+                        previous.layers[channel]
+                            + (current.layers[channel] - previous.layers[channel]) * t
+                    }),
                 };
                 output_len += 1;
             }
@@ -70,6 +117,7 @@ mod tests {
             position: Vec4::new(0.0, 0.0, z, 1.0),
             shade: 1.0,
             uv: [0.0, 0.0],
+            ..ClipVertex::default()
         }
     }
 

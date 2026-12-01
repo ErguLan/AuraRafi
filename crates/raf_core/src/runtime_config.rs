@@ -9,6 +9,36 @@ pub enum RuntimeLaunchMode {
     SeparateWindow,
     SameWindow,
 }
+/// Backend contract for how the authored 2D game is presented at runtime.
+///
+/// This is deliberately independent from `EditorViewMode`: the editor always
+/// remains the same 3D authoring environment, and the authoring camera can be
+/// switched without changing the runtime contract.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeViewMode {
+    #[default]
+    ThreeD,
+    TwoD,
+}
+impl RuntimeViewMode {
+    pub const fn is_2d(self) -> bool {
+        matches!(self, Self::TwoD)
+    }
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::ThreeD => "3d",
+            Self::TwoD => "2d",
+        }
+    }
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        match slug.trim().to_ascii_lowercase().as_str() {
+            "2d" | "view_2d" | "view2d" => Some(Self::TwoD),
+            "3d" | "view_3d" | "view3d" => Some(Self::ThreeD),
+            _ => None,
+        }
+    }
+}
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RuntimeErrorPolicy {
     #[default]
@@ -160,6 +190,10 @@ pub struct ProjectRuntimeSettings {
     pub startup_session: Option<Uuid>,
     /// Only this configured camera is used. Missing references never select another node.
     pub active_camera: Option<Uuid>,
+    /// Runtime presentation contract. `TwoD` requires `active_camera` to point
+    /// at a valid orthographic `GameCamera` entity.
+    #[serde(default)]
+    pub view_mode: RuntimeViewMode,
     pub fixed_hz: u32,
     /// Presentation frame cap for Play in this project. The editor keeps its
     /// own frame cap in the global editor settings.
@@ -190,6 +224,7 @@ impl Default for ProjectRuntimeSettings {
         Self {
             startup_session: None,
             active_camera: None,
+            view_mode: RuntimeViewMode::ThreeD,
             fixed_hz: 60,
             fps_limit: 60,
             script_budget_ms: 10,
@@ -232,7 +267,9 @@ impl Default for AudioSettings {
             voice_volume: 1.0,
             ambient_volume: 0.8,
             spatial_audio: true,
-            max_voices: 8,
+            // A game mixes engine, sirens, crowd, music, UI and weapons at
+            // once. Eight voices was a conservative editor-era guard.
+            max_voices: 32,
         }
     }
 }
@@ -250,8 +287,8 @@ impl AudioSettings {
                 return Err("Audio bus volumes must be within 0..1.");
             }
         }
-        if !(1..=32).contains(&self.max_voices) {
-            return Err("Audio max_voices must be within 1..32.");
+        if !(1..=64).contains(&self.max_voices) {
+            return Err("Audio max_voices must be within 1..64.");
         }
         Ok(())
     }
@@ -340,6 +377,18 @@ impl Default for GameCamera {
     }
 }
 impl GameCamera {
+    /// Lens profile used by projects authored as 2D. The editor 2D view uses
+    /// the same front-facing orthographic framing.
+    pub fn two_d() -> Self {
+        Self {
+            orthographic: true,
+            fov_degrees: 60.0,
+            near: 0.1,
+            far: 1000.0,
+            ortho_scale: 10.0,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
         if !self.fov_degrees.is_finite()
             || !(1.0..179.0).contains(&self.fov_degrees)
@@ -363,6 +412,113 @@ pub struct RuntimeCameraPose {
     pub forward: Vec3,
     pub up: Vec3,
     pub projection: GameCamera,
+}
+
+/// One actionable reason why the 2D runtime camera contract is not satisfied.
+///
+/// The validator is shared by the editor Play preflight and the runtime
+/// preparation path, so both report the same condition and the editor can
+/// localize it from a stable key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TwoDCameraIssue {
+    Unbound,
+    Missing { uuid: Uuid },
+    Duplicate { uuid: Uuid },
+    NotACamera { name: String, uuid: Uuid },
+    Perspective { name: String, uuid: Uuid },
+    InvalidLens { name: String, uuid: Uuid },
+    InvalidTransform { name: String, uuid: Uuid },
+}
+
+impl TwoDCameraIssue {
+    pub const fn code(&self) -> &'static str {
+        self.message_key()
+    }
+
+    pub const fn message_key(&self) -> &'static str {
+        match self {
+            Self::Unbound => "runtime.camera.2d_unbound",
+            Self::Missing { .. } => "runtime.camera.2d_missing",
+            Self::Duplicate { .. } => "runtime.camera.2d_duplicate",
+            Self::NotACamera { .. } => "runtime.camera.2d_not_camera",
+            Self::Perspective { .. } => "runtime.camera.2d_perspective",
+            Self::InvalidLens { .. } => "runtime.camera.2d_invalid_lens",
+            Self::InvalidTransform { .. } => "runtime.camera.2d_invalid_transform",
+        }
+    }
+
+    pub fn detail(&self) -> Option<String> {
+        match self {
+            Self::Unbound => None,
+            Self::Missing { uuid } | Self::Duplicate { uuid } => Some(uuid.to_string()),
+            Self::NotACamera { name, uuid }
+            | Self::Perspective { name, uuid }
+            | Self::InvalidLens { name, uuid }
+            | Self::InvalidTransform { name, uuid } => Some(format!("{name} · {uuid}")),
+        }
+    }
+
+    pub fn message(&self, language: crate::config::Language) -> String {
+        crate::i18n::t(self.message_key(), language)
+    }
+}
+
+/// Returns the first 2D camera contract violation, or `None` when the project
+/// is 3D or its linked orthographic camera is valid.
+pub fn two_d_camera_issue(
+    scene: &crate::scene::SceneGraph,
+    settings: &ProjectRuntimeSettings,
+) -> Option<TwoDCameraIssue> {
+    if !settings.view_mode.is_2d() {
+        return None;
+    }
+    let Some(uuid) = settings.active_camera else {
+        return Some(TwoDCameraIssue::Unbound);
+    };
+    let mut matches = scene
+        .iter()
+        .filter(|(id, node)| scene.is_valid_node(*id) && node.uuid == uuid);
+    let Some((id, node)) = matches.next() else {
+        return Some(TwoDCameraIssue::Missing { uuid });
+    };
+    if matches.next().is_some() {
+        return Some(TwoDCameraIssue::Duplicate { uuid });
+    }
+    let Some(lens) = node.game_camera.as_ref() else {
+        return Some(TwoDCameraIssue::NotACamera {
+            name: node.name.clone(),
+            uuid,
+        });
+    };
+    if !lens.orthographic {
+        return Some(TwoDCameraIssue::Perspective {
+            name: node.name.clone(),
+            uuid,
+        });
+    }
+    if lens.validate().is_err() {
+        return Some(TwoDCameraIssue::InvalidLens {
+            name: node.name.clone(),
+            uuid,
+        });
+    }
+    let matrix = scene.world_matrix(id);
+    let position = matrix.transform_point3(Vec3::ZERO);
+    let forward = matrix.transform_vector3(-Vec3::Z).normalize_or_zero();
+    let up = matrix.transform_vector3(Vec3::Y).normalize_or_zero();
+    if !position.is_finite()
+        || !forward.is_finite()
+        || !up.is_finite()
+        || forward.length_squared() < 0.5
+        || up.length_squared() < 0.5
+        || forward.cross(up).length_squared() < 0.001
+    {
+        return Some(TwoDCameraIssue::InvalidTransform {
+            name: node.name.clone(),
+            uuid,
+        });
+    }
+    None
 }
 
 #[cfg(test)]
@@ -408,5 +564,88 @@ mod physics_settings_tests {
 
         settings.script_operation_limit = 100_000;
         assert!(settings.validate_input().is_ok());
+    }
+}
+
+#[cfg(test)]
+mod two_d_camera_tests {
+    use super::*;
+    use crate::scene::SceneGraph;
+
+    #[test]
+    fn legacy_runtime_settings_default_to_three_d() {
+        let settings: ProjectRuntimeSettings = ron::from_str("(fixed_hz: 30)").unwrap();
+        assert_eq!(settings.view_mode, RuntimeViewMode::ThreeD);
+        assert!(!settings.view_mode.is_2d());
+    }
+
+    #[test]
+    fn the_two_d_contract_reports_actionable_failures_in_order() {
+        let mut settings = ProjectRuntimeSettings::default();
+        settings.view_mode = RuntimeViewMode::TwoD;
+        let mut scene = SceneGraph::new();
+
+        assert_eq!(
+            two_d_camera_issue(&scene, &settings),
+            Some(TwoDCameraIssue::Unbound)
+        );
+
+        let missing = Uuid::new_v4();
+        settings.active_camera = Some(missing);
+        assert_eq!(
+            two_d_camera_issue(&scene, &settings),
+            Some(TwoDCameraIssue::Missing { uuid: missing })
+        );
+
+        let id = scene.add_root("Camera");
+        let uuid = scene.get(id).unwrap().uuid;
+        settings.active_camera = Some(uuid);
+        assert_eq!(
+            two_d_camera_issue(&scene, &settings),
+            Some(TwoDCameraIssue::NotACamera {
+                name: "Camera".to_string(),
+                uuid
+            })
+        );
+
+        scene.get_mut(id).unwrap().game_camera = Some(GameCamera::default());
+        assert_eq!(
+            two_d_camera_issue(&scene, &settings),
+            Some(TwoDCameraIssue::Perspective {
+                name: "Camera".to_string(),
+                uuid
+            })
+        );
+
+        scene.get_mut(id).unwrap().game_camera = Some(GameCamera::two_d());
+        assert_eq!(two_d_camera_issue(&scene, &settings), None);
+
+        scene
+            .get_mut(id)
+            .unwrap()
+            .game_camera
+            .as_mut()
+            .unwrap()
+            .ortho_scale = 0.0;
+        assert_eq!(
+            two_d_camera_issue(&scene, &settings),
+            Some(TwoDCameraIssue::InvalidLens {
+                name: "Camera".to_string(),
+                uuid
+            })
+        );
+
+        scene.get_mut(id).unwrap().game_camera = Some(GameCamera::two_d());
+        scene.get_mut(id).unwrap().scale = Vec3::ZERO;
+        assert_eq!(
+            two_d_camera_issue(&scene, &settings),
+            Some(TwoDCameraIssue::InvalidTransform {
+                name: "Camera".to_string(),
+                uuid
+            })
+        );
+
+        settings.view_mode = RuntimeViewMode::ThreeD;
+        assert_eq!(two_d_camera_issue(&scene, &settings), None);
     }
 }

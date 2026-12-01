@@ -81,14 +81,33 @@ pub struct AssetsImportModalState<'a> {
     pub error: Option<&'a str>,
 }
 
+/// Content-driven height used by the host so the dialog is not clipped or
+/// padded with dead space.
+pub fn assets_import_modal_height(state: &AssetsImportModalState<'_>) -> f32 {
+    let importing = matches!(state.phase, AssetsImportPhase::Importing { .. });
+    let message = state.error.is_some()
+        || matches!(
+            state.phase,
+            AssetsImportPhase::Failed | AssetsImportPhase::Completed
+        );
+    // 20 px padding + 26 px header + 206 px body + 34 px footer + three
+    // 8 px gaps = 302. The progress block adds 58 px, a message row 22 px.
+    match (importing, message) {
+        (true, true) => 396.0,
+        (true, false) => 372.0,
+        (false, true) => 336.0,
+        (false, false) => 312.0,
+    }
+}
+
 /// Dimmed backdrop that turns outside clicks into a modal dismissal.
 pub fn build_assets_import_backdrop_surface(palette: StudioUiPalette) -> UiSurface {
     let root = UiNode::new("assets.import-backdrop", UiNodeKind::Overlay)
         .with_class("assets-backdrop")
         .with_material(UiSurfaceMaterial::BackdropScrim)
         .with_layout(UiLayout::fill(UiFlow::None))
-        .with_accessibility_role(UiAccessibilityRole::Dialog)
-        .with_accessibility_label_key("electronics.footprint.import_file")
+        .with_accessibility_role(UiAccessibilityRole::Generic)
+        .with_accessibility_label_key("assets.import_title")
         .focusable()
         .with_event(UiEventBinding::command(
             UiEventKind::Click,
@@ -110,7 +129,7 @@ pub fn build_assets_import_modal_surface(
     let tokens = palette.tokens();
     let mut root = UiNode::new("assets.import-modal", UiNodeKind::FloatingPanel)
         .with_class("assets-modal assets-import-modal")
-        .with_material(UiSurfaceMaterial::ModalSurface)
+        .with_material(UiSurfaceMaterial::Opaque)
         .with_layout(UiLayout {
             flow: UiFlow::Column,
             gap: 8.0,
@@ -127,7 +146,7 @@ pub fn build_assets_import_modal_surface(
             opacity: 1.0,
         })
         .with_accessibility_role(UiAccessibilityRole::Dialog)
-        .with_accessibility_label_key("electronics.footprint.import_file")
+        .with_accessibility_label_key("assets.import_title")
         .focusable()
         .with_event(UiEventBinding::command(
             UiEventKind::KeyPress("escape".to_string()),
@@ -135,9 +154,7 @@ pub fn build_assets_import_modal_surface(
         ))
         .with_child(header(palette));
 
-    root = root.with_child(drop_zone(palette));
-    root = root.with_child(file_summary(palette, state));
-    root = root.with_child(options(palette, &state.options));
+    root = root.with_child(body(palette, state));
     if let Some(status) = progress_or_error(palette, state) {
         root = root.with_child(status);
     }
@@ -157,7 +174,7 @@ fn header(palette: StudioUiPalette) -> UiNode {
         })
         .with_child(
             UiNode::new("assets.import-modal.title", UiNodeKind::Label)
-                .with_text_key("electronics.footprint.import_file")
+                .with_text_key("assets.import_title")
                 .with_text_style(UiTextStyle {
                     role: UiTextRole::PanelTitle,
                     size_px: 13.0,
@@ -191,9 +208,179 @@ fn header(palette: StudioUiPalette) -> UiNode {
         )
 }
 
+fn body(palette: StudioUiPalette, state: &AssetsImportModalState<'_>) -> UiNode {
+    UiNode::new("assets.import-modal.body", UiNodeKind::Panel)
+        .with_layout(UiLayout {
+            flow: UiFlow::Row,
+            align_items: UiAlign::Start,
+            gap: 14.0,
+            ..UiLayout::fixed(0.0, 206.0).with_width_mode(UiSizeMode::Fill)
+        })
+        .with_child(preview_column(palette, state))
+        .with_child(import_form(palette, state))
+}
+
+fn preview_column(palette: StudioUiPalette, state: &AssetsImportModalState<'_>) -> UiNode {
+    let tokens = palette.tokens();
+    let Some(file_name) = state.file_name else {
+        return UiNode::new("assets.import-modal.dropzone-column", UiNodeKind::Panel)
+            .with_layout(UiLayout {
+                flow: UiFlow::Column,
+                align_items: UiAlign::Start,
+                gap: 4.0,
+                ..UiLayout::fixed(200.0, 206.0)
+            })
+            .with_child(drop_zone(palette));
+    };
+    let mut column =
+        UiNode::new("assets.import-modal.file", UiNodeKind::Panel).with_layout(UiLayout {
+            flow: UiFlow::Column,
+            align_items: UiAlign::Start,
+            gap: 4.0,
+            ..UiLayout::fixed(200.0, 206.0)
+        });
+    column = column.with_child(preview_tile(palette, state, file_name));
+    column = column.with_child(
+        UiNode::new("assets.import-modal.file.name", UiNodeKind::Label)
+            .with_text_value(file_name)
+            .with_text_style(UiTextStyle {
+                role: UiTextRole::PanelTitle,
+                size_px: 12.0,
+                line_height_px: 16.0,
+                weight: UiFontWeight::Bold,
+                color: tokens.text,
+                inherit_color: false,
+            })
+            .with_text_overflow(UiTextOverflow::Ellipsis)
+            .with_layout(UiLayout::fixed(0.0, 16.0).with_width_mode(UiSizeMode::Fill)),
+    );
+    let size = state
+        .file_size
+        .map(format_bytes)
+        .unwrap_or_else(|| "—".to_string());
+    let extension = file_extension(file_name);
+    column = column.with_child(
+        UiNode::new("assets.import-modal.file.meta", UiNodeKind::Label)
+            .with_text_value(format!("{size} · {extension}"))
+            .with_text_style(UiTextStyle {
+                role: UiTextRole::Monospace,
+                size_px: 10.0,
+                line_height_px: 13.0,
+                weight: UiFontWeight::Regular,
+                color: tokens.text_muted,
+                inherit_color: false,
+            })
+            .with_text_overflow(UiTextOverflow::Ellipsis)
+            .with_layout(UiLayout::fixed(0.0, 13.0).with_width_mode(UiSizeMode::Fill)),
+    );
+    column.with_child(
+        UiNode::new("assets.import-modal.file.path", UiNodeKind::Label)
+            .with_text_value(state.source_path.unwrap_or("—"))
+            .with_text_style(UiTextStyle {
+                role: UiTextRole::Monospace,
+                size_px: 10.0,
+                line_height_px: 13.0,
+                weight: UiFontWeight::Regular,
+                color: tokens.text_muted,
+                inherit_color: false,
+            })
+            .with_text_overflow(UiTextOverflow::Ellipsis)
+            .with_layout(UiLayout::fixed(0.0, 13.0).with_width_mode(UiSizeMode::Fill)),
+    )
+}
+
+fn preview_tile(
+    palette: StudioUiPalette,
+    state: &AssetsImportModalState<'_>,
+    file_name: &str,
+) -> UiNode {
+    let tokens = palette.tokens();
+    let (icon, extension) = import_format_meta(file_name);
+    let mut tile = UiNode::new("assets.import-modal.preview", UiNodeKind::Button)
+        .with_class("assets-import-preview")
+        .with_layout(UiLayout {
+            flow: UiFlow::Column,
+            align_items: UiAlign::Center,
+            justify_content: UiJustify::Center,
+            gap: 5.0,
+            ..UiLayout::fixed(200.0, 150.0)
+        })
+        .with_style(UiStyle {
+            fill: tokens.surface_alt,
+            border: tokens.border,
+            text: tokens.text,
+            border_width: 1.0,
+            radius: 5.0,
+            opacity: 1.0,
+        })
+        .with_tooltip_key("assets.import.browse")
+        .with_accessibility_label_key("assets.import.browse")
+        .with_accessibility_role(UiAccessibilityRole::Button)
+        .focusable()
+        .with_event(UiEventBinding::command(
+            UiEventKind::Click,
+            "assets.import.browse",
+        ));
+    if let Some(PreviewState::Ready { key, .. }) = state.preview.as_ref() {
+        let mut image = UiNode::new("assets.import-modal.preview.image", UiNodeKind::Label)
+            .with_layout(UiLayout::fixed(188.0, 138.0));
+        raf_ui::components::set_thumbnail_image(
+            &mut image,
+            key.clone(),
+            raf_ui::UiImageFit::Contain,
+            5.0,
+        );
+        return tile.with_child(image);
+    }
+    tile = tile
+        .with_child(
+            UiNode::new("assets.import-modal.preview.icon", UiNodeKind::Label)
+                .with_icon(
+                    UiIcon::new(icon)
+                        .with_size(UiIconSize::Custom(40))
+                        .with_tint(tokens.accent),
+                )
+                .with_layout(UiLayout::fixed(48.0, 48.0)),
+        )
+        .with_child(
+            UiNode::new("assets.import-modal.preview.format", UiNodeKind::Label)
+                .with_text_value(extension)
+                .with_text_style(UiTextStyle {
+                    role: UiTextRole::PanelTitle,
+                    size_px: 13.0,
+                    line_height_px: 16.0,
+                    weight: UiFontWeight::Bold,
+                    color: tokens.text_muted,
+                    inherit_color: false,
+                })
+                .with_layout(UiLayout::fit_content()),
+        );
+    tile
+}
+
+fn import_format_meta(file_name: &str) -> (UiIconId, String) {
+    let extension = file_extension(file_name);
+    let icon = match extension.to_ascii_lowercase().as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "tga" => UiIconId::Eye,
+        "glb" | "gltf" | "fbx" | "obj" | "stl" => UiIconId::Cube,
+        "wav" | "mp3" | "ogg" | "flac" => UiIconId::Play,
+        "rhai" | "rs" | "cpp" | "lua" | "py" => UiIconId::Script,
+        _ => UiIconId::File,
+    };
+    (icon, extension)
+}
+
+fn file_extension(file_name: &str) -> String {
+    file_name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_uppercase())
+        .filter(|extension| !extension.is_empty())
+        .unwrap_or_else(|| "FILE".to_string())
+}
+
 fn drop_zone(palette: StudioUiPalette) -> UiNode {
     let tokens = palette.tokens();
-    UiNode::new("assets.import-modal.dropzone", UiNodeKind::Panel)
+    UiNode::new("assets.import-modal.dropzone", UiNodeKind::Button)
         .with_class("assets-import-dropzone")
         .with_layout(UiLayout {
             flow: UiFlow::Column,
@@ -201,7 +388,7 @@ fn drop_zone(palette: StudioUiPalette) -> UiNode {
             justify_content: UiJustify::Center,
             gap: 6.0,
             padding: UiSpacing::xy(12.0, 10.0),
-            ..UiLayout::fixed(0.0, 120.0).with_width_mode(UiSizeMode::Fill)
+            ..UiLayout::fixed(200.0, 150.0)
         })
         .with_style(UiStyle {
             fill: tokens.surface_alt,
@@ -231,241 +418,84 @@ fn drop_zone(palette: StudioUiPalette) -> UiNode {
             UiNode::new("assets.import-modal.dropzone.icon", UiNodeKind::Label)
                 .with_icon(
                     UiIcon::new(UiIconId::File)
-                        .with_size(UiIconSize::Custom(28))
+                        .with_size(UiIconSize::Custom(34))
                         .with_tint(tokens.accent),
                 )
-                .with_layout(UiLayout::fit_content()),
+                .with_layout(UiLayout::fixed(42.0, 42.0)),
         )
         .with_child(
             UiNode::new("assets.import-modal.dropzone.hint", UiNodeKind::Label)
                 .with_text_key("app.drag_drop_hint")
                 .with_text_style(UiTextStyle::body(tokens.text))
-                .with_text_overflow(UiTextOverflow::Ellipsis)
-                .with_layout(UiLayout::fit_content()),
+                .with_text_overflow(UiTextOverflow::Wrap)
+                .with_layout(UiLayout::fixed(176.0, 30.0)),
         )
         .with_child(
-            UiNode::new("assets.import-modal.dropzone.browse", UiNodeKind::Button)
-                .with_class("asset-action")
-                .with_text_key("app.open")
-                .with_layout(UiLayout::fixed(86.0, 24.0))
-                .focusable()
-                .with_event(UiEventBinding::command(
-                    UiEventKind::Click,
-                    "assets.import.browse",
-                )),
-        )
-}
-
-fn file_summary(palette: StudioUiPalette, state: &AssetsImportModalState<'_>) -> UiNode {
-    let tokens = palette.tokens();
-    let name = state.file_name.unwrap_or("—");
-    let kind = state
-        .file_name
-        .and_then(|name| name.rsplit_once('.'))
-        .map(|(_, extension)| extension.to_ascii_uppercase())
-        .unwrap_or_else(|| "—".to_string());
-    let size = state
-        .file_size
-        .map(format_bytes)
-        .unwrap_or_else(|| "—".to_string());
-
-    let mut summary = UiNode::new("assets.import-modal.file", UiNodeKind::Panel)
-        .with_layout(UiLayout {
-            flow: UiFlow::Row,
-            align_items: UiAlign::Center,
-            gap: 12.0,
-            padding: UiSpacing::xy(8.0, 6.0),
-            ..UiLayout::fixed(0.0, 96.0).with_width_mode(UiSizeMode::Fill)
-        })
-        .with_child(preview_tile(palette, state.preview.as_ref()));
-    summary = summary.with_child(
-        UiNode::new("assets.import-modal.file.text", UiNodeKind::Panel)
-            .with_layout(UiLayout {
-                flow: UiFlow::Column,
-                gap: 3.0,
-                ..UiLayout::fixed(0.0, 0.0)
-                    .with_width_mode(UiSizeMode::Fill)
-                    .with_height_mode(UiSizeMode::FitContent)
-            })
-            .with_child(
-                UiNode::new("assets.import-modal.file.name", UiNodeKind::Label)
-                    .with_text_value(name)
-                    .with_text_style(UiTextStyle {
-                        role: UiTextRole::PanelTitle,
-                        size_px: 13.0,
-                        line_height_px: 18.0,
-                        weight: UiFontWeight::Bold,
-                        color: tokens.text,
-                        inherit_color: false,
-                    })
-                    .with_text_overflow(UiTextOverflow::Ellipsis)
-                    .with_layout(UiLayout::fixed(0.0, 18.0).with_width_mode(UiSizeMode::Fill)),
-            )
-            .with_child(
-                UiNode::new("assets.import-modal.file.meta", UiNodeKind::Label)
-                    .with_text_value(format!("{size} · {kind}"))
-                    .with_text_style(UiTextStyle {
-                        role: UiTextRole::Monospace,
-                        size_px: 10.0,
-                        line_height_px: 14.0,
-                        weight: UiFontWeight::Regular,
-                        color: tokens.text_muted,
-                        inherit_color: false,
-                    })
-                    .with_text_overflow(UiTextOverflow::Ellipsis)
-                    .with_layout(UiLayout::fixed(0.0, 14.0).with_width_mode(UiSizeMode::Fill)),
-            )
-            .with_child(
-                UiNode::new("assets.import-modal.file.path", UiNodeKind::Label)
-                    .with_text_value(state.source_path.unwrap_or("—"))
-                    .with_text_style(UiTextStyle {
-                        role: UiTextRole::Monospace,
-                        size_px: 10.0,
-                        line_height_px: 13.0,
-                        weight: UiFontWeight::Regular,
-                        color: tokens.text_muted,
-                        inherit_color: false,
-                    })
-                    .with_text_overflow(UiTextOverflow::Ellipsis)
-                    .with_layout(UiLayout::fixed(0.0, 13.0).with_width_mode(UiSizeMode::Fill)),
-            ),
-    );
-    summary
-}
-
-fn preview_tile(palette: StudioUiPalette, preview: Option<&PreviewState>) -> UiNode {
-    let tokens = palette.tokens();
-    let mut tile = UiNode::new("assets.import-modal.preview", UiNodeKind::Panel)
-        .with_class("assets-import-preview")
-        .with_layout(UiLayout {
-            flow: UiFlow::Column,
-            align_items: UiAlign::Center,
-            justify_content: UiJustify::Center,
-            gap: 4.0,
-            ..UiLayout::fixed(84.0, 84.0)
-        })
-        .with_style(UiStyle {
-            fill: tokens.surface_raised,
-            border: tokens.border,
-            text: tokens.text,
-            border_width: 1.0,
-            radius: 4.0,
-            opacity: 1.0,
-        });
-    match preview {
-        Some(PreviewState::Ready { key, .. }) => {
-            let mut image = UiNode::new("assets.import-modal.preview.image", UiNodeKind::Label)
-                .with_layout(UiLayout::fixed(78.0, 78.0));
-            raf_ui::components::set_thumbnail_image(
-                &mut image,
-                key.clone(),
-                raf_ui::UiImageFit::Contain,
-                4.0,
-            );
-            tile = tile.with_child(image);
-        }
-        Some(PreviewState::Loading) => {
-            tile = tile.with_child(preview_placeholder(
-                UiIconId::Refresh,
-                "assets.preview_loading",
-                tokens.info,
-            ));
-        }
-        Some(PreviewState::Missing) => {
-            tile = tile.with_child(preview_placeholder(
-                UiIconId::Warning,
-                "assets.missing_file",
-                tokens.danger,
-            ));
-        }
-        Some(PreviewState::Error(_)) => {
-            tile = tile.with_child(preview_placeholder(
-                UiIconId::Warning,
-                "assets.preview_error",
-                tokens.danger,
-            ));
-        }
-        Some(PreviewState::Unavailable(key)) => {
-            tile = tile.with_child(preview_placeholder(UiIconId::Warning, key, tokens.warning));
-        }
-        None => {
-            tile = tile.with_child(preview_placeholder(
-                UiIconId::File,
-                "assets.preview_unavailable",
-                tokens.text_muted,
-            ));
-        }
-    }
-    tile
-}
-
-fn preview_placeholder(icon: UiIconId, label_key: &str, tint: [u8; 4]) -> UiNode {
-    UiNode::new("assets.import-modal.preview.placeholder", UiNodeKind::Panel)
-        .with_layout(UiLayout {
-            flow: UiFlow::Column,
-            align_items: UiAlign::Center,
-            gap: 3.0,
-            ..UiLayout::fit_content()
-        })
-        .with_child(
-            UiNode::new("assets.import-modal.preview.icon", UiNodeKind::Label)
-                .with_icon(
-                    UiIcon::new(icon)
-                        .with_size(UiIconSize::Panel)
-                        .with_tint(tint),
-                )
-                .with_layout(UiLayout::fit_content()),
-        )
-        .with_child(
-            UiNode::new("assets.import-modal.preview.label", UiNodeKind::Label)
-                .with_text_key(label_key)
+            UiNode::new("assets.import-modal.dropzone.choose", UiNodeKind::Label)
+                .with_text_key("app.import_choose_file")
                 .with_text_style(UiTextStyle {
                     role: UiTextRole::Label,
-                    size_px: 9.0,
-                    line_height_px: 11.0,
-                    weight: UiFontWeight::Regular,
-                    color: tint,
+                    size_px: 11.0,
+                    line_height_px: 14.0,
+                    weight: UiFontWeight::Medium,
+                    color: tokens.accent,
                     inherit_color: false,
                 })
-                .with_text_overflow(UiTextOverflow::Ellipsis)
-                .with_layout(UiLayout::fixed(76.0, 22.0)),
+                .with_layout(UiLayout::fixed(176.0, 16.0)),
         )
 }
 
-fn options(palette: StudioUiPalette, options: &AssetsImportOptions) -> UiNode {
+fn import_form(palette: StudioUiPalette, state: &AssetsImportModalState<'_>) -> UiNode {
     let tokens = palette.tokens();
-    let mut column =
-        UiNode::new("assets.import-modal.options", UiNodeKind::Panel).with_layout(UiLayout {
+    let mut form = UiNode::new("assets.import-modal.form", UiNodeKind::Panel)
+        .with_layout(UiLayout {
+            flow: UiFlow::Column,
+            grow: 1.0,
+            gap: 8.0,
+            min_size: [0.0, 0.0],
+            ..UiLayout::fixed(0.0, 206.0).with_width_mode(UiSizeMode::Fill)
+        })
+        .with_child(
+            UiNode::new("assets.import-modal.form.title", UiNodeKind::Label)
+                .with_text_key("app.import_settings")
+                .with_text_style(UiTextStyle::panel_title(tokens.text_muted))
+                .with_layout(UiLayout::fixed(0.0, 14.0).with_width_mode(UiSizeMode::Fill)),
+        );
+    let name_group = UiNode::new("assets.import-modal.form.name-group", UiNodeKind::Panel)
+        .with_layout(UiLayout {
             flow: UiFlow::Column,
             gap: 4.0,
-            ..UiLayout::fixed(0.0, 0.0)
-                .with_width_mode(UiSizeMode::Fill)
-                .with_height_mode(UiSizeMode::FitContent)
-        });
-
-    column = column.with_child(
-        UiNode::text_input(
-            ASSETS_IMPORT_NAME_ID,
-            UiTextInput {
-                value_key: ASSETS_IMPORT_NAME_ID.to_string(),
-                placeholder_key: Some("app.name".to_string()),
-                max_length: 120,
-                multiline: false,
-                password: false,
-                submit_command: Some("assets.import.confirm".to_string()),
-            },
+            ..UiLayout::fixed(0.0, 48.0).with_width_mode(UiSizeMode::Fill)
+        })
+        .with_child(
+            UiNode::new("assets.import-modal.form.name-label", UiNodeKind::Label)
+                .with_text_key("app.name")
+                .with_text_style(UiTextStyle::body(tokens.text_muted))
+                .with_layout(UiLayout::fixed(0.0, 14.0).with_width_mode(UiSizeMode::Fill)),
         )
-        .with_class("asset-script-name")
-        .with_accessibility_label_key("app.name")
-        .with_layout(UiLayout::fixed(0.0, 30.0).with_width_mode(UiSizeMode::Fill))
-        .with_event(UiEventBinding::command(
-            UiEventKind::KeyPress("escape".to_string()),
-            "assets.import.cancel",
-        )),
-    );
-
-    column = column.with_child(
-        UiNode::new("assets.import-modal.options.scale-row", UiNodeKind::Panel)
+        .with_child(
+            UiNode::text_input(
+                ASSETS_IMPORT_NAME_ID,
+                UiTextInput {
+                    value_key: ASSETS_IMPORT_NAME_ID.to_string(),
+                    placeholder_key: Some("app.name".to_string()),
+                    max_length: 120,
+                    multiline: false,
+                    password: false,
+                    submit_command: Some("assets.import.confirm".to_string()),
+                },
+            )
+            .with_class("asset-script-name")
+            .with_accessibility_label_key("app.name")
+            .with_layout(UiLayout::fixed(0.0, 30.0).with_width_mode(UiSizeMode::Fill))
+            .with_event(UiEventBinding::command(
+                UiEventKind::KeyPress("escape".to_string()),
+                "assets.import.cancel",
+            )),
+        );
+    form = form.with_child(name_group);
+    form = form.with_child(
+        UiNode::new("assets.import-modal.form.scale-row", UiNodeKind::Panel)
             .with_layout(UiLayout {
                 flow: UiFlow::Row,
                 align_items: UiAlign::Center,
@@ -473,63 +503,65 @@ fn options(palette: StudioUiPalette, options: &AssetsImportOptions) -> UiNode {
                 ..UiLayout::fixed(0.0, 28.0).with_width_mode(UiSizeMode::Fill)
             })
             .with_child(
-                UiNode::new("assets.import-modal.options.scale-label", UiNodeKind::Label)
+                UiNode::new("assets.import-modal.form.scale-label", UiNodeKind::Label)
                     .with_text_key("app.scale")
                     .with_text_style(UiTextStyle::body(tokens.text_muted))
-                    .with_layout(UiLayout::fixed(84.0, 16.0)),
+                    .with_layout(UiLayout::fixed(52.0, 16.0)),
             )
             .with_child(
                 UiNode::range(
                     "assets.import.scale",
-                    UiRange::new("assets.import.scale", options.scale, 0.01, 100.0, 0.01),
+                    UiRange::new(
+                        "assets.import.scale",
+                        state.options.scale,
+                        0.01,
+                        100.0,
+                        0.01,
+                    ),
                 )
                 .with_class("inspector-range")
                 .with_layout(UiLayout {
                     grow: 1.0,
-                    min_size: [120.0, 24.0],
+                    min_size: [96.0, 24.0],
                     ..UiLayout::fixed(0.0, 24.0)
                 }),
             )
             .with_child(
-                UiNode::new("assets.import-modal.options.scale-value", UiNodeKind::Label)
-                    .with_text_value(format!("{:.2}×", options.scale))
+                UiNode::new("assets.import-modal.form.scale-value", UiNodeKind::Label)
+                    .with_text_value(format!("{:.2}×", state.options.scale))
                     .with_text_style(UiTextStyle::button(tokens.text_muted))
-                    .with_layout(UiLayout::fixed(56.0, 24.0).with_text_safe_area(true)),
+                    .with_layout(UiLayout::fixed(52.0, 24.0).with_text_safe_area(true)),
             ),
     );
-
-    column = column.with_child(
-        UiNode::new("assets.import-modal.options.toggles", UiNodeKind::Panel)
-            .with_layout(UiLayout {
-                flow: UiFlow::Column,
-                gap: 2.0,
-                ..UiLayout::fixed(0.0, 0.0)
-                    .with_width_mode(UiSizeMode::Fill)
-                    .with_height_mode(UiSizeMode::FitContent)
-            })
-            .with_child(toggle_row(
-                palette,
-                "assets.import-modal.options.recenter",
-                "app.reset_transform",
-                "assets.import.recenter",
-                options.recenter,
-            ))
-            .with_child(toggle_row(
-                palette,
-                "assets.import-modal.options.collider",
-                "app.collider",
-                "assets.import.collider",
-                options.generate_collider,
-            ))
-            .with_child(toggle_row(
-                palette,
-                "assets.import-modal.options.textures",
-                "app.base_color_texture",
-                "assets.import.textures",
-                options.import_textures,
-            )),
-    );
-    column
+    let toggles = UiNode::new("assets.import-modal.form.toggles", UiNodeKind::Panel)
+        .with_layout(UiLayout {
+            flow: UiFlow::Column,
+            gap: 4.0,
+            ..UiLayout::fixed(0.0, 92.0).with_width_mode(UiSizeMode::Fill)
+        })
+        .with_child(toggle_row(
+            palette,
+            "assets.import-modal.options.recenter",
+            "app.reset_transform",
+            "assets.import.recenter",
+            state.options.recenter,
+        ))
+        .with_child(toggle_row(
+            palette,
+            "assets.import-modal.options.collider",
+            "app.collider",
+            "assets.import.collider",
+            state.options.generate_collider,
+        ))
+        .with_child(toggle_row(
+            palette,
+            "assets.import-modal.options.textures",
+            "app.base_color_texture",
+            "assets.import.textures",
+            state.options.import_textures,
+        ));
+    form = form.with_child(toggles);
+    form
 }
 
 fn toggle_row(
@@ -545,7 +577,7 @@ fn toggle_row(
             flow: UiFlow::Row,
             align_items: UiAlign::Center,
             gap: 8.0,
-            ..UiLayout::fixed(0.0, 26.0).with_width_mode(UiSizeMode::Fill)
+            ..UiLayout::fixed(0.0, 28.0).with_width_mode(UiSizeMode::Fill)
         })
         .with_child(
             UiNode::new(format!("{id}.label"), UiNodeKind::Label)
@@ -569,7 +601,6 @@ fn toggle_row(
                         value: !value,
                     },
                 })
-                // The host already routes these names to its option state.
                 .with_event(UiEventBinding::command(
                     UiEventKind::Click,
                     value_key.to_string(),
@@ -726,13 +757,18 @@ fn footer(palette: StudioUiPalette, state: &AssetsImportModalState<'_>) -> UiNod
         .with_layout(UiLayout {
             flow: UiFlow::Row,
             align_items: UiAlign::Center,
+            justify_content: UiJustify::End,
             gap: 6.0,
             padding: UiSpacing::xy(0.0, 4.0),
             ..UiLayout::fixed(0.0, 34.0).with_width_mode(UiSizeMode::Fill)
         })
         .with_child(
-            UiNode::new("assets.import-modal.footer.spacer", UiNodeKind::Panel)
-                .with_layout(UiLayout::fixed(0.0, 1.0).with_width_mode(UiSizeMode::Fill)),
+            UiNode::new("assets.import-modal.footer.spacer", UiNodeKind::Panel).with_layout(
+                UiLayout {
+                    grow: 1.0,
+                    ..UiLayout::fixed(0.0, 1.0).with_width_mode(UiSizeMode::Fill)
+                },
+            ),
         )
         .with_child(
             UiNode::new("assets.import-modal.footer.cancel", UiNodeKind::Button)

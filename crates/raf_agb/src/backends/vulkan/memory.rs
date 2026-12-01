@@ -11,7 +11,7 @@ pub(super) struct Buffer {
     pub raw: vk::Buffer,
     memory: vk::DeviceMemory,
     mapped: *mut u8,
-    size: u64,
+    pub(super) size: u64,
 }
 
 impl Buffer {

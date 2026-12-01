@@ -134,11 +134,153 @@ translating support and can climb a step within its configured limit. In advance
 mode, side contacts can push dynamic bodies. Dynamic boxes test collisions
 against the curved capsule instead of its enclosing bounds.
 
-The Physics Inspector creates fixed, hinge, slider, ball and spring joints
-between two selected bodies. The joint editor takes local anchors and axes,
-angle limits in radians or slider limits in meters, optional motor and break
-threshold. Scripts can use `add_physics_joint`, `configure_joint_motion` and
-`configure_joint_spring`. Joints solve at fixed ticks in the advanced mode.
+The Physics Inspector creates any authored kind between two selected bodies:
+fixed, hinge, slider, ball, spring, rope, weld, motor, distance, cone-twist and
+breakable. The joint JSON editor takes local anchors and axes, angle limits in
+radians or slider limits in meters, optional motor and break thresholds, motor
+targets and cone-twist twist limits. Scripts can use `add_physics_joint`,
+`configure_joint_motion`, `configure_joint_spring` and
+`configure_joint_extended`. Joints solve at fixed ticks in the advanced mode.
+
+### Extended constraints (core)
+
+The data model and the deterministic constraint solver also implement `rope`,
+`weld`, `motor`, `distance`, `cone-twist` and `breakable` joints. Rope only
+resists stretching, weld locks six degrees of freedom, motor targets an angular
+position or velocity within a force budget, cone-twist clamps swing and twist,
+and breakable variants report a `JointBreak` when their impulse or force
+threshold is exceeded. Limits are 16,384 joints globally and 32 per body.
+
+All kinds serialize in scenes, are exposed by the Inspector, and use the same
+stable slugs in Rhai and inspector commands. `configure_joint_extended` accepts
+`motor_target`, `twist_limits` and `break_force`; passing `()` clears a field.
+The console/Agent `game.add` and `game.update` path accepts the same data as
+`vehicle` and `physics_joints` component JSON.
+
+### Vehicle core
+
+`VehicleConfig` and `WheelConfig` describe the torque curve, gears, final
+drive, wheelbase/track, steering, brakes and up to eight raycast-suspended
+wheels. There is exactly one mass source: `RigidBody.mass`. The vehicle JSON
+does not serialize a second mass field (a legacy `mass` key is ignored);
+inertia is derived from that mass and the body/wheel geometry. A vehicle node
+without a finite, positive `RigidBody.mass` is not simulated with an invented
+default; telemetry reports `VehicleIssue::InvalidMass`.
+
+`PhysicsWorld::step_vehicle(scene, body, config, controls, dt, gravity)` and
+`step_authored_vehicle(scene, body, controls, dt, gravity)` apply suspension,
+tire forces, drive/brake forces and anti-roll to an existing dynamic body. The
+terrain-aware variants add an `Option<&dyn VehicleTerrainQuery>` argument:
+`step_vehicle_with_terrain` and `step_authored_vehicle_with_terrain`. They
+raycast the resident LOD0 terrain heightfield in addition to the AABB broad
+phase, pick the closest valid support, use the terrain face normal, and combine
+the wheel friction with the sampled layer friction. A terrain miss or an
+exhausted query budget keeps the AABB fallback. `vehicle_state(uuid)` retains
+gear/steering/suspension state and `reset_vehicle(uuid)` clears it. Mass
+properties are cached once per solver step, and wheel samples use fixed arrays.
+The only per-tick terrain allocation is the small tick-scoped XZ sample cache.
+
+Terrain query budgets are deterministic and tick-scoped: at most two queries
+per wheel (one raycast and one material sample, cached by exact world XZ), at
+most 16 per vehicle, and 512 per fixed tick across all vehicles. Samples never
+survive `begin_vehicle_tick` or a standalone `step_vehicle` call.
+
+The automatic gearbox retains forward gears plus one bounded reverse state
+(`reverse_ratio`, `reverse_max_speed`). Reverse is driven only by the generic
+service brake: holding it at a standstill engages reverse, throttle or
+releasing the brake leaves it. Telemetry reports `reverse` beside `gear`;
+wheel angular speeds carry the reverse sign.
+
+The tire solver uses a simple deterministic slip curve: lateral slip angle is
+linear to `tire_peak_slip_angle` and then falls off by `tire_slip_falloff`;
+longitudinal demand is exact up to the grip limit and saturates beyond it.
+Bounded lateral/longitudinal load transfer shifts `wheel_normal_force` using
+`tire_load_transfer` and `center_of_mass_height`. The combined impulse is still
+clamped by the friction circle, preserving braking and handbrake behavior.
+
+`RuntimeWorld` auto-steps every valid node with a `vehicle` component and an
+enabled dynamic rigid body once per fixed tick, in scene order. The node name
+and tags are irrelevant. `RuntimeWorld::vehicle_telemetry()` exposes bounded
+snapshots (`speed`, `forward_speed`, `engine_rpm`, `gear`, `reverse`,
+`steering`, wheel compression/contact/angular speed, suspension force and
+normal load) for HUDs, inspectors and Rhai. The last snapshot is also copied
+into the script view so scripts read the previous tick's state.
+
+#### Vehicle input
+
+Controls come only from project input actions/axes. Missing bindings produce
+zero; the runtime never guesses WASD. Supported names:
+
+| Control | Axis | Digital action |
+| --- | --- | --- |
+| Throttle | `wheeled.throttle` (0..1) | `wheeled.throttle` |
+| Steering | `wheeled.steer` (-1..1) | `wheeled.steer_left`, `wheeled.steer_right` |
+| Service brake | `wheeled.brake` (0..1) | `wheeled.brake` |
+| Handbrake | `wheeled.handbrake` (0..1) | `wheeled.handbrake` |
+
+An analog axis wins over its digital action. The same mapping is used by the
+player and by in-place editor Play because both drive `RuntimeWorld`. Reverse
+does not consume a separate key: the service brake engages the automatic
+reverse state while the vehicle is nearly stopped.
+
+#### Vehicle Rhai API
+
+- `set_vehicle_controls(body, throttle, brake, handbrake, steer)` validates a
+  finite throttle/brake/handbrake in 0..1 and steering in -1..1.
+- `clear_vehicle_controls(body)` removes the script override.
+- `reset_vehicle(body)` clears the override and retained gear/steering/
+  suspension state on the next fixed tick.
+- `vehicle_state(body)` returns a record with `mass`, `valid`, `issue`,
+  `wheel_count`, `speed`, `forward_speed`, `rpm`, `gear`, `steering`,
+  `wheel_compression`, `wheel_contact`, `wheel_angular_velocity` and
+  `suspension_force`. `reverse` and `wheel_normal_force` are exposed on the
+  core telemetry record and step report; the Rhai map does not add them yet.
+
+All functions reject entities without a vehicle component, without an enabled
+dynamic body or without a positive `RigidBody.mass`.
+
+The Physics Inspector edits the same JSON (without mass), shows read-only
+telemetry, and the editor viewport draws line-only wheel/suspension gizmos for
+selected vehicles with a hard segment budget.
+
+Vehicle v1 limits: suspension raycasts test AABB colliders and resident terrain
+LOD0 pages, but there are no terrain page loads beyond the existing streaming
+budget. The tire model is a deterministic slip/load-transfer approximation, not
+a full Pacejka model. The handbrake still applies to every wheel rather than
+per-wheel. Wheel meshes and editor tire tuning remain future work; tire and
+reverse fields are edited through the vehicle component JSON.
+
+### Terrain collision (runtime)
+
+`RuntimeTerrainSet` discovers scene nodes with a `TerrainComponent`, loads the
+`.rterrain` manifest and streams procedural LOD0 pages per node. Height
+exaggeration is applied to the samples. Only the node's XZ translation is
+considered; rotation and scale are ignored. Missing assets or invalid
+manifests are reported as runtime diagnostics and do not abort startup.
+
+Queries include `height_at`, `sample_at` (height, face normal, slope, dominant
+layer, friction), DDA `raycast` with the same fixed `p00–p11` diagonal as the
+mesh, `capsule_support`, and box penetration/resolution. Only resident LOD0
+pages participate; a missing page returns no hit instead of an invented plane.
+Raycasts share a 512-cell budget across all terrain nodes.
+
+`move_character_with_terrain` keeps the existing AABB move-and-slide, then
+applies terrain support, landing, bounded step-up, slope blocking above
+`max_slope_degrees`, and vertical correction. `move_character` remains the
+no-terrain wrapper. Dynamic boxes sample the four bottom AABB corners, correct
+vertical penetration, apply layer friction/restitution (terrain restitution is
+0.0), and slide downhill above 40°.
+
+Budgets: 2 page builds per fixed tick globally (UUID order, deterministic
+rotation), a 3×3 critical LOD0 ring (up to 5×5 retained), 4 critical spawn
+builds per node, and 8 pages in flight. Generation is synchronous; the budget
+limits per-tick latency, not total startup cost. Beyond the critical ring and
+resident LOD0 streamer pages there is no collision.
+
+Limits: no road carve, no on-disk RTH1/RTW1 page loader, no RTW layer pages in
+runtime, no terrain Rhai/editor commands, and no render chunk meshes in the
+runtime pass.
+
 ## Development overlays and transform animation
 
 Open **Project Settings → Runtime** before Play. **Animation debug in Play**

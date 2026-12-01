@@ -14,6 +14,137 @@ Presentation source checks: `python -B tools/check_rafui_cost_contracts.py`.
 This catches direct blocking operations in the guarded modules only; it is
 not a proof about indirect calls, aliases, macros, or overall frame cost.
 
+## Navigation
+
+Navigation is session-local editor state, not a scene component. `/navigation.bake`
+builds a navmesh from visible scene floors, obstacles and editable topology, or
+loads a persisted asset. The bake accepts `cell_size` (0.05-4.0 m) and
+`tile_size` (0.5-256 m, at least one cell). It returns profile, tile, polygon,
+revision, hash and bounded warning counts.
+
+```text
+/navigation.bake cell_size=0.4 tile_size=16
+/navigation.bake path=navigation/main.rafnav write=true overwrite=true
+/navigation.bake path=navigation/main.rafnav
+/navigation.bake path=navigation/main.rafnav rebuild=true write=true overwrite=true
+/navigation.bake path=navigation/main.rafnav dry_run=true
+/navigation.info
+/navigation.debug on
+/navigation.debug navmesh=true paths=false agents=true tiles=true
+/navigation.debug off
+```
+
+With `path`, the command resolves the reference below `<project>/assets`, requires
+the `.rafnav` extension and uses the versioned, checksummed document implemented
+by `raf_navigation::persist` (navmesh tiles, polygons, portals, off-mesh links,
+bake settings and the authored lane graph). `write=true` bakes and atomically
+replaces the file only when `overwrite=true`; without `write`, an existing asset
+is loaded and no bake runs. `rebuild=true` (or `invalidate=true`) explicitly
+marks the loaded mesh stale before baking. `dry_run=true` reports the would-load
+or would-write counts/hash without changing editor state or files. Loading a
+persisted navmesh skips re-bake and survives an editor restart.
+
+`navigation.info` reports the baked revision, tiles, polygons, crowd, traffic
+lane/signal/crossing counts, obstacle version, flow-field count, queue depth,
+streaming work, HPA* staleness and persisted-asset cache state. `navigation.debug`
+toggles a transient viewport overlay; the flags are never saved with the project.
+The overlay draws navmesh polygon edges, recorded paths, crowd agents with
+velocity/target markers and tile bounds coloured by streaming state. It is
+hard-capped at 4096 line segments.
+
+Runtime integration owns `NavDataSet`, `CrowdSim`, `TrafficSim`, `ObstacleSet`,
+`FlowFieldSet`, `PathRequestQueue` and `StreamingManager`. `nav_bake` prefers a
+configured persisted asset and falls back to a fresh bake; cache probes compare
+file size and modification time before re-reading or decoding. Navigation
+advances once per fixed tick after physics/animation with deterministic work
+budgets: four path requests and 200,000 A* expansions per tick by default, at
+most one streaming tile operation, one small HPA* rebuild, one stale flow-field
+rebuild and bounded crowd replanning. While HPA* is stale, path queries use flat
+A*. Obstacle and streaming changes call the crate's stale-path refresh hooks and
+never block the frame on unbounded work.
+
+Script access is available in Rhai through `nav_bake`, `nav_path`, `nav_nearest`,
+`nav_sample`, `crowd_spawn`, `crowd_set_target`, `traffic_spawn`,
+`traffic_request_crossing`, `traffic_lane_create`, `traffic_lane_update`,
+`traffic_lane_set_points`, `traffic_lane_set_width`, `traffic_lane_set_speed`,
+`traffic_lane_connect`, `traffic_signal_create`, `traffic_signal_set_phase`,
+`traffic_signal_set_duration`, `traffic_crossing_create` and
+`traffic_crossing_set_signal`. All coordinates must be finite; ids are positive
+integers; lane widths, speeds, signal phase durations and collection budgets are
+validated; path output is capped at 512 points. Imported mesh assets are baked as
+their authoring box until mesh-accurate baking exists. Traffic authoring order is
+lanes first, then a crossing (signal 0), then the signal that references the
+crossing, and finally `traffic_crossing_set_signal`.
+
+`/script.run` attaches a bounded scene-only navigation host: `nav_bake`,
+`nav_path`, `nav_nearest` and `nav_sample` work on the cloned scene. Crowd and
+traffic simulation remain Play/runtime-only in that mode and return an explicit
+host error instead of simulated results.
+
+The same `navigation.bake/info/debug` commands are reachable from an attached
+editor with `raf attach command navigation.bake ...`, `raf command
+navigation.bake ... --params '{"write":true}'` and MCP `raf_command`. They are
+listed in the project capability catalog; no dedicated MCP tool is required.
+
+## Terrain authoring
+
+Terrain Root documents (`assets/<path>.rterrain`) own regions and page records.
+Every XZ coordinate in the commands below is **terrain-local meters** in the
+`0..=size_m` space, the same space used by region bounds, brushes, raycasts and
+page origins. They are not world or screen coordinates.
+
+### `terrain.paint fill=true`
+
+`fill=true` writes one material layer with hard-edged, normalized weights. It
+is deterministic, bounded by `max_pages`, honors `dry_run=true` and records one
+undo entry (`undo_token`).
+
+```text
+/terrain.paint path=terrain/hills.rterrain region=<uuid> fill=true layer=1
+/terrain.paint path=terrain/hills.rterrain region=<uuid> fill=true layer=1 dry_run=true
+/terrain.paint path=terrain/hills.rterrain region=<uuid> fill=true x=64 z=64 radius=12 layer=1 strength=0.8
+```
+
+- Without `x`, `z` or `radius`, the whole selected region is filled. A legacy
+  world without region records fills the whole terrain.
+- With `x`, `z` and `radius`, the circle is clipped to the selected region and
+  to `stroke_bounds` when present. `radius` is required in that form.
+- `layer` accepts an index, layer id, layer name or material path. Hidden and
+  locked layers are rejected.
+- `strength` is the blend toward the layer's one-hot weight, `0..=1`, default
+  `1`. The stored weights always sum to 255 after quantization.
+- Filling an empty region authors its missing height/layer pages even when the
+  selected layer already matches the generated default (layer 0). A successful
+  fill therefore changes the region from `pages=0` to authored pages.
+- `max_pages` defaults to 256 and is capped at 256. A region fill that would
+  touch more pages fails without writing.
+- The JSON result includes `fill`, `mode="fill"`, `fill_scope` (`region`,
+  `world` or `radius`), `center`, `radius_m`, `bounds`, `layer`, `layer_name`,
+  `layer_count`, `strength`, page/sample counters and `undo_token`.
+
+### `terrain.region.split` points/lasso
+
+Besides the rectangle form (`axis=x|z`, `at`), a split accepts a polygon or
+lasso in terrain-local coordinates:
+
+```text
+/terrain.region.split path=terrain/hills.rterrain region=<uuid> points=[[8,8],[40,8],[40,24],[8,24]] new_name=Ridge
+/terrain.region.split path=terrain/hills.rterrain region=<uuid> points=[[20,50],[44,52],[40,60]] lasso=true new_name=Scree
+/terrain.region.split path=terrain/hills.rterrain region=<uuid> points=[[20,50],[44,52],[40,60]] mode=lasso new_name=Scree
+```
+
+`points` (aliases `polygon`, `lasso`) is an array of `[x,z]` pairs with at least
+3 vertices; the limit is `TERRAIN_MAX_REGION_POLYGON_POINTS`. Every vertex must
+be inside the source region bounds. `lasso=true` or `mode=lasso` stores the
+shape as a lasso; otherwise it is stored as a polygon. The selection is reduced
+to its bounding slab on the longer axis, falling back to the other axis when a
+vertex sits exactly on the region's low edge. The created region owns the high
+slab (for an X split, `selection.min_x..region.max_x`) and keeps the
+polygon/lasso for point selection and brushes. Page bytes stay shared; a split never
+duplicates the heightfield. The JSON result reports `points`, `lasso`,
+`coordinate_space="terrain_local"`, `created` (with `shape` and `bounds`),
+`pages_moved` and `undo_token`.
+
 ## Shapes and precise dimensions
 
 The shared shape catalog contains `empty`, `cube`, `sphere`, `plane`,
@@ -94,7 +225,7 @@ applied through `game.update`. Bindings use explicit, one-to-one node paths.
 The optional `surface` object controls base-color appearance:
 
 ```json
-{"texture":"assets/generated/wall.png","tiling":[2,2],"unlit":false,"double_sided":true,"opacity":1.0}
+{"texture":"generated/wall.png","tiling":[2,2],"unlit":false,"double_sided":true,"opacity":1.0}
 ```
 
 `pivot` is `center`, `base` or `corner` and chooses the local anchor used for
@@ -227,6 +358,25 @@ overwrite the startup camera project setting.
 The Agent tool `camera_activate` is a typed wrapper for
 `game.camera action=activate`. `scene_camera` covers all camera actions.
 
+## Project settings from attached clients
+
+`project.settings.set` accepts only `fixed_hz`, `enable_physics`, `enable_audio`,
+`active_camera`, `world_streaming_enabled`, `particle_runtime` and
+`render_profile`. Values are validated before `project.ron` is written; an
+unknown key or an invalid camera/frequency is rejected without a partial save.
+`render_profile` maps to the existing viewport-resolution, geometry-detail and
+texture-quality policies (`efficient`, `adaptive`, `detailed`) instead of
+inventing a second render setting.
+
+## Asset references and deletion
+
+Texture references are resolved under the project `assets/` directory. A
+leading `assets/` prefix is normalized exactly once, so
+`assets/generated/wall.png` is stored as `generated/wall.png` and never becomes
+`assets/assets/generated/wall.png`. Missing texture files are rejected with the
+resolved path. `assets.delete` applies the same normalization and refuses a
+still-referenced asset unless `force=true`.
+
 ## Runtime service authoring
 
 Use Project Settings for progress policy and local folder permissions. Existing
@@ -301,8 +451,20 @@ so an agent can talk to an open interface or to a headless process without
 importing a Console screen. Real execution still requires a project and a
 domain executor; the protocol does not fake mutations.
 
-Attached Agent, CLI and MCP commands cannot activate Play, Stop or Runtime.
-Scene, asset and CAD commands remain reversible document-editing operations.
+Attached Agent, CLI and MCP clients can gather runtime evidence without
+editor chrome: `runtime.capture` runs the real `aurarafi-player --headless`
+path for bounded deterministic frames, and `runtime.state` reads fixed ticks,
+entity count, active camera, script errors, budget and the last report. Both
+are read-only with respect to the scene.
+
+Runtime control is an explicit side effect. `runtime.play`, `runtime.pause`,
+`runtime.step` and `runtime.stop` require `confirm=true`; `headless` defaults
+to true. In headless mode play/step run a bounded player session (play defaults
+to 30 frames, step to 1) and return frames plus the report. Pause and stop have
+no persistent headless process to control. With `headless=false`, an attached
+editor uses its live runtime when one exists; when none exists, play/step fall
+back to the headless player and pause/stop fail with a clear diagnostic. The
+manual editor Play controls are unchanged.
 
 ### Manual native runtime controls
 
@@ -310,9 +472,10 @@ In a Game project, the native top bar exposes Play, Pause, one-fixed-tick Step
 and Stop. With both console gates enabled, the local console also accepts
 `/runtime.play`, `/runtime.pause`, `/runtime.resume`, `/runtime.step`,
 `/runtime.stop`, `/runtime.reload` and `/runtime.next`, without arguments.
-These commands are manual host controls, not document mutations or Agent
-tools. Attached requests are explicitly rejected. `/runtime.next` selects
-another active separate-window instance. See [Local Runtime](LOCAL_RUNTIME.md).
+These commands are manual host controls, not document mutations. Attached
+clients use the confirm-gated commands above instead of pretending the local
+console accepted an argument-free request. `/runtime.next` selects another
+active separate-window instance. See [Local Runtime](LOCAL_RUNTIME.md).
 
 ### Headless CLI and MCP adapters
 
@@ -338,7 +501,8 @@ available on command requests where relevant. Mutations return a revision,
 diff, verification status and undo token when the host can provide one. The
 headless adapter currently exposes project/workspace/capability inspection and
 project creation/opening; domain mutation commands require an attached editor
-executor. Play, Stop and Runtime are deliberately not exposed.
+executor. Runtime capture/state and confirm-gated runtime control require an
+attached Game editor because they need its live scene or runtime host.
 
 ## Syntax
 
@@ -362,7 +526,11 @@ history. `/` alone maps to `/help`.
 | `/session.open session=<name-or-uuid>` | Activates a session after preserving dirty work. |
 | `/session.rename session=<name-or-uuid> name=<name>` | Renames a session without changing its storage identity. |
 | `/session.duplicate source=<name-or-uuid> name=<name>` | Copies session documents into a new session. |
+| `/session.mount_ui session=<name-or-uuid> path=<project-relative-ron>` | Validates a RafUI document and writes it to the session-owned `ui.ron`; omit `path` to keep the current file or create a blank one. |
 | `/session.remove session=<name-or-uuid>` | Removes a non-active registry entry and retains files for recovery. |
+| `/project.settings.set settings=<json-object>` | Persists whitelisted project settings. Requires `confirm=true` for attached clients. |
+| `/assets.delete path=<asset> [force=true]` | Deletes one existing project asset. Referenced assets require `force=true`; attached clients require `confirm=true`. |
+| `/assets.refresh` | Schedules a fresh worker-backed asset catalog scan. |
 | `/ui.document.read path=<project-relative-ron>` | Reads a UI document and its exact revision. |
 | `/ui.document.create path=<project-relative-ron> name=<name>` | Creates a distinct blank UI document. |
 | `/ui.document.apply path=<project-relative-ron> revision=<revision> edits=<json-array>` | Applies validated atomic document edits, including presentation mounts. |
@@ -438,7 +606,10 @@ tools are `project_summary`, `scene_outline`, `scene_query`,
 `scene_spatial_map`, `scene_check_overlaps`, `scene_diff`, `scene_design_audit`,
 `scene_inspect`, `mesh_asset_inspect`, `selection_get`, `assets_catalog`,
 `assets_recommend`, `asset_inspect`, `scripts_catalog`, `project_health`, and
-`scene_verify`.
+`scene_verify`. Runtime-intent and gameplay turns also expose `runtime_capture`,
+`runtime_state` and, outside Inspect, `runtime_control`. Session, project-settings
+and asset-delete/refresh tools are advertised only for matching intent so the
+contextual pack stays within its 76-tool budget.
 Authoring tools such as `scene_build`, `scene_reconcile`, `scene_repair`, `scene_create_group`, `scene_create`,
 `scene_update`, `scene_reparent`, `scene_delete`, `scene_duplicate`,
 `scene_snap`, `scene_arrange`, `scene_instantiate_template`, `light_create`,

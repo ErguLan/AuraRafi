@@ -42,6 +42,10 @@ impl Backend for Recorder {
         true
     }
 
+    fn supports_frame_mesh_patches(&self) -> bool {
+        true
+    }
+
     unsafe fn patch(&mut self, _: &mut u32, _: ResourcePatch<'_>) -> Result<()> {
         Ok(())
     }

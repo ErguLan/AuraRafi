@@ -49,9 +49,36 @@ pub enum InspectorDropdown {
     Collider,
     BodyType,
     Texture,
+    MaterialDocument,
+    MaterialBaseColor,
+    MaterialMetallicRoughness,
+    MaterialNormal,
+    MaterialEmissive,
+    MaterialOcclusion,
     Parameter { source: Option<usize>, index: usize },
     BehaviorSource,
     PrefabSource,
+}
+
+/// Which precedence branch produced the material shown in the Inspector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaterialSourceView {
+    /// The scene owns the complete inline MaterialAsset.
+    Inline,
+    /// The referenced .rafmat document is authoritative.
+    Document,
+    /// The document failed to load and the inline snapshot is displayed.
+    InlineFallback,
+}
+
+/// Resolved material payload plus its source for one Inspector build.
+#[derive(Debug, Clone)]
+pub struct MaterialSectionResolution {
+    pub asset: raf_core::scene::MaterialAsset,
+    pub source: MaterialSourceView,
+    /// Normalized document path when the reference declared one.
+    pub document: Option<String>,
+    pub diagnostic: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -179,9 +206,12 @@ pub fn build_inspector_surface_with_unit(
         view,
         display_unit,
         &[],
+        None,
     )
 }
 
+/// Builds the Game inspector with the project asset catalog and, when known,
+/// the active project root used to resolve .rafmat material documents.
 pub fn build_inspector_surface_with_assets(
     palette: StudioUiPalette,
     scene: &SceneGraph,
@@ -191,6 +221,7 @@ pub fn build_inspector_surface_with_assets(
     view: InspectorViewState,
     display_unit: DisplayUnit,
     project_assets: &[String],
+    project_root: Option<&std::path::Path>,
 ) -> UiSurface {
     let body = content(
         palette,
@@ -200,6 +231,7 @@ pub fn build_inspector_surface_with_assets(
         view,
         display_unit,
         project_assets,
+        project_root,
     );
     build_inspector_with_content(palette, transition, view, body)
 }

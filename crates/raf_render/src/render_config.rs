@@ -251,6 +251,7 @@ impl RenderConfig {
             fog_enabled: true,
             textures_enabled: true,
             max_texture_size: 512,
+            max_point_lights: 8,
             max_triangles: 20_000,
             frame_budget_ms: 33.0,
             ambient_intensity: 0.25,
@@ -264,7 +265,7 @@ impl RenderConfig {
         Self {
             use_gpu: true,
             specular_enabled: true,
-            max_point_lights: 4,
+            max_point_lights: 12,
             shadows_enabled: true,
             shadow_resolution: 1024,
             bloom_enabled: true,
@@ -445,6 +446,23 @@ impl RenderConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lighting_profiles_are_exact_and_monotonic() {
+        let potato = RenderConfig::potato().resource_profile();
+        let low = RenderConfig::low().resource_profile();
+        let medium = RenderConfig::medium().resource_profile();
+        let high = RenderConfig::high().resource_profile();
+
+        assert_eq!(potato.max_point_lights, 0);
+        assert_eq!(low.max_point_lights, 8);
+        assert_eq!(medium.max_point_lights, 12);
+        assert_eq!(high.max_point_lights, 16);
+        assert!(potato.max_point_lights <= low.max_point_lights);
+        assert!(low.max_point_lights <= medium.max_point_lights);
+        assert!(medium.max_point_lights <= high.max_point_lights);
+        assert_eq!(high.max_point_lights, 16);
+    }
 
     #[test]
     fn cpu_policy_disables_gpu_features() {

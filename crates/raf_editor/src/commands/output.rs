@@ -37,6 +37,21 @@ impl CommandOutput {
         }
     }
 
+    /// Choose changed or info from one validated boolean. Domain commands use
+    /// this for dry-run branches that share the exact same result payload.
+    pub fn changed_or_info(
+        title: impl Into<String>,
+        lines: Vec<String>,
+        json: Value,
+        changed: bool,
+    ) -> Self {
+        if changed {
+            Self::changed(title, lines, json)
+        } else {
+            Self::info(title, lines, json)
+        }
+    }
+
     pub fn warning(title: impl Into<String>, lines: Vec<String>, json: Value) -> Self {
         Self {
             level: CommandLevel::Warning,

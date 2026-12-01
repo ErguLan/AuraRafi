@@ -53,6 +53,8 @@ impl NativeEditorApplication {
         let mut queue_hierarchy_refresh = false;
         let mut project_save_requested = false;
         let mut refresh_workbench_after_input = false;
+        // A terrain region/measure pick owns the primary press for this frame.
+        let mut terrain_pointer_consumed = false;
 
         if self.exit_confirmation_open {
             self.process_exit_confirmation_frame();
@@ -286,7 +288,8 @@ impl NativeEditorApplication {
                     runtime.active_frame_activity().label(),
                     runtime.active_frame_reason_label(),
                     runtime.canvas_status_label(),
-                    runtime.game_viewport().camera_navigation_active,
+                    runtime.game_viewport().camera_navigation_active
+                        || runtime.game_viewport().transform_drag_active(),
                 );
                 let selected = selected_before_input.clone();
                 let compass_state = if runtime.project_type() == ProjectType::Game
@@ -330,6 +333,33 @@ impl NativeEditorApplication {
                         );
                     }
                 }
+                workbench.sync_navigation_panel(runtime.navigation().panel_view());
+                workbench.sync_terrain_panel(runtime.terrain().panel_view());
+                let terrain_reference = workbench.terrain_asset_reference().trim().to_string();
+                if !terrain_reference.is_empty()
+                    && runtime.terrain().reference() != terrain_reference.as_str()
+                {
+                    runtime.terrain_mut().set_reference(terrain_reference);
+                    let _ = runtime.terrain_mut().refresh();
+                }
+                let terrain_cursor = if workbench.terrain_sculpt_active()
+                    && workbench.terrain_tool().uses_brush_cursor()
+                {
+                    crate::native_workbench::project_brush_cursor(
+                        runtime,
+                        &self.scene,
+                        workbench.terrain_asset_reference(),
+                        workbench.host().session().interaction.pointer_position(),
+                        &workbench.terrain_brush_settings(),
+                        workbench.terrain_tool(),
+                    )
+                } else {
+                    None
+                };
+                workbench.sync_terrain_brush_cursor(terrain_cursor);
+                workbench.sync_terrain_view_geometry(runtime, &self.scene);
+                workbench.sync_terrain_thumbnails();
+                workbench.sync_lighting_bake_panel(crate::lighting_bake_panel::runtime_view(runtime));
                 workbench.sync(
                     runtime.layout(),
                     &self.scene,
@@ -776,6 +806,12 @@ impl NativeEditorApplication {
                         }
                     }
                     if runtime.project_type() == ProjectType::Game {
+                        terrain_pointer_consumed = workbench.process_terrain_viewport_input(
+                            runtime,
+                            &self.scene,
+                            self.input.snapshot(),
+                            &mut domain_intents,
+                        );
                         let (console_outputs, saved_document) = apply_workbench_intents(
                             runtime,
                             &mut self.scene,
@@ -949,6 +985,17 @@ impl NativeEditorApplication {
                 }
                 runtime.request_ui_frame();
             }
+            if dispatched.iter().any(|command| command == "terrain.sculpt.toggle") {
+                let reference = self
+                    .workbench
+                    .as_mut()
+                    .and_then(|workbench| workbench.toggle_terrain_sculpt());
+                if let Some(reference) = reference {
+                    runtime.terrain_mut().set_reference(reference);
+                    let _ = runtime.terrain_mut().refresh();
+                }
+                runtime.request_ui_frame();
+            }
             if dispatched
                 .iter()
                 .any(|command| command == crate::application_menu::command::PROJECT_SAVE)
@@ -971,8 +1018,11 @@ impl NativeEditorApplication {
                         runtime.apply_project_settings(&project.settings);
                     }
                 }
-                let viewport_update =
-                    runtime.update_game_input(self.input.snapshot(), &mut self.scene);
+                let viewport_update = if terrain_pointer_consumed {
+                    crate::panels::viewport_controller::NativeViewportUpdate::default()
+                } else {
+                    runtime.update_game_input(self.input.snapshot(), &mut self.scene)
+                };
                 if let Some(key) = runtime.game_viewport_mut().placement_notice.take() {
                     if let Some(workbench) = self.workbench.as_mut() {
                         workbench.authoring_status(key);
@@ -1062,6 +1112,83 @@ impl NativeEditorApplication {
         };
         let target_size = [host.width(), host.height()];
         let project_open = self.project.is_some() && !self.agents_open;
+        if self.project_warmup_pending && self.agents_open {
+            // The Agent surface owns the window; do not flash the Hub after it
+            // closes just to warm a project that is already visible.
+            self.project_warmup_pending = false;
+        }
+        if self.project_warmup_pending
+            && !loading_active
+            && project_open
+            && runtime.project_type() == ProjectType::Game
+        {
+            // Build the first project scene packet under the Hub. The Hub stays
+            // visible for this one frame, so the 88 MiB upload happens behind a
+            // real surface instead of freezing the freshly opened workbench.
+            self.project_warmup_pending = false;
+            let Some(studio) = self.studio.as_mut() else {
+                runtime.cancel_frame();
+                self.input.begin_frame();
+                return;
+            };
+            let preview = self.workbench.as_ref().and_then(|workbench| {
+                workbench.animation_preview_scene(
+                    &self.scene,
+                    &runtime.game_viewport().selected,
+                )
+            });
+            if let Some(canvas) = runtime.render_game_canvas(&self.scene, preview) {
+                let mut layer = studio.compositor_layer(
+                    self.input.scale_factor() as f32,
+                    target_size,
+                );
+                let rendered = host.render_editor_layers(
+                    compositor,
+                    Some(canvas),
+                    std::slice::from_mut(&mut layer),
+                    |key| raf_core::i18n::t(key, self.settings_state.language),
+                );
+                observe_editor_presentation(host, &rendered);
+                let deferred = rendered
+                    .as_ref()
+                    .is_ok_and(|frame| frame.metrics.presents == 0);
+                if let Some(error) = rendered.as_ref().err().cloned() {
+                    runtime.note_composition_failure(error);
+                } else {
+                    runtime.note_composition_success();
+                }
+                if deferred {
+                    runtime.cancel_frame();
+                    self.input.begin_frame();
+                    return;
+                }
+                let scene_rendered = runtime.scene_rendered_this_frame();
+                let scene_metrics = runtime.graphics().snapshot().last_frame_metrics;
+                let frame_cpu_ms = scene_metrics.frame_cpu_ms;
+                let frame_gpu_ms =
+                    if scene_rendered && scene_metrics.gpu_timing_sampled {
+                        scene_metrics.gpu_frame_ms
+                    } else {
+                        0.0
+                    };
+                let presented_at = self.started_at.elapsed().as_secs_f64();
+                let total_cpu_ms = redraw_started_at.elapsed().as_secs_f32() * 1000.0;
+                runtime.finish_frame(
+                    presented_at,
+                    frame_cpu_ms,
+                    frame_gpu_ms,
+                    total_cpu_ms,
+                );
+                self.input.begin_frame();
+                if let Some(window) = self.window.as_ref() {
+                    window.request_redraw();
+                }
+                return;
+            }
+            runtime.cancel_frame();
+            self.input.begin_frame();
+            return;
+        }
         let studio_model = (!project_open)
             .then(|| {
                 self.studio
@@ -1229,6 +1356,13 @@ impl NativeEditorApplication {
             }
             // Input commits can change the document after the pre-input sync.
             // Present and publish the resulting surface in this same frame.
+            let navigation_panel_changed =
+                workbench.sync_navigation_panel(runtime.navigation().panel_view());
+            let terrain_panel_changed = workbench.sync_terrain_panel(runtime.terrain().panel_view());
+            let lighting_panel_changed =
+                workbench.sync_lighting_bake_panel(crate::lighting_bake_panel::runtime_view(runtime));
+            refresh_workbench_after_input |=
+                navigation_panel_changed || terrain_panel_changed || lighting_panel_changed;
             if refresh_workbench_after_input {
                 let selected = runtime.game_viewport().selected.clone();
                 let compass = if runtime.project_type() == ProjectType::Game

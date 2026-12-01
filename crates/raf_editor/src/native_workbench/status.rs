@@ -38,6 +38,11 @@ impl NativeGameWorkbench {
     ///
     /// The console block keeps the bounded player log tail and the machine
     /// fields in JSON while the row itself shows the human message.
+    /// Brings the Console tab forward for a console-only runtime failure.
+    pub fn focus_console(&mut self) -> bool {
+        self.bottom_dock.select("console")
+    }
+
     pub fn log_runtime_entry(&mut self, entry: crate::native_game_runtime::RuntimeConsoleEntry) {
         let crate::native_game_runtime::RuntimeConsoleEntry {
             level,

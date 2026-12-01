@@ -1,8 +1,9 @@
 # Raf CLI and MCP Quickstart
 
 This is the human-facing beta guide for using the editor as an attached
-authoring host. It is intentionally limited to editable project documents:
-Play, Stop, and Runtime are not available.
+authoring host. Editable project documents are the primary surface; runtime
+capture, state and confirm-gated control are available only through an attached
+Game editor. Manual Play UI is not replaced by these tools.
 
 ## 1. Build the CLI
 
@@ -89,6 +90,32 @@ The response references a PNG saved inside the project at
 frame; named angles render a read-only offscreen capture. The MCP adapter
 returns the PNG as image content when the artifact is available, and the native
 Agent attaches it to its next model turn automatically.
+
+For runtime evidence, capture deterministic player frames and read the report:
+
+```text
+raf attach --project D:\Games\HorseDemo command runtime.capture --params '{"frames":5,"width":640,"height":360,"label":"spawn-check"}' --json
+raf attach --project D:\Games\HorseDemo command runtime.state --json
+```
+
+`runtime.capture` writes `frame_0000.png`... and `report.json` under
+`.aura_rafi/agent_artifacts/runtime-<id>/`, and also updates
+`.aura_rafi/agent_artifacts/runtime-last.json` for `runtime.state`. It never
+starts a window and never writes runtime changes back into the scene.
+
+Runtime control is explicit and requires confirmation. Headless is the default:
+
+```text
+raf attach --project D:\Games\HorseDemo command runtime.play --params '{"frames":30}' --confirm --json
+raf attach --project D:\Games\HorseDemo command runtime.step --confirm --json
+raf attach --project D:\Games\HorseDemo command runtime.stop --params '{"headless":false}' --confirm --json
+```
+
+Pause/stop only apply to a live editor runtime (`headless=false`); a bounded
+headless run has no persistent process. The MCP tools `raf_runtime_capture`,
+`raf_runtime_state`, `raf_runtime_play`, `raf_runtime_pause`,
+`raf_runtime_step` and `raf_runtime_stop` map to the same commands, and
+`raf://runtime` reads the current snapshot.
 
 For layout perception without reading project files, query the semantic scene
 map:
@@ -287,7 +314,29 @@ raf attach --project D:\Games\HorseDemo command script.run --json --params '{"fi
 
 This catches missing host functions and hook-level mistakes before a manual
 Play test. It does not mount game UI instances, render frames, or replace the
-native Play acceptance test.
+native Play acceptance test. `script.run` attaches a bounded scene-only
+navigation host, so `nav_bake`, `nav_path`, `nav_nearest` and `nav_sample` work
+on the cloned scene; crowd and traffic simulation stay Play/runtime-only.
+
+### Navigation bake and persisted assets
+
+`navigation.bake` is routed through the attached editor's command surface, so
+`raf attach command`, `raf command` and MCP `raf_command` reach the same code as
+the editor console.
+
+```text
+raf attach --project D:\Games\HorseDemo command navigation.bake --json --params '{"cell_size":0.5,"tile_size":4.0}' --confirm
+raf attach --project D:\Games\HorseDemo command navigation.bake --json --params '{"path":"navigation/main.rafnav","write":true,"overwrite":true}' --confirm
+raf attach --project D:\Games\HorseDemo command navigation.bake --json --params '{"path":"navigation/main.rafnav"}' --confirm
+raf attach --project D:\Games\HorseDemo command navigation.info --json
+```
+
+The project-relative reference resolves below `assets/`, must end in `.rafnav`
+and is written atomically. Without `write`, an existing asset is loaded and the
+bake is skipped. `rebuild=true` explicitly invalidates the loaded mesh before a
+new bake. `dry_run=true` reports counts/hash without changing editor state or
+files. MCP uses the generic `raf_command` tool; no dedicated navigation MCP tool
+is required.
 
 ### Locate the project root
 
@@ -368,7 +417,8 @@ captures as project evidence. It never starts Play or Runtime.
   project secret. Use the editor's normal Undo/Redo for Electronics until its
   snapshot bridge exposes the same token contract.
 - Keep generated entities, files, and tool calls within explicit budgets.
-- Do not request Play, Stop, Runtime, arbitrary shell access, or arbitrary host
+- Runtime capture/state is evidence-only; runtime play/pause/step/stop requires
+  `confirm=true`. Do not request arbitrary shell access or arbitrary host
   filesystem access through the engine tools.
 
 See [AGENT_CLI_MCP_EXPANSION.md](AGENT_CLI_MCP_EXPANSION.md) for the architecture

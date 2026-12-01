@@ -234,6 +234,11 @@ Additional persisted documents depend on project type:
 - Game projects save editor scene data as `scene.ron` and node graphs as `nodes.ron`
 - Electronics projects save `schematic.ron` and `pcb_layout.ron`
 
+New Game projects start with a protected `Terrain` root and one empty
+`Terrain Region`. The region owns no pages until the first sculpt, paint or
+bake, so opening a fresh project stays cheap. Press `Ctrl+T` to enter Terrain
+Sculpt; the first brush stroke creates the pages it touches.
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
@@ -250,6 +255,7 @@ Additional persisted documents depend on project type:
 | X or Delete | Delete selected faces inside Tab Mode |
 | Double right-click | Add a movable point on a face inside Tab Mode |
 | Ctrl+S | Save current project/document |
+| Ctrl+T | Enter/leave Terrain Sculpt |
 | Ctrl+Z / Ctrl+Y | Undo / Redo |
 | Delete | Remove selected entity/node/component/wire |
 | Ctrl+D | Duplicate selected component (schematic) |

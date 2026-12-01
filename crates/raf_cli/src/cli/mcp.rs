@@ -249,6 +249,17 @@ fn set_mcp_mode(value: &str) -> Result<&'static str, String> {
 }
 
 pub(crate) fn mcp_command_is_mutation(name: &str) -> bool {
+    if name.starts_with("terrain.") {
+        return !matches!(
+            name,
+            "terrain.info"
+                | "terrain.debug"
+                | "terrain.region.select"
+                | "terrain.raycast"
+                | "terrain.sample"
+                | "terrain.brush_preview"
+        );
+    }
     matches!(
         name,
         "game.add"
@@ -288,9 +299,22 @@ pub(crate) fn mcp_command_is_mutation(name: &str) -> bool {
             | "prefab.instantiate"
             | "lighting.set"
             | "lighting.reset"
+            | "navigation.bake"
+            | "navigation.debug"
             | "project.create"
             | "project.close"
             | "project.save"
+            | "project.settings.set"
+            | "session.create"
+            | "session.rename"
+            | "session.duplicate"
+            | "session.mount_ui"
+            | "assets.delete"
+            | "runtime.play"
+            | "runtime.resume"
+            | "runtime.pause"
+            | "runtime.step"
+            | "runtime.stop"
             | "transaction.undo"
             | "transaction.redo"
             | "undo"
@@ -387,11 +411,11 @@ pub(super) fn handle_mcp_message<H: McpCommandHost>(engine: &mut H, message: &Va
         return None;
     }
     let instructions = if engine.attached() {
-        "AuraRafi attached editor surface. Inspect, preview, confirm and verify. Mutations use the live document and its real undo history. Never expose Play or Runtime."
+        "AuraRafi attached editor surface. Inspect, preview, confirm and verify. Mutations use the live document and its real undo history. Runtime capture/state are read-only; runtime play/pause/step/stop require confirm=true and default to a bounded headless player run."
     } else if engine.dynamic() {
         "AuraRafi editor surface with no project bound yet. Call raf_editors to list live projects, then raf_attach to connect one. This server never launches or opens projects automatically. Mutations use the live document and its real undo history."
     } else {
-        "AuraRafi headless command surface. Only headless-supported inspection and project lifecycle tools are advertised. Mutations require an attached editor and never expose Play or Runtime."
+        "AuraRafi headless command surface. Only headless-supported inspection and project lifecycle tools are advertised. Mutations require an attached editor; runtime controls are unavailable without an attached project."
     };
     match method {
         "initialize" => Some(jsonrpc_result(
@@ -424,6 +448,7 @@ pub(super) fn handle_mcp_message<H: McpCommandHost>(engine: &mut H, message: &Va
                 {"uri": "raf://context", "name": "Compact project context", "mimeType": "application/json"},
                 {"uri": "raf://workspace", "name": "Workspace summary", "mimeType": "application/json"},
                 {"uri": "raf://performance", "name": "Performance telemetry", "mimeType": "application/json"},
+                {"uri": "raf://runtime", "name": "Runtime state", "mimeType": "application/json"},
             ]}),
         )),
         "resources/read" => {
@@ -431,12 +456,13 @@ pub(super) fn handle_mcp_message<H: McpCommandHost>(engine: &mut H, message: &Va
                 .pointer("/params/uri")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if uri == "raf://performance" {
-                let request = EngineCommandRequest::new(
-                    "performance.stats",
-                    json!({"window_seconds": 10}),
-                    CommandSource::Mcp,
-                );
+            if uri == "raf://performance" || uri == "raf://runtime" {
+                let (command, params) = if uri == "raf://performance" {
+                    ("performance.stats", json!({"window_seconds": 10}))
+                } else {
+                    ("runtime.state", json!({}))
+                };
+                let request = EngineCommandRequest::new(command, params, CommandSource::Mcp);
                 let response = engine.execute(request);
                 if !response.ok {
                     let error = if response.lines.is_empty() {
@@ -465,7 +491,7 @@ pub(super) fn handle_mcp_message<H: McpCommandHost>(engine: &mut H, message: &Va
         )),
         "prompts/get" => Some(jsonrpc_result(
             &id,
-            json!({"description": "Rafi scene planning prompt", "messages": [{"role": "user", "content": {"type": "text", "text": "Plan the requested AuraRafi scene change. Inspect capabilities first, preview mutations, then verify the result. Do not use Play or Runtime."}}]}),
+            json!({"description": "Rafi scene planning prompt", "messages": [{"role": "user", "content": {"type": "text", "text": "Plan the requested AuraRafi scene change. Inspect capabilities first, preview mutations, then verify the result. Runtime capture is evidence only; runtime control requires explicit confirmation."}}]}),
         )),
         "tools/call" => handle_mcp_tool_call(engine, &id, message),
         _ => Some(jsonrpc_error(
@@ -668,10 +694,28 @@ fn handle_mcp_tool_call<H: McpCommandHost>(
             .get("params")
             .cloned()
             .unwrap_or_else(|| json!({}));
+        let session_target = params.get("session").cloned();
         arguments = strip_mcp_controls(&params);
+        // `session` is a transport control for most calls but the actual
+        // target for session.* commands.
+        if generic_name.starts_with("session.") {
+            if let Some(session) = session_target {
+                if let Some(object) = arguments.as_object_mut() {
+                    object.insert("session".to_string(), session);
+                }
+            }
+        }
         generic_name
     } else {
+        let session_target = arguments.get("session").cloned();
         arguments = strip_mcp_controls(&arguments);
+        if command_name.starts_with("session.") {
+            if let Some(session) = session_target {
+                if let Some(object) = arguments.as_object_mut() {
+                    object.insert("session".to_string(), session);
+                }
+            }
+        }
         command_name.to_string()
     };
     let mode = mcp_mode();
@@ -697,7 +741,10 @@ fn handle_mcp_tool_call<H: McpCommandHost>(
         ));
     }
     if let Some(session_id) = session.as_deref() {
-        if command_name != "session.use" && command_name != "session.activate" {
+        if !command_name.starts_with("session.") {
+            // The `session` control activates a document before an unrelated
+            // command. Session commands carry their own target and must not
+            // change the active document first.
             let mut use_request = EngineCommandRequest::new(
                 "session.use",
                 json!({"session": session_id}),
@@ -864,8 +911,21 @@ pub(super) fn mcp_tool_command(name: &str) -> Option<&'static str> {
         "raf_project_close" => Some("project.close"),
         "raf_project_create" => Some("project.create"),
         "raf_project_save" => Some("project.save"),
+        "raf_project_settings_set" => Some("project.settings.set"),
+        "raf_assets_delete" => Some("assets.delete"),
+        "raf_assets_refresh" => Some("assets.refresh"),
+        "raf_runtime_capture" => Some("runtime.capture"),
+        "raf_runtime_state" => Some("runtime.state"),
+        "raf_runtime_play" => Some("runtime.play"),
+        "raf_runtime_pause" => Some("runtime.pause"),
+        "raf_runtime_step" => Some("runtime.step"),
+        "raf_runtime_stop" => Some("runtime.stop"),
         "raf_session_list" => Some("session.list"),
         "raf_session_use" => Some("session.use"),
+        "raf_session_create" => Some("session.create"),
+        "raf_session_rename" => Some("session.rename"),
+        "raf_session_duplicate" => Some("session.duplicate"),
+        "raf_session_mount_ui" => Some("session.mount_ui"),
         "raf_undo" => Some("undo"),
         "raf_redo" => Some("redo"),
         "raf_workspace_describe" => Some("workspace.describe"),
@@ -1027,6 +1087,147 @@ pub(super) fn mcp_tools(attached: bool) -> Vec<Value> {
             "raf_project_close",
             "Close the mounted headless project session or detach the current project context. In an attached editor this requires confirm=true and never kills the application.",
             schema(Vec::new(), &[], true),
+        ),
+        mcp_tool(
+            "raf_project_settings_set",
+            "Persist whitelisted project settings: fixed_hz, enable_physics, enable_audio, active_camera, world_streaming_enabled, particle_runtime and render_profile. Requires confirm=true.",
+            {
+                let mut value = schema(vec![("settings", json!({"type":"object","description":"Whitelisted project settings."}))], &["settings"], true);
+                value["properties"]["settings"]["properties"] = json!({
+                    "fixed_hz": {"type":"integer","minimum":15,"maximum":120},
+                    "enable_physics": {"type":"boolean"},
+                    "enable_audio": {"type":"boolean"},
+                    "active_camera": {"type":["string","null"]},
+                    "world_streaming_enabled": {"type":"boolean"},
+                    "particle_runtime": {"type":["boolean","object"]},
+                    "render_profile": {"type":"string","enum":["efficient","adaptive","detailed"]}
+                });
+                value
+            },
+        ),
+        mcp_tool(
+            "raf_assets_delete",
+            "Delete one project asset after checking that it exists. A leading assets/ prefix is normalized once; referenced assets require force=true. Requires confirm=true.",
+            schema(
+                vec![
+                    ("path", json!({"type":"string","minLength":1})),
+                    ("force", json!({"type":"boolean"})),
+                ],
+                &["path"],
+                true,
+            ),
+        ),
+        mcp_tool(
+            "raf_assets_refresh",
+            "Schedule a fresh worker-backed asset catalog scan for the attached project.",
+            json!({"type":"object","properties":{}}),
+        ),
+        mcp_tool(
+            "raf_runtime_capture",
+            "Run the real headless player for deterministic frames and return PNG evidence plus the runtime report. Read-only with respect to the scene.",
+            json!({"type":"object","properties":{
+                "frames":{"type":"integer","minimum":1,"maximum":100000},
+                "width":{"type":"integer","minimum":1,"maximum":3840},
+                "height":{"type":"integer","minimum":1,"maximum":2160},
+                "size":{"type":"string"},
+                "fixed_hz":{"type":"integer","minimum":15,"maximum":120},
+                "label":{"type":"string"},
+                "input":{"description":"Inline frame array, object with frames, or project-relative file."},
+                "input_file":{"type":"string"},
+                "out":{"type":"string"}
+            }}),
+        ),
+        mcp_tool(
+            "raf_runtime_state",
+            "Read fixed ticks, entity count, active camera, script errors, budget, camera readiness and the last headless report.",
+            json!({"type":"object","properties":{}}),
+        ),
+        mcp_tool(
+            "raf_runtime_play",
+            "Start a bounded headless runtime run by default. Requires confirm=true. Set headless=false to resume a live editor runtime when one exists.",
+            schema(
+                vec![
+                    ("frames", json!({"type":"integer","minimum":1,"maximum":100000})),
+                    ("width", json!({"type":"integer","minimum":1,"maximum":3840})),
+                    ("height", json!({"type":"integer","minimum":1,"maximum":2160})),
+                    ("label", json!({"type":"string"})),
+                    ("headless", json!({"type":"boolean"})),
+                ],
+                &[],
+                true,
+            ),
+        ),
+        mcp_tool(
+            "raf_runtime_pause",
+            "Pause a live editor runtime. Requires confirm=true. Headless playback has no persistent process.",
+            schema(vec![("headless", json!({"type":"boolean"}))], &[], true),
+        ),
+        mcp_tool(
+            "raf_runtime_step",
+            "Run one bounded headless frame by default, or one step on a live runtime with headless=false. Requires confirm=true.",
+            schema(
+                vec![
+                    ("width", json!({"type":"integer","minimum":1,"maximum":3840})),
+                    ("height", json!({"type":"integer","minimum":1,"maximum":2160})),
+                    ("headless", json!({"type":"boolean"})),
+                ],
+                &[],
+                true,
+            ),
+        ),
+        mcp_tool(
+            "raf_runtime_stop",
+            "Stop a live editor runtime. Requires confirm=true. Headless playback has no persistent process.",
+            schema(vec![("headless", json!({"type":"boolean"}))], &[], true),
+        ),
+        mcp_tool(
+            "raf_session_create",
+            "Create an isolated project session with its own documents.",
+            schema(
+                vec![
+                    ("name", json!({"type":"string","minLength":1})),
+                    ("kind", json!({"type":"string","enum":["world","interface","electronics"]})),
+                ],
+                &["name"],
+                true,
+            ),
+        ),
+        mcp_tool(
+            "raf_session_rename",
+            "Rename a project session without changing its storage identity.",
+            schema(
+                vec![
+                    ("session", json!({"type":"string","minLength":1})),
+                    ("name", json!({"type":"string","minLength":1})),
+                ],
+                &["session","name"],
+                true,
+            ),
+        ),
+        mcp_tool(
+            "raf_session_duplicate",
+            "Copy a project session's scene, nodes and UI documents into a new session.",
+            schema(
+                vec![
+                    ("source", json!({"type":"string","minLength":1})),
+                    ("name", json!({"type":"string","minLength":1})),
+                ],
+                &["source","name"],
+                true,
+            ),
+        ),
+        mcp_tool(
+            "raf_session_mount_ui",
+            "Mount a validated RafUI document into the session-owned ui.ron. Omit path to keep the existing file or create a blank one.",
+            schema(
+                vec![
+                    ("session", json!({"type":"string","minLength":1})),
+                    ("path", json!({"type":"string"})),
+                    ("name", json!({"type":"string"})),
+                ],
+                &["session"],
+                true,
+            ),
         ),
         mcp_tool(
             "raf_session_use",

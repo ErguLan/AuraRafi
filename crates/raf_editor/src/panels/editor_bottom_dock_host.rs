@@ -335,6 +335,8 @@ impl EditorBottomDockHost {
                     "assets" => 86.0,
                     "drc" => 86.0,
                     "simulation" => 112.0,
+                    "navigation" => 104.0,
+                    "terrain" => 92.0,
                     _ => 96.0,
                 };
                 if local_x < cursor + width * 0.5 {
@@ -660,6 +662,12 @@ fn default_tabs_for_type(project_type: ProjectType) -> Vec<DockTab> {
         ));
         tabs.push(DockTab::new("nodes", "nodes.tab", UiIconId::Node));
         tabs.push(DockTab::new("animations", "animation.tab", UiIconId::Play));
+        tabs.push(DockTab::new(
+            "navigation",
+            "navigation.tab",
+            UiIconId::Route,
+        ));
+        tabs.push(DockTab::new("terrain", "terrain.tab", UiIconId::Grid));
     } else {
         // The tab titles are localization keys. The previous literals "DRC" and
         // "Simulation" were not catalog keys, so the renderer fell back to the
@@ -736,6 +744,13 @@ mod tests {
             .groups()
             .iter()
             .any(|group| { group.tabs.iter().any(|tab| tab.id == "console") }));
+    }
+
+    #[test]
+    fn the_lighting_bake_moved_out_of_the_bottom_dock() {
+        let tabs = default_tabs_for_type(ProjectType::Game);
+        assert!(!tabs.iter().any(|tab| tab.id == "lighting-bake"));
+        assert!(tabs.iter().any(|tab| tab.id == "terrain"));
     }
 
     #[test]

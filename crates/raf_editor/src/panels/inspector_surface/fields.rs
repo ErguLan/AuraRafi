@@ -37,7 +37,7 @@ pub(super) fn texture_dropdown(
     )
 }
 
-fn is_supported_texture_path(value: &str) -> bool {
+pub(super) fn is_supported_texture_path(value: &str) -> bool {
     let normalized = value.replace('\\', "/");
     if normalized.is_empty()
         || normalized.starts_with('/')
@@ -154,6 +154,7 @@ pub(crate) fn dropdown_field(
                     .with_text_overflow(UiTextOverflow::Ellipsis)
                     .with_accessibility_role(raf_ui::UiAccessibilityRole::Option)
                     .with_accessibility_selected(selected)
+                    .disabled(option.disabled)
                     .focusable()
                     .with_event(UiEventBinding {
                         event: UiEventKind::Click,

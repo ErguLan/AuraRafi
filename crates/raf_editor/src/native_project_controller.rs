@@ -57,6 +57,14 @@ pub(crate) fn game_capabilities(project_type: ProjectType) -> Vec<String> {
         "lighting.inspect",
         "lighting.set",
         "lighting.reset",
+        "lighting.bake",
+        "terrain.create",
+        "terrain.info",
+        "terrain.sculpt",
+        "terrain.paint",
+        "terrain.road",
+        "terrain.bake",
+        "terrain.debug",
         "behavior.attach",
         "behavior.detach",
         "behavior.parameter",
@@ -73,6 +81,9 @@ pub(crate) fn game_capabilities(project_type: ProjectType) -> Vec<String> {
         "script.validate",
         "script.run",
         "script.compile_nodes",
+        "navigation.bake",
+        "navigation.info",
+        "navigation.debug",
         "project.gameplay_audit",
     ]
     .into_iter()
@@ -133,7 +144,14 @@ pub(crate) fn project_capabilities(project_type: ProjectType) -> Vec<String> {
         "capabilities.search".to_string(),
         "project.info".to_string(),
         "project.save".to_string(),
+        "project.settings.set".to_string(),
+        "assets.delete".to_string(),
+        "assets.refresh".to_string(),
         "session.list".to_string(),
+        "session.create".to_string(),
+        "session.rename".to_string(),
+        "session.duplicate".to_string(),
+        "session.mount_ui".to_string(),
         "workspace.describe".to_string(),
         "task.list".to_string(),
         "task.get".to_string(),
@@ -143,6 +161,19 @@ pub(crate) fn project_capabilities(project_type: ProjectType) -> Vec<String> {
     if project_type == ProjectType::Game {
         capabilities.push("viewport.capture".to_string());
         capabilities.push("transaction.undo".to_string());
+        capabilities.extend(
+            [
+                "runtime.capture",
+                "runtime.state",
+                "runtime.play",
+                "runtime.pause",
+                "runtime.resume",
+                "runtime.step",
+                "runtime.stop",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        );
     }
     capabilities.extend(match project_type {
         ProjectType::Game => game_capabilities(project_type),
@@ -214,6 +245,11 @@ pub(crate) fn initial_node_graph_for_session(
             graph
         })
         .unwrap_or_else(|| NodeGraph::new("Main"))
+}
+
+/// Persists project metadata/settings without rewriting scene documents.
+pub(crate) fn save_project_settings(project: &Project) -> Result<(), String> {
+    project.save().map_err(|error| error.to_string())
 }
 
 pub(crate) fn save_project_document(

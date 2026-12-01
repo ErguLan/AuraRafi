@@ -14,6 +14,240 @@ impl NativeGameWorkbench {
         Ok(())
     }
 
+    /// Merges the runtime navigation projection into the retained panel. Text
+    /// drafts stay local until the user starts or loads a job.
+    pub(crate) fn sync_navigation_panel(
+        &mut self,
+        view: crate::navigation_panel::NavigationRuntimeView,
+    ) -> bool {
+        let focused = self
+            .host
+            .session()
+            .interaction
+            .focus
+            .has_focus("navigation.bake.path");
+        let changed = self.navigation_panel.apply_runtime(view);
+        if !focused {
+            let reference = self.navigation_panel.reference().to_string();
+            let current = self
+                .host
+                .session()
+                .interaction
+                .controls
+                .text("navigation.bake.path")
+                .to_string();
+            if current != reference {
+                self.host
+                    .session_mut()
+                    .interaction
+                    .controls
+                    .set_text("navigation.bake.path", reference, 512);
+            }
+        }
+        if self.navigation_panel.traffic_json().is_empty()
+            && !self
+                .host
+                .session()
+                .interaction
+                .focus
+                .has_focus("navigation.traffic.json")
+        {
+            let current = self
+                .host
+                .session()
+                .interaction
+                .controls
+                .text("navigation.traffic.json")
+                .to_string();
+            if !current.is_empty() {
+                self.host
+                    .session_mut()
+                    .interaction
+                    .controls
+                    .set_text("navigation.traffic.json", "", 16_384);
+            }
+        }
+        if changed {
+            self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+        }
+        changed
+    }
+
+    /// Merges the runtime terrain projection into the retained panel and
+    /// seeds unfocused numeric drafts. The panel never reads disk directly.
+    pub(crate) fn sync_terrain_panel(
+        &mut self,
+        view: crate::terrain_authoring::TerrainRuntimeView,
+    ) -> bool {
+        let changed = self.terrain_panel.apply_runtime(view);
+        let focused = self.host.session().interaction.focus.focused.clone();
+        let values = [
+            (
+                "terrain.asset.path",
+                self.terrain_panel.reference().to_string(),
+                512usize,
+            ),
+            (
+                "terrain.asset.seed",
+                self.terrain_panel.seed().to_string(),
+                24,
+            ),
+            (
+                "terrain.asset.lod",
+                self.terrain_panel.lod_bias().to_string(),
+                24,
+            ),
+            (
+                "terrain.asset.view_distance",
+                self.terrain_panel.view_distance_m().to_string(),
+                24,
+            ),
+            (
+                "terrain.asset.size",
+                self.terrain_panel.size_m().to_string(),
+                24,
+            ),
+            (
+                "terrain.asset.chunk_size",
+                self.terrain_panel.chunk_size_m().to_string(),
+                24,
+            ),
+            (
+                "terrain.asset.resolution",
+                self.terrain_panel.resolution_m().to_string(),
+                24,
+            ),
+            (
+                "terrain.asset.height_scale",
+                self.terrain_panel.height_scale_m().to_string(),
+                24,
+            ),
+            (
+                "terrain.asset.base_height",
+                self.terrain_panel.base_height_m().to_string(),
+                24,
+            ),
+            (
+                "terrain.brush.x",
+                self.terrain_panel
+                    .brush_x()
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
+                24,
+            ),
+            (
+                "terrain.brush.z",
+                self.terrain_panel
+                    .brush_z()
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
+                24,
+            ),
+            (
+                "terrain.brush.radius",
+                self.terrain_panel.radius_m().to_string(),
+                24,
+            ),
+            (
+                "terrain.brush.strength",
+                self.terrain_panel.strength().to_string(),
+                24,
+            ),
+            (
+                "terrain.brush.target",
+                self.terrain_panel
+                    .target_height_m()
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
+                24,
+            ),
+            (
+                "terrain.road.json",
+                self.terrain_panel.road_json().to_string(),
+                32_768,
+            ),
+        ];
+        for (key, value, max) in values {
+            self.seed_control_text(focused.as_deref(), key, value, max);
+        }
+        if changed {
+            self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+        }
+        changed
+    }
+
+    /// Merges the runtime lighting bake projection and seeds its drafts.
+    pub(crate) fn sync_lighting_bake_panel(
+        &mut self,
+        view: crate::lighting_bake_authoring::LightingBakeRuntimeView,
+    ) -> bool {
+        let changed = self.lighting_bake_panel.apply_runtime(view);
+        let focused = self.host.session().interaction.focus.focused.clone();
+        let values = [
+            (
+                "lighting.bake.path",
+                self.lighting_bake_panel.reference().to_string(),
+                512usize,
+            ),
+            (
+                "lighting.bake.scene",
+                self.lighting_bake_panel.scene().to_string(),
+                256,
+            ),
+            (
+                "lighting.bake.rays",
+                self.lighting_bake_panel.rays().to_string(),
+                12,
+            ),
+            (
+                "lighting.bake.page_size",
+                self.lighting_bake_panel.page_size().to_string(),
+                12,
+            ),
+        ];
+        for (key, value, max) in values {
+            self.seed_control_text(focused.as_deref(), key, value, max);
+        }
+        if changed {
+            self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+        }
+        changed
+    }
+
+    fn seed_control_text(
+        &mut self,
+        focused: Option<&str>,
+        key: &str,
+        value: String,
+        max_length: usize,
+    ) {
+        if focused == Some(key) {
+            return;
+        }
+        let current = self
+            .host
+            .session()
+            .interaction
+            .controls
+            .text(key)
+            .to_string();
+        if current != value {
+            self.host
+                .session_mut()
+                .interaction
+                .controls
+                .set_text(key, value, max_length);
+        }
+    }
+
+    /// Schedules a fresh worker-backed asset scan for attached asset commands.
+    /// The catalog publishes on a later poll; callers must not claim the rows
+    /// already changed synchronously.
+    pub(crate) fn refresh_asset_catalog(&mut self) {
+        self.project_catalog.refresh();
+        self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+    }
+
     pub(crate) fn execute_asset_command(
         &mut self,
         request: &raf_core::EngineCommandRequest,
@@ -143,6 +377,35 @@ impl NativeGameWorkbench {
         editor_view: EditorViewMode,
     ) {
         self.rect = layout.window;
+        let project_root = project.map(|project| project.path.clone());
+        let terrain_root = scene
+            .iter()
+            .find(|(_, node)| node.terrain_root)
+            .map(|(id, node)| crate::terrain_workspace::TerrainRootInfo {
+                node_id: id,
+                name: node.name.clone(),
+                asset: node
+                    .terrain
+                    .as_ref()
+                    .map(|terrain| terrain.asset.path.clone())
+                    .unwrap_or_default(),
+            });
+        if self.terrain_root != terrain_root {
+            self.terrain_root = terrain_root;
+            self.terrain_remove_pending = false;
+            self.terrain_remove_confirm.clear();
+            if self.terrain_panel.reference().trim().is_empty() {
+                if let Some(root) = self.terrain_root.as_ref() {
+                    if !root.asset.trim().is_empty() {
+                        self.terrain_panel.set_reference(root.asset.clone());
+                    }
+                }
+            }
+        }
+        if self.terrain_project_root != project_root {
+            self.terrain_project_root = project_root;
+            self.terrain_workspace.thumbnails_mut().clear();
+        }
         if self.toolbar_state.view_mode != editor_view {
             self.toolbar_state.view_mode = editor_view;
             self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
@@ -341,7 +604,8 @@ impl NativeGameWorkbench {
             || self.toolbar_revision != self.last_toolbar_revision
             || self.last_hierarchy_fingerprint != hierarchy_fingerprint
             || self.last_environment_fingerprint != environment_fingerprint
-            || self.last_selected_fingerprint != selected_fingerprint
+            || (!self.inspector_transform_drag_active
+                && self.last_selected_fingerprint != selected_fingerprint)
             || self.last_node_fingerprint != node_fingerprint
             || self.last_history_state != (can_undo, can_redo, can_paste)
             || self.last_console_revision != self.console.revision()
@@ -676,9 +940,10 @@ impl NativeGameWorkbench {
         if let Some(project) = project {
             self.seed_project_settings_values(project);
         }
-        if self.agent_settings.inspector_live_transform_updates
-            || !self.inspector_transform_drag_active
-        {
+        // A live gizmo drag owns the viewport; rebuilding the workbench for
+        // every intermediate transform would resubmit the whole retained
+        // surface each frame. The inspector catches up when the drag settles.
+        if !self.inspector_transform_drag_active {
             self.seed_inspector_values(scene, selected);
         }
         if let Some((id, value)) = self.hierarchy_renaming.as_ref() {
@@ -981,6 +1246,44 @@ impl NativeGameWorkbench {
             if let Ok(value) = serde_json::to_string(&node.physics_joints) {
                 controls.set_text(joint_key, value, 32768);
             }
+        }
+        let vehicle_key = "inspector.physics.vehicle.text";
+        if focused.as_deref() != Some(vehicle_key) || !controls.has_text(vehicle_key) {
+            let value = node
+                .vehicle
+                .as_ref()
+                .and_then(|vehicle| serde_json::to_string(vehicle).ok())
+                .unwrap_or_default();
+            controls.set_text(vehicle_key, value, 32768);
+        }
+        let terrain_key = "inspector.terrain.json";
+        if focused.as_deref() != Some(terrain_key) || !controls.has_text(terrain_key) {
+            let value = node
+                .terrain
+                .as_ref()
+                .and_then(|terrain| serde_json::to_string(terrain).ok())
+                .unwrap_or_default();
+            controls.set_text(terrain_key, value, 32768);
+        }
+        let material_key = "inspector.material.json";
+        if focused.as_deref() != Some(material_key) || !controls.has_text(material_key) {
+            let value = node
+                .material
+                .as_ref()
+                .and_then(|material| serde_json::to_string(material).ok())
+                .unwrap_or_default();
+            controls.set_text(material_key, value, 32768);
+        }
+        let material_document_key = "inspector.material.document.text";
+        if focused.as_deref() != Some(material_document_key)
+            || !controls.has_text(material_document_key)
+        {
+            let value = node
+                .material
+                .as_ref()
+                .and_then(|material| material.path.clone())
+                .unwrap_or_default();
+            controls.set_text(material_document_key, value, 512);
         }
         crate::native_behavior_authoring::seed_parameters(
             node,

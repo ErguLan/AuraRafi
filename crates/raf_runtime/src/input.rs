@@ -7,6 +7,13 @@ pub struct RuntimeInputState {
 }
 
 impl RuntimeInputState {
+    /// Maps the resolved project actions/axes in this snapshot to vehicle
+    /// controls. Hosts that drive `RuntimeWorld` do not need to call this; the
+    /// fixed tick applies the same mapping automatically.
+    pub fn vehicle_controls(&self) -> raf_core::scene::vehicle::VehicleControls {
+        crate::physics::vehicle_controls_from_input(&self.snapshot)
+    }
+
     pub fn from_input(input: &InputSnapshot) -> Self {
         let mut snapshot = ScriptInputSnapshot::default();
         for (key, label) in SCRIPT_KEYS {

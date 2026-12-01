@@ -1,6 +1,9 @@
 //! World, plan, and scene build request handling.
 
 use raf_ai::agent_runtime::{AgentToolKind, AgentToolResult, ToolExecutionMode};
+use raf_core::config::EngineSettings;
+use raf_core::project::Project;
+use raf_core::session::ProjectSessionRegistry;
 use serde_json::{Map, Value};
 
 use crate::commands::game::{self, GameCommandContext, GameViewportPort};
@@ -14,7 +17,7 @@ use super::schemas::{
     pivot_schema, scene_build_schema, scene_reconcile_schema, semantic_tags_schema, string_schema,
     surface_schema, transform_schema, vec3_schema, PRIMITIVE_KINDS,
 };
-use super::{AgentToolExecutor, AgentToolPack};
+use super::{AgentEditorAction, AgentToolExecutor, AgentToolPack};
 
 impl AgentToolExecutor<'_> {
     pub(super) fn execute_world_brief(
@@ -65,7 +68,509 @@ impl AgentToolExecutor<'_> {
         result.revision = Some(self.ledger.revision());
         Ok(result)
     }
+
+    pub(super) fn execute_runtime_capture(
+        &mut self,
+        arguments: Value,
+    ) -> Result<AgentToolResult, String> {
+        let Some(project) = self.project_info else {
+            return Ok(runtime_failure(
+                "runtime_capture",
+                "A Game project must be open for runtime.capture.",
+                self.ledger.revision(),
+            ));
+        };
+        let mut settings = EngineSettings::default();
+        settings.language = self.language;
+        match crate::native_attached_executor::run_headless_capture(
+            project,
+            self.scene,
+            None,
+            &settings,
+            &arguments,
+        ) {
+            Ok(outcome) => Ok(runtime_capture_tool_result(outcome, self.ledger.revision())),
+            Err(error) => Ok(runtime_failure(
+                "runtime_capture",
+                &error,
+                self.ledger.revision(),
+            )),
+        }
+    }
+
+    pub(super) fn execute_runtime_state(&self) -> AgentToolResult {
+        let Some(project) = self.project_info else {
+            return runtime_failure(
+                "runtime_state",
+                "A Game project must be open for runtime.state.",
+                self.ledger.revision(),
+            );
+        };
+        let data = crate::native_attached_executor::runtime_state_value(project, self.scene, None);
+        let mut result = AgentToolResult::success(
+            format!(
+                "Runtime source={}, fixed_ticks={}, camera_ready={}.",
+                data.get("source").and_then(Value::as_str).unwrap_or("none"),
+                data.get("fixed_ticks").and_then(Value::as_u64).unwrap_or(0),
+                data.get("camera_ready")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            ),
+            data,
+        );
+        result.revision = Some(self.ledger.revision());
+        result
+    }
+
+    pub(super) fn execute_runtime_control(
+        &mut self,
+        arguments: &Value,
+        mode: ToolExecutionMode,
+    ) -> Result<AgentToolResult, String> {
+        let action = arguments
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if !matches!(action.as_str(), "play" | "pause" | "step" | "stop") {
+            return Ok(runtime_failure(
+                "runtime_control",
+                "action must be play, pause, step or stop.",
+                self.ledger.revision(),
+            ));
+        }
+        if !arguments
+            .get("confirm")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return Ok(runtime_failure(
+                "runtime_control",
+                "runtime_control requires confirm=true.",
+                self.ledger.revision(),
+            ));
+        }
+        if mode != ToolExecutionMode::Apply {
+            let mut result = AgentToolResult::success(
+                format!("Would apply runtime.{action}; no process was started."),
+                serde_json::json!({"ok": true, "preview": true, "action": action}),
+            );
+            result.preview = true;
+            result.revision = Some(self.ledger.revision());
+            return Ok(result);
+        }
+        let Some(project) = self.project_info else {
+            return Ok(runtime_failure(
+                "runtime_control",
+                "A Game project must be open for runtime control.",
+                self.ledger.revision(),
+            ));
+        };
+        let headless = arguments
+            .get("headless")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        if !headless {
+            if matches!(action.as_str(), "pause" | "stop") {
+                return Ok(runtime_failure(
+                    "runtime_control",
+                    "No live editor runtime is available to this Agent turn; use headless=true or the attached CLI/MCP boundary.",
+                    self.ledger.revision(),
+                ));
+            }
+        }
+        if matches!(action.as_str(), "pause" | "stop") {
+            let mut result = AgentToolResult::success(
+                format!("runtime.{action} has no persistent headless process to control."),
+                serde_json::json!({
+                    "ok": true,
+                    "action": action,
+                    "mode": "headless",
+                    "applied": false,
+                }),
+            );
+            result.warnings.push(
+                "Headless execution is bounded; there is no persistent process to pause or stop."
+                    .to_string(),
+            );
+            result.revision = Some(self.ledger.revision());
+            return Ok(result);
+        }
+        let mut settings = EngineSettings::default();
+        settings.language = self.language;
+        let mut params = arguments.clone();
+        if params.get("frames").is_none() {
+            params["frames"] = serde_json::json!(if action == "step" { 1 } else { 30 });
+        }
+        match crate::native_attached_executor::run_headless_capture(
+            project,
+            self.scene,
+            None,
+            &settings,
+            &params,
+        ) {
+            Ok(outcome) => {
+                let mut result = runtime_capture_tool_result(outcome, self.ledger.revision());
+                result.data["action"] = Value::String(action);
+                result.data["mode"] = Value::String("headless".to_string());
+                result.data["applied"] = Value::Bool(true);
+                if !headless {
+                    result.warnings.push(
+                        "No live editor runtime was available; a bounded headless player run was used."
+                            .to_string(),
+                    );
+                }
+                Ok(result)
+            }
+            Err(error) => Ok(runtime_failure(
+                "runtime_control",
+                &error,
+                self.ledger.revision(),
+            )),
+        }
+    }
+
+    pub(super) fn execute_project_settings_set(
+        &mut self,
+        arguments: &Value,
+        mode: ToolExecutionMode,
+    ) -> Result<AgentToolResult, String> {
+        let Some(context) = self.project.as_ref() else {
+            return Ok(runtime_failure(
+                "project_settings_set",
+                "No project is open.",
+                self.ledger.revision(),
+            ));
+        };
+        let patch = arguments
+            .get("settings")
+            .cloned()
+            .unwrap_or_else(|| arguments.clone());
+        if patch.as_object().is_none() {
+            return Ok(runtime_failure(
+                "project_settings_set",
+                "settings must be a JSON object.",
+                self.ledger.revision(),
+            ));
+        }
+        if mode != ToolExecutionMode::Apply {
+            let mut result = AgentToolResult::success(
+                "Project settings preview; no project file was written.",
+                serde_json::json!({"ok": true, "preview": true, "settings": patch}),
+            );
+            result.preview = true;
+            result.revision = Some(self.ledger.revision());
+            return Ok(result);
+        }
+        let mut project = match Project::load(&context.root) {
+            Ok(project) => project,
+            Err(error) => {
+                return Ok(runtime_failure(
+                    "project_settings_set",
+                    &format!("Project could not be reloaded: {error}"),
+                    self.ledger.revision(),
+                ))
+            }
+        };
+        match crate::native_attached_executor::apply_project_settings_patch(
+            &mut project,
+            self.scene,
+            &patch,
+        ) {
+            Ok(mut data) => {
+                data["live_refresh_required"] = Value::Bool(true);
+                let mut result = AgentToolResult::success(
+                    if data.get("changed").and_then(Value::as_bool) == Some(true) {
+                        "Project settings were persisted to project.ron."
+                    } else {
+                        "Project settings already matched the request."
+                    },
+                    data,
+                );
+                result.revision = Some(self.ledger.revision());
+                result.warnings.push(
+                    "The open editor keeps its current in-memory project settings; they apply after the project is reloaded or the project is reopened."
+                        .to_string(),
+                );
+                Ok(result)
+            }
+            Err(error) => Ok(runtime_failure(
+                "project_settings_set",
+                &error,
+                self.ledger.revision(),
+            )),
+        }
+    }
+
+    pub(super) fn execute_session_manage(
+        &mut self,
+        arguments: &Value,
+        mode: ToolExecutionMode,
+    ) -> Result<AgentToolResult, String> {
+        let Some(context) = self.project.as_ref() else {
+            return Ok(runtime_failure(
+                "session_manage",
+                "No project is open.",
+                self.ledger.revision(),
+            ));
+        };
+        let action = arguments
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let command_name = match action.as_str() {
+            "create" => "session.create",
+            "rename" => "session.rename",
+            "duplicate" => "session.duplicate",
+            "mount_ui" => "session.mount_ui",
+            _ => {
+                return Ok(runtime_failure(
+                    "session_manage",
+                    "action must be create, rename, duplicate or mount_ui.",
+                    self.ledger.revision(),
+                ))
+            }
+        };
+        if mode != ToolExecutionMode::Apply {
+            let mut result = AgentToolResult::success(
+                format!("Previewed {command_name}; no session file was changed."),
+                serde_json::json!({"ok": true, "preview": true, "action": action}),
+            );
+            result.preview = true;
+            result.revision = Some(self.ledger.revision());
+            return Ok(result);
+        }
+        let mut registry = ProjectSessionRegistry::load_or_legacy(
+            &context.root,
+            context.project_type,
+        );
+        let mut events = Vec::new();
+        let parsed = ParsedCommand {
+            raw: command_name.to_string(),
+            name: command_name.to_string(),
+            args: std::collections::BTreeMap::new(),
+            positional: Vec::new(),
+            structured_args: Some(arguments.clone()),
+        };
+        let output = crate::commands::sessions::execute(
+            command_name,
+            &parsed,
+            &mut crate::commands::sessions::SessionCommandContext {
+                project: self.project_info,
+                registry: &mut registry,
+                events: &mut events,
+            },
+        );
+        let file_changed = output.changed;
+        let mut result = command_output_to_tool_result(output);
+        result.changed = false;
+        result.data["file_changed"] = Value::Bool(file_changed);
+        result.revision = Some(self.ledger.revision());
+        Ok(result)
+    }
+
+    pub(super) fn execute_assets_manage(
+        &mut self,
+        arguments: &Value,
+        mode: ToolExecutionMode,
+    ) -> Result<AgentToolResult, String> {
+        let Some(context) = self.project.as_ref() else {
+            return Ok(runtime_failure(
+                "assets_manage",
+                "No project is open.",
+                self.ledger.revision(),
+            ));
+        };
+        let action = arguments
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if action == "refresh" {
+            self.editor_actions.push(AgentEditorAction::RefreshAssets);
+            let mut result = AgentToolResult::success(
+                "Asset catalog refresh queued.",
+                serde_json::json!({"ok": true, "action": "refresh", "queued": true}),
+            );
+            result.revision = Some(self.ledger.revision());
+            return Ok(result);
+        }
+        if action != "delete" {
+            return Ok(runtime_failure(
+                "assets_manage",
+                "action must be refresh or delete.",
+                self.ledger.revision(),
+            ));
+        }
+        let Some(raw) = arguments
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            return Ok(runtime_failure(
+                "assets_manage",
+                "assets_manage delete requires path.",
+                self.ledger.revision(),
+            ));
+        };
+        let relative = match crate::commands::game::normalize_asset_reference(raw) {
+            Ok(relative) => relative,
+            Err(error) => {
+                return Ok(runtime_failure(
+                    "assets_manage",
+                    &error,
+                    self.ledger.revision(),
+                ))
+            }
+        };
+        let assets_root = context.root.join("assets");
+        let path = match raf_core::project_store::confined_path(&assets_root, std::path::Path::new(&relative)) {
+            Ok(path) => path,
+            Err(_) => {
+                return Ok(runtime_failure(
+                    "assets_manage",
+                    "Asset path is outside the project assets directory.",
+                    self.ledger.revision(),
+                ))
+            }
+        };
+        if !path.is_file() {
+            return Ok(runtime_failure(
+                "assets_manage",
+                &format!("Asset '{relative}' was not found under {}.", assets_root.display()),
+                self.ledger.revision(),
+            ));
+        }
+        let references =
+            crate::native_attached_executor::asset_scene_references(self.scene, &relative);
+        let force = arguments
+            .get("force")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !references.is_empty() && !force {
+            return Ok(runtime_failure(
+                "assets_manage",
+                &format!(
+                    "Asset '{relative}' is still referenced by: {}. Pass force=true to delete it.",
+                    references.join(", ")
+                ),
+                self.ledger.revision(),
+            ));
+        }
+        if mode != ToolExecutionMode::Apply {
+            let mut result = AgentToolResult::success(
+                format!("Would delete assets/{relative}; no file was changed."),
+                serde_json::json!({
+                    "ok": true,
+                    "preview": true,
+                    "path": relative,
+                    "references": references,
+                }),
+            );
+            result.preview = true;
+            result.revision = Some(self.ledger.revision());
+            return Ok(result);
+        }
+        if let Err(error) = std::fs::remove_file(&path) {
+            return Ok(runtime_failure(
+                "assets_manage",
+                &format!("Could not delete assets/{relative}: {error}"),
+                self.ledger.revision(),
+            ));
+        }
+        self.editor_actions.push(AgentEditorAction::RefreshAssets);
+        let mut result = AgentToolResult::success(
+            format!("Deleted assets/{relative}."),
+            serde_json::json!({
+                "ok": true,
+                "deleted": relative,
+                "path": relative,
+                "references": references,
+                "file_changed": true,
+            }),
+        );
+        result.changed = false;
+        result.revision = Some(self.ledger.revision());
+        Ok(result)
+    }
 }
+
+fn runtime_failure(tool: &str, message: &str, revision: u64) -> AgentToolResult {
+    let mut result = AgentToolResult::success(
+        message,
+        serde_json::json!({
+            "ok": false,
+            "error": {"code": "runtime_tool_failed", "message": message},
+            "tool": tool,
+        }),
+    );
+    result.ok = false;
+    result.revision = Some(revision);
+    result
+}
+
+fn runtime_capture_tool_result(
+    outcome: crate::native_attached_executor::RuntimeCaptureOutcome,
+    revision: u64,
+) -> AgentToolResult {
+    let mut data = outcome.report.clone();
+    if let Some(object) = data.as_object_mut() {
+        let content_hash = object
+            .get("last_frame_hash")
+            .cloned()
+            .unwrap_or(Value::Null);
+        object.insert(
+            "output_dir".to_string(),
+            Value::String(outcome.output_dir_uri.clone()),
+        );
+        object.insert(
+            "report_path".to_string(),
+            Value::String(outcome.report_uri.clone()),
+        );
+        object.insert(
+            "frames".to_string(),
+            serde_json::json!(outcome.frames.clone()),
+        );
+        object.insert(
+            "label".to_string(),
+            serde_json::json!(outcome.label.clone()),
+        );
+        object.insert("content_hash".to_string(), content_hash);
+    }
+    let mut result = AgentToolResult::success(
+        format!(
+            "Captured {} frame(s) at {}x{}; fixed_ticks={}, camera_ready={}, backend={}.",
+            outcome.frame_count,
+            outcome.width,
+            outcome.height,
+            outcome.fixed_ticks,
+            outcome.camera_ready,
+            outcome.backend
+        ),
+        data,
+    );
+    result.revision = Some(revision);
+    result.artifacts = outcome
+        .frames
+        .iter()
+        .enumerate()
+        .map(|(index, uri)| {
+            serde_json::json!({
+                "id": format!("runtime-frame-{index}"),
+                "kind": "image/png",
+                "uri": uri,
+                "label": outcome.label.clone().unwrap_or_else(|| "runtime_capture".to_string()),
+            })
+        })
+        .collect();
+    result
+}
+
 pub(super) fn add_game_program_tools(pack: &mut AgentToolPack) {
     pack.push_native(
         "scene_camera",
@@ -111,7 +616,7 @@ pub(super) fn add_game_program_tools(pack: &mut AgentToolPack) {
             ("target".to_string(), string_schema("Entity target.")),
             (
                 "texture".to_string(),
-                string_schema("Project-relative base-color texture path, for example assets/generated/wall.png."),
+                string_schema("Base-color texture path under the project assets directory, for example generated/wall.png. A leading assets/ prefix is normalized once and missing files are rejected."),
             ),
             (
                 "collider".to_string(),

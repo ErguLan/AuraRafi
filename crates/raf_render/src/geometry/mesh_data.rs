@@ -37,6 +37,9 @@ pub struct MeshData {
     pub normals: Vec<Vec3>,
     /// Texture coordinates in the mesh's authored UV space.
     pub uvs: Vec<[f32; 2]>,
+    /// Optional secondary texture coordinates (glTF TEXCOORD_1). Empty means
+    /// consumers reuse `uvs`; a non-empty stream must cover every vertex.
+    pub uv1s: Vec<[f32; 2]>,
     /// Triangle indices (groups of 3, CCW winding).
     pub indices: Vec<u32>,
 }
@@ -48,6 +51,7 @@ impl MeshData {
             positions: Vec::new(),
             normals: Vec::new(),
             uvs: Vec::new(),
+            uv1s: Vec::new(),
             indices: Vec::new(),
         }
     }
@@ -58,6 +62,7 @@ impl MeshData {
             positions: Vec::with_capacity(vertex_count),
             normals: Vec::with_capacity(vertex_count),
             uvs: Vec::with_capacity(vertex_count),
+            uv1s: Vec::with_capacity(vertex_count),
             indices: Vec::with_capacity(index_count),
         }
     }
@@ -83,6 +88,25 @@ impl MeshData {
         self.positions.push(position);
         self.normals.push(normal);
         self.uvs.push(uv);
+        // Meshes without an explicit second channel reuse UV0. This keeps AO
+        // sampling on the previous UV set instead of collapsing to (0, 0).
+        self.uv1s.push(uv);
+        index
+    }
+
+    /// Push a vertex with both texture channels. Returns its index.
+    pub fn push_vertex_uv1(
+        &mut self,
+        position: Vec3,
+        normal: Vec3,
+        uv: [f32; 2],
+        uv1: [f32; 2],
+    ) -> u32 {
+        let index = self.positions.len() as u32;
+        self.positions.push(position);
+        self.normals.push(normal);
+        self.uvs.push(uv);
+        self.uv1s.push(uv1);
         index
     }
 
@@ -135,6 +159,9 @@ impl MeshData {
         }
         if self.uvs.len() != self.positions.len() {
             return Err("uvs.len() != positions.len()");
+        }
+        if !self.uv1s.is_empty() && self.uv1s.len() != self.positions.len() {
+            return Err("uv1s.len() != positions.len()");
         }
         if self.indices.len() % 3 != 0 {
             return Err("indices.len() is not a multiple of 3");

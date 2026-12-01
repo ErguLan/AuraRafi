@@ -7,6 +7,8 @@ use raf_core::scene::{Aabb, ColliderType, SceneGraph, SceneNodeId};
 
 use crate::physics::shapes::BoxShape;
 use crate::physics::spatial::SpatialIndex;
+use crate::terrain::TerrainQuery;
+use uuid::Uuid;
 
 const EPSILON: f32 = 1.0e-4;
 const MAX_CAST_STEPS: usize = 48;
@@ -29,6 +31,9 @@ pub(crate) struct CharacterMovement {
     pub grounded: bool,
     pub support_normal: Vec3,
     pub support: Option<SceneNodeId>,
+    pub support_terrain: bool,
+    pub terrain_node: Option<Uuid>,
+    pub terrain_height_m: Option<f32>,
     push: Option<(SceneNodeId, Vec3)>,
 }
 
@@ -46,6 +51,7 @@ pub(crate) fn step_character(
     gravity: Vec3,
     dt: f32,
     advanced: bool,
+    terrain: Option<&dyn TerrainQuery>,
     candidates: &mut Vec<SceneNodeId>,
 ) -> Result<(), String> {
     if !gravity.is_finite() || !dt.is_finite() || dt <= 0.0 {
@@ -80,7 +86,7 @@ pub(crate) fn step_character(
         state.vertical_velocity *= state.up.dot(up);
     }
     state.up = up;
-    let support_delta = if state.grounded {
+    let support_delta = if state.grounded && state.terrain_support_uuid.is_none() {
         state
             .support_uuid
             .and_then(|uuid| {
@@ -103,12 +109,15 @@ pub(crate) fn step_character(
         state.grounded = false;
         state.support_uuid = None;
         state.support_position = None;
+        state.terrain_support_uuid = None;
+        state.terrain_support_height_m = None;
+        state.terrain_support_normal = Vec3::ZERO;
     }
     state.jump_requested = false;
     state.vertical_velocity += gravity.dot(up) * gravity_scale * dt;
     let desired_velocity = state.desired_velocity - up * state.desired_velocity.dot(up);
     let desired = (desired_velocity + up * state.vertical_velocity) * dt + support_delta;
-    let movement = move_character(
+    let movement = move_character_with_terrain(
         scene,
         spatial,
         owner,
@@ -123,6 +132,7 @@ pub(crate) fn step_character(
             max_step_height: controller.max_step_height,
         },
         candidates,
+        terrain,
     )
     .map_err(str::to_owned)?;
     let support = movement
@@ -148,6 +158,15 @@ pub(crate) fn step_character(
     state.ground_normal = movement.support_normal;
     state.support_uuid = support.map(|(_, uuid)| uuid);
     state.support_position = support_position;
+    if movement.support_terrain {
+        state.terrain_support_uuid = movement.terrain_node;
+        state.terrain_support_height_m = movement.terrain_height_m;
+        state.terrain_support_normal = movement.support_normal;
+    } else {
+        state.terrain_support_uuid = None;
+        state.terrain_support_height_m = None;
+        state.terrain_support_normal = Vec3::ZERO;
+    }
     if movement.grounded && state.vertical_velocity < 0.0 {
         state.vertical_velocity = 0.0;
     }
@@ -227,7 +246,42 @@ struct Hit {
 
 /// Move and slide with a bounded downward support probe.
 /// The caller owns gravity, jump state and applying the returned translation.
+#[allow(dead_code)]
 pub(crate) fn move_character(
+    scene: &SceneGraph,
+    spatial: &SpatialIndex,
+    owner: SceneNodeId,
+    center: Vec3,
+    desired: Vec3,
+    settings: CharacterSettings,
+    candidates: &mut Vec<SceneNodeId>,
+) -> Result<CharacterMovement, &'static str> {
+    move_character_with_terrain(
+        scene, spatial, owner, center, desired, settings, candidates, None,
+    )
+}
+
+/// Move and slide against boxes and, when available, resident terrain.
+pub(crate) fn move_character_with_terrain(
+    scene: &SceneGraph,
+    spatial: &SpatialIndex,
+    owner: SceneNodeId,
+    center: Vec3,
+    desired: Vec3,
+    settings: CharacterSettings,
+    candidates: &mut Vec<SceneNodeId>,
+    terrain: Option<&dyn TerrainQuery>,
+) -> Result<CharacterMovement, &'static str> {
+    let mut movement = move_character_boxes(
+        scene, spatial, owner, center, desired, settings, candidates,
+    )?;
+    if let Some(terrain) = terrain {
+        apply_terrain_support(&mut movement, center, desired, settings, terrain);
+    }
+    Ok(movement)
+}
+
+fn move_character_boxes(
     scene: &SceneGraph,
     spatial: &SpatialIndex,
     owner: SceneNodeId,
@@ -424,8 +478,105 @@ pub(crate) fn move_character(
         grounded: support.is_some(),
         support_normal: support.map_or(Vec3::ZERO, |hit| hit.normal),
         support: support.map(|hit| hit.entity),
+        support_terrain: false,
+        terrain_node: None,
+        terrain_height_m: None,
         push,
     })
+}
+
+const TERRAIN_EPSILON: f32 = 1.0e-4;
+
+/// Terrain post-pass for capsule movement.
+///
+/// Terrain is treated as the ground plane under the capsule bottom. Landing and
+/// step-up lift the capsule out of the surface; a step taller than the configured
+/// height, or a steep surface entered while walking, blocks horizontal motion.
+fn apply_terrain_support(
+    movement: &mut CharacterMovement,
+    center: Vec3,
+    desired: Vec3,
+    settings: CharacterSettings,
+    terrain: &dyn TerrainQuery,
+) {
+    if settings.up.y < 0.9 {
+        // Terrain collision is defined with +Y up. Sideways-gravity characters
+        // keep their box-only behavior.
+        return;
+    }
+    let half_height = settings.height * 0.5;
+    let start_bottom = center - settings.up * half_height;
+    let Some(start_sample) = terrain.sample_at(start_bottom.x, start_bottom.z) else {
+        return;
+    };
+    let start_gap = start_bottom.y - start_sample.height_m;
+    let walking = start_gap <= settings.support_distance + 0.05;
+    let end_bottom = center + movement.translation - settings.up * half_height;
+    let Some(end_sample) = terrain.sample_at(end_bottom.x, end_bottom.z) else {
+        return;
+    };
+    let min_up = settings.max_slope_degrees.to_radians().cos();
+    let mut translation = movement.translation;
+    let gap = end_bottom.y - end_sample.height_m;
+    if gap < -TERRAIN_EPSILON {
+        let depth = -gap;
+        let steep = end_sample.normal.y < min_up;
+        if steep && walking {
+            // Do not climb a surface above the configured slope. Keep only a
+            // vertical correction so gravity does not push the capsule into it.
+            translation.x = 0.0;
+            translation.z = 0.0;
+            translation += vertical_surface_correction(terrain, center, translation, settings);
+        } else if !walking || depth <= settings.max_step_height + TERRAIN_EPSILON {
+            // Landing from the air, or a step inside the configured height.
+            translation += settings.up * depth;
+        } else {
+            // A wall-like rise taller than the step height stops the character.
+            translation.x = 0.0;
+            translation.z = 0.0;
+            translation += vertical_surface_correction(terrain, center, translation, settings);
+        }
+    }
+    movement.translation = translation;
+    let bottom = center + translation - settings.up * half_height;
+    let Some(sample) = terrain.sample_at(bottom.x, bottom.z) else {
+        return;
+    };
+    let gap = bottom.y - sample.height_m;
+    let rising = desired.dot(settings.up) > TERRAIN_EPSILON;
+    let supported = !rising
+        && sample.normal.y >= min_up
+        && gap <= settings.support_distance + TERRAIN_EPSILON;
+    if supported {
+        movement.grounded = true;
+        movement.support_normal = sample.normal;
+        movement.support = None;
+        movement.support_terrain = true;
+        movement.terrain_node = Some(sample.node);
+        movement.terrain_height_m = Some(sample.height_m);
+    } else {
+        movement.support_terrain = false;
+        movement.terrain_node = None;
+        movement.terrain_height_m = None;
+    }
+}
+
+fn vertical_surface_correction(
+    terrain: &dyn TerrainQuery,
+    center: Vec3,
+    translation: Vec3,
+    settings: CharacterSettings,
+) -> Vec3 {
+    let bottom = center + translation - settings.up * (settings.height * 0.5);
+    let Some(sample) = terrain.sample_at(bottom.x, bottom.z) else {
+        return Vec3::ZERO;
+    };
+    let gap = bottom.y - sample.height_m;
+    if gap < -TERRAIN_EPSILON {
+        settings.up * (-gap)
+    } else {
+        Vec3::ZERO
+    }
 }
 
 fn cast(
@@ -843,6 +994,7 @@ mod tests {
             Vec3::new(-9.81, 0.0, 0.0),
             1.0 / 60.0,
             false,
+            None,
             &mut candidates,
         )
         .unwrap();
@@ -874,6 +1026,7 @@ mod tests {
             Vec3::new(0.0, -9.81, 0.0),
             1.0 / 60.0,
             false,
+            None,
             &mut candidates,
         )
         .unwrap();
@@ -896,6 +1049,7 @@ mod tests {
             Vec3::new(0.0, -9.81, 0.0),
             1.0 / 60.0,
             false,
+            None,
             &mut candidates,
         )
         .unwrap();
@@ -917,6 +1071,7 @@ mod tests {
             Vec3::new(0.0, -9.81, 0.0),
             1.0 / 60.0,
             false,
+            None,
             &mut candidates,
         )
         .unwrap();
@@ -978,5 +1133,226 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    use crate::terrain::{TerrainQuery, TerrainSample};
+    use raf_core::terrain::ChunkCoord;
+    use uuid::Uuid;
+
+    const TERRAIN_TEST_NODE: Uuid = Uuid::nil();
+
+    struct TestPlane {
+        base: f32,
+        slope_x: f32,
+        slope_z: f32,
+        friction: f32,
+    }
+
+    impl TestPlane {
+        fn sample(&self, x: f32, z: f32) -> TerrainSample {
+            let height = self.base + self.slope_x * x + self.slope_z * z;
+            let normal = Vec3::new(-self.slope_x, 1.0, -self.slope_z).normalize();
+            TerrainSample {
+                height_m: height,
+                normal,
+                slope_degrees: normal.y.clamp(-1.0, 1.0).acos().to_degrees(),
+                node: TERRAIN_TEST_NODE,
+                chunk: ChunkCoord::new(0, 0),
+                lod: 0,
+                layer_index: 0,
+                layer_friction: self.friction,
+                layer_restitution: 0.0,
+            }
+        }
+    }
+
+    impl TerrainQuery for TestPlane {
+        fn sample_at(&self, x: f32, z: f32) -> Option<TerrainSample> {
+            Some(self.sample(x, z))
+        }
+    }
+
+    struct TestStep {
+        step_x: f32,
+        height: f32,
+    }
+
+    impl TestStep {
+        fn sample(&self, x: f32) -> TerrainSample {
+            TerrainSample {
+                height_m: if x >= self.step_x { self.height } else { 0.0 },
+                normal: Vec3::Y,
+                slope_degrees: 0.0,
+                node: TERRAIN_TEST_NODE,
+                chunk: ChunkCoord::new(0, 0),
+                lod: 0,
+                layer_index: 0,
+                layer_friction: 0.8,
+                layer_restitution: 0.0,
+            }
+        }
+    }
+
+    impl TerrainQuery for TestStep {
+        fn sample_at(&self, x: f32, _z: f32) -> Option<TerrainSample> {
+            Some(self.sample(x))
+        }
+    }
+
+    #[test]
+    fn terrain_character_lands_on_a_slope() {
+        let mut scene = SceneGraph::new();
+        let owner = make_box(&mut scene, Vec3::new(0.0, 5.5, 0.0), Vec3::ONE);
+        let mut spatial = SpatialIndex::default();
+        spatial.rebuild(&scene, &[owner]);
+        let mut candidates = Vec::new();
+        let terrain = TestPlane {
+            base: 0.0,
+            slope_x: 20.0f32.to_radians().tan(),
+            slope_z: 0.0,
+            friction: 0.8,
+        };
+        let movement = move_character_with_terrain(
+            &scene,
+            &spatial,
+            owner,
+            Vec3::new(0.0, 5.5, 0.0),
+            Vec3::new(0.0, -5.0, 0.0),
+            settings(),
+            &mut candidates,
+            Some(&terrain),
+        )
+        .unwrap();
+        assert!(movement.grounded);
+        assert!(movement.support_terrain);
+        assert_eq!(movement.terrain_node, Some(TERRAIN_TEST_NODE));
+        assert!((movement.translation.y + 4.5).abs() < 1.0e-3);
+        assert!(movement.support_normal.y > 0.9 && movement.support_normal.y < 1.0);
+        assert!(movement.support.is_none());
+    }
+
+    #[test]
+    fn terrain_character_slope_above_limit_blocks_horizontal_motion() {
+        let mut scene = SceneGraph::new();
+        let owner = make_box(&mut scene, Vec3::new(0.0, 1.0002, 0.0), Vec3::ONE);
+        let mut spatial = SpatialIndex::default();
+        spatial.rebuild(&scene, &[owner]);
+        let mut candidates = Vec::new();
+        let terrain = TestPlane {
+            base: 0.0,
+            slope_x: 60.0f32.to_radians().tan(),
+            slope_z: 0.0,
+            friction: 0.8,
+        };
+        let movement = move_character_with_terrain(
+            &scene,
+            &spatial,
+            owner,
+            Vec3::new(0.0, 1.0002, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            settings(),
+            &mut candidates,
+            Some(&terrain),
+        )
+        .unwrap();
+        assert!(movement.translation.x.abs() < 1.0e-3);
+        assert!(movement.translation.z.abs() < 1.0e-3);
+        assert!(!movement.grounded);
+        assert!(!movement.support_terrain);
+    }
+
+    #[test]
+    fn terrain_character_steps_up_within_the_configured_height() {
+        let mut scene = SceneGraph::new();
+        let owner = make_box(&mut scene, Vec3::new(0.0, 1.0002, 0.0), Vec3::ONE);
+        let mut spatial = SpatialIndex::default();
+        spatial.rebuild(&scene, &[owner]);
+        let mut candidates = Vec::new();
+        let terrain = TestStep {
+            step_x: 0.5,
+            height: 0.2,
+        };
+        let movement = move_character_with_terrain(
+            &scene,
+            &spatial,
+            owner,
+            Vec3::new(0.0, 1.0002, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            settings(),
+            &mut candidates,
+            Some(&terrain),
+        )
+        .unwrap();
+        assert!(movement.translation.x > 0.99);
+        assert!((movement.translation.y - 0.2).abs() < 1.0e-3);
+        assert!(movement.grounded);
+        assert!(movement.support_terrain);
+    }
+
+    #[test]
+    fn terrain_character_blocks_a_step_above_the_configured_height() {
+        let mut scene = SceneGraph::new();
+        let owner = make_box(&mut scene, Vec3::new(0.0, 1.0002, 0.0), Vec3::ONE);
+        let mut spatial = SpatialIndex::default();
+        spatial.rebuild(&scene, &[owner]);
+        let mut candidates = Vec::new();
+        let terrain = TestStep {
+            step_x: 0.5,
+            height: 0.5,
+        };
+        let movement = move_character_with_terrain(
+            &scene,
+            &spatial,
+            owner,
+            Vec3::new(0.0, 1.0002, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            settings(),
+            &mut candidates,
+            Some(&terrain),
+        )
+        .unwrap();
+        assert!(movement.translation.x.abs() < 1.0e-3);
+        assert!(movement.translation.y.abs() < 1.0e-3);
+    }
+
+    #[test]
+    fn terrain_character_records_terrain_support_state() {
+        let mut scene = SceneGraph::new();
+        let owner = make_box(&mut scene, Vec3::new(0.0, 1.5, 0.0), Vec3::ONE);
+        scene.get_mut(owner).unwrap().character_controller = Some(Default::default());
+        let mut spatial = SpatialIndex::default();
+        spatial.rebuild(&scene, &[owner]);
+        let mut candidates = Vec::new();
+        let terrain = TestPlane {
+            base: 0.0,
+            slope_x: 10.0f32.to_radians().tan(),
+            slope_z: 0.0,
+            friction: 0.8,
+        };
+        for _ in 0..30 {
+            step_character(
+                &mut scene,
+                &spatial,
+                owner,
+                Vec3::new(0.0, -9.81, 0.0),
+                1.0 / 60.0,
+                false,
+                Some(&terrain),
+                &mut candidates,
+            )
+            .unwrap();
+        }
+        let state = &scene
+            .get(owner)
+            .unwrap()
+            .character_controller
+            .as_ref()
+            .unwrap()
+            .state;
+        assert!(state.grounded);
+        assert_eq!(state.terrain_support_uuid, Some(TERRAIN_TEST_NODE));
+        assert!(state.terrain_support_height_m.is_some());
+        assert!(state.terrain_support_normal.y > 0.9);
+        assert!(state.support_uuid.is_none());
     }
 }

@@ -1,10 +1,12 @@
 //! Project setting mutations applied from the Settings surface and commands.
 
+use glam::Vec3;
 use raf_core::config::{ScriptExecutionMode, ScriptLanguage};
 use raf_core::project::{
     BuildingStyle, EditorViewMode, GeometryDetailMode, ProjectSettings, TextureQualityMode,
     ViewportResolutionMode,
 };
+use raf_core::runtime_config::{GameCamera, RuntimeViewMode};
 use raf_core::scene::ParticleQuality;
 
 use super::layout::project_layout_request;
@@ -690,45 +692,12 @@ impl NativeEditorApplication {
             self.apply_committed_settings();
             return;
         }
-        if command == "project-settings.runtime.camera.selected"
+        if command.starts_with("project-settings.game-view.")
+            || command.starts_with("project-settings.game-camera.")
+            || command == "project-settings.runtime.camera.selected"
             || command == "project-settings.runtime.camera.clear"
         {
-            let target = self
-                .runtime
-                .as_ref()
-                .and_then(|runtime| runtime.game_viewport().selected.first().copied());
-            let configured = if command.ends_with(".clear") {
-                Some(None)
-            } else if let Some(id) = target {
-                let uuid = self
-                    .scene
-                    .get(id)
-                    .filter(|_| self.scene.is_valid_node(id))
-                    .map(|node| node.uuid);
-                if let Some(runtime) = &mut self.runtime {
-                    runtime.mutate_scene(&mut self.scene, |scene| {
-                        if let Some(node) = scene.get_mut(id) {
-                            node.game_camera.get_or_insert_with(Default::default);
-                        }
-                    });
-                }
-                uuid.map(Some)
-            } else {
-                None
-            };
-            if let Some(camera) = configured {
-                if let Some(project) = &mut self.project {
-                    project.settings.runtime.active_camera = camera;
-                }
-                self.commit_project_settings_mutation(ProjectSettingsMutation::without_layout(
-                    true,
-                ));
-            } else if let Some(workbench) = &mut self.workbench {
-                workbench.log_console_output(crate::commands::CommandOutput::error(
-                    "Game camera",
-                    "select an object before configuring a game camera",
-                ));
-            }
+            self.apply_game_camera_command(&command);
             return;
         }
         let mutation = self
@@ -737,6 +706,219 @@ impl NativeEditorApplication {
             .map(|project| apply_project_setting_command(&mut project.settings, &command))
             .unwrap_or_default();
         self.commit_project_settings_mutation(mutation);
+    }
+
+    fn project_game_view_mode(&self) -> RuntimeViewMode {
+        self.project
+            .as_ref()
+            .map(|project| project.settings.runtime.view_mode)
+            .unwrap_or_default()
+    }
+
+    fn log_game_camera_error(&mut self, key: &str, detail: impl Into<String>) {
+        let language = self.settings_state.language;
+        let title = raf_core::i18n::t("app.project_game_camera", language);
+        let detail = detail.into();
+        let message = if detail.is_empty() {
+            raf_core::i18n::t(key, language)
+        } else {
+            format!("{}: {}", raf_core::i18n::t(key, language), detail)
+        };
+        if let Some(workbench) = &mut self.workbench {
+            workbench.log_console_output(crate::commands::CommandOutput::error(title, message));
+        }
+    }
+
+    fn apply_game_camera_command(&mut self, command: &str) {
+        if let Some(slug) = command.strip_prefix("project-settings.game-view.") {
+            let Some(mode) = RuntimeViewMode::from_slug(slug) else {
+                return;
+            };
+            if let Some(project) = &mut self.project {
+                if project.settings.runtime.view_mode != mode {
+                    project.settings.runtime.view_mode = mode;
+                    self.commit_project_settings_mutation(ProjectSettingsMutation::without_layout(
+                        true,
+                    ));
+                }
+            }
+            return;
+        }
+
+        if let Some(raw_uuid) = command.strip_prefix("project-settings.game-camera.bind:") {
+            let uuid = match uuid::Uuid::parse_str(raw_uuid.trim()) {
+                Ok(uuid) => uuid,
+                Err(_) => {
+                    self.log_game_camera_error(
+                        "app.project_camera_bind_failed",
+                        raw_uuid.to_string(),
+                    );
+                    return;
+                }
+            };
+            let valid = self.scene.iter().any(|(id, node)| {
+                self.scene.is_valid_node(id) && node.uuid == uuid && node.game_camera.is_some()
+            });
+            if !valid {
+                self.log_game_camera_error("app.project_camera_bind_failed", uuid.to_string());
+                return;
+            }
+            if let Some(project) = &mut self.project {
+                project.settings.runtime.active_camera = Some(uuid);
+            }
+            self.commit_project_settings_mutation(ProjectSettingsMutation::without_layout(true));
+            return;
+        }
+
+        if command == "project-settings.game-camera.clear"
+            || command == "project-settings.runtime.camera.clear"
+        {
+            if let Some(project) = &mut self.project {
+                project.settings.runtime.active_camera = None;
+            }
+            self.commit_project_settings_mutation(ProjectSettingsMutation::without_layout(true));
+            return;
+        }
+
+        if command == "project-settings.game-camera.create" {
+            let two_d = self.project_game_view_mode().is_2d();
+            let mut created = None;
+            if let Some(runtime) = &mut self.runtime {
+                runtime.mutate_scene(&mut self.scene, |scene| {
+                    let id = scene.add_root(if two_d { "2D Camera" } else { "Game Camera" });
+                    if let Some(node) = scene.get_mut(id) {
+                        node.game_camera = Some(if two_d {
+                            GameCamera::two_d()
+                        } else {
+                            GameCamera::default()
+                        });
+                        node.position = if two_d {
+                            Vec3::new(0.0, 0.0, 10.0)
+                        } else {
+                            Vec3::new(0.0, 2.0, 6.0)
+                        };
+                        node.rotation = if two_d {
+                            Vec3::ZERO
+                        } else {
+                            Vec3::new(-15.0, 0.0, 0.0)
+                        };
+                        created = Some((id, node.uuid));
+                    }
+                });
+                if let Some((id, _)) = created {
+                    runtime.game_viewport_mut().selected = vec![id];
+                }
+            }
+            if let Some((_, uuid)) = created {
+                if let Some(project) = &mut self.project {
+                    project.settings.runtime.active_camera = Some(uuid);
+                }
+                self.commit_project_settings_mutation(ProjectSettingsMutation::without_layout(
+                    true,
+                ));
+            } else {
+                self.log_game_camera_error(
+                    "app.project_camera_create_failed",
+                    "editor viewport unavailable",
+                );
+            }
+            return;
+        }
+
+        if command == "project-settings.game-camera.orthographic" {
+            let Some(uuid) = self
+                .project
+                .as_ref()
+                .and_then(|project| project.settings.runtime.active_camera)
+            else {
+                self.log_game_camera_error("app.project_camera_unbound", "");
+                return;
+            };
+            let Some(id) = self
+                .scene
+                .iter()
+                .find(|(_, node)| node.uuid == uuid)
+                .map(|(id, _)| id)
+            else {
+                self.log_game_camera_error("app.project_camera_missing", uuid.to_string());
+                return;
+            };
+            let Some(runtime) = &mut self.runtime else {
+                self.log_game_camera_error(
+                    "app.project_camera_update_failed",
+                    "editor viewport unavailable",
+                );
+                return;
+            };
+            let changed = runtime.mutate_scene(&mut self.scene, |scene| {
+                if let Some(node) = scene.get_mut(id) {
+                    if let Some(lens) = node.game_camera.as_mut() {
+                        lens.orthographic = true;
+                        if !lens.ortho_scale.is_finite() || lens.ortho_scale <= 0.0 {
+                            lens.ortho_scale = 10.0;
+                        }
+                    }
+                }
+            });
+            if changed {
+                self.commit_project_settings_mutation(ProjectSettingsMutation::without_layout(
+                    true,
+                ));
+            }
+            return;
+        }
+
+        if command == "project-settings.game-camera.use-selection"
+            || command == "project-settings.runtime.camera.selected"
+        {
+            let target = self
+                .runtime
+                .as_ref()
+                .and_then(|runtime| runtime.game_viewport().selected.first().copied());
+            let Some(id) = target else {
+                self.log_game_camera_error("app.project_camera_select_entity", "");
+                return;
+            };
+            let Some(uuid) = self
+                .scene
+                .get(id)
+                .filter(|_| self.scene.is_valid_node(id))
+                .map(|node| node.uuid)
+            else {
+                self.log_game_camera_error("app.project_camera_select_entity", "");
+                return;
+            };
+            let two_d = self.project_game_view_mode().is_2d();
+            let needs_component = self
+                .scene
+                .get(id)
+                .is_some_and(|node| node.game_camera.is_none());
+            if needs_component {
+                let Some(runtime) = &mut self.runtime else {
+                    self.log_game_camera_error(
+                        "app.project_camera_update_failed",
+                        "editor viewport unavailable",
+                    );
+                    return;
+                };
+                runtime.mutate_scene(&mut self.scene, |scene| {
+                    if let Some(node) = scene.get_mut(id) {
+                        if node.game_camera.is_none() {
+                            node.game_camera = Some(if two_d {
+                                GameCamera::two_d()
+                            } else {
+                                GameCamera::default()
+                            });
+                        }
+                    }
+                });
+            }
+            if let Some(project) = &mut self.project {
+                project.settings.runtime.active_camera = Some(uuid);
+            }
+            self.commit_project_settings_mutation(ProjectSettingsMutation::without_layout(true));
+            return;
+        }
     }
 
     pub(super) fn apply_live_project_settings(&mut self) {

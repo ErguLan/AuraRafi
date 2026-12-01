@@ -23,6 +23,27 @@ pub(super) const ROOT_FRAME_CBV: u32 = 0;
 pub(super) const ROOT_MATERIAL_TABLE: u32 = 1;
 pub(super) const ROOT_SHADOW_CONSTANTS: u32 = 2;
 pub(super) const ROOT_SHADOW_TABLE: u32 = 3;
+pub(super) const ROOT_MATERIAL_CBV: u32 = 4;
+/// Read-only clustered light tables: lights (t8), counts (t9) and indices
+/// (t10). The scene vertex and pixel stages both read them.
+pub(super) const ROOT_CLUSTER_TABLE: u32 = 5;
+pub(super) const CLUSTER_DESCRIPTORS: u32 = 3;
+/// Fixed baked page/probe descriptors: radiance/visibility t11..t18, slot
+/// table t19 and probe records t20.
+pub(super) const ROOT_BAKED_TABLE: u32 = 6;
+pub(super) const BAKED_DESCRIPTORS: u32 = 10;
+/// Bounded terrain layer albedo set: four sampled images at t21..t24.
+pub(super) const ROOT_TERRAIN_TABLE: u32 = 7;
+pub(super) const TERRAIN_DESCRIPTORS: u32 = 4;
+/// Bounded local spot-shadow atlas (t25) and record table (t26).
+pub(super) const ROOT_LOCAL_SHADOW_TABLE: u32 = 8;
+pub(super) const LOCAL_SHADOW_DESCRIPTORS: u32 = 2;
+/// Descriptors reserved by one material texture group.
+///
+/// WGSL bindings are 1 (base), 3 (normal), 4 (metallic-roughness), 5
+/// (emissive) and 6 (occlusion). Binding 2 is the static sampler, so the
+/// Direct3D table covers registers t1..t6 with t2 unused.
+pub(super) const MATERIAL_TEXTURE_DESCRIPTORS: u32 = 6;
 pub(super) const SHADOW_UNIFORM_WORDS: u32 = (size_of::<ShadowFrame>() / size_of::<u32>()) as u32;
 
 /// Pipeline family selected for one batch. Scene batches use a shadow-receiver
@@ -83,6 +104,16 @@ pub(super) struct Pipelines {
     scene_transparent_two_sided: ID3D12PipelineState,
     read_depth: ID3D12PipelineState,
     overlay: ID3D12PipelineState,
+    hdr: Option<HdrPipelines>,
+}
+
+pub(super) struct HdrPipelines {
+    pub scene: ID3D12PipelineState,
+    pub scene_two_sided: ID3D12PipelineState,
+    pub scene_transparent: ID3D12PipelineState,
+    pub scene_transparent_two_sided: ID3D12PipelineState,
+    pub read_depth: ID3D12PipelineState,
+    pub scene_overlay: ID3D12PipelineState,
 }
 
 impl Pipelines {
@@ -103,6 +134,90 @@ impl Pipelines {
             vertex_stream: true,
             blend: true,
             cull: D3D12_CULL_MODE_BACK,
+        };
+        let overlay_state = RasterState {
+            depth_test: false,
+            depth_write: false,
+            cull: D3D12_CULL_MODE_NONE,
+            ..scene_state
+        };
+        let hdr = if super::format_support(device, super::HDR_COLOR).contains(
+            D3D12_FORMAT_SUPPORT1_RENDER_TARGET
+                | D3D12_FORMAT_SUPPORT1_TEXTURE2D
+                | D3D12_FORMAT_SUPPORT1_BLENDABLE,
+        ) {
+            let scene_linear = draw.blob("scene_linear", c"vs_5_0")?;
+            let paint_linear = draw.blob("paint_linear", c"ps_5_0")?;
+            let formats = RasterFormats {
+                color: super::HDR_COLOR,
+                depth: DEPTH,
+            };
+            Some(HdrPipelines {
+                scene: raster_pipeline(
+                    device,
+                    &root,
+                    &scene_linear,
+                    &paint_linear,
+                    formats,
+                    scene_state,
+                )?,
+                scene_two_sided: raster_pipeline(
+                    device,
+                    &root,
+                    &scene_linear,
+                    &paint_linear,
+                    formats,
+                    RasterState {
+                        cull: D3D12_CULL_MODE_NONE,
+                        ..scene_state
+                    },
+                )?,
+                scene_transparent: raster_pipeline(
+                    device,
+                    &root,
+                    &scene_linear,
+                    &paint_linear,
+                    formats,
+                    RasterState {
+                        depth_write: false,
+                        ..scene_state
+                    },
+                )?,
+                scene_transparent_two_sided: raster_pipeline(
+                    device,
+                    &root,
+                    &scene_linear,
+                    &paint_linear,
+                    formats,
+                    RasterState {
+                        depth_write: false,
+                        cull: D3D12_CULL_MODE_NONE,
+                        ..scene_state
+                    },
+                )?,
+                read_depth: raster_pipeline(
+                    device,
+                    &root,
+                    &scene_linear,
+                    &paint_linear,
+                    formats,
+                    RasterState {
+                        depth_write: false,
+                        cull: D3D12_CULL_MODE_NONE,
+                        ..scene_state
+                    },
+                )?,
+                scene_overlay: raster_pipeline(
+                    device,
+                    &root,
+                    &overlay,
+                    &paint_linear,
+                    formats,
+                    overlay_state,
+                )?,
+            })
+        } else {
+            None
         };
         Ok(Self {
             scene: raster_pipeline(device, &root, &scene, &paint, formats, scene_state)?,
@@ -152,21 +267,14 @@ impl Pipelines {
                     ..scene_state
                 },
             )?,
-            overlay: raster_pipeline(
-                device,
-                &root,
-                &overlay,
-                &paint,
-                formats,
-                RasterState {
-                    depth_test: false,
-                    depth_write: false,
-                    cull: D3D12_CULL_MODE_NONE,
-                    ..scene_state
-                },
-            )?,
+            overlay: raster_pipeline(device, &root, &overlay, &paint, formats, overlay_state)?,
+            hdr,
             root,
         })
+    }
+
+    pub fn hdr(&self) -> Option<&HdrPipelines> {
+        self.hdr.as_ref()
     }
 
     pub fn root(&self) -> &ID3D12RootSignature {
@@ -199,13 +307,22 @@ impl Pipelines {
 }
 
 fn root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
-    let material = descriptor_range(1, 0);
-    let shadow = descriptor_range(0, 1);
+    let material = descriptor_range(1, 0, MATERIAL_TEXTURE_DESCRIPTORS);
+    let shadow = descriptor_range(0, 1, 1);
+    let clusters = descriptor_range(8, 0, CLUSTER_DESCRIPTORS);
+    let baked = descriptor_range(11, 0, BAKED_DESCRIPTORS);
+    let terrain = descriptor_range(21, 0, TERRAIN_DESCRIPTORS);
+    let local_shadow = descriptor_range(25, 0, LOCAL_SHADOW_DESCRIPTORS);
     let parameters = [
         root_cbv(0, 0),
         descriptor_table(&material),
         constants(1, 1, SHADOW_UNIFORM_WORDS, D3D12_SHADER_VISIBILITY_ALL),
         descriptor_table(&shadow),
+        root_cbv(7, 0),
+        descriptor_table_all(&clusters),
+        descriptor_table_all(&baked),
+        descriptor_table(&terrain),
+        descriptor_table_all(&local_shadow),
     ];
     let sampler = D3D12_STATIC_SAMPLER_DESC {
         Filter: D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT,
@@ -230,10 +347,10 @@ fn root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
     )
 }
 
-fn descriptor_range(register: u32, space: u32) -> D3D12_DESCRIPTOR_RANGE {
+fn descriptor_range(register: u32, space: u32, count: u32) -> D3D12_DESCRIPTOR_RANGE {
     D3D12_DESCRIPTOR_RANGE {
         RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
-        NumDescriptors: 1,
+        NumDescriptors: count,
         BaseShaderRegister: register,
         RegisterSpace: space,
         OffsetInDescriptorsFromTableStart: 0,
@@ -273,9 +390,22 @@ fn constants(
 }
 
 fn descriptor_table(range: &D3D12_DESCRIPTOR_RANGE) -> D3D12_ROOT_PARAMETER {
+    descriptor_table_for(range, D3D12_SHADER_VISIBILITY_PIXEL)
+}
+
+/// Descriptor table read from both stages, such as the clustered light tables
+/// consumed by the scene vertex and pixel shaders.
+fn descriptor_table_all(range: &D3D12_DESCRIPTOR_RANGE) -> D3D12_ROOT_PARAMETER {
+    descriptor_table_for(range, D3D12_SHADER_VISIBILITY_ALL)
+}
+
+fn descriptor_table_for(
+    range: &D3D12_DESCRIPTOR_RANGE,
+    visibility: D3D12_SHADER_VISIBILITY,
+) -> D3D12_ROOT_PARAMETER {
     D3D12_ROOT_PARAMETER {
         ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
-        ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+        ShaderVisibility: visibility,
         Anonymous: D3D12_ROOT_PARAMETER_0 {
             DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
                 NumDescriptorRanges: 1,
@@ -377,7 +507,7 @@ pub(super) fn raster_pipeline(
         DXGI_FORMAT_R32G32_FLOAT,
         DXGI_FORMAT_R32G32B32A32_FLOAT,
     ];
-    let input: [D3D12_INPUT_ELEMENT_DESC; 10] = std::array::from_fn(|index| {
+    let input: [D3D12_INPUT_ELEMENT_DESC; 12] = std::array::from_fn(|index| {
         let (slot, offset, format, class, rate) = if index < 3 {
             (
                 0,
@@ -391,6 +521,22 @@ pub(super) fn raster_pipeline(
                 0,
                 std::mem::offset_of!(Vertex, normal) as u32,
                 DXGI_FORMAT_R32G32B32_FLOAT,
+                D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+                0,
+            )
+        } else if index == 10 {
+            (
+                0,
+                std::mem::offset_of!(Vertex, uv1) as u32,
+                DXGI_FORMAT_R32G32_FLOAT,
+                D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+                0,
+            )
+        } else if index == 11 {
+            (
+                0,
+                std::mem::offset_of!(Vertex, layer_weights) as u32,
+                DXGI_FORMAT_R32G32B32A32_FLOAT,
                 D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
                 0,
             )
@@ -606,9 +752,48 @@ mod tests {
     }
 
     #[test]
+    fn baked_scene_shader_compiles_to_hlsl() {
+        let source = ShaderSource::new(crate::SHADER, naga::back::hlsl::ShaderModel::V5_0)
+            .expect("scene WGSL must lower to HLSL");
+        for (entry, profile) in [
+            ("scene_linear", c"vs_5_0"),
+            ("paint_linear", c"ps_5_0"),
+            ("scene", c"vs_5_0"),
+            ("paint", c"ps_5_0"),
+        ] {
+            let blob = source.blob(entry, profile).expect("HLSL entry must compile");
+            assert!(!bytes(&blob).is_empty(), "{entry} produced no bytecode");
+        }
+    }
+
+    #[test]
+    fn local_shadow_entries_compile_to_hlsl() {
+        let source = ShaderSource::new(
+            concat!(
+                include_str!("../../shaders/draw.wgsl"),
+                include_str!("../../shaders/shadow.wgsl"),
+            ),
+            naga::back::hlsl::ShaderModel::V5_1,
+        )
+        .expect("local shadow WGSL must lower to HLSL");
+        for (entry, profile) in [
+            ("local_shadow_depth_0", c"vs_5_1"),
+            ("local_shadow_depth_1", c"vs_5_1"),
+            ("local_shadow_depth_2", c"vs_5_1"),
+            ("local_shadow_depth_3", c"vs_5_1"),
+            ("shadow_caster", c"ps_5_1"),
+        ] {
+            let blob = source.blob(entry, profile).expect("HLSL entry must compile");
+            assert!(!bytes(&blob).is_empty(), "{entry} produced no bytecode");
+        }
+    }
+
+    #[test]
     fn root_parameters_fit_the_direct3d_budget() {
-        // Frame CBV (2) + material table (1) + shadow constants + shadow table (1).
-        let words = 2 + 1 + SHADOW_UNIFORM_WORDS + 1;
+        // Frame CBV (2) + material table (1) + shadow constants + shadow table
+        // (1) + material parameters CBV (2) + cluster table (1) + local shadow
+        // atlas/records table (1).
+        let words = 2 + 1 + SHADOW_UNIFORM_WORDS + 1 + 2 + 1 + 1;
         assert!(words <= D3D12_MAX_ROOT_COST);
         assert_eq!(SHADOW_UNIFORM_WORDS, 24);
         assert_eq!(size_of::<ShadowFrame>() % size_of::<u32>(), 0);

@@ -331,6 +331,66 @@ pub(super) fn node_json(
             "bounds_max": vec3_json(max),
         })
     });
+    let material_json = node.material.as_ref().map(|material| {
+        serde_json::json!({
+            "path": material.path,
+            "name": material.asset.name,
+            "metallic": material.asset.metallic,
+            "roughness": material.asset.roughness,
+            "normal_scale": material.asset.normal_scale,
+            "emissive": material.asset.emissive,
+            "alpha_mode": material.asset.alpha_mode.gltf_label(),
+            "alpha_cutoff": material.asset.alpha_cutoff,
+            "double_sided": material.asset.double_sided,
+            "textures": {
+                "base_color": material.asset.base_color_texture,
+                "metallic_roughness": material.asset.metallic_roughness_texture,
+                "normal": material.asset.normal_texture,
+                "emissive": material.asset.emissive_texture,
+                "occlusion": material.asset.occlusion_texture,
+            }
+        })
+    });
+    let terrain_json = node.terrain.as_ref().map(|terrain| {
+        serde_json::json!({
+            "asset": terrain.asset.path,
+            "seed": terrain.seed,
+            "lod_bias": terrain.lod_bias,
+            "view_distance_m": terrain.view_distance_m,
+            "collision": terrain.collision,
+            "height_exaggeration": terrain.height_exaggeration,
+        })
+    });
+    let vehicle_json = node.vehicle.as_ref().map(|vehicle| {
+        serde_json::json!({
+            "base_torque": vehicle.base_torque,
+            "gears": vehicle.gears,
+            "final_drive": vehicle.final_drive,
+            "wheelbase": vehicle.wheelbase,
+            "track": vehicle.track,
+            "max_steer_angle": vehicle.max_steer_angle,
+            "steer_speed": vehicle.steer_speed,
+            "brake_torque": vehicle.brake_torque,
+            "handbrake_torque": vehicle.handbrake_torque,
+            "idle_rpm": vehicle.idle_rpm,
+            "max_engine_rpm": vehicle.max_engine_rpm,
+            "wheels": vehicle.wheels.iter().map(|wheel| {
+                serde_json::json!({
+                    "position": vec3_json(wheel.local_position),
+                    "radius": wheel.radius,
+                    "suspension_rest_length": wheel.suspension_rest_length,
+                    "suspension_travel": wheel.suspension_travel,
+                    "suspension_stiffness": wheel.suspension_stiffness,
+                    "suspension_damping": wheel.suspension_damping,
+                    "tire_friction": wheel.tire_friction,
+                    "steer": wheel.steer,
+                    "drive": wheel.drive,
+                    "brake": wheel.brake,
+                    "anti_roll": wheel.anti_roll,
+                })
+            }).collect::<Vec<_>>(),
+        })
+    });
     serde_json::json!({
         "ok": true,
         "entity": {
@@ -386,6 +446,12 @@ pub(super) fn node_json(
             },
             "has_editable_mesh": node.editable_mesh.is_some(),
             "editable_mesh": editable_mesh_json,
+            "has_material": node.material.is_some(),
+            "material": material_json,
+            "has_terrain": node.terrain.is_some(),
+            "terrain": terrain_json,
+            "has_vehicle": node.vehicle.is_some(),
+            "vehicle": vehicle_json,
             "surface": node.surface,
             "pivot": node.pivot.slug(),
             "spawn_marker": node.spawn_marker,

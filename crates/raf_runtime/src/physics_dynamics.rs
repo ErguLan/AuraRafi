@@ -6,6 +6,8 @@ use crate::physics::{
 use glam::{EulerRot, Mat3, Quat, Vec3};
 use raf_core::scene::{Aabb, ColliderType, RigidBodyType, SceneGraph, SceneNodeId};
 
+use crate::terrain::{TerrainQuery, TERRAIN_SLIDE_SLOPE_DEGREES};
+
 const EPSILON: f32 = 1e-7;
 const MAX_CONTACT_PASSES: usize = 4;
 const SLEEP_SPEED: f32 = 0.025;
@@ -385,12 +387,77 @@ fn sweep_against(
     .map(|(time, normal)| (time, -normal)))
 }
 
+fn apply_terrain_contact(
+    scene: &mut SceneGraph,
+    id: SceneNodeId,
+    gravity: Vec3,
+    dt: f32,
+    terrain: &dyn TerrainQuery,
+    initial: &BodyState,
+) -> Result<bool, String> {
+    let mut deepest: Option<crate::terrain::TerrainPenetration> = None;
+    for (_, shape) in body_shapes(scene, id) {
+        if let Some(penetration) =
+            crate::terrain::collision::box_penetration(terrain, shape.bounds())
+        {
+            if deepest
+                .as_ref()
+                .is_none_or(|hit| penetration.depth_m > hit.depth_m + 1e-5)
+            {
+                deepest = Some(penetration);
+            }
+        }
+    }
+    let Some(hit) = deepest else {
+        return Ok(false);
+    };
+    let normal = hit.normal.try_normalize().unwrap_or(Vec3::Y);
+    if normal.y <= 0.05 {
+        return Ok(false);
+    }
+    let correction = unlocked(Vec3::Y * (hit.depth_m + 1e-4), initial.translation_locks);
+    if correction.length_squared() > 0.0 {
+        translate(scene, id, correction)?;
+    }
+    let node = scene.get_mut(id).ok_or("Physics body disappeared")?;
+    let body = &mut node.rigid_body;
+    let incoming = body.velocity.dot(normal);
+    if incoming < 0.0 {
+        // Terrain layers have no authored restitution yet; the product keeps
+        // ground contacts inelastic unless the body itself bounces.
+        let restitution = body.restitution.clamp(0.0, 1.0) * hit.sample.layer_restitution;
+        body.velocity -= normal * (incoming * (1.0 + restitution));
+    }
+    let normal_speed = body.velocity.dot(normal);
+    let mut tangent = body.velocity - normal * normal_speed;
+    let friction = hit.sample.layer_friction.clamp(0.0, 2.0);
+    tangent *= (1.0 - friction * dt * 4.0).clamp(0.0, 1.0);
+    body.velocity = normal * normal_speed + tangent;
+    if hit.sample.slope_degrees > TERRAIN_SLIDE_SLOPE_DEGREES {
+        let gravity_direction = gravity.try_normalize().unwrap_or(Vec3::Y);
+        let downhill = gravity_direction - normal * gravity_direction.dot(normal);
+        if let Some(direction) = downhill.try_normalize() {
+            let excess = ((hit.sample.slope_degrees - TERRAIN_SLIDE_SLOPE_DEGREES)
+                / (90.0 - TERRAIN_SLIDE_SLOPE_DEGREES))
+                .clamp(0.0, 1.0);
+            let grip = (1.0 - friction).clamp(0.0, 1.0);
+            body.velocity += direction * gravity.length() * excess * grip * dt;
+        }
+    }
+    if body.sleeping {
+        body.sleeping = false;
+        body.sleep_timer = 0.0;
+    }
+    Ok(true)
+}
+
 pub(crate) fn step_body(
     scene: &mut SceneGraph,
     spatial: &mut SpatialIndex,
     id: SceneNodeId,
     gravity: Vec3,
     dt: f32,
+    terrain: Option<&dyn TerrainQuery>,
     candidates: &mut Vec<SceneNodeId>,
     impacts: &mut Vec<PhysicsImpact>,
 ) -> Result<(), String> {
@@ -573,6 +640,9 @@ pub(crate) fn step_body(
             remaining -= normal * remaining.dot(normal);
         }
         remaining = unlocked(remaining, initial.translation_locks);
+    }
+    if let Some(terrain) = terrain {
+        grounded |= apply_terrain_contact(scene, id, gravity, dt, terrain, &initial)?;
     }
     let body = &mut scene.get_mut(id).unwrap().rigid_body;
     if grounded

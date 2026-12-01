@@ -18,6 +18,7 @@ use crate::bridge::transform_controller::{AxisDragOutcome, ViewportTransformCont
 use crate::camera::{Camera, CameraMode};
 use crate::gizmo::{GizmoAxis, GizmoMode, GizmoState};
 use crate::scene_renderer::{FrameStats, RenderOptions, SceneRenderFrame, SceneRenderer};
+use crate::terrain::TerrainRenderFrame;
 
 const CAMERA_SNAP_DURATION_S: f32 = 0.22;
 
@@ -136,6 +137,22 @@ impl ViewportBridge {
     pub fn set_project_asset_root(&mut self, project_root: Option<&Path>) {
         self.renderer
             .set_asset_root(project_root.map(|root| root.join("assets")));
+    }
+
+    /// Explicit project-relative baked-lighting document selected by the
+    /// lighting bake panel. `None` restores automatic discovery.
+    pub fn set_baked_reference(&mut self, reference: Option<String>) {
+        self.renderer.set_baked_reference(reference);
+    }
+
+    /// Scene identity used to prefer a matching baked-lighting document.
+    pub fn set_baked_scene_name(&mut self, name: Option<String>) {
+        self.renderer.set_baked_scene_name(name);
+    }
+
+    /// Read-only baked-lighting cache diagnostics for authoring panels.
+    pub fn baked_lighting_diagnostics(&self) -> &crate::baked_lighting::BakedLightingDiagnostics {
+        self.renderer.baked_lighting().diagnostics()
     }
 
     /// Decode visible scene textures ahead of the first textured frame.
@@ -898,6 +915,39 @@ impl ViewportBridge {
         vertex_edit_enabled: bool,
         camera_override: Option<&Camera>,
     ) -> SceneRenderFrame {
+        self.build_scene_frame_with_terrain(
+            scene,
+            vp_w,
+            vp_h,
+            selected,
+            bg_color,
+            light_dir,
+            options,
+            vertex_edit_enabled,
+            camera_override,
+            None,
+        )
+    }
+
+    /// Build a frame with an optional retained terrain frame.
+    ///
+    /// Editor viewports still call [`Self::build_scene_frame`]; this is the
+    /// hook the Play path and future viewport terrain use. `None` keeps the
+    /// scene-only path unchanged.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_scene_frame_with_terrain(
+        &mut self,
+        scene: &SceneGraph,
+        vp_w: f32,
+        vp_h: f32,
+        selected: &[SceneNodeId],
+        bg_color: [u8; 4],
+        light_dir: Vec3,
+        options: RenderOptions,
+        vertex_edit_enabled: bool,
+        camera_override: Option<&Camera>,
+        terrain: Option<&TerrainRenderFrame>,
+    ) -> SceneRenderFrame {
         let mesh_override = if vertex_edit_enabled {
             self.edit_session
                 .mesh_override(scene, selected.first().copied())
@@ -905,7 +955,7 @@ impl ViewportBridge {
             None
         };
 
-        self.renderer.build_frame(
+        self.renderer.build_frame_with_terrain(
             scene,
             camera_override.unwrap_or(&self.camera),
             vp_w,
@@ -915,6 +965,7 @@ impl ViewportBridge {
             light_dir,
             options,
             mesh_override.as_ref().map(|(id, mesh)| (*id, mesh)),
+            terrain,
         )
     }
 }
@@ -984,5 +1035,91 @@ mod tests {
         );
 
         assert!(!bridge.has_camera_transition());
+    }
+
+    fn flat_terrain_frame(node: uuid::Uuid) -> TerrainRenderFrame {
+        use raf_assets::terrain::TerrainHeightPage;
+        use raf_core::terrain::{quantize_height_m, ChunkCoord, HeightField};
+
+        use crate::terrain::{TerrainAsset, TerrainChunkPage};
+
+        let cells = 64usize;
+        let halo = 1usize;
+        let step = 1.0f32;
+        let samples = cells + 1;
+        let grid = samples + halo * 2;
+        let heights = vec![quantize_height_m(0.0, 0.0, 64.0); grid * grid];
+        let field = HeightField::new(-1.0, -1.0, grid, step, 0.0, 64.0, heights)
+            .expect("flat terrain field");
+        let page = TerrainHeightPage::from_field(ChunkCoord::new(0, 0), 0, halo, &field)
+            .expect("flat terrain page");
+        let asset = TerrainAsset::new(
+            node,
+            "terrain/test.rterrain",
+            [0.0, 0.0],
+            Mat4::IDENTITY,
+            64.0,
+            1.0,
+            Vec::new(),
+        );
+        TerrainRenderFrame::from_pages(&asset, &[TerrainChunkPage::new(&page, None)])
+            .expect("terrain frame")
+    }
+
+    #[test]
+    fn scene_frame_with_terrain_forwards_visible_chunks() {
+        use raf_core::scene::SceneGraph;
+        use raf_core::terrain::{TerrainAssetRef, TerrainComponent};
+
+        let node = uuid::Uuid::new_v4();
+        let mut scene = SceneGraph::new();
+        let id = scene.add_root("Terrain");
+        {
+            let scene_node = scene.get_mut(id).expect("terrain node");
+            scene_node.uuid = node;
+            scene_node.terrain = Some(TerrainComponent::new(TerrainAssetRef::new(
+                "terrain/test.rterrain",
+            )));
+        }
+        let terrain = flat_terrain_frame(node);
+        let options = RenderOptions {
+            show_grid_3d: false,
+            ..RenderOptions::default()
+        };
+
+        let mut bridge = ViewportBridge::new();
+        bridge.set_camera_target(Vec3::new(32.0, 0.0, 32.0));
+        bridge.set_orbit_angles(0.0, 1.2);
+        bridge.set_orbit_distance(90.0);
+        bridge.update_camera(false);
+
+        let without = bridge.build_scene_frame(
+            &scene,
+            256.0,
+            256.0,
+            &[],
+            [20, 20, 20, 255],
+            Vec3::Y,
+            options,
+            false,
+        );
+        assert_eq!(without.stats.triangles_rendered, 0);
+
+        let with = bridge.build_scene_frame_with_terrain(
+            &scene,
+            256.0,
+            256.0,
+            &[],
+            [20, 20, 20, 255],
+            Vec3::Y,
+            options,
+            false,
+            None,
+            Some(&terrain),
+        );
+        assert!(
+            with.stats.triangles_rendered > 0,
+            "the retained terrain frame must reach the scene renderer"
+        );
     }
 }

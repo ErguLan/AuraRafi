@@ -1,9 +1,89 @@
 //! Runtime component sections: audio, physics, and camera lens controls.
 
-use super::components::action_button;
-use super::fields::{dropdown_field, range_labeled, section_label, text_field, toggle_row};
+use super::components::{action_button, metadata_key_line, metadata_line};
+use super::fields::{
+    dropdown_field, is_supported_texture_path, range_labeled, section_label, text_field, toggle_row,
+};
 use super::transform::vector_row;
 use super::*;
+
+#[derive(Clone, Copy)]
+struct MaterialSlotUi {
+    slot: raf_assets::material_document::MaterialTextureSlot,
+    slug: &'static str,
+    label_key: &'static str,
+    dropdown: InspectorDropdown,
+}
+
+const MATERIAL_SLOT_UI: [MaterialSlotUi; 5] = [
+    MaterialSlotUi {
+        slot: raf_assets::material_document::MaterialTextureSlot::BaseColor,
+        slug: "base_color",
+        label_key: "app.material_texture_base_color",
+        dropdown: InspectorDropdown::MaterialBaseColor,
+    },
+    MaterialSlotUi {
+        slot: raf_assets::material_document::MaterialTextureSlot::MetallicRoughness,
+        slug: "metallic_roughness",
+        label_key: "app.material_texture_metallic_roughness",
+        dropdown: InspectorDropdown::MaterialMetallicRoughness,
+    },
+    MaterialSlotUi {
+        slot: raf_assets::material_document::MaterialTextureSlot::Normal,
+        slug: "normal",
+        label_key: "app.material_texture_normal",
+        dropdown: InspectorDropdown::MaterialNormal,
+    },
+    MaterialSlotUi {
+        slot: raf_assets::material_document::MaterialTextureSlot::Emissive,
+        slug: "emissive",
+        label_key: "app.material_texture_emissive",
+        dropdown: InspectorDropdown::MaterialEmissive,
+    },
+    MaterialSlotUi {
+        slot: raf_assets::material_document::MaterialTextureSlot::Occlusion,
+        slug: "occlusion",
+        label_key: "app.material_texture_occlusion",
+        dropdown: InspectorDropdown::MaterialOcclusion,
+    },
+];
+
+/// Resolve a material reference for the Inspector without mutating the scene.
+pub(super) fn resolve_material_section(
+    project_root: Option<&std::path::Path>,
+    material: &raf_core::scene::MaterialRef,
+) -> MaterialSectionResolution {
+    let Some(project_root) = project_root else {
+        return MaterialSectionResolution {
+            asset: material.asset.clone(),
+            source: if material.path.is_some() {
+                MaterialSourceView::Document
+            } else {
+                MaterialSourceView::Inline
+            },
+            document: material.path.clone(),
+            diagnostic: None,
+        };
+    };
+    let resolved = raf_assets::material_document::resolve_material_ref(project_root, material);
+    let source = match resolved.source {
+        raf_assets::material_document::MaterialResolutionSource::Inline => {
+            MaterialSourceView::Inline
+        }
+        raf_assets::material_document::MaterialResolutionSource::Document => {
+            MaterialSourceView::Document
+        }
+        raf_assets::material_document::MaterialResolutionSource::InlineFallback => {
+            MaterialSourceView::InlineFallback
+        }
+    };
+    MaterialSectionResolution {
+        asset: resolved.asset,
+        source,
+        document: resolved.document,
+        diagnostic: resolved.diagnostic,
+    }
+}
 
 pub(super) fn audio_section(
     palette: StudioUiPalette,
@@ -146,7 +226,7 @@ fn body_type_options(current: raf_core::scene::RigidBodyType) -> (Vec<UiSelectOp
 
 pub(super) fn physics_section(
     palette: StudioUiPalette,
-    _id: SceneNodeId,
+    id: SceneNodeId,
     node: &raf_core::scene::SceneNode,
     open_dropdown: Option<InspectorDropdown>,
     display_unit: DisplayUnit,
@@ -275,6 +355,7 @@ pub(super) fn physics_section(
             node.collider.body_owner.is_some(),
         ))
         .with_child(physics_joints_row(palette))
+        .with_child(physics_vehicle_row(palette, id, node))
         .with_child(range_labeled(
             palette,
             "app.physics_damping",
@@ -344,6 +425,42 @@ fn physics_joints_row(palette: StudioUiPalette) -> UiNode {
                     "inspector.joint.spring",
                     "runtime.joint_spring",
                     "inspector.physics.add-joint:spring".into(),
+                ))
+                .with_child(action_button(
+                    palette,
+                    "inspector.joint.rope",
+                    "runtime.joint_rope",
+                    "inspector.physics.add-joint:rope".into(),
+                ))
+                .with_child(action_button(
+                    palette,
+                    "inspector.joint.weld",
+                    "runtime.joint_weld",
+                    "inspector.physics.add-joint:weld".into(),
+                ))
+                .with_child(action_button(
+                    palette,
+                    "inspector.joint.motor",
+                    "runtime.joint_motor",
+                    "inspector.physics.add-joint:motor".into(),
+                ))
+                .with_child(action_button(
+                    palette,
+                    "inspector.joint.distance",
+                    "runtime.joint_distance",
+                    "inspector.physics.add-joint:distance".into(),
+                ))
+                .with_child(action_button(
+                    palette,
+                    "inspector.joint.cone_twist",
+                    "runtime.joint_cone_twist",
+                    "inspector.physics.add-joint:cone_twist".into(),
+                ))
+                .with_child(action_button(
+                    palette,
+                    "inspector.joint.breakable",
+                    "runtime.joint_breakable",
+                    "inspector.physics.add-joint:breakable".into(),
                 )),
         )
         .with_child(
@@ -363,6 +480,106 @@ fn physics_joints_row(palette: StudioUiPalette) -> UiNode {
             .with_layout(UiLayout::fixed(0.0, 28.0).with_width_mode(UiSizeMode::Fill))
             .focusable(),
         )
+}
+
+fn physics_vehicle_row(
+    palette: StudioUiPalette,
+    id: SceneNodeId,
+    node: &raf_core::scene::SceneNode,
+) -> UiNode {
+    let key = "inspector.physics.vehicle.text";
+    let node_id = id.0;
+    let mut row = UiNode::new("inspector.physics.vehicle.row", UiNodeKind::Panel)
+        .with_layout(UiLayout {
+            flow: UiFlow::Column,
+            gap: 4.0,
+            ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+        })
+        .with_child(section_label(palette, "runtime.vehicle"))
+        .with_child(
+            UiNode::new("inspector.physics.vehicle.buttons", UiNodeKind::Toolbar)
+                .with_layout(UiLayout {
+                    flow: UiFlow::RowWrap,
+                    gap: 4.0,
+                    ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+                })
+                .with_child(action_button(
+                    palette,
+                    "inspector.vehicle.attach",
+                    "runtime.vehicle_attach",
+                    format!("inspector.physics.vehicle.attach:{node_id}"),
+                ))
+                .with_child(action_button(
+                    palette,
+                    "inspector.vehicle.remove",
+                    "runtime.vehicle_remove",
+                    format!("inspector.physics.vehicle.remove:{node_id}"),
+                )),
+        )
+        .with_child(
+            UiNode::text_input(
+                key,
+                UiTextInput {
+                    value_key: key.to_string(),
+                    placeholder_key: Some("runtime.vehicle_hint".into()),
+                    max_length: 32768,
+                    multiline: false,
+                    password: false,
+                    submit_command: Some("inspector.physics.commit:vehicle".into()),
+                },
+            )
+            .with_class("inspector-input")
+            .with_tooltip_key("runtime.vehicle_hint")
+            .with_layout(UiLayout::fixed(0.0, 28.0).with_width_mode(UiSizeMode::Fill))
+            .focusable(),
+        )
+        .with_child(
+            UiNode::new("inspector.physics.vehicle.status", UiNodeKind::Label)
+                .with_text_key(if node.vehicle.is_some() {
+                    "runtime.vehicle_present"
+                } else {
+                    "runtime.vehicle_absent"
+                })
+                .with_text_style(UiTextStyle::body(palette.tokens().text_muted))
+                .with_layout(UiLayout::fit_content()),
+        );
+    if let Some(vehicle) = node.vehicle.as_ref() {
+        let drive = vehicle.wheels.iter().filter(|wheel| wheel.drive).count();
+        let steer = vehicle.wheels.iter().filter(|wheel| wheel.steer).count();
+        row = row
+            .with_child(section_label(palette, "runtime.vehicle_telemetry"))
+            .with_child(metadata_line(
+                palette,
+                "runtime.vehicle_mass_source",
+                &format!("{:.1} kg", node.rigid_body.mass),
+            ))
+            .with_child(metadata_line(
+                palette,
+                "runtime.vehicle_wheels_count",
+                &format!("{}", vehicle.wheels.len()),
+            ))
+            .with_child(metadata_line(
+                palette,
+                "runtime.vehicle_drive_wheels",
+                &format!("{drive}"),
+            ))
+            .with_child(metadata_line(
+                palette,
+                "runtime.vehicle_steer_wheels",
+                &format!("{steer}"),
+            ))
+            .with_child(metadata_line(
+                palette,
+                "runtime.vehicle_wheelbase_track",
+                &format!("{:.2} / {:.2} m", vehicle.wheelbase, vehicle.track),
+            ))
+            .with_child(metadata_line(
+                palette,
+                "runtime.vehicle_velocity",
+                &format!("{:.2} m/s", node.rigid_body.velocity.length()),
+            ));
+    }
+    row
 }
 
 fn physics_text_row(palette: StudioUiPalette, field: &str, label: &str) -> UiNode {
@@ -707,6 +924,476 @@ pub(super) fn light_section(palette: StudioUiPalette, node: &raf_core::scene::Sc
         }
     }
     section
+}
+
+pub(super) fn material_section(
+    palette: StudioUiPalette,
+    id: SceneNodeId,
+    node: &raf_core::scene::SceneNode,
+    project_assets: &[String],
+    resolution: Option<&MaterialSectionResolution>,
+    open_dropdown: Option<InspectorDropdown>,
+) -> UiNode {
+    let node_id = id.0;
+    let document = node
+        .material
+        .as_ref()
+        .and_then(|material| material.path.as_deref());
+    let resolved_document = resolution.and_then(|value| value.document.as_deref());
+    let mut section = UiNode::new("inspector.material", UiNodeKind::Panel)
+        .with_layout(UiLayout {
+            flow: UiFlow::Column,
+            gap: 4.0,
+            ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+        })
+        .with_child(section_label(palette, "app.material_v2"))
+        .with_child(
+            UiNode::new("inspector.material.status", UiNodeKind::Label)
+                .with_text_key(if node.material.is_some() {
+                    "app.material_attached"
+                } else {
+                    "app.material_absent"
+                })
+                .with_text_style(UiTextStyle::body(palette.tokens().text_muted))
+                .with_layout(UiLayout::fit_content()),
+        )
+        .with_child(
+            UiNode::new("inspector.material.buttons", UiNodeKind::Toolbar)
+                .with_layout(UiLayout {
+                    flow: UiFlow::RowWrap,
+                    gap: 4.0,
+                    ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+                })
+                .with_child(action_button(
+                    palette,
+                    "inspector.material.attach",
+                    "app.material_attach",
+                    format!("inspector.material.attach:{node_id}"),
+                ))
+                .with_child(action_button(
+                    palette,
+                    "inspector.material.remove",
+                    "app.material_remove",
+                    format!("inspector.material.remove:{node_id}"),
+                )),
+        )
+        .with_child(section_label(palette, "app.material_document"))
+        .with_child(material_document_dropdown(
+            palette,
+            document,
+            project_assets,
+            open_dropdown,
+        ))
+        .with_child(material_document_input(node_id, document))
+        .with_child(
+            UiNode::new("inspector.material.document.buttons", UiNodeKind::Toolbar)
+                .with_layout(UiLayout {
+                    flow: UiFlow::RowWrap,
+                    gap: 4.0,
+                    ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+                })
+                .with_child(action_button(
+                    palette,
+                    "inspector.material.load",
+                    "app.material_load",
+                    format!("inspector.material.load:{node_id}"),
+                ))
+                .with_child(action_button(
+                    palette,
+                    "inspector.material.save",
+                    "app.material_save_as",
+                    format!("inspector.material.save:{node_id}"),
+                ))
+                .with_child(action_button(
+                    palette,
+                    "inspector.material.detach-document",
+                    "app.material_detach_document",
+                    format!("inspector.material.detach-document:{node_id}"),
+                )),
+        );
+
+    if let Some(material) = &node.material {
+        let asset = resolution.map(|value| &value.asset).unwrap_or(&material.asset);
+        let source = resolution.map(|value| value.source).unwrap_or({
+            if material.path.is_some() {
+                MaterialSourceView::Document
+            } else {
+                MaterialSourceView::Inline
+            }
+        });
+        section = section
+            .with_child(metadata_key_line(
+                palette,
+                "app.material_source",
+                material_source_key(source),
+            ))
+            .with_child(metadata_line(
+                palette,
+                "app.material_document_path",
+                resolved_document.or(document).unwrap_or("-"),
+            ))
+            .with_child(material_preview(palette, asset))
+            .with_child(metadata_line(
+                palette,
+                "app.material_albedo",
+                &material_albedo_hex(asset.albedo),
+            ))
+            .with_child(metadata_line(
+                palette,
+                "app.material_metallic",
+                &format!("{:.2}", asset.metallic),
+            ))
+            .with_child(metadata_line(
+                palette,
+                "app.material_roughness",
+                &format!("{:.2}", asset.roughness),
+            ))
+            .with_child(metadata_key_line(
+                palette,
+                "app.material_alpha_mode",
+                material_alpha_mode_key(asset.alpha_mode),
+            ));
+        if resolution
+            .and_then(|value| value.diagnostic.as_deref())
+            .is_some()
+        {
+            section = section.with_child(
+                UiNode::new("inspector.material.document.warning", UiNodeKind::Label)
+                    .with_text_key("app.material_source_inline_fallback")
+                    .with_tooltip_key("app.material_document_error_hint")
+                    .with_text_style(UiTextStyle::body(palette.tokens().text_muted))
+                    .with_layout(UiLayout::fit_content()),
+            );
+        }
+        section = section.with_child(section_label(palette, "app.material_textures"));
+        for slot in MATERIAL_SLOT_UI {
+            section = section.with_child(material_slot_dropdown(
+                palette,
+                slot,
+                slot.slot.reference(asset),
+                project_assets,
+                open_dropdown,
+            ));
+        }
+        if asset
+            .texture_references()
+            .any(|reference| reference.starts_with("embedded:"))
+        {
+            section = section.with_child(
+                UiNode::new("inspector.material.texture.embedded-hint", UiNodeKind::Label)
+                    .with_text_key("app.material_texture_embedded_hint")
+                    .with_text_style(UiTextStyle::body(palette.tokens().text_muted))
+                    .with_layout(UiLayout::fit_content()),
+            );
+        }
+    }
+
+    section
+        .with_child(section_label(palette, "runtime.material_json"))
+        .with_child(
+            UiNode::text_input(
+                "inspector.material.json",
+                UiTextInput {
+                    value_key: "inspector.material.json".into(),
+                    placeholder_key: Some("runtime.material_hint".into()),
+                    max_length: 32768,
+                    multiline: false,
+                    password: false,
+                    submit_command: Some("inspector.material.commit".into()),
+                },
+            )
+            .with_class("inspector-input")
+            .with_tooltip_key("runtime.material_hint")
+            .with_layout(UiLayout::fixed(0.0, 28.0).with_width_mode(UiSizeMode::Fill))
+            .focusable(),
+        )
+}
+
+fn material_source_key(source: MaterialSourceView) -> &'static str {
+    match source {
+        MaterialSourceView::Inline => "app.material_source_inline",
+        MaterialSourceView::Document => "app.material_source_document",
+        MaterialSourceView::InlineFallback => "app.material_source_inline_fallback",
+    }
+}
+
+fn material_document_dropdown(
+    palette: StudioUiPalette,
+    current: Option<&str>,
+    project_assets: &[String],
+    open: Option<InspectorDropdown>,
+) -> UiNode {
+    let (options, selected_index) = material_document_options(current, project_assets);
+    dropdown_field(
+        palette,
+        "inspector.material.document",
+        "app.material_document_file",
+        InspectorDropdown::MaterialDocument,
+        open,
+        options,
+        selected_index,
+    )
+}
+
+fn material_document_input(node_id: usize, current: Option<&str>) -> UiNode {
+    UiNode::text_input(
+        "inspector.material.document.text",
+        UiTextInput {
+            value_key: "inspector.material.document.text".into(),
+            placeholder_key: Some("app.material_document_hint".into()),
+            max_length: 512,
+            multiline: false,
+            password: false,
+            submit_command: Some(format!("inspector.material.document.commit:{node_id}")),
+        },
+    )
+    .with_class("inspector-input")
+    .with_text_value(current.unwrap_or_default().to_string())
+    .with_tooltip_key("app.material_document_hint")
+    .with_layout(UiLayout::fixed(0.0, 28.0).with_width_mode(UiSizeMode::Fill))
+    .focusable()
+}
+
+fn material_slot_dropdown(
+    palette: StudioUiPalette,
+    slot: MaterialSlotUi,
+    current: Option<&str>,
+    project_assets: &[String],
+    open: Option<InspectorDropdown>,
+) -> UiNode {
+    let (options, selected_index) = material_texture_options(current, project_assets);
+    dropdown_field(
+        palette,
+        &format!("inspector.material.texture.{}", slot.slug),
+        slot.label_key,
+        slot.dropdown,
+        open,
+        options,
+        selected_index,
+    )
+}
+
+fn material_document_options(
+    current: Option<&str>,
+    project_assets: &[String],
+) -> (Vec<UiSelectOption>, usize) {
+    let mut options = vec![UiSelectOption::new("", "app.material_document_none")];
+    let mut seen = std::collections::HashSet::new();
+    if let Some(current) =
+        current.filter(|value| !value.is_empty() && is_safe_material_document_path(value))
+    {
+        seen.insert(current.to_string());
+        options.push(UiSelectOption::new(current, current));
+    }
+    for asset in project_assets
+        .iter()
+        .filter(|asset| is_safe_material_document_path(asset))
+    {
+        if options.len() >= 513 {
+            break;
+        }
+        if seen.insert(asset.clone()) {
+            options.push(UiSelectOption::new(asset.clone(), asset.clone()));
+        }
+    }
+    let selected = current.unwrap_or_default();
+    let selected_index = options
+        .iter()
+        .position(|option| option.value == selected)
+        .unwrap_or(0);
+    (options, selected_index)
+}
+
+fn material_texture_options(
+    current: Option<&str>,
+    project_assets: &[String],
+) -> (Vec<UiSelectOption>, usize) {
+    let mut options = vec![UiSelectOption::new("", "app.no_texture")];
+    let mut seen = std::collections::HashSet::new();
+    if let Some(current) = current.filter(|value| !value.is_empty()) {
+        if current.starts_with("embedded:") {
+            let mut option = UiSelectOption::new(current, current);
+            option.disabled = true;
+            seen.insert(current.to_string());
+            options.push(option);
+        } else if is_supported_texture_path(current) {
+            seen.insert(current.to_string());
+            options.push(UiSelectOption::new(current, current));
+        }
+    }
+    for asset in project_assets
+        .iter()
+        .filter(|asset| is_supported_texture_path(asset))
+    {
+        if options.len() >= 513 {
+            break;
+        }
+        if seen.insert(asset.clone()) {
+            options.push(UiSelectOption::new(asset.clone(), asset.clone()));
+        }
+    }
+    let selected = current.unwrap_or_default();
+    let selected_index = options
+        .iter()
+        .position(|option| option.value == selected)
+        .unwrap_or(0);
+    (options, selected_index)
+}
+
+fn is_safe_material_document_path(value: &str) -> bool {
+    let normalized = value.replace('\\', "/");
+    !normalized.is_empty()
+        && !normalized.starts_with('/')
+        && !normalized.contains(':')
+        && !normalized
+            .split('/')
+            .any(|component| component.is_empty() || matches!(component, "." | ".."))
+        && raf_assets::material_document::is_material_document_reference(&normalized)
+}
+
+fn material_preview(palette: StudioUiPalette, asset: &raf_core::scene::MaterialAsset) -> UiNode {
+    let tokens = palette.tokens();
+    UiNode::new("inspector.material.preview", UiNodeKind::Toolbar)
+        .with_layout(UiLayout {
+            flow: UiFlow::Row,
+            align_items: UiAlign::Center,
+            gap: 6.0,
+            ..UiLayout::fixed(0.0, 34.0).with_width_mode(UiSizeMode::Fill)
+        })
+        .with_child(
+            UiNode::new("inspector.material.preview.swatch", UiNodeKind::Panel)
+                .with_layout(UiLayout::fixed(46.0, 24.0))
+                .with_style(UiStyle {
+                    fill: material_swatch_color(asset.albedo),
+                    border: tokens.border,
+                    text: tokens.text,
+                    border_width: 1.0,
+                    radius: 3.0,
+                    opacity: 1.0,
+                }),
+        )
+        .with_child(
+            UiNode::new("inspector.material.preview.label", UiNodeKind::Label)
+                .with_text_key("app.material_preview")
+                .with_text_style(UiTextStyle::body(tokens.text_muted))
+                .with_layout(UiLayout {
+                    grow: 1.0,
+                    ..UiLayout::fit_content()
+                }),
+        )
+        .with_child(
+            UiNode::new("inspector.material.preview.albedo", UiNodeKind::Label)
+                .with_text_value(material_albedo_hex(asset.albedo))
+                .with_text_style(UiTextStyle::button(tokens.text))
+                .with_layout(UiLayout::fixed(78.0, 24.0).with_text_safe_area(true)),
+        )
+}
+
+fn material_swatch_color(albedo: [f32; 4]) -> [u8; 4] {
+    [
+        linear_to_srgb_u8(albedo[0]),
+        linear_to_srgb_u8(albedo[1]),
+        linear_to_srgb_u8(albedo[2]),
+        ((albedo[3].clamp(0.0, 1.0) * 255.0).round() as u8).max(40),
+    ]
+}
+
+fn material_albedo_hex(albedo: [f32; 4]) -> String {
+    format!(
+        "#{:02X}{:02X}{:02X}",
+        linear_to_srgb_u8(albedo[0]),
+        linear_to_srgb_u8(albedo[1]),
+        linear_to_srgb_u8(albedo[2])
+    )
+}
+
+fn linear_to_srgb_u8(value: f32) -> u8 {
+    let value = value.clamp(0.0, 1.0);
+    let srgb = if value <= 0.003_130_8 {
+        12.92 * value
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
+    };
+    (srgb * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+pub(super) fn terrain_section(
+    palette: StudioUiPalette,
+    id: SceneNodeId,
+    node: &raf_core::scene::SceneNode,
+) -> UiNode {
+    let node_id = id.0;
+    let mut section = UiNode::new("inspector.terrain", UiNodeKind::Panel)
+        .with_layout(UiLayout {
+            flow: UiFlow::Column,
+            gap: 4.0,
+            ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+        })
+        .with_child(section_label(palette, "app.terrain"))
+        .with_child(
+            UiNode::new("inspector.terrain.status", UiNodeKind::Label)
+                .with_text_key(if node.terrain.is_some() {
+                    "app.terrain_attached"
+                } else {
+                    "app.terrain_absent"
+                })
+                .with_text_style(UiTextStyle::body(palette.tokens().text_muted))
+                .with_layout(UiLayout::fit_content()),
+        )
+        .with_child(
+            UiNode::new("inspector.terrain.buttons", UiNodeKind::Toolbar)
+                .with_layout(UiLayout {
+                    flow: UiFlow::RowWrap,
+                    gap: 4.0,
+                    ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+                })
+                .with_child(action_button(
+                    palette,
+                    "inspector.terrain.attach",
+                    "app.terrain_attach",
+                    format!("inspector.terrain.attach:{node_id}"),
+                ))
+                .with_child(action_button(
+                    palette,
+                    "inspector.terrain.remove",
+                    "app.terrain_remove",
+                    format!("inspector.terrain.remove:{node_id}"),
+                )),
+        );
+    if let Some(terrain) = &node.terrain {
+        section = section.with_child(metadata_line(
+            palette,
+            "app.terrain_asset",
+            terrain.asset.as_str(),
+        ));
+    }
+    section
+        .with_child(section_label(palette, "runtime.terrain_json"))
+        .with_child(
+            UiNode::text_input(
+                "inspector.terrain.json",
+                UiTextInput {
+                    value_key: "inspector.terrain.json".into(),
+                    placeholder_key: Some("runtime.terrain_hint".into()),
+                    max_length: 32768,
+                    multiline: false,
+                    password: false,
+                    submit_command: Some("inspector.terrain.commit".into()),
+                },
+            )
+            .with_class("inspector-input")
+            .with_tooltip_key("runtime.terrain_hint")
+            .with_layout(UiLayout::fixed(0.0, 28.0).with_width_mode(UiSizeMode::Fill))
+            .focusable(),
+        )
+}
+
+fn material_alpha_mode_key(mode: raf_core::scene::MaterialAlphaMode) -> &'static str {
+    match mode {
+        raf_core::scene::MaterialAlphaMode::Opaque => "app.material_alpha_opaque",
+        raf_core::scene::MaterialAlphaMode::Mask => "app.material_alpha_mask",
+        raf_core::scene::MaterialAlphaMode::Blend => "app.material_alpha_blend",
+    }
 }
 
 pub(super) fn surface_section(

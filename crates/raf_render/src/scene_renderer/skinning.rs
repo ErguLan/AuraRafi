@@ -97,6 +97,7 @@ impl SkinCache {
         mesh.positions.reserve(shape.vertices.len());
         mesh.normals.reserve(shape.vertices.len());
         mesh.uvs.reserve(shape.vertices.len());
+        mesh.uv1s.reserve(shape.vertices.len());
         for vertex in &shape.vertices {
             let (position, normal) =
                 skeletal_model::deform_vertex(vertex, &palette, &normal_palette);
@@ -106,6 +107,7 @@ impl SkinCache {
             mesh.positions.push(position);
             mesh.normals.push(normal);
             mesh.uvs.push(vertex.uv);
+            mesh.uv1s.push(vertex.uv1);
         }
         mesh.indices.clone_from(&shape.indices);
         let mesh = Arc::new(mesh);

@@ -64,6 +64,16 @@ impl NativeEditorApplication {
             if runtime.window_focused() != focused {
                 runtime.set_window_focused(focused);
             }
+            // A minimized window must not keep rendering at the background
+            // ceiling and build a backlog for the restore. Withhold permits
+            // and request one clean frame when it comes back.
+            let minimized = window.is_minimized().unwrap_or(false);
+            if runtime.window_suspended() != minimized {
+                runtime.set_suspended(minimized);
+                if !minimized {
+                    window.request_redraw();
+                }
+            }
         }
         if let Some(view) = self.pending_lab_open.take() {
             self.open_agents(None);
@@ -158,10 +168,11 @@ impl NativeEditorApplication {
                 pending_attached,
                 &mut self.attached_ledger,
                 self.runtime.as_mut(),
+                Some(&mut self.game_runtime),
                 self.workbench.as_mut(),
                 &mut self.scene,
                 self.electronics_editor.as_mut(),
-                self.project.as_ref(),
+                self.project.as_mut(),
                 &project_assets,
                 catalog_pending,
                 catalog_error.as_deref(),
@@ -169,6 +180,9 @@ impl NativeEditorApplication {
                 &self.settings_state,
             )
         };
+        if attached_result.project_settings_changed {
+            self.apply_live_project_settings();
+        }
         if let Some(path) = attached_result.open_project.clone() {
             self.request_editor_project(path);
         }

@@ -180,7 +180,7 @@ fn benchmark<B: Backend>(
         let frame = if options.fixture == "orbit" {
             fixtures::camera(options.extent, INITIAL_ORBIT + index as f32 * 0.008)
         } else {
-            frame
+            frame.clone()
         };
         let begin = Instant::now();
         let observation = device.draw(handle, &frame)?;

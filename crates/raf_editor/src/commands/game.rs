@@ -45,8 +45,14 @@ use entity::{
     add_entity, create_group, delete_entity, duplicate_entity, focus_entity, rename_entity,
     select_entity, update_entity,
 };
+pub(crate) use entity::{parse_material_component, parse_terrain_component};
 use light::execute as light_command;
 use material::color_entity;
+use material::execute as material_command;
+pub(crate) use material::{
+    load_material_for_node, material_texture_slot_from_label, normalize_asset_reference,
+    save_material_for_node, set_material_texture_slot,
+};
 use prefab::generate_prefab;
 use query::{
     describe_scene, json_command_arg, live_scene_entity_count, node_json,
@@ -119,6 +125,7 @@ const KNOWN_GAME_COMMANDS: &[&str] = &[
     "game.rotate",
     "game.scale",
     "game.color",
+    "game.material",
     "game.arrange_grid",
     "game.generate_prefab",
     "game.mesh_asset",
@@ -197,6 +204,7 @@ pub fn execute(
         "game.rotate" => rotate_entity(command, ctx),
         "game.scale" => scale_entity(command, ctx),
         "game.color" => color_entity(command, ctx),
+        "game.material" => material_command(command, ctx),
         "game.arrange_grid" => arrange_grid(command, ctx),
         "game.generate_prefab" => generate_prefab(command, ctx),
         "game.mesh_asset" => mesh_asset::execute(command, ctx),

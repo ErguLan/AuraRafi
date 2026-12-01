@@ -52,6 +52,52 @@ impl CpuTexture {
         }
     }
 
+    /// Bilinear sample of a linear-data texture (normal, metallic-roughness,
+    /// occlusion). Unlike [`Self::sample_uv_linear`], bytes are not sRGB
+    /// decoded; glTF stores those channels in linear space.
+    pub fn sample_uv_linear_raw(&self, u: f32, v: f32) -> [f32; 4] {
+        self.sample_uv_bilinear(u, v, false)
+    }
+
+    fn sample_uv_bilinear(&self, u: f32, v: f32, srgb: bool) -> [f32; 4] {
+        if self.width == 0 || self.height == 0 {
+            return [1.0, 0.0, 1.0, 1.0];
+        }
+        let u = u.rem_euclid(1.0);
+        let v = v.rem_euclid(1.0);
+        let x = u * self.width as f32 - 0.5;
+        let y = v * self.height as f32 - 0.5;
+        let x0 = x.floor() as i64;
+        let y0 = y.floor() as i64;
+        let tx = x - x.floor();
+        let ty = y - y.floor();
+        let wrap = |coordinate: i64, size: u32| coordinate.rem_euclid(size as i64) as u32;
+        let channel = if srgb { srgb_to_linear } else { |byte| byte as f32 / 255.0 };
+        let sample = |px: i64, py: i64| {
+            let index = ((wrap(py, self.height) * self.width + wrap(px, self.width)) * 4) as usize;
+            if index.saturating_add(3) >= self.data.len() {
+                return [1.0, 0.0, 1.0, 1.0];
+            }
+            [
+                channel(self.data[index]),
+                channel(self.data[index + 1]),
+                channel(self.data[index + 2]),
+                self.data[index + 3] as f32 / 255.0,
+            ]
+        };
+        let top_left = sample(x0, y0);
+        let top_right = sample(x0 + 1, y0);
+        let bottom_left = sample(x0, y0 + 1);
+        let bottom_right = sample(x0 + 1, y0 + 1);
+        let mut result = [0.0; 4];
+        for channel in 0..4 {
+            let top = top_left[channel] + (top_right[channel] - top_left[channel]) * tx;
+            let bottom = bottom_left[channel] + (bottom_right[channel] - bottom_left[channel]) * tx;
+            result[channel] = top + (bottom - top) * ty;
+        }
+        result
+    }
+
     /// Sample color at UV coordinates (0.0 - 1.0).
     /// Returns [R, G, B, A] as u8 values.
     /// UV wraps around (repeating texture).

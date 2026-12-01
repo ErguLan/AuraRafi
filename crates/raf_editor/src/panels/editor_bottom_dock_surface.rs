@@ -435,6 +435,7 @@ fn tab_width(tab: &DockTab) -> f32 {
         "console" => 106.0,
         "assets" | "drc" => 94.0,
         "simulation" => 120.0,
+        "navigation" => 104.0,
         _ => 96.0,
     }
 }

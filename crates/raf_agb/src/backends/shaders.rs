@@ -18,7 +18,7 @@ pub(super) fn source() -> Result<(naga::Module, naga::valid::ModuleInfo)> {
     }
 }
 
-pub(super) fn parse(source: &str) -> Result<(naga::Module, naga::valid::ModuleInfo)> {
+pub(crate) fn parse(source: &str) -> Result<(naga::Module, naga::valid::ModuleInfo)> {
     let module = naga::front::wgsl::parse_str(source)
         .map_err(|error| Error::Backend(error.emit_to_string(source)))?;
     let info = naga::valid::Validator::new(

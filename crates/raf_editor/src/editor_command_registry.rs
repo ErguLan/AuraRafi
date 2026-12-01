@@ -213,6 +213,38 @@ pub const EDITOR_COMMANDS: &[EditorCommandSpec] = &[
         false,
     ),
     spec(
+        "terrain.sculpt.toggle",
+        EditorCommandScope::Game,
+        "Ctrl+T",
+        true,
+        false,
+        true,
+    ),
+    spec(
+        "navigation.bake",
+        EditorCommandScope::Game,
+        "",
+        true,
+        false,
+        false,
+    ),
+    spec(
+        "navigation.info",
+        EditorCommandScope::Game,
+        "",
+        true,
+        false,
+        false,
+    ),
+    spec(
+        "navigation.debug",
+        EditorCommandScope::Game,
+        "",
+        true,
+        false,
+        false,
+    ),
+    spec(
         "window.close",
         EditorCommandScope::Application,
         "",
@@ -373,5 +405,31 @@ impl EditorCommandRegistry {
 
     pub fn input_owner_blocks_viewport(owner: Option<InputOwner>) -> bool {
         matches!(owner, Some(InputOwner::Modal(_) | InputOwner::DragDrop(_)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use raf_core::InputKey;
+
+    #[test]
+    fn ctrl_t_reaches_the_terrain_toggle_command() {
+        let mut input = InputSnapshot::default();
+        input.modifiers.control = true;
+        input.keys_pressed.insert(InputKey::T);
+        let state = EditorCommandAvailability {
+            project_open: true,
+            project_type: Some(ProjectType::Game),
+            viewport_active: true,
+            ..EditorCommandAvailability::default()
+        };
+        let mut registry = EditorCommandRegistry::default();
+        assert!(registry.enqueue_shortcut(&input, state));
+        let ids = registry
+            .drain()
+            .map(|envelope| envelope.id)
+            .collect::<Vec<_>>();
+        assert_eq!(ids, vec!["terrain.sculpt.toggle"]);
     }
 }

@@ -20,8 +20,9 @@ use super::asset_file_name;
 /// Click-through surface rendered behind a modal so the press resolves to the
 /// modal dismiss command instead of a control underneath.
 pub fn build_assets_backdrop_surface(palette: StudioUiPalette) -> UiSurface {
-    let root = UiNode::new("assets.backdrop", UiNodeKind::Panel)
+    let root = UiNode::new("assets.backdrop", UiNodeKind::Overlay)
         .with_class("assets-backdrop")
+        .with_material(UiSurfaceMaterial::BackdropScrim)
         .with_layout(UiLayout::fill(UiFlow::None))
         .focusable()
         .with_event(UiEventBinding::command(
@@ -298,7 +299,7 @@ pub fn assets_overlay_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
         UiStyleRule::new(
             UiStyleSelector::Class("assets-backdrop".to_string()),
             UiStylePatch {
-                fill: Some([6, 10, 16, 140]),
+                fill: Some([6, 10, 16, 205]),
                 ..UiStylePatch::default()
             },
         )
@@ -341,7 +342,7 @@ pub fn assets_overlay_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
             UiStyleSelector::Class("assets-modal".to_string()),
             UiStylePatch {
                 fill: Some(tokens.surface_raised),
-                border: Some(tokens.accent),
+                border: Some(tokens.border),
                 text: Some(tokens.text),
                 border_width: Some(1.0),
                 radius: Some(8.0),

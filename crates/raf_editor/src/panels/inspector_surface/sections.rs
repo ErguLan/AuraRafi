@@ -9,8 +9,8 @@ use super::fields::{
     texture_dropdown, toggle_row,
 };
 use super::runtime::{
-    audio_section, camera_section, light_section, particle_section, physics_section,
-    surface_section,
+    audio_section, camera_section, light_section, material_section, particle_section,
+    physics_section, surface_section, terrain_section,
 };
 use super::transform::{transform_actions, vector_row};
 use super::*;
@@ -128,6 +128,7 @@ pub(super) fn content(
     view: InspectorViewState,
     display_unit: DisplayUnit,
     project_assets: &[String],
+    project_root: Option<&std::path::Path>,
 ) -> UiNode {
     if view.tab == InspectorTab::Sessions {
         return sessions_content(palette, sessions);
@@ -282,6 +283,10 @@ pub(super) fn content(
     ));
     if view.appearance {
         let (primitive_options, primitive_selected_index) = primitive_options(node.primitive);
+        let material_resolution = node
+            .material
+            .as_ref()
+            .map(|material| super::runtime::resolve_material_section(project_root, material));
         scroll = scroll
             .with_child(dropdown_field(
                 palette,
@@ -291,6 +296,14 @@ pub(super) fn content(
                 view.dropdown,
                 primitive_options,
                 primitive_selected_index,
+            ))
+            .with_child(material_section(
+                palette,
+                id,
+                node,
+                project_assets,
+                material_resolution.as_ref(),
+                view.dropdown,
             ))
             .with_child(section_label(palette, "app.material"))
             .with_child(texture_dropdown(
@@ -333,6 +346,7 @@ pub(super) fn content(
     if view.components {
         scroll = scroll.with_child(camera_section(palette, node));
         scroll = scroll.with_child(light_section(palette, node));
+        scroll = scroll.with_child(terrain_section(palette, id, node));
         if node.particle_system.is_some() {
             scroll = scroll.with_child(particle_section(palette, id, node));
         }

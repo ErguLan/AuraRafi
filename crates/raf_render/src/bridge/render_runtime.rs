@@ -217,6 +217,15 @@ impl RenderRuntime {
         self.scheduler.window_focused()
     }
 
+    /// Withholds frame permits while the native window is minimized.
+    pub fn set_suspended(&mut self, suspended: bool) {
+        self.scheduler.set_suspended(suspended);
+    }
+
+    pub fn suspended(&self) -> bool {
+        self.scheduler.suspended()
+    }
+
     pub fn scheduler_mut(&mut self) -> &mut FrameScheduler {
         &mut self.scheduler
     }

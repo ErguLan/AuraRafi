@@ -205,9 +205,98 @@ impl SceneGraph {
         true
     }
 
+    /// True when this node itself must not be removed by generic deletion.
+    /// Terrain roots and logical regions are only removable through their
+    /// dedicated terrain commands.
+    pub fn has_protected_terrain_node(&self, id: SceneNodeId) -> bool {
+        self.nodes
+            .get(id.0)
+            .is_some_and(|node| node.terrain_root || node.terrain_region.is_some())
+    }
+
+    /// Explanatory reason when generic deletion is blocked by terrain
+    /// ownership. UI and command layers surface this instead of a silent no-op.
+    pub fn terrain_deletion_block_reason(&self, id: SceneNodeId) -> Option<String> {
+        if !self.subtree_has_protected_terrain(id) {
+            return None;
+        }
+        if self
+            .nodes
+            .get(id.0)
+            .is_some_and(|node| node.terrain_root)
+        {
+            Some(
+                "Terrain Root nodes cannot be deleted normally. Use terrain.root.remove with confirm=true."
+                    .to_string(),
+            )
+        } else if self
+            .nodes
+            .get(id.0)
+            .is_some_and(|node| node.terrain_region.is_some())
+        {
+            Some(
+                "Terrain Region nodes cannot be deleted normally. Use terrain.region.remove with confirm=true."
+                    .to_string(),
+            )
+        } else {
+            Some(
+                "This node contains a Terrain Root or Terrain Region. Move or remove the terrain child explicitly first."
+                    .to_string(),
+            )
+        }
+    }
+
+    /// True when the node or any descendant is a protected terrain node.
+    pub fn subtree_has_protected_terrain(&self, id: SceneNodeId) -> bool {
+        if self.has_protected_terrain_node(id) {
+            return true;
+        }
+        let Some(node) = self.nodes.get(id.0) else {
+            return false;
+        };
+        node.children
+            .iter()
+            .copied()
+            .any(|child| self.subtree_has_protected_terrain(child))
+    }
+
     /// Soft-remove a node: hides it, clears its primitive, and detaches from
     /// parent/root list. We keep the slot to avoid invalidating indices.
+    ///
+    /// Generic deletion refuses Terrain Roots, logical regions and any parent
+    /// that contains them. Dedicated terrain commands use
+    /// [`Self::remove_node_forced`] after validation and confirmation.
     pub fn remove_node(&mut self, id: SceneNodeId) -> bool {
+        if id.0 >= self.nodes.len() || self.subtree_has_protected_terrain(id) {
+            return false;
+        }
+        self.remove_node_internal(id)
+    }
+
+    /// Remove a node subtree after a dedicated command validated ownership and
+    /// confirmation. Only terrain commands should call this.
+    pub fn remove_node_forced(&mut self, id: SceneNodeId) -> bool {
+        if id.0 >= self.nodes.len() {
+            return false;
+        }
+        self.clear_terrain_protection(id);
+        self.remove_node_internal(id)
+    }
+
+    fn clear_terrain_protection(&mut self, id: SceneNodeId) {
+        let Some(children) = self.nodes.get(id.0).map(|node| node.children.clone()) else {
+            return;
+        };
+        for child in children {
+            self.clear_terrain_protection(child);
+        }
+        if let Some(node) = self.nodes.get_mut(id.0) {
+            node.terrain_root = false;
+            node.terrain_region = None;
+        }
+    }
+
+    fn remove_node_internal(&mut self, id: SceneNodeId) -> bool {
         if id.0 >= self.nodes.len() {
             return false;
         }
@@ -226,7 +315,7 @@ impl SceneGraph {
         // Also remove children recursively (soft).
         let children: Vec<SceneNodeId> = self.nodes[id.0].children.clone();
         for child_id in children {
-            self.remove_node(child_id);
+            self.remove_node_internal(child_id);
         }
 
         // Clear the node.
@@ -236,6 +325,10 @@ impl SceneGraph {
         self.nodes[id.0].parent = None;
         self.nodes[id.0].name = String::new();
         self.nodes[id.0].is_folder = false;
+        self.nodes[id.0].terrain = None;
+        self.nodes[id.0].terrain_root = false;
+        self.nodes[id.0].terrain_region = None;
+        self.nodes[id.0].road = None;
         self.nodes[id.0].editable_mesh = None;
         self.nodes[id.0].linked_assembly = None;
         self.nodes[id.0].spawn_marker = None;
@@ -335,6 +428,9 @@ impl SceneGraph {
         source: SceneNodeId,
         parent: Option<SceneNodeId>,
     ) -> Option<SceneNodeId> {
+        if self.subtree_has_protected_terrain(source) {
+            return None;
+        }
         let start = self.nodes.len();
         let mut identities = std::collections::HashMap::new();
         let root = self.duplicate_subtree_internal(source, parent, true, &mut identities)?;

@@ -77,7 +77,11 @@ impl<E: ParsedCommandExecutor> CommandEndpoint for CommandGateway<E> {
             )
             || name.starts_with("prefab.")
             || name.starts_with("assembly.")
-            || matches!(name.as_str(), "lighting.set" | "lighting.reset"))
+            || matches!(
+                name.as_str(),
+                "lighting.set" | "lighting.reset" | "lighting.bake"
+            )
+            || name.starts_with("terrain."))
             && !request.dry_run
             && !request.confirm
             && !matches!(
@@ -227,7 +231,38 @@ fn validate_execution_budget(
             | "prefab.capture"
             | "assembly.make_unique"
             | "lighting.set"
-            | "lighting.reset" => 1,
+            | "lighting.reset"
+            | "lighting.bake"
+            | "terrain.create"
+            | "terrain.root.create"
+            | "terrain.root.remove"
+            | "terrain.root.migrate"
+            | "terrain.root.update"
+            | "terrain.region.create"
+            | "terrain.region.update"
+            | "terrain.region.split"
+            | "terrain.region.merge"
+            | "terrain.region.resize"
+            | "terrain.region.move"
+            | "terrain.region.duplicate"
+            | "terrain.region.remove"
+            | "terrain.region.select"
+            | "terrain.info"
+            | "terrain.sculpt"
+            | "terrain.paint"
+            | "terrain.brush_preview"
+            | "terrain.raycast"
+            | "terrain.sample"
+            | "terrain.deform"
+            | "terrain.undo"
+            | "terrain.redo"
+            | "terrain.road"
+            | "terrain.debug" => 1,
+            "terrain.bake" => request
+                .params
+                .get("max_pages")
+                .and_then(Value::as_u64)
+                .unwrap_or(1) as usize,
             "game.batch" | "scene.batch" | "game.repair" | "scene.repair" => request
                 .params
                 .get("operations")
@@ -288,6 +323,11 @@ fn requested_scene_entities(name: &str, params: &Value) -> usize {
         }
         "game.add" | "scene.add" | "game.create" | "scene.create" | "game.create_group"
         | "scene.create_group" => 1,
+        "terrain.root.create" => 2,
+        "terrain.region.create" | "terrain.region.duplicate" | "terrain.region.split" => 1,
+        "terrain.region.merge" | "terrain.region.resize" | "terrain.region.move"
+        | "terrain.region.remove" | "terrain.root.remove" | "terrain.root.update"
+        | "terrain.region.update" => 0,
         "game.duplicate"
         | "scene.duplicate"
         | "game.generate_prefab"

@@ -22,16 +22,20 @@ fn packet() -> ProductPacket {
         uv: [0.5; 2],
         rgba: [1.; 4],
         normal: [0., 1., 0.],
+        uv1: [0.; 2],
+        layer_weights: [0.; 4],
     });
     ProductPacket {
         meshes: vec![Mesh {
             vertices: vertices.to_vec(),
             indices: vec![0, 1, 2, 0, 2, 3],
         }],
+        mesh_slots: Vec::new(),
         materials: vec![Material {
             texture: Some(0),
             ..Material::default()
         }],
+        terrain_layers: None,
         textures: vec![Texture {
             size: [1, 1],
             rgba: vec![255, 0, 0, 255].into(),
@@ -56,6 +60,18 @@ fn open_recorder() -> ProductDevice<Recorder> {
         ProductDevice::new(Recorder::default(), GraphicsMemoryBudget::potato()).unwrap();
     device.configure([64, 64], Output::Capture).unwrap();
     device
+}
+
+#[test]
+fn baked_slot_bits_survive_encoding_without_touching_material_bits() {
+    let mut source = packet();
+    if let Command::DrawMesh { instance, .. } = &mut source.commands[2] {
+        instance.set_baked_slot(7);
+    }
+    let encoded = super::encode::encode(source, u64::MAX).unwrap();
+    let instance = encoded.workload.instances[1];
+    assert_eq!(instance.baked_slot(), 7);
+    assert_eq!((instance.raster_kind >> 16) & 0xFF, 0);
 }
 
 #[test]
@@ -295,7 +311,7 @@ impl Backend for FrameProbe {
 
     fn draw(&mut self, _: &u32, _: &FramePlan, frame: &Frame) -> AgbResult<FrameMetrics> {
         let mut state = self.state.borrow_mut();
-        state.frame = Some(*frame);
+        state.frame = Some(frame.clone());
         Ok(FrameMetrics {
             draw_calls: state.modes.len() as u32,
             submits: 1,
@@ -495,7 +511,7 @@ fn frame_reports_the_full_target_viewport_by_default() {
     let handle = device.prepare(PacketKey(20), 1, packet).unwrap();
     device.draw(handle, &FrameUniforms::default()).unwrap();
     let state = probe.state();
-    let frame = state.frame.expect("frame submitted");
+    let frame = state.frame.clone().expect("frame submitted");
     assert_eq!(frame.viewport, [0., 0., 1., 1.]);
     assert_eq!(frame.uniforms([64, 32]).viewport, [64., 32., 0., 0.]);
     assert_eq!(frame.viewport_rect([64, 32]).pixels, [0, 0, 64, 32]);
@@ -511,7 +527,7 @@ fn scene_viewport_reports_its_pixel_size_and_keeps_paint_full_target() {
     };
     device.draw(handle, &uniforms).unwrap();
     let state = probe.state();
-    let frame = state.frame.expect("frame submitted");
+    let frame = state.frame.clone().expect("frame submitted");
     assert_eq!(frame.viewport, [0.25, 0.1, 0.5, 0.6]);
     assert_eq!(frame.uniforms([1600, 900]).viewport, [800., 540., 0., 0.]);
     let scene = frame.viewport_rect([1600, 900]);

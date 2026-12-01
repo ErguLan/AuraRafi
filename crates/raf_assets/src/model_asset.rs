@@ -5,6 +5,7 @@
 //! static geometry path consumed by `SceneNode::mesh_asset`.
 
 use glam::{Mat3, Mat4, Vec3};
+use raf_core::scene::{MaterialAlphaMode, MaterialAsset, MaterialRef};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::Read;
@@ -62,6 +63,9 @@ pub struct ImportedMesh {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
+    /// Secondary UV channel (glTF TEXCOORD_1). Importers copy UV0 when the
+    /// source has no second channel so AO never collapses to (0, 0).
+    pub uv1s: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
     pub material: Option<usize>,
     /// Source glTF node index that instanced this mesh.
@@ -94,15 +98,33 @@ pub struct ModelDependency {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ModelMaterial {
     pub name: String,
     pub base_color: [f32; 4],
     /// `opaque`, `mask` or `blend`.
     pub alpha_mode: String,
+    pub alpha_cutoff: f32,
     pub double_sided: bool,
     /// Package-relative texture path for external images, or
     /// `embedded:image/<index>` for images stored inside the container.
     pub base_color_texture: Option<String>,
+    /// glTF metallic factor in `0..=1`.
+    pub metallic: f32,
+    /// glTF roughness factor in `0..=1`.
+    pub roughness: f32,
+    /// Optional packed metallic-roughness texture (G = roughness, B = metallic).
+    pub metallic_roughness_texture: Option<String>,
+    /// Tangent-space normal texture and its glTF scale multiplier.
+    pub normal_texture: Option<String>,
+    pub normal_scale: f32,
+    /// Linear emissive factor multiplied by the emissive texture.
+    pub emissive: [f32; 3],
+    pub emissive_texture: Option<String>,
+    /// Ambient occlusion texture. glTF reads it from the R channel.
+    pub occlusion_texture: Option<String>,
+    /// glTF occlusion strength in `0..=1`.
+    pub occlusion_strength: f32,
 }
 
 impl Default for ModelMaterial {
@@ -111,10 +133,102 @@ impl Default for ModelMaterial {
             name: "Material".to_string(),
             base_color: [1.0, 1.0, 1.0, 1.0],
             alpha_mode: "opaque".to_string(),
+            alpha_cutoff: 0.5,
             double_sided: false,
             base_color_texture: None,
+            metallic: 1.0,
+            roughness: 1.0,
+            metallic_roughness_texture: None,
+            normal_texture: None,
+            normal_scale: 1.0,
+            emissive: [0.0, 0.0, 0.0],
+            emissive_texture: None,
+            occlusion_texture: None,
+            occlusion_strength: 1.0,
         }
     }
+}
+
+impl ModelMaterial {
+    /// Prefix every external texture reference with a project-relative model
+    /// package directory. Embedded image markers are left untouched. Calling
+    /// this twice would duplicate the prefix, so it is intended for the
+    /// importer metadata boundary only.
+    pub fn prefix_texture_references(&mut self, package: &str) {
+        for texture in [
+            &mut self.base_color_texture,
+            &mut self.metallic_roughness_texture,
+            &mut self.normal_texture,
+            &mut self.emissive_texture,
+            &mut self.occlusion_texture,
+        ] {
+            if let Some(reference) = texture.as_mut() {
+                *reference = prefix_reference(package, reference);
+            }
+        }
+    }
+
+    /// Map this imported glTF material to the portable Material v2 asset.
+    ///
+    /// `package` is the project-relative directory that contains the model
+    /// (for example `models/lamp`). Pass `""` when the texture paths are
+    /// already project-relative, as they are in cached `ModelImportMetadata`.
+    /// The returned asset is not validated automatically; callers must run
+    /// [`MaterialAsset::validate`] before persisting it.
+    pub fn to_material_asset(&self, package: &str) -> MaterialAsset {
+        MaterialAsset {
+            name: self.name.clone(),
+            albedo: self.base_color,
+            base_color_texture: prefixed_texture(package, self.base_color_texture.as_deref()),
+            metallic: self.metallic,
+            roughness: self.roughness,
+            metallic_roughness_texture: prefixed_texture(
+                package,
+                self.metallic_roughness_texture.as_deref(),
+            ),
+            normal_texture: prefixed_texture(package, self.normal_texture.as_deref()),
+            normal_scale: self.normal_scale,
+            emissive: self.emissive,
+            emissive_texture: prefixed_texture(package, self.emissive_texture.as_deref()),
+            occlusion_texture: prefixed_texture(package, self.occlusion_texture.as_deref()),
+            occlusion_strength: self.occlusion_strength,
+            alpha_mode: MaterialAlphaMode::from_gltf_label(&self.alpha_mode),
+            alpha_cutoff: self.alpha_cutoff,
+            double_sided: self.double_sided,
+            texture_tiling: [1.0, 1.0],
+            content_hash: None,
+        }
+    }
+
+    /// Map this imported material to an inline scene [`MaterialRef`].
+    ///
+    /// See [`Self::to_material_asset`] for the `package` contract.
+    pub fn to_material_ref(&self, package: &str) -> MaterialRef {
+        MaterialRef::inline(self.to_material_asset(package))
+    }
+}
+
+fn prefixed_texture(package: &str, reference: Option<&str>) -> Option<String> {
+    reference.map(|reference| prefix_reference(package, reference))
+}
+
+fn prefix_reference(package: &str, reference: &str) -> String {
+    if package.is_empty() || reference.starts_with("embedded:") {
+        reference.to_string()
+    } else {
+        format!("{package}/{reference}")
+    }
+}
+
+/// One embedded image decoded from a GLB buffer view or data URI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedImage {
+    /// glTF image index, matching the `embedded:image/<index>` marker.
+    pub index: usize,
+    /// Raw encoded image bytes (PNG/JPEG/WebP/BMP).
+    pub bytes: Vec<u8>,
+    /// Preferred file extension without the dot.
+    pub extension: &'static str,
 }
 
 /// Validated static model payload.
@@ -124,6 +238,9 @@ pub struct ImportedModel {
     pub bounds: ModelBounds,
     pub triangles: usize,
     pub materials: Vec<ModelMaterial>,
+    /// Embedded images extracted only by the import boundary. Runtime model
+    /// loading leaves this empty so it never decodes textures.
+    pub images: Vec<ImportedImage>,
     pub dependencies: Vec<ModelDependency>,
     pub warnings: Vec<String>,
 }
@@ -140,6 +257,22 @@ impl ImportedModel {
 /// directory. Data URIs are supported for buffers; images with data URIs are
 /// reported as embedded references without decoding them.
 pub fn load_static_model(path: &Path) -> Result<ImportedModel, String> {
+    load_static_model_impl(path, false)
+}
+
+/// Load a static model and decode embedded GLB/data-URI images for import.
+///
+/// The returned image bytes are written next to the imported model and the
+/// material references are rewritten before persistence, so runtime loading
+/// never sees an `embedded:` marker.
+pub fn load_static_model_with_embedded_images(path: &Path) -> Result<ImportedModel, String> {
+    load_static_model_impl(path, true)
+}
+
+fn load_static_model_impl(
+    path: &Path,
+    extract_images: bool,
+) -> Result<ImportedModel, String> {
     let extension = path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -218,13 +351,42 @@ pub fn load_static_model(path: &Path) -> Result<ImportedModel, String> {
 
     let images: Vec<_> = document.images().collect();
     let mut image_references = vec![None; images.len()];
+    let mut embedded_images = Vec::new();
     for image in &images {
         let reference = match image.source() {
-            gltf::image::Source::View { .. } => {
+            gltf::image::Source::View { view, mime_type } => {
+                if extract_images {
+                    let bytes = image_view_bytes(&view, &buffers, image.index())?;
+                    match image_extension(bytes.as_slice(), Some(mime_type)) {
+                        Some(extension) => embedded_images.push(ImportedImage {
+                            index: image.index(),
+                            bytes,
+                            extension,
+                        }),
+                        None => warnings.push(format!(
+                            "Embedded image {} uses an unsupported format; its material reference will be dropped.",
+                            image.index()
+                        )),
+                    }
+                }
                 Some(format!("embedded:image/{}", image.index()))
             }
-            gltf::image::Source::Uri { uri, .. } => {
+            gltf::image::Source::Uri { uri, mime_type } => {
                 if uri.starts_with("data:") {
+                    if extract_images {
+                        let bytes = decode_data_uri(uri)?;
+                        match image_extension(bytes.as_slice(), mime_type) {
+                            Some(extension) => embedded_images.push(ImportedImage {
+                                index: image.index(),
+                                bytes,
+                                extension,
+                            }),
+                            None => warnings.push(format!(
+                                "Embedded image {} uses an unsupported format; its material reference will be dropped.",
+                                image.index()
+                            )),
+                        }
+                    }
                     Some(format!("embedded:image/{}", image.index()))
                 } else {
                     let normalized = normalize_package_uri(uri)?;
@@ -276,31 +438,53 @@ pub fn load_static_model(path: &Path) -> Result<ImportedModel, String> {
 
     let mut materials = Vec::with_capacity(document.materials().count());
     for (index, material) in document.materials().enumerate() {
-        let base_color_texture = material
-            .pbr_metallic_roughness()
+        let pbr = material.pbr_metallic_roughness();
+        let base_color_texture = pbr
             .base_color_texture()
-            .and_then(|info| {
-                image_references
-                    .get(info.texture().source().index())
-                    .cloned()
-                    .flatten()
-            });
+            .and_then(|info| texture_reference(info.texture(), &image_references));
+        let metallic_roughness_texture = pbr
+            .metallic_roughness_texture()
+            .and_then(|info| texture_reference(info.texture(), &image_references));
+        let normal = material.normal_texture();
+        let normal_texture = normal
+            .as_ref()
+            .and_then(|info| texture_reference(info.texture(), &image_references));
+        let normal_scale = normal.as_ref().map(|info| info.scale()).unwrap_or(1.0);
+        let emissive_texture = material
+            .emissive_texture()
+            .and_then(|info| texture_reference(info.texture(), &image_references));
+        let occlusion = material.occlusion_texture();
+        let occlusion_texture = occlusion
+            .as_ref()
+            .and_then(|info| texture_reference(info.texture(), &image_references));
+        let occlusion_strength = occlusion
+            .as_ref()
+            .map(|info| info.strength())
+            .unwrap_or(1.0);
         materials.push(ModelMaterial {
             name: material
                 .name()
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("Material {index}")),
-            base_color: material
-                .pbr_metallic_roughness()
-                .base_color_factor(),
+            base_color: pbr.base_color_factor(),
             alpha_mode: match material.alpha_mode() {
                 gltf::material::AlphaMode::Opaque => "opaque",
                 gltf::material::AlphaMode::Mask => "mask",
                 gltf::material::AlphaMode::Blend => "blend",
             }
             .to_string(),
+            alpha_cutoff: material.alpha_cutoff().unwrap_or(0.5),
             double_sided: material.double_sided(),
             base_color_texture,
+            metallic: pbr.metallic_factor(),
+            roughness: pbr.roughness_factor(),
+            metallic_roughness_texture,
+            normal_texture,
+            normal_scale,
+            emissive: material.emissive_factor(),
+            emissive_texture,
+            occlusion_texture,
+            occlusion_strength,
         });
     }
 
@@ -356,9 +540,79 @@ pub fn load_static_model(path: &Path) -> Result<ImportedModel, String> {
         },
         triangles,
         materials,
+        images: embedded_images,
         dependencies,
         warnings,
     })
+}
+
+fn texture_reference(
+    texture: gltf::texture::Texture<'_>,
+    image_references: &[Option<String>],
+) -> Option<String> {
+    image_references
+        .get(texture.source().index())
+        .cloned()
+        .flatten()
+}
+
+fn image_view_bytes(
+    view: &gltf::buffer::View<'_>,
+    buffers: &[Option<Vec<u8>>],
+    image_index: usize,
+) -> Result<Vec<u8>, String> {
+    let data = buffers
+        .get(view.buffer().index())
+        .and_then(|data| data.as_deref())
+        .ok_or_else(|| format!("Embedded image {image_index} has no readable buffer."))?;
+    let start = usize::try_from(view.offset())
+        .map_err(|_| format!("Embedded image {image_index} has an invalid offset."))?;
+    let end = start
+        .checked_add(view.length())
+        .ok_or_else(|| format!("Embedded image {image_index} has an invalid length."))?;
+    if end > data.len() {
+        return Err(format!(
+            "Embedded image {image_index} exceeds its buffer bounds."
+        ));
+    }
+    let bytes = data[start..end].to_vec();
+    if bytes.len() as u64 > MAX_MODEL_FILE_BYTES {
+        return Err(format!(
+            "Embedded image {image_index} is {} bytes; the limit is {MAX_MODEL_FILE_BYTES}.",
+            bytes.len()
+        ));
+    }
+    Ok(bytes)
+}
+
+/// File extension for an embedded image. MIME types are preferred because a
+/// data URI or buffer view may omit a useful file name; magic bytes cover the
+/// common mislabeled cases.
+fn image_extension(bytes: &[u8], mime_type: Option<&str>) -> Option<&'static str> {
+    let from_mime = match mime_type.map(str::to_ascii_lowercase).as_deref() {
+        Some("image/png") => Some("png"),
+        Some("image/jpeg") | Some("image/jpg") => Some("jpg"),
+        Some("image/webp") => Some("webp"),
+        Some("image/bmp") => Some("bmp"),
+        Some("image/gif") => Some("gif"),
+        _ => None,
+    };
+    if from_mime.is_some() {
+        return from_mime;
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("webp")
+    } else if bytes.starts_with(b"BM") {
+        Some("bmp")
+    } else if bytes.starts_with(b"GIF8") {
+        Some("gif")
+    } else {
+        None
+    }
 }
 
 pub(crate) fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
@@ -648,6 +902,17 @@ fn import_mesh(
         {
             uvs = vec![[0.0, 0.0]; positions.len()];
         }
+        let mut uv1s: Vec<[f32; 2]> = reader
+            .read_tex_coords(1)
+            .map(|coords| coords.into_f32().collect())
+            .unwrap_or_default();
+        if uv1s.len() != positions.len()
+            || uv1s
+                .iter()
+                .any(|uv| !uv.iter().all(|value| value.is_finite()))
+        {
+            uv1s.clone_from(&uvs);
+        }
 
         let triangle_count = indices.len() / 3;
         *total_triangles = total_triangles.saturating_add(triangle_count);
@@ -673,6 +938,7 @@ fn import_mesh(
             positions,
             normals,
             uvs,
+            uv1s,
             indices,
             material: primitive.material().index(),
             node: Some(node_index),
@@ -836,19 +1102,4 @@ fn base64_decode(value: &str) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn triangle_strip_winding_is_preserved() {
-        assert_eq!(
-            strip_to_triangles(&[0, 1, 2, 3, 4]),
-            vec![0, 1, 2, 2, 1, 3, 2, 3, 4]
-        );
-    }
-
-    #[test]
-    fn base64_payload_decodes() {
-        assert_eq!(base64_decode("AAECAw==").unwrap(), vec![0, 1, 2, 3]);
-    }
-}
+mod tests;

@@ -216,6 +216,24 @@ phase, fixed ticks, tick/render/capture timings and a content hash. Input can be
 scripted with `--input` (JSON keyed by frame). The capture contains the game and
 its authored UI, never the local Player toolbar.
 
+Attached Agent/CLI/MCP clients reach the same path through `runtime.capture`.
+It snapshots the live authoring scene, writes the runtime manifest under the
+requested project-relative output directory, invokes the dedicated
+`aurarafi-player --headless` binary, and returns the PNG frames plus the report.
+If no player binary is installed beside the editor, set `AURARAFI_PLAYER` to an
+explicit executable; the editor executable is not used for headless capture
+because it has no `--headless` entry point.
+
+`runtime.state` reads the newest report at
+`.aura_rafi/agent_artifacts/runtime-last.json` and the live editor runtime
+status when one exists. It reports fixed ticks, entity count, active camera,
+script errors, budget and camera readiness without starting a process.
+`runtime.play`, `runtime.step`, `runtime.pause` and `runtime.stop` require
+`confirm=true`; headless is the default. A bounded headless play (30 frames by
+default) and step (1 frame) return the same frames/report. Pause and stop only
+control a live runtime (`headless=false`); no persistent headless process is
+invented. The manual top-bar Play controls are unchanged.
+
 The same host can serve one authenticated client:
 
 ```bash

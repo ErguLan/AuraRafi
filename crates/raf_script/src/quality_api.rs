@@ -87,6 +87,7 @@ mod tests {
             entity_limit: 1000,
             cancellation: None,
             deadline: None,
+            navigation: None,
         };
         let script = rhai::compile_source(
             &engine,

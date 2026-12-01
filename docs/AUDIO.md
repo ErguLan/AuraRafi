@@ -13,7 +13,11 @@ DAW or a global streaming mixer.
   full volume inside `min_distance`, silence beyond `max_distance`, and a
   bounded rolloff in between.
 - The project mix exposes `master`, `music`, `sfx`, `voice` and `ambient` buses.
-- The default voice budget is 8 and is configurable from 1 to 32.
+- The default voice budget is 32 and is configurable from 1 to 64. When the
+  budget is full, the mixer opens the new clip first and steals the lowest
+  effective-priority voice (bus gain × source volume × spatial attenuation).
+  A new voice quieter than every playing voice is dropped instead of evicting a
+  more relevant one; this is a bounded priority steal, not a second mixer.
 - Playback is Windows PCM 16-bit WAV, mono/stereo, 8 kHz to 192 kHz, up to
   8 MiB per clip. MP3/OGG/FLAC files are catalogued but are not decoded by the
   current native output path.

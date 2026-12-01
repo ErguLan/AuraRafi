@@ -13,11 +13,14 @@
 //! or compatibility data; they are not an alternate UI host.
 
 // === NEW RENDERER ARCHITECTURE ===
+pub mod baked_lighting;
 mod bounded_cache;
 pub mod bridge;
 mod engine_time;
+pub mod cluster_lighting;
 pub mod entity_lights_frame;
 pub mod environment_frame;
+pub mod local_shadow_frame;
 pub mod model_mesh_cache;
 pub mod geometry;
 pub mod math;
@@ -31,6 +34,7 @@ pub mod scene_renderer;
 pub mod scene_visibility;
 pub mod shadow_frame;
 mod sky_stars;
+pub mod terrain;
 
 // --- Core renderer and compatibility exports ---
 // The active editor path is ApiGraphicBasic + SceneRenderer: retained scene

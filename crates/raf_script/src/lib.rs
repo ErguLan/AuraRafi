@@ -24,6 +24,7 @@ pub mod host;
 pub mod host_api;
 pub mod joint_api;
 pub mod lifetime;
+pub mod navigation_api;
 pub mod node_handle;
 pub mod physics_api;
 pub mod prelude;
@@ -33,8 +34,10 @@ pub mod reference_analysis;
 pub mod references;
 pub mod runtime;
 pub mod services;
+pub mod terrain_api;
 pub mod ui_api;
 pub mod value;
+pub mod vehicle_api;
 pub mod view;
 pub mod viewport_api;
 

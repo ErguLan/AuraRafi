@@ -9,6 +9,7 @@ mod physics_debug;
 pub mod session;
 pub mod stream_host;
 pub mod surface;
+pub mod terrain_frame;
 pub use application::{run, PlayerLaunch};
 pub use headless::HeadlessOptions;
 pub use session::{PlayerSession, PlayerSource};

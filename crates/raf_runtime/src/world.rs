@@ -1,21 +1,26 @@
-use crate::physics::PhysicsWorld;
 use crate::animation::AnimationPlayback;
+use crate::navigation::{RuntimeNavigation, RuntimeNavigationHost};
+use crate::physics::PhysicsWorld;
+use crate::terrain::{RuntimeTerrainSet, TerrainRayHit, TerrainSample, TerrainSetSnapshot};
 use glam::Vec3;
-use raf_core::runtime_config::{RuntimeCameraPose, RuntimeErrorPolicy, RuntimePreferences};
+use raf_core::runtime_config::{
+    two_d_camera_issue, RuntimeCameraPose, RuntimeErrorPolicy, RuntimePreferences,
+};
+use raf_core::scene::vehicle::{VehicleIssue, VehicleTelemetry, MAX_VEHICLE_TELEMETRY};
 use raf_core::{
     config::{ScriptExecutionMode, ScriptLanguage},
     project::ProjectSettings,
     SceneGraph,
 };
 use raf_script::{
-    view::RuntimeQuality, AudioCommand, InputSnapshot, RhaiScriptRuntime, ScriptLoadProgress,
-    ScriptRuntimeOptions, ScriptRuntimeReport,
+    navigation_api::NavigationHost, view::RuntimeQuality, AudioCommand, InputSnapshot,
+    RhaiScriptRuntime, ScriptLoadProgress, ScriptRuntimeOptions, ScriptRuntimeReport,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -59,7 +64,16 @@ pub struct RuntimeWorld {
     pending_input: InputSnapshot,
     physics: PhysicsWorld,
     animation: AnimationPlayback,
+    /// Per-node terrain streaming, LOD0 collision cache, and snapshots.
+    terrain: RuntimeTerrainSet,
+    /// Deterministic navigation, crowd and traffic state for this instance.
+    /// Shared with script hooks through a thread-safe handle so the player can
+    /// prepare a world on a worker thread. Kept independent from
+    /// physics/animation/audio state above.
+    navigation: Arc<Mutex<RuntimeNavigation>>,
     physics_debug_loads: Vec<PhysicsDebugLoad>,
+    /// Last fixed-tick vehicle telemetry, ordered by scene node index.
+    vehicle_telemetry: Vec<VehicleTelemetry>,
     diagnostics: VecDeque<String>,
     audio: Vec<AudioCommand>,
     last_reload: Instant,
@@ -95,6 +109,14 @@ impl RuntimeWorld {
         let preferences = preferences.normalized();
         settings.runtime.validate_input().map_err(|e| vec![e])?;
         crate::validation::validate_scene(&scene).map_err(|e| vec![e])?;
+        if let Some(issue) = two_d_camera_issue(&scene, &settings.runtime) {
+            let mut message = issue.message(raf_core::config::Language::English);
+            if let Some(detail) = issue.detail() {
+                message.push_str(": ");
+                message.push_str(&detail);
+            }
+            return Err(vec![message]);
+        }
         if cancellation.load(Ordering::Relaxed) {
             return Err(vec!["Runtime preparation cancelled".into()]);
         }
@@ -102,7 +124,8 @@ impl RuntimeWorld {
         if scene.len() > entity_limit {
             return Err(vec!["Scene exceeds the configured entity limit".into()]);
         }
-        raf_assets::animation_asset::resolve_scene(root, &mut scene).map_err(|error| vec![error])?;
+        raf_assets::animation_asset::resolve_scene(root, &mut scene)
+            .map_err(|error| vec![error])?;
         let animation = AnimationPlayback::prepare(&scene).map_err(|error| vec![error])?;
         let (scripts, report) = if settings.enable_scripting
             && settings.script_execution_mode != ScriptExecutionMode::Disabled
@@ -134,6 +157,19 @@ impl RuntimeWorld {
         } else {
             PhysicsWorld::default()
         };
+        let mut terrain = RuntimeTerrainSet::default();
+        let terrain_messages = terrain.prepare(
+            &scene,
+            root,
+            crate::terrain::focus_from_scene(&scene, settings.runtime.active_camera),
+        );
+        let navigation = Arc::new(Mutex::new(RuntimeNavigation::default()));
+        navigation
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .configure_project(root);
+        let script_navigation: Arc<dyn NavigationHost + Send + Sync> =
+            Arc::new(RuntimeNavigationHost::new(Arc::clone(&navigation)));
         let mut world = Self {
             previous_camera: None,
             status: RuntimeStatus {
@@ -153,7 +189,10 @@ impl RuntimeWorld {
             pending_input: InputSnapshot::default(),
             physics,
             animation,
+            terrain,
+            navigation,
             physics_debug_loads: Vec::new(),
+            vehicle_telemetry: Vec::with_capacity(MAX_VEHICLE_TELEMETRY),
             diagnostics: VecDeque::new(),
             audio: Vec::new(),
             last_reload: Instant::now(),
@@ -166,6 +205,12 @@ impl RuntimeWorld {
             shutdown_started: None,
         };
         world.record(report);
+        for message in terrain_messages {
+            world.note(message);
+        }
+        if let Some(scripts) = &mut world.scripts {
+            scripts.set_navigation_host(Some(script_navigation));
+        }
         let progress_policy = world.settings.runtime.progress.clone();
         world
             .services_mut()
@@ -174,6 +219,7 @@ impl RuntimeWorld {
             .map_err(|e| vec![e.to_string()])?;
         if let Some(scripts) = &mut world.scripts {
             scripts.view.active_camera = world.settings.runtime.active_camera;
+            scripts.view.view_mode = world.settings.runtime.view_mode;
             scripts.view.advanced_physics =
                 world.settings.enable_physics && world.settings.runtime.advanced_physics;
             scripts.view.character_defaults = Some([
@@ -209,11 +255,77 @@ impl RuntimeWorld {
         self.physics.joint_breaks()
     }
 
+    /// Read-only telemetry from the last fixed tick, ordered by node index.
+    pub fn vehicle_telemetry(&self) -> &[VehicleTelemetry] {
+        &self.vehicle_telemetry
+    }
+
+    pub fn vehicle_telemetry_for(&self, body: Uuid) -> Option<&VehicleTelemetry> {
+        self.vehicle_telemetry
+            .iter()
+            .find(|telemetry| telemetry.body == body)
+    }
+
+    /// Clears retained vehicle state immediately. Script resets are queued and
+    /// applied at the next fixed tick; hosts can call this for tooling.
+    pub fn reset_vehicle(&mut self, body: Uuid) -> bool {
+        self.physics.reset_vehicle(body)
+    }
+
     pub fn physics_impacts(&self) -> &[crate::physics::PhysicsImpact] {
         self.physics.impacts()
     }
+    /// Read-only terrain owner, for hosts that need pages, failures or budgets.
+    pub fn terrain(&self) -> &RuntimeTerrainSet {
+        &self.terrain
+    }
+    /// Deterministic per-node terrain state. Pages are never serialized.
+    pub fn terrain_snapshot(&self) -> TerrainSetSnapshot {
+        self.terrain.snapshot()
+    }
+    /// Highest resident terrain surface at a world XZ position.
+    ///
+    /// Returns `None` when no collision-enabled node has a resident LOD0 page
+    /// at that position; it never invents a flat fallback plane.
+    pub fn terrain_height_at(&self, world_x: f32, world_z: f32) -> Option<f32> {
+        self.terrain.height_at(world_x, world_z)
+    }
+    pub fn terrain_sample_at(&self, world_x: f32, world_z: f32) -> Option<TerrainSample> {
+        self.terrain.sample_at(world_x, world_z)
+    }
+    /// Fixed-diagonal raycast over resident LOD0 terrain pages.
+    pub fn terrain_raycast(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance_m: f32,
+    ) -> Option<TerrainRayHit> {
+        self.terrain.raycast(origin, direction, max_distance_m)
+    }
+    fn note(&mut self, message: String) {
+        if self.diagnostics.len() == 256 {
+            self.diagnostics.pop_front();
+        }
+        self.diagnostics.push_back(message);
+    }
     pub fn animation_bones(&self) -> &[(raf_core::scene::SceneNodeId, Uuid)] {
         self.animation.bone_nodes()
+    }
+    /// Read-only borrow of the deterministic navigation state.
+    pub fn navigation(&self) -> std::sync::MutexGuard<'_, RuntimeNavigation> {
+        self.navigation
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+    /// Host-side mutable borrow used by editor tooling and deterministic tests.
+    pub fn navigation_mut(&mut self) -> std::sync::MutexGuard<'_, RuntimeNavigation> {
+        self.navigation
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+    /// Compact navigation diagnostics for hosts that do not render the overlay.
+    pub fn navigation_snapshot(&self) -> crate::navigation::NavigationSnapshot {
+        self.navigation().snapshot()
     }
     pub fn physics_debug_loads(&self) -> &[PhysicsDebugLoad] {
         &self.physics_debug_loads
@@ -224,12 +336,26 @@ impl RuntimeWorld {
         if !self.settings.runtime.physics_debug_draw || !self.settings.runtime.advanced_physics {
             return;
         }
-        self.physics_debug_loads.extend(self.scene.iter().filter_map(|(_, node)| {
-            let body = &node.rigid_body;
-            (body.enabled && !body.is_character && body.body_type == raf_core::scene::RigidBodyType::Dynamic
-                && (body.force != Vec3::ZERO || body.torque != Vec3::ZERO || body.impulse != Vec3::ZERO))
-                .then_some(PhysicsDebugLoad { body: node.uuid, force: body.force, torque: body.torque, impulse: body.impulse })
-        }).take(MAX_DEBUG_LOADS));
+        self.physics_debug_loads.extend(
+            self.scene
+                .iter()
+                .filter_map(|(_, node)| {
+                    let body = &node.rigid_body;
+                    (body.enabled
+                        && !body.is_character
+                        && body.body_type == raf_core::scene::RigidBodyType::Dynamic
+                        && (body.force != Vec3::ZERO
+                            || body.torque != Vec3::ZERO
+                            || body.impulse != Vec3::ZERO))
+                        .then_some(PhysicsDebugLoad {
+                            body: node.uuid,
+                            force: body.force,
+                            torque: body.torque,
+                            impulse: body.impulse,
+                        })
+                })
+                .take(MAX_DEBUG_LOADS),
+        );
     }
     pub fn project_settings(&self) -> &ProjectSettings {
         &self.settings
@@ -376,7 +502,8 @@ impl RuntimeWorld {
         }
         self.status.camera_ready = self.camera_pose().is_some();
         let animation_gravity = self.settings.enable_physics.then(|| self.physics_gravity());
-        self.animation.tick(&mut self.scene, 0.0, 0.0, &[], animation_gravity);
+        self.animation
+            .tick(&mut self.scene, 0.0, 0.0, &[], animation_gravity);
         if animation_gravity.is_some() && self.settings.runtime.advanced_physics {
             self.animation.blend_physics(&mut self.scene);
         }
@@ -554,6 +681,8 @@ impl RuntimeWorld {
                 .as_ref()
                 .is_some_and(|s| s.active_script_count() > 0)
                 || self.physics.has_dynamic_bodies()
+                || self.terrain.has_nodes()
+                || self.navigation().is_active()
                 || self.scene.environment().advanced(1.0) != *self.scene.environment())
     }
     pub fn presentation_environment(&self) -> raf_core::environment::EnvironmentSettings {
@@ -590,6 +719,119 @@ impl RuntimeWorld {
     fn fixed_step(&self) -> f64 {
         1.0 / self.settings.runtime.fixed_hz.clamp(15, 120) as f64
     }
+
+    /// Auto-steps every scene-authored wheeled body once per fixed tick.
+    ///
+    /// Selection is component-based: any valid node with a `vehicle`
+    /// component and an enabled dynamic rigid body participates, regardless of
+    /// its name or tags. Invalid bodies are reported as telemetry issues
+    /// instead of receiving an invented mass.
+    fn step_vehicles(&mut self, dt: f32, input: &InputSnapshot) {
+        self.vehicle_telemetry.clear();
+        let script_state = self
+            .scripts
+            .as_mut()
+            .map(|scripts| std::mem::take(&mut scripts.view.vehicle));
+        let mapped = crate::physics::vehicle_controls_from_input(input);
+        let gravity = self.physics_gravity();
+        let mut prepared = false;
+        for index in 0..self.scene.len() {
+            if self.vehicle_telemetry.len() >= MAX_VEHICLE_TELEMETRY {
+                break;
+            }
+            let id = raf_core::scene::SceneNodeId(index);
+            if !self.scene.is_valid_node(id) {
+                continue;
+            }
+            let Some((uuid, mass, wheel_count, issue)) = self.scene.get(id).and_then(|node| {
+                let config = node.vehicle.as_ref()?;
+                Some((
+                    node.uuid,
+                    node.rigid_body.mass,
+                    config.wheels.len(),
+                    vehicle_issue(&self.scene, id, node, config),
+                ))
+            }) else {
+                continue;
+            };
+            if let Some(issue) = issue {
+                self.vehicle_telemetry.push(VehicleTelemetry::invalid(
+                    uuid,
+                    mass,
+                    wheel_count,
+                    issue,
+                ));
+                continue;
+            }
+            if script_state
+                .as_ref()
+                .is_some_and(|state| state.resets.contains(&uuid))
+            {
+                self.physics.reset_vehicle(uuid);
+            }
+            let controls = script_state
+                .as_ref()
+                .and_then(|state| state.controls.get(&uuid).copied())
+                .unwrap_or(mapped);
+            if !prepared {
+                match self.physics.begin_vehicle_tick(&self.scene, dt, gravity) {
+                    Ok(()) => prepared = true,
+                    Err(error) => {
+                        self.note(error);
+                        break;
+                    }
+                }
+            }
+            let stepped = {
+                let terrain = self.terrain.collision();
+                self.physics.step_authored_vehicle_with_terrain(
+                    &mut self.scene,
+                    id,
+                    controls,
+                    dt,
+                    gravity,
+                    Some(&terrain as &dyn crate::physics::VehicleTerrainQuery),
+                )
+            };
+            match stepped {
+                Ok(_) => {
+                    let mass = self
+                        .scene
+                        .get(id)
+                        .map(|node| node.rigid_body.mass)
+                        .unwrap_or(mass);
+                    if let Some(state) = self.physics.vehicle_state(uuid) {
+                        self.vehicle_telemetry
+                            .push(VehicleTelemetry::from_state(uuid, mass, state));
+                    }
+                }
+                Err(error) => {
+                    self.vehicle_telemetry.push(VehicleTelemetry::invalid(
+                        uuid,
+                        mass,
+                        wheel_count,
+                        VehicleIssue::InvalidConfig,
+                    ));
+                    self.note(error);
+                }
+            }
+        }
+        if let Some(mut script_state) = script_state {
+            for telemetry in &self.vehicle_telemetry {
+                script_state.telemetry.insert(telemetry.body, *telemetry);
+            }
+            script_state.telemetry.retain(|body, _| {
+                self.vehicle_telemetry
+                    .iter()
+                    .any(|telemetry| telemetry.body == *body)
+            });
+            script_state.resets.clear();
+            if let Some(scripts) = &mut self.scripts {
+                scripts.view.vehicle = script_state;
+            }
+        }
+    }
+
     fn tick(&mut self, input: &InputSnapshot) {
         if !matches!(
             self.status.phase,
@@ -689,17 +931,27 @@ impl RuntimeWorld {
         ) {
             return;
         }
+        // Terrain streams once per fixed tick. Collision is read after this
+        // update, so newly installed LOD0 pages are visible to the same step.
+        let terrain_focus =
+            crate::terrain::focus_from_scene(&self.scene, self.active_camera_uuid());
+        for message in self.terrain.update(&self.scene, terrain_focus) {
+            self.note(message);
+        }
         if self.settings.enable_physics {
             let gravity = self.physics_gravity();
             if self.settings.runtime.advanced_physics {
                 self.animation.drive_bodies(&mut self.scene);
             }
             self.sample_physics_debug_loads();
-            let result = self.physics.step_with_settings(
+            self.step_vehicles(dt, &input);
+            let collision = self.terrain.collision();
+            let result = self.physics.step_with_terrain(
                 &mut self.scene,
                 dt,
                 gravity,
                 self.settings.runtime.advanced_physics,
+                Some(&collision),
             );
             if let Err(error) = result {
                 if !self.record(ScriptRuntimeReport {
@@ -710,16 +962,30 @@ impl RuntimeWorld {
                 }
             }
         }
-        let impacts = if self.settings.enable_physics { self.physics.impacts() } else { &[] };
+        let impacts = if self.settings.enable_physics {
+            self.physics.impacts()
+        } else {
+            &[]
+        };
         let animation_time = (self.status.fixed_ticks.saturating_add(1)) as f64 * self.fixed_step();
         let animation_gravity = self.settings.enable_physics.then(|| self.physics_gravity());
-        self.animation.tick(&mut self.scene, animation_time, dt, impacts, animation_gravity);
+        self.animation.tick(
+            &mut self.scene,
+            animation_time,
+            dt,
+            impacts,
+            animation_gravity,
+        );
         if let Some(gravity) = animation_gravity {
-            self.animation.solve_contacts(&mut self.scene, &mut self.physics, gravity);
+            self.animation
+                .solve_contacts(&mut self.scene, &mut self.physics, gravity);
             if self.settings.runtime.advanced_physics {
                 self.animation.blend_physics(&mut self.scene);
             }
         }
+        // Navigation runs once per fixed tick after physics/animation. Its
+        // budgets are work-unit based, so catch-up ticks stay reproducible.
+        self.navigation_mut().tick(dt);
         if self.settings.enable_physics {
             if let Some(scripts) = &mut self.scripts {
                 let report = scripts.dispatch_physics_events(
@@ -827,6 +1093,9 @@ impl RuntimeWorld {
             return None;
         }
         let projection = node.game_camera.as_ref()?.clone();
+        if self.settings.runtime.view_mode.is_2d() && !projection.orthographic {
+            return None;
+        }
         if !projection.fov_degrees.is_finite()
             || !(1.0..179.0).contains(&projection.fov_degrees)
             || !projection.near.is_finite()
@@ -860,6 +1129,33 @@ impl RuntimeWorld {
         })
     }
 }
+fn vehicle_issue(
+    scene: &SceneGraph,
+    id: raf_core::scene::SceneNodeId,
+    node: &raf_core::scene::SceneNode,
+    config: &raf_core::scene::joint::VehicleConfig,
+) -> Option<VehicleIssue> {
+    let body = &node.rigid_body;
+    if !body.mass.is_finite() || body.mass <= 0.0 {
+        return Some(VehicleIssue::InvalidMass);
+    }
+    if !body.enabled
+        || body.body_type != raf_core::scene::RigidBodyType::Dynamic
+        || body.is_character
+    {
+        return Some(VehicleIssue::NotDynamic);
+    }
+    if config.validate().is_err() {
+        return Some(VehicleIssue::InvalidConfig);
+    }
+    let matrix = scene.world_matrix(id);
+    let (scale, rotation, translation) = matrix.to_scale_rotation_translation();
+    if !scale.is_finite() || !rotation.is_finite() || !translation.is_finite() {
+        return Some(VehicleIssue::InvalidTransform);
+    }
+    None
+}
+
 impl Drop for RuntimeWorld {
     fn drop(&mut self) {
         self.stop();
@@ -1196,6 +1492,45 @@ fn on_update(dt) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
+    #[test]
+    fn navigation_ticks_once_per_fixed_step_and_is_deterministic() {
+        let fixture = Fixture::new("");
+        let run = || {
+            let mut world = fixture.world(SceneGraph::new());
+            world.start();
+            {
+                let mut navigation = world.navigation_mut();
+                let mut geometry = raf_navigation::NavSourceGeometry::new();
+                geometry.add_ground_plane(Vec3::ZERO, 8.0, 8.0);
+                navigation
+                    .bake(
+                        &geometry,
+                        raf_script::navigation_api::NavBakeSettings {
+                            cell_size: 0.5,
+                            tile_size: 4.0,
+                        },
+                    )
+                    .unwrap();
+                navigation
+                    .spawn_crowd_agent(
+                        raf_navigation::NavProfileId(0),
+                        Vec3::new(-6.0, 0.0, -6.0),
+                        Some(Vec3::new(6.0, 0.0, 6.0)),
+                    )
+                    .unwrap();
+            }
+            world.advance_fixed(120, &InputSnapshot::default());
+            let snapshot = world.navigation_snapshot();
+            let agents = world.navigation().crowd().snapshot();
+            (snapshot, agents)
+        };
+        let first = run();
+        let second = run();
+        assert_eq!(first, second);
+        assert_eq!(first.0.tick, 120);
+        assert_eq!(first.0.crowd.agents, 1);
+    }
+
     #[test]
     fn empty_world_does_not_invent_camera_or_character_and_step_is_one_tick() {
         let fixture = Fixture::new("");
@@ -1631,5 +1966,59 @@ fn on_late_update(dt) { let me=self_node(); me.set_property("enters",enters); me
         assert_eq!(original.get(mover).unwrap().position, Vec3::ZERO);
         assert!(!original.get(mover).unwrap().rigid_body.enabled);
         assert!(original.is_valid_node(zone));
+    }
+
+    #[test]
+    fn terrain_fixed_ticks_update_once_and_are_deterministic() {
+        use raf_core::terrain::{TerrainAssetRef, TerrainComponent};
+        let fixture = Fixture::new("");
+        let manifest = raf_assets::terrain::TerrainManifest {
+            seed: 0xABCD_1234_5678_0001,
+            size_m: 128.0,
+            chunk_size_m: 64.0,
+            height_resolution_m: 1.0,
+            height_scale_m: 6.0,
+            base_height_m: 0.0,
+            collision: true,
+            ..raf_assets::terrain::TerrainManifest::default()
+        };
+        let path = fixture.0.join("assets").join("terrain/test.rterrain");
+        manifest.save_json(&path).unwrap();
+        let build_scene = || {
+            let mut scene = SceneGraph::new();
+            let id = scene.add_root("Terrain");
+            let node = scene.get_mut(id).unwrap();
+            node.terrain = Some(TerrainComponent {
+                asset: TerrainAssetRef::new("terrain/test.rterrain"),
+                view_distance_m: 96.0,
+                collision: true,
+                ..TerrainComponent::default()
+            });
+            node.uuid = Uuid::from_u128(0x1234_5678_9abc_def0_0000_0000_0000_0001);
+            scene
+        };
+        let run = || {
+            let mut world = fixture.world(build_scene());
+            world.start();
+            world.advance_fixed(6, &InputSnapshot::default());
+            let snapshot = world.terrain_snapshot();
+            world.stop();
+            snapshot
+        };
+        let first = run();
+        let second = run();
+        assert_eq!(first, second);
+        assert_eq!(first.update, 6);
+        assert_eq!(first.nodes.len(), 1);
+        assert!(
+            first.nodes[0].builds_last_update <= crate::terrain::TERRAIN_MAX_PAGE_BUILDS_PER_UPDATE
+        );
+        assert!(first.nodes[0].critical_pages > 0);
+    }
+
+    #[test]
+    fn terrain_runtime_world_is_send() {
+        fn require_send<T: Send>() {}
+        require_send::<RuntimeWorld>();
     }
 }

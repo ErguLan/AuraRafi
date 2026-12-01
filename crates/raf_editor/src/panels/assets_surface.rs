@@ -45,8 +45,9 @@ pub use create::{
     build_assets_script_popover_surface,
 };
 pub use import_modal::{
-    build_assets_import_backdrop_surface, build_assets_import_modal_surface,
-    AssetsImportModalState, AssetsImportOptions, AssetsImportPhase,
+    assets_import_modal_height, build_assets_import_backdrop_surface,
+    build_assets_import_modal_surface, AssetsImportModalState, AssetsImportOptions,
+    AssetsImportPhase,
 };
 pub use menus::{
     assets_overlay_style_sheet, build_assets_backdrop_surface, build_assets_context_menu_surface,
@@ -248,7 +249,7 @@ pub enum AssetsIntent {
 }
 
 const ASSET_CARD_WIDTH: f32 = 116.0;
-const ASSET_CARD_HEIGHT: f32 = 164.0;
+const ASSET_CARD_HEIGHT: f32 = 148.0;
 const ASSET_CARD_GAP: f32 = 6.0;
 const ASSET_LIST_ROW_HEIGHT: f32 = 34.0;
 const ASSET_LIST_ROW_GAP: f32 = 2.0;
@@ -256,8 +257,20 @@ const ASSET_LIST_ROW_GAP: f32 = 2.0;
 pub const ASSET_SIDEBAR_WIDTH: f32 = 184.0;
 pub const ASSET_TOOLBAR_HEIGHT: f32 = 34.0;
 pub const ASSET_SELECTION_BAR_HEIGHT: f32 = 34.0;
+/// Shared toolbar geometry. The native host uses these to anchor the create
+/// menu to the real trigger instead of guessing the button offset.
+pub const ASSET_TOOLBAR_PADDING_X: f32 = 10.0;
+pub const ASSET_TOOLBAR_GAP: f32 = 6.0;
+pub const ASSET_TOOLBAR_ICON_BUTTON_SIZE: f32 = 26.0;
+pub const ASSET_TOOLBAR_IMPORT_WIDTH: f32 = 88.0;
+pub const ASSET_TOOLBAR_CREATE_WIDTH: f32 = 84.0;
+pub const ASSET_TOOLBAR_COMPACT_BREAKPOINT: f32 = 520.0;
 /// Horizontal padding of the grid scroll viewport. Column math subtracts it.
 pub const ASSET_GRID_PADDING_X: f32 = 12.0;
+/// Stable right gutter reserved for the overlay scrollbar. Grid virtualization
+/// and the visible cards use the same value so the last column never sits
+/// underneath the thumb.
+pub const ASSET_SCROLLBAR_GUTTER: f32 = 10.0;
 /// Grid viewport width assumed by the legacy, host-compatible entry points.
 /// Hosts should migrate to the `*_for_width` / `*_with_width` pair and pass
 /// [`asset_grid_viewport_width`] of the real Assets content width. The fallback
@@ -280,11 +293,12 @@ pub const ASSETS_PARTICLE_POPOVER_HEIGHT: f32 = 208.0;
 pub const ASSETS_FILE_POPOVER_HEIGHT: f32 = 112.0;
 pub const ASSETS_PRIMITIVE_POPOVER_HEIGHT: f32 = 148.0;
 pub const ASSETS_MODAL_WIDTH: f32 = 420.0;
-/// Width reserved for the label and hint column of a modal option row.
-pub const ASSETS_MODAL_TEXT_WIDTH: f32 = 232.0;
-pub const ASSETS_OPEN_MODAL_HEIGHT: f32 = 400.0;
-pub const ASSETS_RENAME_MODAL_HEIGHT: f32 = 210.0;
-pub const ASSETS_DELETE_MODAL_HEIGHT: f32 = 168.0;
+// Heights derive from the modal content: 20 px vertical padding, 8 px gaps,
+// a 26 px header, the body rows and a 34 px footer. Keeping the sums here
+// avoids both dead space and clipped footers when a row changes.
+pub const ASSETS_OPEN_MODAL_HEIGHT: f32 = 416.0;
+pub const ASSETS_RENAME_MODAL_HEIGHT: f32 = 196.0;
+pub const ASSETS_DELETE_MODAL_HEIGHT: f32 = 140.0;
 /// Declarative import modal. Width is fixed; height follows its content.
 pub const ASSETS_IMPORT_MODAL_WIDTH: f32 = 560.0;
 /// Host focus target after `assets.import-open` (initial focus in the name).
@@ -361,7 +375,12 @@ pub fn build_assets_surface_with_width(
             } else {
                 ASSET_LIST_ROW_GAP
             },
-            padding: UiSpacing::xy(ASSET_GRID_PADDING_X, 12.0),
+            padding: UiSpacing {
+                left: ASSET_GRID_PADDING_X,
+                right: ASSET_GRID_PADDING_X + ASSET_SCROLLBAR_GUTTER,
+                top: 12.0,
+                bottom: 12.0,
+            },
             overflow: if view == AssetViewMode::Grid {
                 UiOverflow::ScrollY
             } else {
@@ -437,6 +456,7 @@ pub fn build_assets_surface_with_width(
                     pending,
                     total_rows,
                     rows.len(),
+                    grid_width < ASSET_TOOLBAR_COMPACT_BREAKPOINT,
                 ))
                 .with_child(asset_status_strip(
                     palette,

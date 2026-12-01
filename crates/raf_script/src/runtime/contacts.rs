@@ -101,6 +101,7 @@ impl RhaiScriptRuntime {
                     entity_limit: self.options.max_entities,
                     cancellation: Some(&self.options.cancellation),
                     deadline: Some(deadline),
+                    navigation: self.navigation.clone(),
                 };
                 // Deletion during an earlier callback does not redirect this event to a replacement.
                 let receiver = identities

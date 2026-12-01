@@ -195,6 +195,7 @@ mod mesh_tests {
             entity_limit: 100,
             cancellation: None,
             deadline: None,
+            navigation: None,
         });
     }
 
@@ -322,6 +323,10 @@ pub struct ScriptContext<'a> {
     pub entity_limit: usize,
     pub cancellation: Option<&'a AtomicBool>,
     pub deadline: Option<Instant>,
+    /// Shared runtime navigation host. A world owns one handle and every hook
+    /// borrows it through the context, so a script can issue several requests
+    /// without re-lending a reference per call.
+    pub navigation: Option<std::sync::Arc<dyn crate::navigation_api::NavigationHost + Send + Sync>>,
 }
 
 impl<'a> ScriptContext<'a> {
@@ -348,6 +353,16 @@ impl<'a> ScriptContext<'a> {
         });
         Ok(())
     }
+    /// Navigation host available to this hook, when the host attached one.
+    pub fn navigation(&self) -> ScriptResult<&(dyn crate::navigation_api::NavigationHost + Send + Sync)> {
+        match self.navigation.as_ref() {
+            Some(host) => Ok(&**host),
+            None => Err(ScriptError::InvalidArgument(
+                "navigation is unavailable".into(),
+            )),
+        }
+    }
+
     pub fn check_budget(&self) -> ScriptResult<()> {
         if self
             .cancellation

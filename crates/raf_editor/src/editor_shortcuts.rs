@@ -171,6 +171,17 @@ pub const EDITOR_SHORTCUTS: &[ShortcutSpec] = &[
         chord: Some(ShortcutChord::command(InputKey::A)),
         requires_selection: false,
     },
+    ShortcutSpec {
+        command: "terrain.sculpt.toggle",
+        accelerator: "Ctrl+T",
+        label_key: "app.shortcut_toggle_terrain_sculpt",
+        scope: ShortcutScope::Global,
+        chord: Some(ShortcutChord::command(InputKey::T)),
+        // Terrain sculpt is contextual to the scene, not to the current
+        // selection. The workbench resolves the first terrain root when the
+        // shortcut is pressed without a selected region.
+        requires_selection: false,
+    },
 ];
 
 /// Viewport-owned shortcuts are documented here, but are intentionally not
@@ -420,6 +431,33 @@ mod tests {
             global_command(&input, context()),
             Some(command::EDIT_DELETE)
         );
+    }
+
+    #[test]
+    fn ctrl_t_toggles_the_terrain_sculpt_session() {
+        let mut input = InputSnapshot::default();
+        input.modifiers.control = true;
+        input.keys_pressed.insert(InputKey::T);
+        assert_eq!(
+            global_command(&input, context()),
+            Some("terrain.sculpt.toggle")
+        );
+    }
+
+    #[test]
+    fn tab_remains_the_mesh_vertex_editor_shortcut() {
+        let tab = VIEWPORT_SHORTCUTS
+            .iter()
+            .find(|shortcut| shortcut.command == "viewport.edit_mode")
+            .expect("the mesh edit shortcut should stay registered");
+        assert_eq!(tab.accelerator, "Tab");
+        let mut input = InputSnapshot::default();
+        input.keys_pressed.insert(InputKey::Tab);
+        assert_eq!(
+            viewport_command(&input, context()),
+            Some("viewport.edit_mode")
+        );
+        assert_ne!(global_command(&input, context()), Some("terrain.sculpt.toggle"));
     }
 
     #[test]
