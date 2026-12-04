@@ -194,6 +194,7 @@ fn view<'a>(
         region_points: &[],
         measure,
         sculpt,
+        brush: Default::default(),
         language: Language::English,
     }
 }

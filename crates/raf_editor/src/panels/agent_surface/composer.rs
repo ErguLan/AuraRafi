@@ -1,13 +1,17 @@
 //! Input composer, attachments and approval controls for the Agent surface.
 
+use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
 use raf_ai::agent_runtime::AgentStatus;
 use raf_core::ai::AgentMode;
 use raf_core::config::{EngineSettings, Language};
 use raf_core::i18n::t;
 use raf_render::api_graphic_basic::ui_surface::{
     StudioUiPalette, UiAccessibilityRole, UiAlign, UiEventBinding, UiEventKind, UiFlow, UiIcon,
-    UiIconId, UiIconSize, UiJustify, UiLayout, UiNode, UiNodeKind, UiOverflow, UiSizeMode,
-    UiSpacing, UiStyle, UiTextOverflow, UiTextStyle,
+    UiIconId, UiIconSize, UiLayout, UiNode, UiNodeKind, UiOverflow, UiSizeMode, UiSpacing, UiStyle,
+    UiTextOverflow, UiTextStyle,
 };
 
 use crate::panels::ai_chat::{AgentPanel, AgentReadiness};
@@ -38,178 +42,323 @@ pub(super) fn build_composer(
         panel.runtime.status,
         AgentStatus::Thinking | AgentStatus::ExecutingTools | AgentStatus::AwaitingApproval
     );
-    let narrow = variant == AgentSurfaceVariant::Dock && width < 560.0;
-    let composer = UiNode::new("agent.composer", UiNodeKind::Toolbar)
+    let in_dock = variant == AgentSurfaceVariant::Dock;
+    let compact = in_dock && !panel.dock_classic;
+    let media_height = composer_media_height(panel);
+    let mut meta = composer_meta(panel, settings);
+    if in_dock {
+        if let Some(targets) = panel.dock_context.as_ref()
+            .and_then(|context| context.get("entity_uuids"))
+            .and_then(serde_json::Value::as_array)
+        {
+            let selection = format!(
+                "{} · {}",
+                t("agent.dock.bound_selection", settings.language),
+                targets.len()
+            );
+            meta = if meta.is_empty() {
+                selection
+            } else {
+                format!("{selection}  ·  {meta}")
+            };
+        }
+    }
+    let mut input_row =
+        UiNode::new("agent.composer.row", UiNodeKind::Toolbar).with_layout(UiLayout {
+            flow: UiFlow::Row,
+            gap: 6.0,
+            align_items: UiAlign::End,
+            grow: 1.0,
+            width_mode: UiSizeMode::Fill,
+            height_mode: UiSizeMode::Fill,
+            ..UiLayout::default()
+        });
+    input_row = input_row
+        .with_child(
+            UiNode::text_input(
+                "agent.input",
+                raf_render::api_graphic_basic::ui_surface::UiTextInput {
+                    value_key: "agent.input".to_string(),
+                    placeholder_key: Some(if in_dock && panel.dock_question {
+                        "agent.dock.question_placeholder"
+                    } else if in_dock && panel.dock_context.is_some() {
+                        "agent.dock.selection_placeholder"
+                    } else if compact {
+                        "agent.dock.quick_placeholder"
+                    } else {
+                        "app.agent_input_placeholder"
+                    }.to_string()),
+                    max_length: MAX_VISIBLE_MESSAGE_CHARS,
+                    multiline: true,
+                    password: false,
+                    submit_command: None,
+                },
+            )
+            .with_class("agent-input")
+            .with_layout(UiLayout {
+                grow: 1.0,
+                width_mode: UiSizeMode::Fill,
+                height_mode: UiSizeMode::Fill,
+                basis: [0.0, if compact { 38.0 } else { 62.0 }],
+                min_size: [0.0, if compact { 34.0 } else { 52.0 }],
+                max_size: [0.0, 120.0],
+                padding: UiSpacing::xy(10.0, 8.0),
+                overflow: UiOverflow::Clip,
+                ..UiLayout::default()
+            })
+            .with_text_style(UiTextStyle::body(tokens.text))
+            .with_text_overflow(UiTextOverflow::Wrap)
+            .with_accessibility_role(UiAccessibilityRole::Textbox),
+        )
+        .with_child(composer_primary_button(
+            tokens,
+            running,
+            readiness,
+            panel.media_pending(),
+        ));
+
+    let mut footer =
+        UiNode::new("agent.composer.footer", UiNodeKind::Toolbar).with_layout(UiLayout {
+            flow: UiFlow::Row,
+            align_items: UiAlign::Center,
+            gap: 6.0,
+            width_mode: UiSizeMode::Fill,
+            height_mode: UiSizeMode::Fixed,
+            basis: [0.0, 30.0],
+            overflow: UiOverflow::Clip,
+            ..UiLayout::default()
+        });
+    if !meta.is_empty() {
+        let meta_style = UiTextStyle::body(tokens.text_muted).with_size(11.0);
+        footer = footer.with_child(
+            UiNode::new("agent.context.document", UiNodeKind::Label)
+                .with_text_value(meta.clone())
+                .with_text_style(meta_style)
+                .with_text_overflow(UiTextOverflow::Ellipsis)
+                .with_tooltip_value(meta)
+                .with_layout(UiLayout {
+                    grow: 1.0,
+                    width_mode: UiSizeMode::Fill,
+                    ..UiLayout::fit_content()
+                }),
+        );
+    }
+    if compact || (in_dock && panel.dock_question) {
+        footer = footer.with_child(action_button(
+                "agent.dock.question",
+                if panel.dock_question {
+                    "agent.dock.question_on"
+                } else {
+                    "agent.dock.question_off"
+                },
+                "agent.dock.question",
+                panel.dock_question,
+            )
+            .with_tooltip_key("agent.dock.question_tooltip")
+            .disabled(running || panel.has_pending_submission()));
+    }
+    footer = footer
+        .with_child(
+            icon_button(
+                "agent.image.paste",
+                UiIconId::Add,
+                "agent.media.paste",
+                "agent.image.paste",
+            )
+            .disabled(running || panel.media_pending()),
+        )
+        .with_child(
+            if settings.agent_openai_use_plan
+                && settings.default_ai_provider == raf_ai::provider::AiProvider::OpenAI
+                && raf_ai::chatgpt_auth::active_connected()
+            {
+                UiNode::new("agent.account.usage", UiNodeKind::Button)
+                    .with_class("agent-button")
+                    .with_text_key("agent.account.using_plan")
+                    .with_tooltip_key("settings.account.usage")
+                    .with_accessibility_role(UiAccessibilityRole::Button)
+                    .with_text_overflow(UiTextOverflow::Ellipsis)
+                    .with_text_style(UiTextStyle::button(tokens.text_muted).with_size(11.0))
+                    .with_layout(UiLayout::fixed(108.0, 24.0))
+                    .focusable()
+                    .with_event(UiEventBinding::command(
+                        UiEventKind::Click,
+                        "agent.account.usage",
+                    ))
+            } else {
+                UiNode::new("agent.account.hidden", UiNodeKind::Panel)
+                    .with_style(UiStyle::transparent())
+                    .with_layout(UiLayout::fixed(0.0, 0.0))
+            },
+        )
+        .with_child(
+            UiNode::new("agent.reasoning.cycle", UiNodeKind::Button)
+                .with_class("agent-button")
+                .with_text_value(format!(
+                    "{}: {}",
+                    t("agent.reasoning.short", settings.language),
+                    t(
+                        match settings.agent_reasoning_effort.as_str() {
+                            "low" => "settings.reasoning.low",
+                            "medium" => "settings.reasoning.medium",
+                            "high" => "settings.reasoning.high",
+                            "none" => "settings.reasoning.none",
+                            "max" => "settings.reasoning.max",
+                            _ => "settings.reasoning.auto",
+                        },
+                        settings.language
+                    )
+                ))
+                .with_tooltip_key("agent.reasoning.cycle")
+                .with_text_overflow(UiTextOverflow::Ellipsis)
+                .with_text_style(UiTextStyle::button(tokens.text_muted).with_size(11.0))
+                .with_accessibility_label_key("agent.reasoning.cycle")
+                .with_accessibility_role(UiAccessibilityRole::Button)
+                .focusable()
+                .disabled(running)
+                .with_layout(UiLayout::fixed(128.0, 24.0))
+                .with_event(UiEventBinding::command(
+                    UiEventKind::Click,
+                    "agent.reasoning.cycle",
+                )),
+        );
+    if width >= 900.0 {
+        let metrics = metrics_text(
+            panel,
+            settings.language,
+            if settings.agent_response_limit_enabled {
+                settings.agent_max_response_tokens
+            } else {
+                0
+            },
+            message_count,
+        );
+        footer = footer.with_child(
+            UiNode::new("agent.composer.metrics", UiNodeKind::Label)
+                .with_class("agent-metrics")
+                .with_text_value(metrics.clone())
+                .with_tooltip_value(metrics)
+                .with_text_style(UiTextStyle::body(tokens.text_muted).with_size(11.0))
+                .with_text_overflow(UiTextOverflow::Ellipsis)
+                .with_layout(UiLayout {
+                    width_mode: UiSizeMode::Fixed,
+                    height_mode: UiSizeMode::Fixed,
+                    basis: [300.0, 18.0],
+                    max_size: [340.0, 18.0],
+                    ..UiLayout::default()
+                }),
+        );
+    }
+    footer = footer.with_child(
+        if settings.agent_mode == AgentMode::Active
+            || (variant == AgentSurfaceVariant::Dock && width < 560.0)
+        {
+            UiNode::new("agent.composer.review.hidden", UiNodeKind::Panel)
+                .with_style(UiStyle::transparent())
+                .with_layout(UiLayout::fixed(0.0, 0.0))
+        } else {
+            UiNode::new("agent.review", UiNodeKind::Button)
+                .with_class("agent-button")
+                .with_text_key(if panel.review_writes {
+                    "agent_workspace.review_enabled"
+                } else {
+                    "agent_workspace.review_disabled"
+                })
+                .with_text_style(UiTextStyle::button(tokens.text_muted).with_size(11.0))
+                .with_text_overflow(UiTextOverflow::Ellipsis)
+                .with_accessibility_role(UiAccessibilityRole::Button)
+                .with_layout(UiLayout {
+                    padding: UiSpacing::xy(8.0, 4.0),
+                    height_mode: UiSizeMode::Fixed,
+                    basis: [0.0, 24.0],
+                    ..UiLayout::fit_content()
+                })
+                .focusable()
+                .with_event(UiEventBinding::command(
+                    UiEventKind::Click,
+                    "agent.review.toggle",
+                ))
+        },
+    );
+
+    let mut composer = UiNode::new("agent.composer", UiNodeKind::Toolbar)
         .with_class("agent-composer")
         .with_layout(UiLayout {
             flow: UiFlow::Column,
-            gap: 5.0,
+            gap: 6.0,
             padding: UiSpacing::xy(12.0, 8.0),
-            ..UiLayout::fixed(
-                0.0,
-                if variant == AgentSurfaceVariant::Dock && !narrow {
-                    DOCK_COMPOSER_HEIGHT + composer_media_height(panel)
-                } else {
-                    (if width < 500.0 { 180.0 } else { 168.0 }) + composer_media_height(panel)
-                },
-            )
-            .with_width_mode(UiSizeMode::Fill)
+            ..UiLayout::fixed(0.0, (if compact { 90.0 } else { DOCK_COMPOSER_HEIGHT }) + media_height)
+                .with_width_mode(UiSizeMode::Fill)
         })
-        .with_child(
-            UiNode::new("agent.composer.row", UiNodeKind::Toolbar)
-                .with_layout(UiLayout {
-                    flow: UiFlow::Row,
-                    gap: 8.0,
-                    align_items: UiAlign::End,
-                    ..UiLayout::fixed(0.0, 62.0).with_width_mode(UiSizeMode::Fill)
-                })
-                .with_child(
-                    UiNode::text_input(
-                        "agent.input",
-                        raf_render::api_graphic_basic::ui_surface::UiTextInput {
-                            value_key: "agent.input".to_string(),
-                            placeholder_key: Some("app.agent_input_placeholder".to_string()),
-                            max_length: MAX_VISIBLE_MESSAGE_CHARS,
-                            multiline: true,
-                            password: false,
-                            submit_command: None,
-                        },
-                    )
-                    .with_class("agent-input")
-                    .with_layout(UiLayout {
-                        grow: 1.0,
-                        width_mode: UiSizeMode::Fill,
-                        height_mode: UiSizeMode::Fixed,
-                        basis: [0.0, 62.0],
-                        padding: UiSpacing::xy(10.0, 8.0),
-                        ..UiLayout::default()
-                    })
-                    .with_text_style(UiTextStyle::body(tokens.text))
-                    .with_text_overflow(UiTextOverflow::Wrap)
-                    .with_accessibility_role(UiAccessibilityRole::Textbox),
-                )
-                .with_child(if running {
-                    action_button("agent.stop", "app.agent_stop", "agent.stop", false)
-                        .with_icon(UiIcon::new(UiIconId::Stop).with_size(UiIconSize::Small))
-                } else {
-                    action_button("agent.send", "app.agent_send", "agent.submit", true).disabled(
-                        !matches!(readiness, AgentReadiness::Ready) || panel.media_pending(),
-                    )
-                }),
+        .with_child(input_row)
+        .with_child(footer);
+    composer = composer.with_child(composer_media(palette, panel, running));
+    composer
+}
+
+fn composer_primary_button(
+    tokens: raf_render::api_graphic_basic::ui_surface::UiTokens,
+    running: bool,
+    readiness: AgentReadiness,
+    media_pending: bool,
+) -> UiNode {
+    if running {
+        return UiNode::new("agent.stop", UiNodeKind::Button)
+            .with_class("agent-send-stop")
+            .with_layout(UiLayout::fixed(30.0, 30.0))
+            .with_style(UiStyle {
+                fill: tokens.surface_raised,
+                border: tokens.border,
+                border_width: 1.0,
+                radius: 15.0,
+                ..UiStyle::transparent()
+            })
+            .with_icon(
+                UiIcon::new(UiIconId::Stop)
+                    .with_size(UiIconSize::Small)
+                    .with_tint(tokens.text),
+            )
+            .with_tooltip_key("app.agent_stop")
+            .with_accessibility_label_key("app.agent_stop")
+            .with_accessibility_role(UiAccessibilityRole::Button)
+            .focusable()
+            .with_event(UiEventBinding::command(UiEventKind::Click, "agent.stop"));
+    }
+    UiNode::new("agent.send", UiNodeKind::Button)
+        .with_class("agent-send-button")
+        .with_layout(UiLayout::fixed(30.0, 30.0))
+        .with_icon(
+            UiIcon::new(UiIconId::ChevronRight)
+                .with_size(UiIconSize::Toolbar)
+                .with_tint(tokens.background),
         )
-        .with_child(
-            UiNode::new("agent.composer.footer", UiNodeKind::Toolbar)
-                .with_layout(UiLayout {
-                    flow: UiFlow::Row,
-                    align_items: UiAlign::Center,
-                    gap: 8.0,
-                    justify_content: UiJustify::SpaceBetween,
-                    ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
-                })
-                .with_child(
-                    icon_button(
-                        "agent.image.paste",
-                        UiIconId::Add,
-                        "agent.media.paste",
-                        "agent.image.paste",
-                    )
-                    .disabled(running || panel.media_pending()),
-                )
-                .with_child(
-                    if settings.agent_openai_use_plan
-                        && settings.default_ai_provider == raf_ai::provider::AiProvider::OpenAI
-                        && raf_ai::chatgpt_auth::active_connected()
-                    {
-                        UiNode::new("agent.account.usage", UiNodeKind::Button)
-                            .with_class("agent-button")
-                            .with_text_key("agent.account.using_plan")
-                            .with_tooltip_key("settings.account.usage")
-                            .with_accessibility_role(UiAccessibilityRole::Button)
-                            .with_text_overflow(UiTextOverflow::Ellipsis)
-                            .with_layout(UiLayout::fixed(120.0, 30.0))
-                            .focusable()
-                            .with_event(UiEventBinding::command(
-                                UiEventKind::Click,
-                                "agent.account.usage",
-                            ))
-                    } else {
-                        UiNode::new("agent.account.hidden", UiNodeKind::Panel)
-                            .with_style(UiStyle::transparent())
-                            .with_layout(UiLayout::fixed(0.0, 0.0))
-                    },
-                )
-                .with_child(
-                    UiNode::new("agent.reasoning.cycle", UiNodeKind::Button)
-                        .with_class("agent-button")
-                        .with_text_value(format!(
-                            "{}: {}",
-                            t("agent.reasoning.short", settings.language),
-                            t(
-                                match settings.agent_reasoning_effort.as_str() {
-                                    "low" => "settings.reasoning.low",
-                                    "medium" => "settings.reasoning.medium",
-                                    "high" => "settings.reasoning.high",
-                                    "none" => "settings.reasoning.none",
-                                    "max" => "settings.reasoning.max",
-                                    _ => "settings.reasoning.auto",
-                                },
-                                settings.language
-                            )
-                        ))
-                        .with_tooltip_key("agent.reasoning.cycle")
-                        .with_text_overflow(UiTextOverflow::Ellipsis)
-                        .with_accessibility_label_key("agent.reasoning.cycle")
-                        .with_accessibility_role(UiAccessibilityRole::Button)
-                        .focusable()
-                        .disabled(running)
-                        .with_layout(UiLayout::fixed(116.0, 30.0))
-                        .with_event(UiEventBinding::command(
-                            UiEventKind::Click,
-                            "agent.reasoning.cycle",
-                        )),
-                )
-                .with_child(
-                    UiNode::new("agent.composer.metrics", UiNodeKind::Label)
-                        .with_class("agent-metrics")
-                        .with_text_value(metrics_text(
-                            panel,
-                            settings.language,
-                            if settings.agent_response_limit_enabled {
-                                settings.agent_max_response_tokens
-                            } else {
-                                0
-                            },
-                            message_count,
-                        ))
-                        .with_text_style(UiTextStyle::body(tokens.text_muted))
-                        .with_text_overflow(UiTextOverflow::Ellipsis)
-                        .with_layout(UiLayout {
-                            grow: 1.0,
-                            ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
-                        }),
-                ),
+        .with_tooltip_key("app.agent_send")
+        .with_accessibility_label_key("app.agent_send")
+        .with_accessibility_role(UiAccessibilityRole::Button)
+        .focusable()
+        .disabled(!matches!(readiness, AgentReadiness::Ready) || media_pending)
+        .with_event(UiEventBinding::command(UiEventKind::Click, "agent.submit"))
+}
+
+fn composer_meta(panel: &AgentPanel, settings: &EngineSettings) -> String {
+    if panel.document_name.is_empty() {
+        return String::new();
+    }
+    let status = if panel.saving {
+        t("agent_workspace.saving", settings.language)
+    } else if let Some(revision) = panel.saved_revision {
+        format!(
+            "{} {revision}",
+            t("agent_workspace.saved_revision", settings.language)
         )
-        .with_child({
-            if settings.agent_mode == AgentMode::Active
-                || (variant == AgentSurfaceVariant::Dock && !narrow)
-            {
-                UiNode::new("agent.composer.review.hidden", UiNodeKind::Panel)
-                    .with_style(UiStyle::transparent())
-                    .with_layout(UiLayout::fixed(0.0, 0.0))
-            } else {
-                action_button(
-                    "agent.review",
-                    if panel.review_writes {
-                        "agent_workspace.review_enabled"
-                    } else {
-                        "agent_workspace.review_disabled"
-                    },
-                    "agent.review.toggle",
-                    false,
-                )
-            }
-        });
-    composer.with_child(composer_media(palette, panel, running))
+    } else {
+        t("agent_workspace.autosave", settings.language)
+    };
+    format!(
+        "{} · {} · {status}",
+        t("agent_workspace.document", settings.language),
+        short_text(&panel.document_name, 56)
+    )
 }
 
 pub(super) fn composer_media_height(panel: &AgentPanel) -> f32 {
@@ -505,18 +654,62 @@ pub(super) fn dock_approval_composer(
     )
 }
 
+#[derive(Debug, Clone, Copy)]
+struct MetricsCache {
+    panel: usize,
+    fingerprint: u64,
+    approx_tokens: usize,
+}
+
+thread_local! {
+    // The composer is rebuilt on every presentation frame; the token estimate
+    // only needs to be recomputed when message identity or length changes.
+    static METRICS_CACHE: RefCell<Option<MetricsCache>> = RefCell::new(None);
+}
+
+fn approx_tokens(panel: &AgentPanel) -> usize {
+    let panel_key = panel as *const AgentPanel as usize;
+    let mut hasher = DefaultHasher::new();
+    panel_key.hash(&mut hasher);
+    panel.runtime.messages.len().hash(&mut hasher);
+    for message in &panel.runtime.messages {
+        message.id.hash(&mut hasher);
+        message.content.len().hash(&mut hasher);
+    }
+    let fingerprint = hasher.finish();
+    let cached = METRICS_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .as_ref()
+            .filter(|entry| entry.panel == panel_key && entry.fingerprint == fingerprint)
+            .map(|entry| entry.approx_tokens)
+    });
+    if let Some(tokens) = cached {
+        return tokens;
+    }
+    let tokens = panel
+        .runtime
+        .messages
+        .iter()
+        .map(|message| message.content.chars().count().saturating_add(3) / 4)
+        .sum();
+    METRICS_CACHE.with(|cache| {
+        *cache.borrow_mut() = Some(MetricsCache {
+            panel: panel_key,
+            fingerprint,
+            approx_tokens: tokens,
+        });
+    });
+    tokens
+}
+
 pub(super) fn metrics_text(
     panel: &AgentPanel,
     language: Language,
     max_response_tokens: u32,
     message_count: usize,
 ) -> String {
-    let approx_tokens: usize = panel
-        .runtime
-        .messages
-        .iter()
-        .map(|message| message.content.chars().count().saturating_add(3) / 4)
-        .sum();
+    let approx_tokens = approx_tokens(panel);
     format!(
         "{}: {message_count}  |  {}: ~{approx_tokens} {}  |  {}: {}",
         t("app.agent_messages_label", language),

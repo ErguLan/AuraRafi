@@ -96,18 +96,16 @@ fn layer_row(
             opacity: if entry.visible { 1.0 } else { 0.4 },
         }),
     );
-    line = line.with_child(
-        UiNode::new(
-            format!("terrain.paint.layer.name.{}", layer.index),
-            UiNodeKind::Button,
-        )
+    let layer_name = UiNode::new(
+        format!("terrain.paint.layer.name.{}", layer.index),
+        UiNodeKind::Button,
+    )
         .with_class(if active {
             "terrain-layer terrain-layer-active"
         } else {
             "terrain-layer"
         })
         .with_layout(UiLayout::fixed(0.0, 24.0).fill_width().grow(1.0))
-        .with_text_value(layer.name.clone())
         .with_text_style(UiTextStyle::button(if active {
             tokens.text
         } else {
@@ -121,7 +119,15 @@ fn layer_row(
         .with_event(UiEventBinding::command(
             UiEventKind::Click,
             format!("terrain.panel.layer.{}", layer.index),
-        )),
+        ));
+    line = line.with_child(
+        if let Some(key) =
+            raf_assets::terrain::surface_palette::starter_layer_translation_key(&layer.material)
+        {
+            layer_name.with_text_key(key)
+        } else {
+            layer_name.with_text_value(layer.name.clone())
+        },
     );
     line = line.with_child(icon_toggle(
         palette,

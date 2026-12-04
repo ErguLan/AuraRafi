@@ -10,8 +10,9 @@ use raf_core::project::{EditorViewMode, GeometryDetailMode, ProjectSettings, Tex
 use raf_core::scene::vehicle::VehicleTelemetry;
 use raf_core::scene::{SceneGraph, SceneNodeId};
 use raf_core::{InputKey, InputOwner, InputRouter, InputSnapshot, PointerButton};
+use raf_core::terrain::ChunkCoord;
 use raf_player::terrain_frame::TerrainFrameCache;
-use raf_runtime::terrain::RuntimeTerrainSet;
+use raf_runtime::terrain::{RuntimeTerrainPageEdit, RuntimeTerrainSet, TerrainAssetRaycast};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
@@ -211,6 +212,7 @@ pub struct NativeGameViewportController {
     /// preview. A change triggers a fresh prepare before the next update tick.
     terrain_signature: Option<u64>,
     terrain_last_update: Option<Instant>,
+    terrain_brush: Option<(crate::terrain_workspace::TerrainBrushCursor, [f32; 2])>,
     bridge: ViewportBridge,
     free_drag: Option<FreeDragGesture>,
     scene_edit_snapshot: Option<SceneGraph>,
@@ -289,6 +291,7 @@ impl Default for NativeGameViewportController {
             terrain_frame_cache: TerrainFrameCache::default(),
             terrain_signature: None,
             terrain_last_update: None,
+            terrain_brush: None,
             bridge: ViewportBridge::default(),
             free_drag: None,
             scene_edit_snapshot: None,
@@ -324,10 +327,80 @@ impl NativeGameViewportController {
         self.bridge.set_project_asset_root(project_root);
     }
 
-    /// Forces the editor terrain preview to rebuild its page cache after a
-    /// sculpt, paint or bake mutated the on-disk chunks.
+    /// Forces the editor terrain preview to rebuild its node set.
+    ///
+    /// Reserved for structural changes (project switch, node set, bake,
+    /// migration). Authored edits use the narrow page paths below so worker
+    /// pools and unrelated resident pages stay alive.
     pub fn invalidate_terrain_preview(&mut self) {
         self.reset_terrain_preview();
+    }
+
+    /// Push authored height pages into the live preview.
+    ///
+    /// Interactive sculpt calls this with the pages it just edited in memory,
+    /// so the surface updates before the queued atomic write lands.
+    pub(crate) fn apply_terrain_page_edits(
+        &mut self,
+        reference: &str,
+        edits: &[crate::commands::terrain::stroke::TerrainHeightPageEdit],
+    ) -> usize {
+        if edits.is_empty() {
+            return 0;
+        }
+        let edits: Vec<RuntimeTerrainPageEdit> = edits
+            .iter()
+            .map(|edit| RuntimeTerrainPageEdit {
+                chunk: edit.chunk,
+                lod: edit.lod,
+                height: edit.page.clone(),
+                layers: None,
+            })
+            .collect();
+        let applied = self.terrain_preview.apply_edited_pages(reference, &edits);
+        if applied > 0 {
+            self.terrain_last_update = Some(Instant::now());
+        }
+        applied
+    }
+
+    /// Reload specific chunks on the worker-first streaming path.
+    ///
+    /// The previous page stays visible until the replacement arrives, and the
+    /// worker pool is reused. Used after paint and other written-page edits.
+    pub fn refresh_terrain_pages(&mut self, reference: &str, chunks: &[ChunkCoord]) -> usize {
+        let refreshed = self.terrain_preview.refresh_chunks(reference, chunks);
+        if refreshed > 0 {
+            self.terrain_last_update = Some(Instant::now());
+        }
+        refreshed
+    }
+
+    /// Asset-scoped raycast against the resident preview pages.
+    pub fn terrain_raycast_asset(
+        &self,
+        reference: &str,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance_m: f32,
+    ) -> TerrainAssetRaycast {
+        self.terrain_preview
+            .raycast_asset_local(reference, origin, direction, max_distance_m)
+    }
+
+    pub(crate) fn set_terrain_brush(
+        &mut self,
+        cursor: Option<crate::terrain_workspace::TerrainBrushCursor>,
+        viewport: [f32; 2],
+    ) -> bool {
+        let next = cursor
+            .filter(|cursor| cursor.has_surface_footprint())
+            .map(|cursor| (cursor, viewport));
+        if self.terrain_brush == next {
+            return false;
+        }
+        self.terrain_brush = next;
+        true
     }
 
     /// Raycasts the live terrain preview.
@@ -938,6 +1011,9 @@ impl NativeGameViewportController {
             frame
                 .commands
                 .draw_line_batch(self.vehicle_gizmo_lines.iter().copied(), true);
+        }
+        if let Some((cursor, viewport)) = self.terrain_brush.as_ref() {
+            append_terrain_brush(&mut frame, cursor, *viewport);
         }
         frame
     }
@@ -2585,6 +2661,42 @@ fn push_screen_triangle(frame: &mut SceneRenderFrame, points: [[f32; 2]; 3], col
     frame
         .commands
         .draw_screen_triangle(BasicScreenTriangle { points, color });
+}
+
+fn append_terrain_brush(
+    frame: &mut SceneRenderFrame,
+    cursor: &crate::terrain_workspace::TerrainBrushCursor,
+    viewport: [f32; 2],
+) {
+    let outer = cursor.outer_footprint();
+    let scale = [frame.width as f32 / viewport[0], frame.height as f32 / viewport[1]];
+    let project = |p: [f32; 2]| [p[0] * scale[0], p[1] * scale[1]];
+    let (fill, edge) = if cursor.off_region {
+        ([239, 164, 62, 55], [255, 205, 112, 255])
+    } else if cursor.tool == crate::terrain_workspace::TerrainTool::PaintLayer {
+        ([48, 215, 162, 75], [120, 255, 207, 255])
+    } else {
+        ([35, 170, 244, 75], [143, 227, 255, 255])
+    };
+    let center = project(cursor.center);
+    for (index, point) in outer.iter().enumerate() {
+        let a = project(*point);
+        let b = project(outer[(index + 1) % outer.len()]);
+        push_screen_triangle(frame, [center, a, b], fill);
+        push_screen_line(frame, a, b, [16, 27, 38, 220], 4.0);
+        push_screen_line(frame, a, b, edge, 2.0);
+    }
+    let inner = cursor.inner_footprint();
+    for (index, point) in inner.iter().enumerate() {
+        push_screen_line(
+            frame,
+            project(*point),
+            project(inner[(index + 1) % inner.len()]),
+            [edge[0], edge[1], edge[2], 160],
+            1.1,
+        );
+    }
+    push_screen_square(frame, center, 2.0, [245, 251, 255, 255]);
 }
 
 fn push_screen_square(frame: &mut SceneRenderFrame, center: [f32; 2], half: f32, color: [u8; 4]) {

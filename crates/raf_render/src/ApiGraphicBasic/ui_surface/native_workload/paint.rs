@@ -225,9 +225,7 @@ impl<'a> Painter<'a> {
                 .extend([anchor, to_vertex(edge[0]), to_vertex(edge[1])]);
         }
         let end = self.workload.vertices.len() as u32;
-        let group = self
-            .workload
-            .ensure_texture_group([texture, 0, 0, 0, 0]);
+        let group = self.workload.ensure_texture_group([texture, 0, 0, 0, 0]);
         if let Some(batch) = self.workload.batches.last_mut().filter(|batch| {
             batch.mode == DrawMode::Overlay
                 && batch.texture == texture

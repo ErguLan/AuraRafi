@@ -28,16 +28,58 @@ pub struct AgentToolRoute {
     pub kind: AgentToolKind,
 }
 
+/// Hard bound for the contextual pack. Provider quality degrades sharply when
+/// every command is advertised, so the pack stays deterministic and bounded.
+const MAX_CONTEXTUAL_TOOLS: usize = 76;
+
 #[derive(Debug, Clone, Default)]
 pub struct AgentToolPack {
     pub tools: Vec<OpenAiTool>,
     pub routes: HashMap<String, AgentToolRoute>,
+    /// Tool names withheld by the per-turn contextual budget, in the same
+    /// deterministic order they had in the pack. Empty when nothing was cut.
+    pub dropped_tools: Vec<String>,
     language: Language,
 }
 
 impl AgentToolPack {
     fn has_tool(&self, name: &str) -> bool {
         self.routes.contains_key(name)
+    }
+
+    /// Compact model-facing note listing the tools withheld by the budget.
+    /// The pack is rebuilt per turn, so the note is always current.
+    pub fn dropped_tools_note(&self) -> Option<String> {
+        if self.dropped_tools.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "Per-turn contextual budget note: {} tool(s) were withheld from this request because the pack is limited to {} tools: {}. They still exist in the engine; do not call them in this turn, do not guess their schemas, and do not report them as permanently unavailable. Use the advertised tools. If you need a specific command, call capabilities_search and then capabilities_call with its exact catalog name; withheld tools return when the turn's pack includes them.",
+            self.dropped_tools.len(),
+            MAX_CONTEXTUAL_TOOLS,
+            self.dropped_tools.join(", "),
+        ))
+    }
+
+    /// Attach the withheld list to the capability search tool, which is the
+    /// tool a model re-reads before asking for anything outside the pack.
+    fn annotate_dropped_tools(&mut self) {
+        let Some(note) = self.dropped_tools_note() else {
+            return;
+        };
+        let Some(tool) = self
+            .tools
+            .iter_mut()
+            .find(|tool| tool.function.name == "capabilities_search")
+        else {
+            return;
+        };
+        if let Some(description) = tool.function.description.as_mut() {
+            if !description.contains("Per-turn contextual budget note:") {
+                description.push(' ');
+                description.push_str(&note);
+            }
+        }
     }
 
     pub(super) fn push_native(
@@ -151,12 +193,13 @@ pub(super) fn build_tool_pack(
                 add_game_program_tools(&mut pack);
             }
             add_game_scripting_tools(&mut pack, catalog, language, mode);
-            if intent.runtime {
+            // Runtime evidence is read-only and must never depend on the
+            // prompt spelling "runtime". Every Game turn can inspect state,
+            // capture deterministic frames and probe the last report; only
+            // control (play/pause/step/stop) stays intent-gated.
+            add_runtime_read_tools(&mut pack);
+            if intent.runtime && mode != AgentMode::Inspect {
                 add_runtime_tools(&mut pack, mode);
-            } else if intent.gameplay && mode != AgentMode::Inspect {
-                // Gameplay iteration needs visual/runtime evidence even when
-                // the prompt never says "runtime" explicitly.
-                add_runtime_read_tools(&mut pack);
             }
             if intent.settings && mode != AgentMode::Inspect {
                 add_project_settings_tools(&mut pack);
@@ -250,21 +293,25 @@ pub(super) fn build_tool_pack(
         });
     }
     // Perception, gameplay, lighting, and capture must coexist for a
-    // complete game request. The pack stays bounded, but 26 was too small
-    // to keep scripting and the visual loop in the same turn.
-    // The pack now carries perception, a complete authoring core, World
-    // Program tools, scripting and visual verification in one run, plus the
-    // 0.12 closure tools (light_create/update, mesh_asset_inspect/place and
-    // camera_activate). Sixty-six compact schemas stay below the former
-    // context blow-up while avoiding the old failure mode where a gameplay
-    // prompt dropped scene_build or game_completion_audit from the same
-    // turn.
+    // complete game request. The pack has to stay bounded, and scripting,
+    // the authoring core, World Program tools, runtime feedback and the
+    // closure tools (light_create/update, mesh, audio and camera_activate)
+    // now share the same 76-tool contract. Every priority tool is ordered
+    // ahead of optional helpers; anything still withheld is recorded in
+    // dropped_tools and reported to the model instead of disappearing
+    // silently.
     // Mesh, Assembly and runtime tools share the same hard context safeguard.
     // Runtime/asset/session helpers are intent-gated so they cannot displace
     // the authoring core in unrelated turns.
-    const MAX_CONTEXTUAL_TOOLS: usize = 76;
     if pack.tools.len() > MAX_CONTEXTUAL_TOOLS {
-        pack.tools.truncate(MAX_CONTEXTUAL_TOOLS);
+        // Record exactly what the budget withheld before dropping it. Silent
+        // truncation left the model unable to tell a missing tool from a
+        // nonexistent one, which is how runtime evidence went unseen.
+        let dropped = pack.tools.split_off(MAX_CONTEXTUAL_TOOLS);
+        pack.dropped_tools = dropped
+            .iter()
+            .map(|tool| tool.function.name.clone())
+            .collect();
         let visible = pack
             .tools
             .iter()
@@ -272,6 +319,7 @@ pub(super) fn build_tool_pack(
             .collect::<std::collections::HashSet<_>>();
         pack.routes
             .retain(|name, _| visible.contains(name.as_str()));
+        pack.annotate_dropped_tools();
     }
     pack
 }
@@ -833,26 +881,36 @@ impl AgentToolExecutor<'_> {
                 return self.execute_session_manage(&params, mode);
             }
             "runtime.capture" => {
-                return self.execute_runtime_capture(params);
+                return self.execute_runtime_capture(call_id, params);
             }
             "runtime.state" => {
                 return Ok(self.execute_runtime_state());
             }
+            "runtime.probe" => {
+                return Ok(self.execute_runtime_probe(&params));
+            }
             "runtime.play" | "runtime.resume" | "runtime.pause" | "runtime.step"
             | "runtime.stop" => {
+                // resume is the alias of play; execute_runtime_control only
+                // accepts play, pause, step and stop.
+                let action = if command_name == "runtime.resume" {
+                    "play"
+                } else {
+                    command_name.trim_start_matches("runtime.")
+                };
                 if let Some(object) = params.as_object_mut() {
-                    object.insert(
-                        "action".to_string(),
-                        serde_json::json!(command_name.trim_start_matches("runtime.")),
-                    );
+                    object.insert("action".to_string(), serde_json::json!(action));
                 }
-                return self.execute_runtime_control(&params, mode);
+                return self.execute_runtime_control(call_id, &params, mode);
             }
             _ => {}
         }
+        // One truth: only the runtime commands handled above are reachable
+        // through this escape hatch. Every other runtime.* name is rejected
+        // instead of falling through to the authoring gateway.
         if command_name.starts_with("runtime.") {
             return Err(
-                "Runtime commands are not available through this authoring capability path."
+                "Unsupported runtime capability. Use runtime.capture, runtime.state, runtime.probe, runtime.play, runtime.resume, runtime.pause, runtime.step or runtime.stop."
                     .to_string(),
             );
         }
@@ -927,6 +985,7 @@ impl AgentToolExecutor<'_> {
                     command.name.as_str(),
                     "runtime.capture"
                         | "runtime.state"
+                        | "runtime.probe"
                         | "runtime.play"
                         | "runtime.resume"
                         | "runtime.pause"
@@ -988,7 +1047,7 @@ impl AgentToolExecutor<'_> {
 fn add_runtime_read_tools(pack: &mut AgentToolPack) {
     pack.push_native(
         "runtime_capture",
-        "Run the real aurarafi-player headless path for 1..=N deterministic frames and return PNG artifacts plus the report (fixed ticks, camera readiness, backend, timings, content hash). Use it to verify authored runtime behavior without opening a window or saving runtime changes back into the scene.",
+        "Run the real aurarafi-player headless path for 1..=N deterministic frames and return PNG artifacts plus the report (fixed ticks, camera readiness, backend, timings, content hash, gameplay entities and variables). Pass an input tape when the run must accept input: a JSON array of frame objects with frame (zero-based), keys, mouse_dx, mouse_dy, buttons and wheel; keys are held only on the frames that list them, so repeat a key for a long hold. Use it to verify authored runtime behavior without opening a window or saving runtime changes back into the scene.",
         object_schema(
             Map::from_iter([
                 ("frames", integer_schema("Deterministic frames to capture.", 1, 100_000)),
@@ -997,9 +1056,17 @@ fn add_runtime_read_tools(pack: &mut AgentToolPack) {
                 ("size", string_schema("Optional WIDTHxHEIGHT shortcut.")),
                 ("fixed_hz", integer_schema("Fixed simulation frequency.", 15, 120)),
                 ("label", string_schema("Optional evidence label.")),
+                ("expect", serde_json::json!({
+                    "type": "array", "minItems": 1, "maxItems": 16,
+                    "description": "Exact checks against the runtime report. Example: [{\"path\":\"/camera_ready\",\"equals\":true}]. Read assertions.passed; a missing field fails.",
+                    "items": {
+                        "type": "object", "required": ["path", "equals"], "additionalProperties": false,
+                        "properties": {"path": {"type": "string"}, "equals": {}}
+                    }
+                })),
                 (
                     "input",
-                    serde_json::json!({"description":"Inline frame array, an object with frames, or a project-relative JSON file path."}),
+                    serde_json::json!({"description":"Inline frame array, an object with frames, or a project-relative JSON tape path. Each entry is the complete key/button state for that frame, not a delta: keys apply only to the listed frames, so repeat a key to hold it. Fields: frame, keys, mouse_dx, mouse_dy, buttons, wheel."}),
                 ),
                 (
                     "input_file",
@@ -1007,7 +1074,7 @@ fn add_runtime_read_tools(pack: &mut AgentToolPack) {
                 ),
                 (
                     "out",
-                    string_schema("Optional project-relative output directory."),
+                    string_schema("Optional project-relative parent for an isolated capture directory."),
                 ),
             ]
             .map(|(key, value)| (key.to_string(), value))),
@@ -1018,8 +1085,32 @@ fn add_runtime_read_tools(pack: &mut AgentToolPack) {
     );
     pack.push_native(
         "runtime_state",
-        "Read the compact runtime snapshot: fixed ticks, entity count, active camera, script errors, budget, camera readiness and the last headless report. Never starts Play.",
+        "Read the compact runtime snapshot: fixed ticks, entity count, active camera, script errors, budget, camera readiness, gameplay entities/variables and the last headless report. Never starts Play. Use runtime_probe for a filtered projection of the existing report; it never starts a process and reports available=false with a reason when no report exists.",
         object_schema(Map::new(), &[]),
+        AgentToolKind::Read,
+        None,
+    );
+    pack.push_native(
+        "runtime_probe",
+        "Read the last bounded headless runtime report with filters. Returns fixed_ticks, entity_count, camera_ready, phase, diagnostics, script_errors, last_frame_hash, backend, report_path and gameplay (entities and variables); add gameplay to fields to force it. Reports available=false plus a reason when no report exists. Read-only; never starts a process. Use it after runtime_capture or runtime_control.",
+        object_schema(
+            Map::from_iter([
+                (
+                    "query",
+                    string_schema("Optional case-insensitive filter for diagnostics and script errors."),
+                ),
+                (
+                    "max_diagnostics",
+                    integer_schema("Maximum diagnostics to return.", 1, 64),
+                ),
+                (
+                    "fields",
+                    serde_json::json!({"type":"array","items":{"type":"string"},"description":"Optional subset of fields to return."}),
+                ),
+            ]
+            .map(|(key, value)| (key.to_string(), value))),
+            &[],
+        ),
         AgentToolKind::Read,
         None,
     );

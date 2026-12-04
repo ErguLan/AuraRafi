@@ -243,12 +243,24 @@ impl<L: TerrainPageLoader> TerrainPageSource for NativeTerrainPageSource<L> {
 #[cfg(not(target_arch = "wasm32"))]
 impl<L: TerrainPageLoader> Drop for NativeTerrainPageSource<L> {
     fn drop(&mut self) {
-        // Dropping every sender wakes each worker's `recv`; joining bounds the
-        // number of live terrain threads after a node unloads.
+        // Dropping every sender wakes each worker's `recv`. The joins move to a
+        // short-lived reaper so a node unload, a preview reset or a project
+        // close never blocks the frame that dropped the owner. Workers exit as
+        // soon as their channel closes, so the reaper lives for microseconds.
         self.senders.clear();
-        for worker in self.workers.drain(..) {
-            let _ = worker.join();
+        let workers = std::mem::take(&mut self.workers);
+        if workers.is_empty() {
+            return;
         }
+        let _ = std::thread::Builder::new()
+            .name("raf-terrain-reaper".into())
+            .spawn(move || {
+                for worker in workers {
+                    let _ = worker.join();
+                }
+            });
+        // A failed spawn detaches the handles; the workers still stop on the
+        // closed channels instead of leaking a blocking join into the caller.
     }
 }
 
@@ -476,6 +488,14 @@ pub struct TerrainStreamer<S: TerrainPageSource> {
     resident: HashMap<ChunkCoord, ResidentPage>,
     in_flight: HashMap<ChunkCoord, TerrainPageKey>,
     failed: HashMap<TerrainPageKey, u64>,
+    /// Chunks whose on-disk page changed while they stayed resident. The
+    /// previous page keeps rendering until the replacement arrives from the
+    /// normal worker budget; nothing is dropped eagerly.
+    refresh: BTreeSet<ChunkCoord>,
+    /// Chunks whose replacement request is currently in the source. A load
+    /// that is not listed here but belongs to a refreshing chunk is a stale
+    /// pre-edit answer and is discarded.
+    refresh_in_flight: BTreeSet<ChunkCoord>,
     desired_scratch: HashMap<ChunkCoord, u8>,
     ordered_scratch: Vec<(f32, ChunkCoord, u8)>,
     unload_scratch: Vec<(f32, ChunkCoord)>,
@@ -503,6 +523,8 @@ impl<S: TerrainPageSource> TerrainStreamer<S> {
             resident: HashMap::new(),
             in_flight: HashMap::new(),
             failed: HashMap::new(),
+            refresh: BTreeSet::new(),
+            refresh_in_flight: BTreeSet::new(),
             desired_scratch: HashMap::new(),
             ordered_scratch: Vec::new(),
             unload_scratch: Vec::new(),
@@ -584,6 +606,26 @@ impl<S: TerrainPageSource> TerrainStreamer<S> {
         self.in_flight.values().copied()
     }
 
+    /// Mark chunks for an in-place reload.
+    ///
+    /// The resident page stays visible and usable until the replacement page
+    /// arrives; the next updates request it through the normal worker budget.
+    /// Authored edits therefore never require dropping or rebuilding the
+    /// streamer, the worker pool or unrelated pages.
+    pub fn refresh_chunks<I>(&mut self, chunks: I)
+    where
+        I: IntoIterator<Item = ChunkCoord>,
+    {
+        for chunk in chunks {
+            self.refresh.insert(chunk);
+        }
+    }
+
+    /// True while a chunk waits for its replacement page.
+    pub fn is_refreshing(&self, chunk: ChunkCoord) -> bool {
+        self.refresh.contains(&chunk)
+    }
+
     /// Advance the streamer by one frame.
     ///
     /// The returned events transfer page ownership to the caller. A failed
@@ -612,6 +654,14 @@ impl<S: TerrainPageSource> TerrainStreamer<S> {
             if pending == Some(load.key) {
                 self.in_flight.remove(&load.key.chunk);
             }
+            let refreshing = self.refresh_in_flight.remove(&load.key.chunk);
+            if !refreshing && self.refresh.contains(&load.key.chunk) {
+                // A page requested before the authored edit landed. Installing
+                // it would overwrite the edited payload with the old surface.
+                discarded_last += 1;
+                events.push(TerrainStreamEvent::Discarded { key: load.key });
+                continue;
+            }
             match load.result {
                 Err(message) => {
                     failures_last += 1;
@@ -628,13 +678,16 @@ impl<S: TerrainPageSource> TerrainStreamer<S> {
                 Ok(page) => {
                     let desired_lod = desired_chunks.get(&load.key.chunk).copied();
                     if desired_lod.is_none() {
+                        // Keep the refresh flag: the replacement is requested
+                        // again when the chunk re-enters the view ring.
                         discarded_last += 1;
                         events.push(TerrainStreamEvent::Discarded { key: load.key });
                         continue;
                     }
+                    let refreshing = refreshing || self.refresh.remove(&load.key.chunk);
                     let bytes = page.resident_bytes();
                     let previous = self.resident.get(&load.key.chunk).map(|entry| entry.key);
-                    if previous == Some(load.key) {
+                    if previous == Some(load.key) && !refreshing {
                         discarded_last += 1;
                         events.push(TerrainStreamEvent::Discarded { key: load.key });
                         continue;
@@ -751,7 +804,8 @@ impl<S: TerrainPageSource> TerrainStreamer<S> {
                 continue;
             }
             let resident_lod = self.resident.get(&chunk).map(|entry| entry.key.lod);
-            if resident_lod == Some(target_lod) {
+            let refreshing = self.refresh.contains(&chunk);
+            if resident_lod == Some(target_lod) && !refreshing {
                 continue;
             }
             let needs_slot = resident_lod.is_none();
@@ -769,6 +823,9 @@ impl<S: TerrainPageSource> TerrainStreamer<S> {
             if !self.source.request(key) {
                 deferred_last += 1;
                 continue;
+            }
+            if refreshing {
+                self.refresh_in_flight.insert(chunk);
             }
             self.in_flight.insert(chunk, key);
             requests_last += 1;

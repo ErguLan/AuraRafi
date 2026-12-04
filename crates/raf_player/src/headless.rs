@@ -8,12 +8,17 @@
 
 use crate::application::PlayerLaunch;
 use crate::session::{PlayerSession, PlayerSource};
+use raf_core::config::RenderExecutionPolicy;
 use raf_core::{InputKey, InputModifiers, InputSnapshot, PointerButton};
-use raf_render::api_graphic_basic::ui_surface::{
-    NativeUiInputBridge, NativeUiWindowHost,
-};
+use raf_render::api_graphic_basic::capabilities::GraphicsMemoryBudget;
+use raf_render::api_graphic_basic::device::capture_scene_frame_cpu;
+use raf_render::api_graphic_basic::ui_surface::{NativeUiInputBridge, NativeUiWindowHost};
 use raf_render::api_graphic_basic::NativeEditorCompositor;
+use raf_render::camera::{Camera, CameraMode};
+use raf_render::particles::ParticleRenderOptions;
+use raf_render::scene_renderer::{RenderOptions, SceneRenderer};
 use raf_runtime::manifest::RuntimeManifest;
+use raf_runtime::RuntimeWorld;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -32,7 +37,7 @@ const MAX_BUTTONS_PER_FRAME: usize = 8;
 const MAX_DIAGNOSTICS: usize = 256;
 const MAX_DIAGNOSTIC_CHARS: usize = 512;
 const MAX_UNKNOWN_KEYS: usize = 16;
-const CLEAR_COLOR: [u8; 4] = [8, 11, 15, 255];
+const CLEAR_COLOR: [u8; 4] = [9, 9, 10, 255];
 
 /// Bounded options for one deterministic headless capture run.
 #[derive(Clone, Debug)]
@@ -83,14 +88,19 @@ pub fn run(launch: PlayerLaunch, options: HeadlessOptions) -> Result<(), String>
     manifest.project_settings.runtime.fixed_hz = fixed_hz;
     let settings = launch.settings.clone();
     let config = crate::graphics::window_config(settings.render_execution_policy, size);
+    if settings.render_execution_policy == RenderExecutionPolicy::CpuOnly {
+        return run_cpu_headless(manifest, settings, options, input_script, size, fixed_hz);
+    }
 
     let mut host = NativeUiWindowHost::create_headless(size, config)?;
     let mut compositor = NativeEditorCompositor::new(&host.graphics_context(), CLEAR_COLOR);
+    let project_name = manifest.project_name.clone();
     let mut session = PlayerSession::new(
         &host,
         PlayerSource::Snapshot(Box::new(manifest)),
         settings,
         launch.instance,
+        project_name,
     );
     session.finish_preparation(&host)?;
 
@@ -152,6 +162,15 @@ pub fn run(launch: PlayerLaunch, options: HeadlessOptions) -> Result<(), String>
         image::save_buffer(&path, &rgba, width, height, image::ColorType::Rgba8)
             .map_err(|error| format!("headless frame {}: {error}", path.display()))?;
 
+        for diagnostic in session.drain_diagnostic_events() {
+            push_diagnostic(
+                &mut diagnostics,
+                format!(
+                    "{:?}: {}: {}",
+                    diagnostic.severity, diagnostic.source, diagnostic.message
+                ),
+            );
+        }
         for message in session.drain_diagnostics() {
             push_diagnostic(&mut diagnostics, message);
         }
@@ -177,6 +196,181 @@ pub fn run(launch: PlayerLaunch, options: HeadlessOptions) -> Result<(), String>
         first_frame_hash: hex_hash(first_frame_hash),
         last_frame_hash: hex_hash(last_frame_hash),
         diagnostics,
+        gameplay: session.gameplay_snapshot(),
+    };
+    let bytes =
+        serde_json::to_vec_pretty(&report).map_err(|error| format!("headless report: {error}"))?;
+    std::fs::write(&options.report_path, bytes)
+        .map_err(|error| format!("headless report {}: {error}", options.report_path.display()))?;
+    Ok(())
+}
+
+/// Deterministic CPU-only capture. The scene, scripts, physics and particles
+/// run exactly as in Play, but no AGB native host or product device is opened.
+/// Retained UI is intentionally not included; the report says so explicitly.
+fn run_cpu_headless(
+    manifest: RuntimeManifest,
+    settings: raf_runtime::manifest::RuntimeHostSettings,
+    options: HeadlessOptions,
+    input_script: HeadlessInputScript,
+    size: [u32; 2],
+    fixed_hz: u32,
+) -> Result<(), String> {
+    let fixed_dt = 1.0 / f64::from(fixed_hz);
+    let root = manifest.project_root.clone();
+    let cancellation = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut world = RuntimeWorld::prepare(
+        manifest.instance,
+        manifest.scene,
+        &root,
+        manifest.project_settings.clone(),
+        settings.runtime.clone(),
+        cancellation,
+        |_| {},
+    )
+    .map_err(|errors| errors.join("; "))?;
+    if let Some(graph) = &manifest.node_graph {
+        if let Err(errors) = world.attach_graph(graph) {
+            for error in errors {
+                world.note_error(format!("nodes: {error}"));
+            }
+        }
+    }
+    world.start();
+    let mut renderer = SceneRenderer::new(size[0], size[1]);
+    renderer.set_asset_root(Some(root.join("assets")));
+    let quality = world.presentation_quality();
+    let particle_runtime = world.project_settings().particle_runtime.clone();
+    let mut input_state = FrameInputState::default();
+    let mut frame_input = InputSnapshot::default();
+    let mut frame_name = String::with_capacity(32);
+    let mut diagnostics = input_script.diagnostics();
+    diagnostics.push("headless.ui_skipped_in_cpu_mode".to_string());
+    let mut first_frame_hash = 0_u64;
+    let mut last_frame_hash = 0_u64;
+    let mut tick_ms = 0.0_f64;
+    let mut render_ms = 0.0_f64;
+    let mut capture_ms = 0.0_f64;
+    for frame in 0..options.frames {
+        input_script.fill_snapshot(frame, fixed_dt, &mut input_state, &mut frame_input);
+        let step_started = Instant::now();
+        let game_input = raf_runtime::input::RuntimeInputState::from_input(&frame_input).snapshot;
+        world.advance(fixed_dt, &game_input);
+        tick_ms += step_started.elapsed().as_secs_f64() * 1000.0;
+        let render_started = Instant::now();
+        let rgba = if let Some(pose) = world.presentation_camera_pose() {
+            let camera = Camera {
+                position: pose.position,
+                target: pose.position + pose.forward,
+                up: pose.up,
+                mode: if pose.projection.orthographic {
+                    CameraMode::Orthographic
+                } else {
+                    CameraMode::Perspective
+                },
+                fov: pose.projection.fov_degrees,
+                near: pose.projection.near,
+                far: pose.projection.far,
+                ortho_scale: pose.projection.ortho_scale,
+            };
+            let render_options = RenderOptions {
+                environment_override: Some(world.presentation_environment()),
+                show_grid_3d: false,
+                selection_outline: false,
+                geometry_detail: quality.geometry_detail,
+                texture_quality: quality.texture_quality,
+                particles: ParticleRenderOptions {
+                    enabled: particle_runtime.enabled,
+                    paused: false,
+                    frozen: false,
+                    stopped: false,
+                    time_scale: particle_runtime.time_scale,
+                    quality: particle_runtime.quality,
+                    max_sprites: particle_runtime.max_particles,
+                    wind: particle_runtime.wind,
+                },
+                particle_dt: fixed_dt as f32,
+                stable_scene_packet: true,
+                scene_packet_reuse: true,
+                ..RenderOptions::default()
+            };
+            let scene_frame = renderer.build_frame(
+                &world.scene,
+                &camera,
+                size[0] as f32,
+                size[1] as f32,
+                &[],
+                [8, 11, 15, 255],
+                raf_render::scene_renderer::SCENE_LIGHT_DIRECTION.normalize(),
+                render_options,
+                None,
+            );
+            match capture_scene_frame_cpu(&scene_frame, GraphicsMemoryBudget::default()) {
+                Ok(capture) => capture.rgba8,
+                Err(error) => {
+                    if diagnostics.len() < 256 {
+                        diagnostics.push(format!("ERROR: cpu capture failed: {error}"));
+                    }
+                    vec![8, 11, 15, 255].repeat((size[0] * size[1]) as usize)
+                }
+            }
+        } else {
+            vec![8, 11, 15, 255].repeat((size[0] * size[1]) as usize)
+        };
+        render_ms += render_started.elapsed().as_secs_f64() * 1000.0;
+        let capture_started = Instant::now();
+        let hash = fnv1a64(&rgba);
+        if frame == 0 {
+            first_frame_hash = hash;
+        }
+        last_frame_hash = hash;
+        {
+            use std::fmt::Write as _;
+            frame_name.clear();
+            write!(&mut frame_name, "frame_{frame:04}.png")
+                .map_err(|error| format!("headless frame name: {error}"))?;
+        }
+        image::save_buffer(
+            options.output_dir.join(&frame_name),
+            &rgba,
+            size[0],
+            size[1],
+            image::ColorType::Rgba8,
+        )
+        .map_err(|error| format!("headless frame {}: {error}", frame_name))?;
+        capture_ms += capture_started.elapsed().as_secs_f64() * 1000.0;
+    }
+    for diagnostic in world.drain_diagnostic_events() {
+        diagnostics.push(format!(
+            "{:?}: {}: {}",
+            diagnostic.severity, diagnostic.source, diagnostic.message
+        ));
+    }
+    let divisor = f64::from(options.frames);
+    let report = HeadlessReport {
+        protocol: REPORT_PROTOCOL,
+        backend: "CpuSoftware",
+        size,
+        frames: options.frames,
+        fixed_hz,
+        fixed_ticks: world.status().fixed_ticks,
+        camera_ready: world.status().camera_ready,
+        phase: format!("{:?}", world.status().phase),
+        avg_tick_ms: tick_ms / divisor,
+        avg_render_ms: render_ms / divisor,
+        avg_capture_ms: capture_ms / divisor,
+        scene_packet_rebuilds: 0,
+        ui_packet_rebuilds: 0,
+        upload_bytes: 0,
+        avg_draw_calls: 0.0,
+        first_frame_hash: hex_hash(first_frame_hash),
+        last_frame_hash: hex_hash(last_frame_hash),
+        diagnostics,
+        gameplay: serde_json::json!({
+            "available": true,
+            "mode": "cpu_headless_scene",
+            "entity_count": world.scene.all_live_ids().len(),
+        }),
     };
     let bytes =
         serde_json::to_vec_pretty(&report).map_err(|error| format!("headless report: {error}"))?;
@@ -205,6 +399,7 @@ struct HeadlessReport {
     first_frame_hash: String,
     last_frame_hash: String,
     diagnostics: Vec<String>,
+    gameplay: serde_json::Value,
 }
 
 /// Reusable per-frame input state: previous keys/buttons for edge detection and

@@ -10,6 +10,7 @@ mod execution;
 mod image;
 mod intent;
 mod performance;
+mod runtime_jobs;
 mod schemas;
 mod scripting;
 #[cfg(test)]
@@ -50,6 +51,7 @@ pub use tool_pack::{AgentToolPack, AgentToolRoute};
 
 pub(crate) use capture::{capture_request, capture_target_values};
 pub(crate) use evidence::verify_postconditions;
+pub(crate) use runtime_jobs::AgentRuntimeCaptures;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentEditorAction {
@@ -75,6 +77,8 @@ impl AgentProjectContext {
 
 pub struct AgentToolExecutor<'a> {
     pub(crate) asset_tools: &'a mut crate::agent_asset_tools::AgentAssetTools,
+    pub(crate) runtime_captures: &'a mut AgentRuntimeCaptures,
+    pub(crate) runtime_document: Option<(&'a raf_core::session::ProjectSession, &'a raf_nodes::NodeGraph)>,
     pub(crate) asset_studio: &'a raf_core::ai::ExternalAssetStudio,
     pub(crate) image_provider: Option<raf_ai::AssetImageProvider>,
     pub(crate) image_model: String,
@@ -86,6 +90,9 @@ pub struct AgentToolExecutor<'a> {
     pub electronics: Option<&'a mut NativeElectronicsEditor>,
     pub project: Option<AgentProjectContext>,
     pub project_info: Option<&'a Project>,
+    /// Engine settings for runtime captures: theme, language, render policy,
+    /// vsync, motion and save-root grants must match the real Play path.
+    pub engine_settings: &'a raf_core::config::EngineSettings,
     pub project_assets: &'a [String],
     pub active_session: &'a str,
     pub catalog_pending: bool,
@@ -177,7 +184,6 @@ impl AgentToolExecutor<'_> {
         kind: AgentToolKind,
         mode: ToolExecutionMode,
     ) -> Result<AgentToolResult, String> {
-        let before = raf_core::agent_context::scene_fingerprint(self.scene);
         let expected_params = params.clone();
         let domain = self
             .catalog
@@ -225,13 +231,17 @@ impl AgentToolExecutor<'_> {
         }
         let response = gateway.execute(request);
         *self.ledger = gateway.ledger;
-        let after = raf_core::agent_context::scene_fingerprint(self.scene);
-        let scene_diff = raf_core::agent_context::scene_diff(&before, &after);
+        // The command output already carries its own diff when it has one.
+        // Building a second per-node JSON fingerprint of the entire scene
+        // before and after every tool call froze the editor during agent
+        // bursts and allocated two full maps per mutation.
+        let scene_diff = response.diff.clone();
         if let (Some(transaction_id), Some(diff)) = (response.transaction_id, scene_diff.as_ref()) {
             self.ledger.attach_diff(transaction_id, diff.clone());
         }
-        let observed_scene_change = scene_diff.is_some();
-        let mut result = response_to_tool_result(response, request_preview(mode, kind), scene_diff);
+        let observed_scene_change = response.changed;
+        let mut result =
+            response_to_tool_result(response, request_preview(mode, kind), scene_diff);
         if result.ok && kind == AgentToolKind::Mutation {
             let is_game_mutation = command_name.starts_with("game.")
                 || command_name.starts_with("behavior.")
@@ -367,6 +377,7 @@ impl ToolExecutor for AgentToolExecutor<'_> {
     fn is_pending(&self, call_id: &str) -> bool {
         raf_ai::vision_bridge::is_review_pending(call_id)
             || self.asset_tools.is_pending(call_id)
+            || self.runtime_captures.is_pending(call_id)
             || self
                 .electronics
                 .as_deref()
@@ -374,6 +385,13 @@ impl ToolExecutor for AgentToolExecutor<'_> {
     }
 
     fn poll_pending(&mut self, call_id: &str) -> Option<Result<AgentToolResult, String>> {
+        if self.runtime_captures.is_pending(call_id) {
+            return self.runtime_captures.poll(
+                call_id,
+                self.ledger.revision(),
+                self.scene.document_revision(),
+            );
+        }
         if raf_ai::vision_bridge::is_review_pending(call_id) {
             let data = raf_ai::vision_bridge::poll_review(call_id)?;
             return Some(Ok(visual_review_tool_result(data, self.ledger.revision())));
@@ -449,15 +467,19 @@ impl ToolExecutor for AgentToolExecutor<'_> {
         }
 
         if name == "runtime_capture" {
-            return self.execute_runtime_capture(arguments);
+            return self.execute_runtime_capture(call_id, arguments);
         }
 
         if name == "runtime_state" {
             return Ok(self.execute_runtime_state());
         }
 
+        if name == "runtime_probe" {
+            return Ok(self.execute_runtime_probe(&arguments));
+        }
+
         if name == "runtime_control" {
-            return self.execute_runtime_control(&arguments, mode);
+            return self.execute_runtime_control(call_id, &arguments, mode);
         }
 
         if name == "project_settings_set" {

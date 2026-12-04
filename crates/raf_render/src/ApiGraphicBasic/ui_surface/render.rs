@@ -293,23 +293,27 @@ pub(super) fn record_node(
     };
     let rect = if let Some(anchor) = layout.anchored {
         anchor.resolve(assigned_rect, &layout)
-    } else { match layout.rect {
-        Some(explicit_rect) if layout.position_mode == UiPositionMode::Absolute => constrain_rect(
-            &layout,
-            UiRect::new(
-                assigned_rect.x + explicit_rect.x,
-                assigned_rect.y + explicit_rect.y,
-                explicit_rect.width,
-                explicit_rect.height,
-            ),
-        ),
-        Some(explicit_rect) => constrain_rect(&layout, explicit_rect),
-        // Flexible flow tracks may be compressed by their parent. Fixed and
-        // intrinsic tracks are kept at the size used to resolve their own
-        // children, so a compressed parent cannot make a later sibling paint
-        // over them.
-        None => constrain_assigned_rect(&layout, assigned_rect, node, intrinsic_sizes),
-    }};
+    } else {
+        match layout.rect {
+            Some(explicit_rect) if layout.position_mode == UiPositionMode::Absolute => {
+                constrain_rect(
+                    &layout,
+                    UiRect::new(
+                        assigned_rect.x + explicit_rect.x,
+                        assigned_rect.y + explicit_rect.y,
+                        explicit_rect.width,
+                        explicit_rect.height,
+                    ),
+                )
+            }
+            Some(explicit_rect) => constrain_rect(&layout, explicit_rect),
+            // Flexible flow tracks may be compressed by their parent. Fixed and
+            // intrinsic tracks are kept at the size used to resolve their own
+            // children, so a compressed parent cannot make a later sibling paint
+            // over them.
+            None => constrain_assigned_rect(&layout, assigned_rect, node, intrinsic_sizes),
+        }
+    };
     let z_index = parent_z_index.saturating_add(layout.z_index);
     let style = style_sheet.resolve_with_state(node, visual_state);
     let accessibility_role = effective_accessibility_role(node);
@@ -667,7 +671,9 @@ pub(super) fn record_node(
 /// receive their containing content rectangle so `record_node` can resolve the
 /// authored offset relative to that parent.
 fn explicit_child_container(child: &UiNode, parent_content: UiRect) -> UiRect {
-    if child.layout.anchored.is_some() { return parent_content; }
+    if child.layout.anchored.is_some() {
+        return parent_content;
+    }
     match (child.layout.position_mode, child.layout.rect) {
         (UiPositionMode::Absolute, Some(_)) => parent_content,
         (_, Some(rect)) => rect,
@@ -856,7 +862,9 @@ fn record_flow_children(
     let flow_children = node
         .children
         .iter()
-        .filter(|child| !child.hidden && child.layout.rect.is_none() && child.layout.anchored.is_none())
+        .filter(|child| {
+            !child.hidden && child.layout.rect.is_none() && child.layout.anchored.is_none()
+        })
         .map(|node| FlowChild {
             layout: node.layout.resolved_for(content.width),
             intrinsic: intrinsic_sizes.get(&node.id).copied(),
@@ -870,8 +878,13 @@ fn record_flow_children(
         .max(0.0)
         .min(available_main / gap_count.max(1) as f32);
     let item_space = (available_main - base_gap * gap_count as f32).max(0.0);
-    let main_sizes =
-        resolve_flow_main_sizes(&flow_children, row, item_space, content.width, intrinsic_sizes);
+    let main_sizes = resolve_flow_main_sizes(
+        &flow_children,
+        row,
+        item_space,
+        content.width,
+        intrinsic_sizes,
+    );
     let occupied = main_sizes.iter().sum::<f32>() + base_gap * gap_count as f32;
     let (offset, gap) = resolve_justify(
         parent_layout.justify_content,
@@ -966,11 +979,9 @@ fn record_wrapped_children(
     let available = content.width;
     let mut rows = Vec::<Vec<FlowChild<'_>>>::new();
     let mut row_widths = Vec::<f32>::new();
-    for child in node
-        .children
-        .iter()
-        .filter(|child| !child.hidden && child.layout.rect.is_none() && child.layout.anchored.is_none())
-    {
+    for child in node.children.iter().filter(|child| {
+        !child.hidden && child.layout.rect.is_none() && child.layout.anchored.is_none()
+    }) {
         let layout = child.layout.resolved_for(content.width);
         let main = wrap_main_size(&layout, available, intrinsic_sizes.get(&child.id).copied());
         if rows.is_empty() {
@@ -1093,7 +1104,9 @@ fn record_grid_children(
     let flow_children = node
         .children
         .iter()
-        .filter(|child| !child.hidden && child.layout.rect.is_none() && child.layout.anchored.is_none())
+        .filter(|child| {
+            !child.hidden && child.layout.rect.is_none() && child.layout.anchored.is_none()
+        })
         .collect::<Vec<_>>();
     let row_height = parent_layout
         .grid
@@ -1167,12 +1180,16 @@ fn resolve_compact_flow(
     let child_count = node
         .children
         .iter()
-        .filter(|child| !child.hidden && child.layout.rect.is_none() && child.layout.anchored.is_none())
+        .filter(|child| {
+            !child.hidden && child.layout.rect.is_none() && child.layout.anchored.is_none()
+        })
         .count();
     let requested = node
         .children
         .iter()
-        .filter(|child| !child.hidden && child.layout.rect.is_none() && child.layout.anchored.is_none())
+        .filter(|child| {
+            !child.hidden && child.layout.rect.is_none() && child.layout.anchored.is_none()
+        })
         .map(|child| {
             let child_layout = child.layout.resolved_for(content.width);
             intrinsic_sizes
@@ -1192,7 +1209,9 @@ fn resolve_compact_flow(
             let can_wrap = node
                 .children
                 .iter()
-                .filter(|child| !child.hidden && child.layout.rect.is_none() && child.layout.anchored.is_none())
+                .filter(|child| {
+                    !child.hidden && child.layout.rect.is_none() && child.layout.anchored.is_none()
+                })
                 .all(|child| {
                     let child_layout = child.layout.resolved_for(content.width);
                     intrinsic_sizes
@@ -1384,8 +1403,11 @@ fn resolve_flow_main_sizes(
             .iter()
             .enumerate()
             .map(|(index, child)| {
-                if flow_track_is_rigid(&child.layout, axis) { requested[index] }
-                else { child.layout.min_size[axis].max(0.0) }
+                if flow_track_is_rigid(&child.layout, axis) {
+                    requested[index]
+                } else {
+                    child.layout.min_size[axis].max(0.0)
+                }
             })
             .collect::<Vec<_>>();
         return super::flow_sizing::compress_tracks(&requested, &floors, available);
@@ -1399,7 +1421,8 @@ fn resolve_flow_main_sizes(
             .enumerate()
             .filter_map(|(index, child)| {
                 let maximum = child.layout.max_size[axis];
-                let can_grow = child.layout.grow > 0.0 && !flow_track_is_rigid(&child.layout, axis)
+                let can_grow = child.layout.grow > 0.0
+                    && !flow_track_is_rigid(&child.layout, axis)
                     && (maximum <= 0.0 || sizes[index] < maximum.max(child.layout.min_size[axis]));
                 can_grow.then_some((index, child.layout.grow))
             })
@@ -1453,7 +1476,15 @@ fn flow_main_requirement_with_map(
     intrinsic_sizes: Option<&HashMap<String, [f32; 2]>>,
     container_width: f32,
 ) -> f32 {
-    flow_dimension_requirement_with_map(node, layout, row, intrinsic, intrinsic_sizes, true, container_width)
+    flow_dimension_requirement_with_map(
+        node,
+        layout,
+        row,
+        intrinsic,
+        intrinsic_sizes,
+        true,
+        container_width,
+    )
 }
 
 fn flow_cross_requirement_with_map(
@@ -1464,7 +1495,15 @@ fn flow_cross_requirement_with_map(
     intrinsic_sizes: Option<&HashMap<String, [f32; 2]>>,
     container_width: f32,
 ) -> f32 {
-    flow_dimension_requirement_with_map(node, layout, row, intrinsic, intrinsic_sizes, false, container_width)
+    flow_dimension_requirement_with_map(
+        node,
+        layout,
+        row,
+        intrinsic,
+        intrinsic_sizes,
+        false,
+        container_width,
+    )
 }
 
 fn flow_dimension_requirement_with_map(
@@ -1478,15 +1517,29 @@ fn flow_dimension_requirement_with_map(
 ) -> f32 {
     let axis = if row { 0 } else { 1 };
     if axis == 1 && layout.aspect_ratio.is_some() {
-        let width = if layout.basis[0] > 0.0 { layout.basis[0] } else { container_width };
+        let width = if layout.basis[0] > 0.0 {
+            layout.basis[0]
+        } else {
+            container_width
+        };
         let width = constrain_dimension(width, layout.min_size[0], layout.max_size[0]);
-        if let Some(height) = layout.aspect_height(width) { return height; }
+        if let Some(height) = layout.aspect_height(width) {
+            return height;
+        }
     }
-    let mode = if row { layout.width_mode } else { layout.height_mode };
-    let constrain = |value| constrain_dimension(value, layout.min_size[axis], layout.max_size[axis]);
+    let mode = if row {
+        layout.width_mode
+    } else {
+        layout.height_mode
+    };
+    let constrain =
+        |value| constrain_dimension(value, layout.min_size[axis], layout.max_size[axis]);
     let explicit = layout.basis[axis].max(0.0);
-    if explicit > f32::EPSILON || (collapse_growing_main_axis && layout.grow > 0.0
-        && matches!(mode, UiSizeMode::Auto | UiSizeMode::Fill)) {
+    if explicit > f32::EPSILON
+        || (collapse_growing_main_axis
+            && layout.grow > 0.0
+            && matches!(mode, UiSizeMode::Auto | UiSizeMode::Fill))
+    {
         return constrain(explicit);
     }
 
@@ -1521,16 +1574,18 @@ fn flow_dimension_requirement_with_map(
         });
     }
 
-    constrain(node.icon
-        .map(|icon| {
-            f32::from(icon.size.logical_pixels())
-                + if row {
-                    layout.padding.left + layout.padding.right
-                } else {
-                    layout.padding.top + layout.padding.bottom
-                }
-        })
-        .unwrap_or(0.0))
+    constrain(
+        node.icon
+            .map(|icon| {
+                f32::from(icon.size.logical_pixels())
+                    + if row {
+                        layout.padding.left + layout.padding.right
+                    } else {
+                        layout.padding.top + layout.padding.bottom
+                    }
+            })
+            .unwrap_or(0.0),
+    )
 }
 
 fn intrinsic_flow_size_with_map(
@@ -1543,13 +1598,23 @@ fn intrinsic_flow_size_with_map(
     let empty = HashMap::new();
     let sizes = intrinsic_sizes.unwrap_or(&empty);
     let content_width = (container_width - layout.padding.left - layout.padding.right).max(0.0);
-    let effective_flow = resolve_compact_flow(node, layout,
-        UiRect::new(0.0, 0.0, content_width, 0.0), sizes);
+    let effective_flow = resolve_compact_flow(
+        node,
+        layout,
+        UiRect::new(0.0, 0.0, content_width, 0.0),
+        sizes,
+    );
     if effective_flow != layout.flow {
         let mut compact_layout = layout.clone();
         compact_layout.flow = effective_flow;
         compact_layout.compact = UiCompactMode::None;
-        return intrinsic_flow_size_with_map(node, &compact_layout, row, intrinsic_sizes, container_width);
+        return intrinsic_flow_size_with_map(
+            node,
+            &compact_layout,
+            row,
+            intrinsic_sizes,
+            container_width,
+        );
     }
     let main_axis = matches!(
         (layout.flow, row),
@@ -1568,7 +1633,11 @@ fn intrinsic_flow_size_with_map(
                 let fallback = node
                     .children
                     .iter()
-                    .filter(|child| !child.hidden && child.layout.rect.is_none() && child.layout.anchored.is_none())
+                    .filter(|child| {
+                        !child.hidden
+                            && child.layout.rect.is_none()
+                            && child.layout.anchored.is_none()
+                    })
                     .map(|child| {
                         requested_cross_size(
                             &child.layout.resolved_for(f32::MAX),
@@ -1592,7 +1661,9 @@ fn intrinsic_flow_size_with_map(
     let children = node
         .children
         .iter()
-        .filter(|child| !child.hidden && child.layout.rect.is_none() && child.layout.anchored.is_none())
+        .filter(|child| {
+            !child.hidden && child.layout.rect.is_none() && child.layout.anchored.is_none()
+        })
         .collect::<Vec<_>>();
     if children.is_empty() {
         return 0.0;
@@ -1606,17 +1677,29 @@ fn intrinsic_flow_size_with_map(
     // Measure a row's cross-axis after distributing its actual widths. A
     // responsive image inside a growing column must not reserve height as
     // though it owned the entire parent's width.
-    let width_dependent_children = children.iter().any(|child|
-        !child.children.is_empty() || child.layout.aspect_ratio.is_some());
+    let width_dependent_children = children
+        .iter()
+        .any(|child| !child.children.is_empty() || child.layout.aspect_ratio.is_some());
     let widths = if layout.flow == UiFlow::Row && !row && width_dependent_children {
-        let tracks = children.iter().map(|child| FlowChild {
-            node: child, layout: child.layout.resolved_for(content_width),
-            intrinsic: sizes.get(&child.id).copied(),
-        }).collect::<Vec<_>>();
-        resolve_flow_main_sizes(&tracks, true,
-            (content_width - layout.gap.max(0.0) * children.len().saturating_sub(1) as f32).max(0.0),
-            content_width, sizes)
-    } else { Vec::new() };
+        let tracks = children
+            .iter()
+            .map(|child| FlowChild {
+                node: child,
+                layout: child.layout.resolved_for(content_width),
+                intrinsic: sizes.get(&child.id).copied(),
+            })
+            .collect::<Vec<_>>();
+        resolve_flow_main_sizes(
+            &tracks,
+            true,
+            (content_width - layout.gap.max(0.0) * children.len().saturating_sub(1) as f32)
+                .max(0.0),
+            content_width,
+            sizes,
+        )
+    } else {
+        Vec::new()
+    };
     let child_sizes = children.iter().enumerate().map(|(index, child)| {
         let intrinsic = intrinsic_sizes.and_then(|sizes| sizes.get(&child.id).copied());
         let child_width = widths.get(index).copied().unwrap_or(content_width);
@@ -1657,7 +1740,9 @@ fn wrap_track_main_width(
     let children = node
         .children
         .iter()
-        .filter(|child| !child.hidden && child.layout.rect.is_none() && child.layout.anchored.is_none())
+        .filter(|child| {
+            !child.hidden && child.layout.rect.is_none() && child.layout.anchored.is_none()
+        })
         .collect::<Vec<_>>();
     if children.is_empty() {
         return 0.0;
@@ -1670,7 +1755,8 @@ fn wrap_track_main_width(
             None => child_layout.basis[0].max(child_layout.min_size[0]).max(1.0),
         }
     });
-    child_sizes.sum::<f32>() + layout.gap.max(0.0) * children.len().saturating_sub(1) as f32
+    child_sizes.sum::<f32>()
+        + layout.gap.max(0.0) * children.len().saturating_sub(1) as f32
         + layout.padding.left
         + layout.padding.right
 }
@@ -1689,11 +1775,9 @@ fn wrap_track_height(
     let gap = layout.gap.max(0.0);
     let mut rows: Vec<f32> = Vec::new();
     let mut widths: Vec<f32> = Vec::new();
-    for child in node
-        .children
-        .iter()
-        .filter(|child| !child.hidden && child.layout.rect.is_none() && child.layout.anchored.is_none())
-    {
+    for child in node.children.iter().filter(|child| {
+        !child.hidden && child.layout.rect.is_none() && child.layout.anchored.is_none()
+    }) {
         let child_layout = child.layout.resolved_for(available);
         let intrinsic = intrinsic_sizes.and_then(|sizes| sizes.get(&child.id).copied());
         let main = wrap_main_size(&child_layout, available, intrinsic);
@@ -1708,12 +1792,11 @@ fn wrap_track_height(
             widths.push(0.0);
         }
         let index = rows.len() - 1;
-        rows[index] = rows[index]
-            .max(requested_cross_size(
-                &child_layout,
-                true,
-                WRAP_TRACK_HEIGHT_PLACEHOLDER,
-            ));
+        rows[index] = rows[index].max(requested_cross_size(
+            &child_layout,
+            true,
+            WRAP_TRACK_HEIGHT_PLACEHOLDER,
+        ));
         widths[index] += if widths[index] > 0.0 { gap } else { 0.0 } + main;
     }
     let padding = layout.padding.top + layout.padding.bottom;
@@ -1735,15 +1818,12 @@ fn constrain_assigned_rect(
     node: &UiNode,
     intrinsic_sizes: &HashMap<String, [f32; 2]>,
 ) -> UiRect {
-    let width = resolve_intrinsic_dimension(layout, node, rect.width, 0, rect.height, intrinsic_sizes);
-    let height = layout.aspect_height(width).unwrap_or_else(||
-        resolve_intrinsic_dimension(layout, node, rect.height, 1, width, intrinsic_sizes));
-    UiRect::new(
-        rect.x,
-        rect.y,
-        width,
-        height,
-    )
+    let width =
+        resolve_intrinsic_dimension(layout, node, rect.width, 0, rect.height, intrinsic_sizes);
+    let height = layout.aspect_height(width).unwrap_or_else(|| {
+        resolve_intrinsic_dimension(layout, node, rect.height, 1, width, intrinsic_sizes)
+    });
+    UiRect::new(rect.x, rect.y, width, height)
 }
 
 fn resolve_intrinsic_dimension(
@@ -1762,13 +1842,7 @@ fn resolve_intrinsic_dimension(
     let requested = match mode {
         UiSizeMode::Fixed if layout.basis[axis] > 0.0 => layout.basis[axis],
         UiSizeMode::FitContent | UiSizeMode::MinContent | UiSizeMode::MaxContent => {
-            intrinsic_node_dimension(
-                node,
-                layout,
-                axis,
-                opposite_axis_size,
-                intrinsic_sizes,
-            )
+            intrinsic_node_dimension(node, layout, axis, opposite_axis_size, intrinsic_sizes)
         }
         _ => assigned,
     };
@@ -1871,16 +1945,28 @@ mod tests {
             "rail",
             palette,
             UiNode::new("root", UiNodeKind::Root)
-                .with_layout(UiLayout { align_items: UiAlign::Center, ..UiLayout::fill(UiFlow::Column) })
+                .with_layout(UiLayout {
+                    align_items: UiAlign::Center,
+                    ..UiLayout::fill(UiFlow::Column)
+                })
                 .with_child(group)
-                .with_child(UiNode::new("next", UiNodeKind::Button).with_layout(UiLayout::fixed(32.0, 32.0))),
+                .with_child(
+                    UiNode::new("next", UiNodeKind::Button)
+                        .with_layout(UiLayout::fixed(32.0, 32.0)),
+                ),
         );
         let mut session = super::super::UiSurfaceSession::default();
-        let frame = session.build_frame_with_resolved_text(&surface, 50, 400, [0; 4], str::to_owned);
+        let frame =
+            session.build_frame_with_resolved_text(&surface, 50, 400, [0; 4], str::to_owned);
         let bounds = |id: &str| frame.layout_boxes.iter().find(|b| b.id == id).unwrap().rect;
         let icon_size = f32::from(raf_ui::UiIconSize::Toolbar.logical_pixels());
         for id in ["select", "move", "rotate", "scale"] {
-            let content = frame.layout_boxes.iter().find(|b| b.id == id).unwrap().content_rect;
+            let content = frame
+                .layout_boxes
+                .iter()
+                .find(|b| b.id == id)
+                .unwrap()
+                .content_rect;
             assert!(content.width >= icon_size);
             assert!(content.height >= icon_size);
         }
@@ -1911,24 +1997,22 @@ mod tests {
 
     #[test]
     fn row_wrap_groups_reserve_their_wrapped_track_and_never_overlap_siblings() {
-        let group = UiNode::new("choices", UiNodeKind::Panel)
-            .with_layout(UiLayout {
-                flow: UiFlow::RowWrap,
-                gap: 4.0,
-                ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
-            })
-            .with_child(
-                UiNode::new("first", UiNodeKind::Button)
-                    .with_layout(UiLayout::fixed(140.0, 30.0).with_width_mode(UiSizeMode::FitContent)),
-            )
-            .with_child(
-                UiNode::new("second", UiNodeKind::Button)
-                    .with_layout(UiLayout::fixed(160.0, 30.0).with_width_mode(UiSizeMode::FitContent)),
-            )
-            .with_child(
-                UiNode::new("third", UiNodeKind::Button)
-                    .with_layout(UiLayout::fixed(90.0, 30.0).with_width_mode(UiSizeMode::FitContent)),
-            );
+        let group =
+            UiNode::new("choices", UiNodeKind::Panel)
+                .with_layout(UiLayout {
+                    flow: UiFlow::RowWrap,
+                    gap: 4.0,
+                    ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+                })
+                .with_child(UiNode::new("first", UiNodeKind::Button).with_layout(
+                    UiLayout::fixed(140.0, 30.0).with_width_mode(UiSizeMode::FitContent),
+                ))
+                .with_child(UiNode::new("second", UiNodeKind::Button).with_layout(
+                    UiLayout::fixed(160.0, 30.0).with_width_mode(UiSizeMode::FitContent),
+                ))
+                .with_child(UiNode::new("third", UiNodeKind::Button).with_layout(
+                    UiLayout::fixed(90.0, 30.0).with_width_mode(UiSizeMode::FitContent),
+                ));
         // 140 + 4 + 160 + 4 + 90 = 398: two rows wrap by both container widths.
         assert_eq!(
             intrinsic_flow_size_with_map(&group, &group.layout, false, None, 320.0),

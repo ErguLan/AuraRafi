@@ -394,6 +394,71 @@ pub struct Layer<'a, R> {
     pub scene: bool,
 }
 
+/// One partial upload queued against a retained resident.
+///
+/// The ranges were validated against the resident allocation by
+/// [`Device::patch_many`] before the executor records anything.
+#[derive(Clone, Copy)]
+pub(crate) struct PatchItem<'a> {
+    pub resident: MeshHandle,
+    pub patch: ResourcePatch<'a>,
+}
+
+/// What one frame-patch batch admitted.
+///
+/// `accepted` patches are visible to the next draw. `deferred` patches keep the
+/// previous resident contents and must be submitted again on the next frame;
+/// no resident range is ever partially written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PatchReport {
+    /// Patches recorded in the batch's single submission.
+    pub accepted: usize,
+    /// Patches left for the next frame because this frame's budget filled.
+    pub deferred: usize,
+    /// Payload bytes written by the accepted patches.
+    pub bytes: u64,
+}
+
+impl PatchReport {
+    /// True when the whole request is resident for the next draw.
+    pub fn complete(&self) -> bool {
+        self.deferred == 0
+    }
+
+    /// True when the request carried no patch at all.
+    pub fn is_empty(&self) -> bool {
+        self.accepted == 0 && self.deferred == 0
+    }
+}
+
+/// Outcome of a frame-patch batch.
+///
+/// A budget denial is not an error: the resident scene keeps rendering its
+/// previous contents and the caller retries the same patch set on the next
+/// frame. Only validation failures, unsupported capabilities and executor
+/// faults return `Err`, and those are the only cases that justify rebuilding
+/// the retained packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatchOutcome {
+    /// Every requested patch is applied in one submission.
+    Applied(PatchReport),
+    /// A prefix was applied and the rest waits for the next frame.
+    Deferred(PatchReport),
+}
+
+impl PatchOutcome {
+    pub fn report(&self) -> PatchReport {
+        match self {
+            Self::Applied(report) | Self::Deferred(report) => *report,
+        }
+    }
+
+    /// True when the whole request landed in the single submission.
+    pub fn is_applied(&self) -> bool {
+        matches!(self, Self::Applied(_))
+    }
+}
+
 /// Backend objects stay private to the selected executor. A prepared resource
 /// owns its native allocation and must remain valid until its last submit ends.
 pub trait Backend {
@@ -784,10 +849,14 @@ impl<B: Backend> Device<B> {
         Ok(())
     }
 
+    /// Applies one partial upload and waits for it before returning.
+    ///
+    /// Use [`Device::patch_many`] for a frame: it queues every patch into one
+    /// executor submission instead of paying one fence per range.
     pub(crate) fn patch(&mut self, handle: MeshHandle, patch: ResourcePatch<'_>) -> Result<()> {
         let resident = self
             .resources
-            .get_mut(handle, self.frame)
+            .get(handle, self.frame)
             .ok_or(Error::Invalid("stale workload handle"))?;
         resident.check_patch(patch)?;
         let bytes = patch.bytes();
@@ -808,12 +877,118 @@ impl<B: Backend> Device<B> {
                 available,
             });
         }
+        let resident = self
+            .resources
+            .get_mut(handle, self.frame)
+            .ok_or(Error::Invalid("stale workload handle"))?;
         // The registry owns the allocation and check_patch validated the ranges.
         let native =
             Rc::get_mut(&mut resident.native).ok_or(Error::Invalid("resident packet is shared"))?;
         unsafe { self.backend.patch(native, patch) }?;
-        self.patched_bytes += bytes;
+        self.patched_bytes = self.patched_bytes.saturating_add(bytes);
+        // A single patch keeps its "applied on return" contract. The executor
+        // folds this wait into the batch fence it already owns.
+        self.backend.wait()?;
         Ok(())
+    }
+
+    /// Queues every range into one executor submission.
+    ///
+    /// The batch is submitted and fenced exactly once at the next backend
+    /// boundary (the frame draw, `begin`, `capture`, `release` or `wait`), so a
+    /// frame with many instance and mesh-slot patches still pays one fence
+    /// instead of one per range.
+    ///
+    /// The whole batch is validated against its residents before anything is
+    /// recorded, so an invalid later item can never leave an earlier one
+    /// half-written. Admission is a prefix of the request: when the frame
+    /// upload or staging budget fills, the remaining patches are reported as
+    /// [`PatchOutcome::Deferred`] and their resident ranges keep the previous
+    /// contents. A single patch that cannot ever fit the staging ceiling is a
+    /// fatal `Error::Budget`; the caller then owns the decision to replace the
+    /// packet.
+    ///
+    /// At least one patch is admitted per batch when its staging fits, so a
+    /// frame whose instance traffic alone fills the upload budget still makes
+    /// progress on the next range instead of starving it forever.
+    pub(crate) fn patch_many(&mut self, items: &[PatchItem<'_>]) -> Result<PatchOutcome> {
+        if items.is_empty() {
+            return Ok(PatchOutcome::Applied(PatchReport::default()));
+        }
+        let alignment = self.backend.patch_row_alignment().max(1);
+        let mut staged = 0_u64;
+        let mut accepted = 0_usize;
+        let mut bytes = 0_u64;
+        // Validate every range first: a fatal item must not be preceded by a
+        // recorded copy, and a stale handle must fail before any submission.
+        for item in items {
+            let resident = self
+                .resources
+                .get(item.resident, self.frame)
+                .ok_or(Error::Invalid("stale workload handle"))?;
+            resident.check_patch(item.patch)?;
+            let staging = item.patch.staging_bytes(alignment);
+            if staging > self.budget.staging_bytes {
+                return Err(Error::Budget {
+                    requested: staging,
+                    available: self.budget.staging_bytes,
+                });
+            }
+        }
+        let budget = self.budget.frame_upload_bytes;
+        for item in items {
+            let staging = item.patch.staging_bytes(alignment);
+            let patch_bytes = item.patch.bytes();
+            let remaining = budget
+                .saturating_sub(self.patched_bytes)
+                .saturating_sub(bytes);
+            if staged.saturating_add(staging) > self.budget.staging_bytes || patch_bytes > remaining
+            {
+                break;
+            }
+            staged = staged.saturating_add(staging);
+            bytes = bytes.saturating_add(patch_bytes);
+            accepted += 1;
+        }
+        if accepted == 0 {
+            // Guaranteed forward progress: the next frame starts with a full
+            // allowance, yet a permanently oversized head would starve every
+            // range behind it. Admit the head alone; staging already passed
+            // the per-patch ceiling.
+            bytes = items[0].patch.bytes();
+            accepted = 1;
+        }
+        for item in &items[..accepted] {
+            let applied = match self.resources.get_mut(item.resident, self.frame) {
+                Some(resident) => match Rc::get_mut(&mut resident.native) {
+                    Some(native) => unsafe { self.backend.patch(native, item.patch) },
+                    None => Err(Error::Invalid("resident packet is shared")),
+                },
+                None => Err(Error::Invalid("stale workload handle")),
+            };
+            if let Err(error) = applied {
+                // Preserve the resident's already-recorded (and valid) prefix
+                // and close the batch before surfacing the fault.
+                let _ = self.backend.wait();
+                return Err(error);
+            }
+        }
+        self.patched_bytes = self.patched_bytes.saturating_add(bytes);
+        // The executor keeps the recorded batch open. It is submitted and
+        // fenced exactly once at the next backend boundary: the frame draw,
+        // `begin`, `capture`, `release` or `wait`. Nothing else can reuse the
+        // command buffer or the staging allocation before that fence, so the
+        // frame pays one submission instead of one per range.
+        let report = PatchReport {
+            accepted,
+            deferred: items.len() - accepted,
+            bytes,
+        };
+        Ok(if report.deferred == 0 {
+            PatchOutcome::Applied(report)
+        } else {
+            PatchOutcome::Deferred(report)
+        })
     }
 
     fn check_effects(&self, plan: &FramePlan, frame: &Frame) -> Result<()> {
@@ -833,9 +1008,8 @@ impl<B: Backend> Device<B> {
             if !self.backend.supports_local_shadows() {
                 return Err(Error::Unsupported("local shadow atlas on this executor"));
             }
-            effect_bytes += crate::device::local_shadow_atlas_bytes(
-                crate::device::LOCAL_SHADOW_ATLAS_SIDE,
-            );
+            effect_bytes +=
+                crate::device::local_shadow_atlas_bytes(crate::device::LOCAL_SHADOW_ATLAS_SIDE);
         }
         if frame.scene_filter {
             if !self.backend.supports_scene_filter() {
@@ -1015,7 +1189,8 @@ impl<B: Backend> Device<B> {
         }
         let local_requested = frame.local_shadows.is_some();
         let local_unsupported = local_requested && !self.backend.supports_local_shadows();
-        let local_bytes = crate::device::local_shadow_atlas_bytes(crate::device::LOCAL_SHADOW_ATLAS_SIDE);
+        let local_bytes =
+            crate::device::local_shadow_atlas_bytes(crate::device::LOCAL_SHADOW_ATLAS_SIDE);
         let local_denied = local_requested
             && !local_unsupported
             && local_bytes
@@ -1075,9 +1250,11 @@ impl<B: Backend> Device<B> {
         metrics.local_shadow_resident_bytes = effects.local_shadow_bytes;
         metrics.local_shadows_unsupported = effects.local_unsupported;
         metrics.local_shadows_budget_denied = effects.local_denied;
-        metrics.local_shadow_tiles = frame
-            .local_shadows
-            .map_or(0, |local| local.count.min(crate::device::LOCAL_SHADOW_MAX_LIGHTS as u32));
+        metrics.local_shadow_tiles = frame.local_shadows.map_or(0, |local| {
+            local
+                .count
+                .min(crate::device::LOCAL_SHADOW_MAX_LIGHTS as u32)
+        });
         Ok(metrics)
     }
 
@@ -1120,9 +1297,11 @@ impl<B: Backend> Device<B> {
         metrics.local_shadow_resident_bytes = effects.local_shadow_bytes;
         metrics.local_shadows_unsupported = effects.local_unsupported;
         metrics.local_shadows_budget_denied = effects.local_denied;
-        metrics.local_shadow_tiles = frame
-            .local_shadows
-            .map_or(0, |local| local.count.min(crate::device::LOCAL_SHADOW_MAX_LIGHTS as u32));
+        metrics.local_shadow_tiles = frame.local_shadows.map_or(0, |local| {
+            local
+                .count
+                .min(crate::device::LOCAL_SHADOW_MAX_LIGHTS as u32)
+        });
         Ok(metrics)
     }
 

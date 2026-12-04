@@ -104,12 +104,11 @@ impl DirectUiSurfaceHost {
         if self.surface == surface {
             return false;
         }
-        let layout_compatible =
-            layout_compatible(&self.surface.root, &surface.root)
-                && self.surface.style_sheet == surface.style_sheet
-                && self.surface.palette == surface.palette
-                && self.surface.theme == surface.theme
-                && self.surface.retained_tooltips == surface.retained_tooltips;
+        let layout_compatible = layout_compatible(&self.surface.root, &surface.root)
+            && self.surface.style_sheet == surface.style_sheet
+            && self.surface.palette == surface.palette
+            && self.surface.theme == surface.theme
+            && self.surface.retained_tooltips == surface.retained_tooltips;
         if !layout_compatible {
             self.set_surface(surface);
             return true;
@@ -207,9 +206,7 @@ impl DirectUiSurfaceHost {
     }
 
     pub fn automation_inbox(&mut self) -> raf_ui::automation::UiAutomationInbox {
-        self.automation
-            .get_or_insert_with(Default::default)
-            .clone()
+        self.automation.get_or_insert_with(Default::default).clone()
     }
 
     /// Mutable access to transient focus, text, and scroll state. The retained
@@ -732,10 +729,7 @@ fn layout_compatible(a: &UiNode, b: &UiNode) -> bool {
 /// Literal text values that changed without changing layout.
 fn collect_text_changes(old: &UiNode, new: &UiNode, out: &mut Vec<(String, String)>) {
     if old.text_value != new.text_value {
-        out.push((
-            new.id.clone(),
-            new.text_value.clone().unwrap_or_default(),
-        ));
+        out.push((new.id.clone(), new.text_value.clone().unwrap_or_default()));
     }
     for (old, new) in old.children.iter().zip(&new.children) {
         collect_text_changes(old, new, out);

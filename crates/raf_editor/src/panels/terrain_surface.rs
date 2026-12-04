@@ -466,6 +466,7 @@ pub struct TerrainPanelView<'a> {
     pub measure: &'a TerrainMeasureState,
     /// Mode-specific sculpt parameters owned by the workspace.
     pub sculpt: &'a TerrainSculptSettings,
+    pub brush: crate::terrain_workspace::TerrainBrushSettings,
     pub language: Language,
 }
 

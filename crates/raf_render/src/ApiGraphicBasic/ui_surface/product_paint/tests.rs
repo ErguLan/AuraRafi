@@ -4,7 +4,9 @@
 //! consumes. They are not native pixel or performance evidence.
 
 use raf_agb::backends::recorder::Recorder;
-use raf_agb::product::{Command, ImageFit, PacketKey, Paint, PaintStyle, ProductDevice, ProductPacket};
+use raf_agb::product::{
+    Command, ImageFit, PacketKey, Paint, PaintStyle, ProductDevice, ProductPacket,
+};
 use raf_agb::Output;
 use raf_ui::{
     UiImageFit, UiImageInsets, UiImageOptions, UiLayout, UiLinearGradient, UiNode, UiNodeKind,
@@ -146,7 +148,11 @@ fn append_packet(
     Ok((packet, metrics))
 }
 
-fn append(list: &UiSurfaceDrawList, atlas: &UiTextAtlas, images: &UiSurfaceImageStore) -> ProductPacket {
+fn append(
+    list: &UiSurfaceDrawList,
+    atlas: &UiTextAtlas,
+    images: &UiSurfaceImageStore,
+) -> ProductPacket {
     append_packet(list, atlas, images, "test", FULL, LOGICAL)
         .expect("retained paint is supported")
         .0
@@ -474,7 +480,11 @@ fn dpi_100_125_150_200_keep_physical_stroke_radius_and_glyph_size() {
             }],
             ..UiSurfaceDrawList::default()
         };
-        list.paint_order = vec![solid_command(0, 0), stroke_command(0, 1), text_command(0, 2)];
+        list.paint_order = vec![
+            solid_command(0, 0),
+            stroke_command(0, 1),
+            text_command(0, 2),
+        ];
         let atlas = UiTextAtlas::new([(32.0 * scale) as u16, 32]);
         let mut packet = ProductPacket::default();
         let mut cache = UiTextureCache::with_budget(GraphicsMemoryBudget::potato());
@@ -775,7 +785,11 @@ fn host_reuses_the_atlas_texture_and_reports_paint_revisions() {
         |_| "Zzyzx".to_string(),
     )
     .expect("host paint");
-    assert_ne!(host.atlas_generation(), atlas, "new glyphs advance the atlas");
+    assert_ne!(
+        host.atlas_generation(),
+        atlas,
+        "new glyphs advance the atlas"
+    );
     assert_eq!(
         host.texture_conversions(),
         2,

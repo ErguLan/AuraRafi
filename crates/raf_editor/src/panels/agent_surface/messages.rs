@@ -14,10 +14,11 @@ use super::history::tool_needs_attention;
 use super::layout::{
     bounded_text, copy_message_button, message_chrome_height, spacer, AgentSurfaceVariant,
     MessageViewport, DOCK_TOOL_ROW_GAP, DOCK_TOOL_ROW_HEIGHT, MAX_VISIBLE_MESSAGE_CHARS,
-    MESSAGE_TEXT_CHUNK_CHARS, MESSAGE_TEXT_CHUNK_LINES, MESSAGE_TEXT_TILE_GAP,
-    MESSAGE_TEXT_TILE_OVERSCAN, MESSAGE_WIDTH_RATIO,
+    MESSAGE_COLUMN_MAX_WIDTH, MESSAGE_TEXT_CHUNK_CHARS, MESSAGE_TEXT_CHUNK_LINES,
+    MESSAGE_TEXT_TILE_GAP, MESSAGE_TEXT_TILE_OVERSCAN, MESSAGE_WIDTH_RATIO, USER_MESSAGE_MAX_WIDTH,
 };
 
+#[cfg(test)]
 pub(super) fn message_card_with_variant(
     palette: StudioUiPalette,
     message: &ChatMessage,
@@ -27,6 +28,28 @@ pub(super) fn message_card_with_variant(
     variant: AgentSurfaceVariant,
     tool_expanded: bool,
 ) -> UiNode {
+    message_card_with_language(
+        palette,
+        message,
+        width,
+        index,
+        viewport,
+        variant,
+        tool_expanded,
+        Language::English,
+    )
+}
+
+pub(super) fn message_card_with_language(
+    palette: StudioUiPalette,
+    message: &ChatMessage,
+    width: f32,
+    index: usize,
+    viewport: MessageViewport,
+    variant: AgentSurfaceVariant,
+    tool_expanded: bool,
+    language: Language,
+) -> UiNode {
     if message.role == MessageRole::Tool {
         return dock_tool_entry(
             palette,
@@ -35,38 +58,23 @@ pub(super) fn message_card_with_variant(
             index,
             viewport,
             tool_expanded || tool_needs_attention(message),
+            language,
         );
     }
     let tokens = crate::agent_workspace_surface::workspace_tokens(palette);
-    let content = bounded_text(&display_message_content(message), MAX_VISIBLE_MESSAGE_CHARS);
-    let (class, label_key, label_color, card_alignment) = match message.role {
-        MessageRole::User => (
-            "agent-message-user",
-            "app.agent_you",
-            tokens.accent_hot,
-            UiAlign::End,
-        ),
-        MessageRole::Assistant => (
-            "agent-message-assistant",
-            "app.agent_label",
-            tokens.text_muted,
-            UiAlign::Start,
-        ),
-        MessageRole::Tool => (
-            "agent-message-tool",
-            "app.agent_tool_result",
-            tokens.positive,
-            UiAlign::Start,
-        ),
-        MessageRole::System => (
-            "agent-message-system",
-            "app.agent_system_label",
-            tokens.text_muted,
-            UiAlign::Start,
-        ),
+    let content = bounded_text(
+        &display_message_content_localized(message, language),
+        MAX_VISIBLE_MESSAGE_CHARS,
+    );
+    let (class, label_key) = match message.role {
+        MessageRole::User => ("agent-message-user", "app.agent_you"),
+        MessageRole::Assistant => ("agent-message-assistant", "app.agent_label"),
+        MessageRole::Tool => ("agent-message-tool", "app.agent_tool_result"),
+        MessageRole::System => ("agent-message-system", "app.agent_system_label"),
     };
-    let card_width = (width * MESSAGE_WIDTH_RATIO).clamp(220.0, 760.0);
+    let card_width = message_card_width(width, message.role);
     let body_style = UiTextStyle::body(tokens.text);
+    let label_style = UiTextStyle::button(tokens.text_muted).with_size(11.0);
     let display_chunks = message_text_tiles(&content, message.role);
     let body_height = display_chunks
         .iter()
@@ -83,8 +91,7 @@ pub(super) fn message_card_with_variant(
         .max(1.0);
     let chrome = message_chrome_height(variant);
     let card_height = chrome + body_height;
-    let dock_head = variant == AgentSurfaceVariant::Dock
-        && matches!(message.role, MessageRole::Assistant | MessageRole::Tool);
+    let has_copy = matches!(message.role, MessageRole::Assistant | MessageRole::Tool);
     let mut card = UiNode::new(format!("agent.message.{index}.card"), UiNodeKind::Panel)
         .with_class(class)
         .with_layout(UiLayout {
@@ -96,76 +103,70 @@ pub(super) fn message_card_with_variant(
             basis: [card_width, card_height],
             ..UiLayout::default()
         });
-    if dock_head {
-        card = card
-            .with_child(
-                UiNode::new(format!("agent.message.{index}.head"), UiNodeKind::Toolbar)
-                    .with_layout(UiLayout {
-                        flow: UiFlow::Row,
-                        align_items: UiAlign::Center,
-                        gap: 6.0,
-                        width_mode: UiSizeMode::Fill,
-                        height_mode: UiSizeMode::Fixed,
-                        basis: [0.0, 28.0],
-                        ..UiLayout::default()
-                    })
-                    .with_child(
-                        UiNode::new(format!("agent.message.{index}.label"), UiNodeKind::Label)
-                            .with_text_key(label_key)
-                            .with_text_style(UiTextStyle::button(label_color))
-                            .with_layout(UiLayout {
-                                grow: 1.0,
-                                width_mode: UiSizeMode::Fill,
-                                ..UiLayout::fit_content()
-                            }),
-                    )
-                    .with_child(copy_message_button(
-                        format!("agent.message.{index}.copy"),
-                        &message.content,
-                    )),
-            )
-            .with_child(message_body_with_chrome(
-                format!("agent.message.{index}.body"),
-                &content,
-                body_style,
-                message.role,
-                card_width - 24.0,
-                viewport,
-                chrome,
-            ));
+    if has_copy {
+        card = card.with_child(
+            UiNode::new(format!("agent.message.{index}.head"), UiNodeKind::Toolbar)
+                .with_layout(UiLayout {
+                    flow: UiFlow::Row,
+                    align_items: UiAlign::Center,
+                    gap: 6.0,
+                    width_mode: UiSizeMode::Fill,
+                    height_mode: UiSizeMode::Fixed,
+                    basis: [0.0, 24.0],
+                    ..UiLayout::default()
+                })
+                .with_child(
+                    UiNode::new(format!("agent.message.{index}.label"), UiNodeKind::Label)
+                        .with_text_key(label_key)
+                        .with_text_style(label_style)
+                        .with_layout(UiLayout {
+                            grow: 1.0,
+                            width_mode: UiSizeMode::Fill,
+                            ..UiLayout::fit_content()
+                        }),
+                )
+                .with_child(copy_message_button(
+                    palette,
+                    format!("agent.message.{index}.copy"),
+                    &message.content,
+                )),
+        );
     } else {
-        card = card
-            .with_child(
-                UiNode::new(format!("agent.message.{index}.label"), UiNodeKind::Label)
-                    .with_text_key(label_key)
-                    .with_text_style(UiTextStyle::button(label_color))
-                    .with_layout(UiLayout::fit_content()),
-            )
-            .with_child(message_body_with_chrome(
-                format!("agent.message.{index}.body"),
-                &content,
-                body_style,
-                message.role,
-                card_width - 24.0,
-                viewport,
-                chrome,
-            ));
-        if matches!(message.role, MessageRole::Assistant | MessageRole::Tool) {
-            card = card.with_child(copy_message_button(
-                format!("agent.message.{index}.copy"),
-                &message.content,
-            ));
-        }
+        card = card.with_child(
+            UiNode::new(format!("agent.message.{index}.label"), UiNodeKind::Label)
+                .with_text_key(label_key)
+                .with_text_style(label_style)
+                .with_layout(UiLayout::fit_content()),
+        );
     }
+    card = card.with_child(message_body_with_chrome(
+        format!("agent.message.{index}.body"),
+        &content,
+        body_style,
+        message.role,
+        card_width - 24.0,
+        viewport,
+        chrome,
+    ));
     UiNode::new(format!("agent.message.{index}.row"), UiNodeKind::Toolbar)
         .with_layout(UiLayout {
             flow: UiFlow::Column,
-            align_items: card_alignment,
+            align_items: UiAlign::Start,
             height_mode: UiSizeMode::Fixed,
             basis: [0.0, card_height],
             ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
         })
         .with_child(card)
+}
+
+pub(super) fn message_card_width(width: f32, role: MessageRole) -> f32 {
+    let column = width.min(MESSAGE_COLUMN_MAX_WIDTH);
+    let card = (column * MESSAGE_WIDTH_RATIO).clamp(180.0, MESSAGE_COLUMN_MAX_WIDTH);
+    if role == MessageRole::User {
+        card.min(USER_MESSAGE_MAX_WIDTH)
+    } else {
+        card
+    }
 }
 
 pub(super) fn dock_tool_entry(
@@ -175,21 +176,36 @@ pub(super) fn dock_tool_entry(
     index: usize,
     viewport: MessageViewport,
     tool_expanded: bool,
+    language: Language,
 ) -> UiNode {
     let tokens = crate::agent_workspace_surface::workspace_tokens(palette);
-    let content = bounded_text(&display_message_content(message), MAX_VISIBLE_MESSAGE_CHARS);
+    let content = bounded_text(
+        &display_message_content_localized(message, language),
+        MAX_VISIBLE_MESSAGE_CHARS,
+    );
     let (status_fill, status_key) = tool_status(palette, message);
+    let status_icon = if status_fill == tokens.danger {
+        UiIconId::Error
+    } else if status_fill == tokens.warning {
+        UiIconId::Warning
+    } else if status_fill == tokens.positive {
+        UiIconId::Success
+    } else {
+        UiIconId::Agent
+    };
     let title = content
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
         .map(str::to_string);
+    let mut title_style = UiTextStyle::button(tokens.text_muted).with_size(12.0);
+    title_style.line_height_px = 17.0;
     let title_node = UiNode::new(
         format!("agent.message.{index}.row.title"),
         UiNodeKind::Label,
     )
     .with_text_overflow(UiTextOverflow::Ellipsis)
-    .with_text_style(UiTextStyle::button(tokens.text_muted))
+    .with_text_style(title_style)
     .with_layout(UiLayout {
         grow: 1.0,
         width_mode: UiSizeMode::Fill,
@@ -205,11 +221,12 @@ pub(super) fn dock_tool_entry(
         .with_layout(UiLayout {
             flow: UiFlow::Row,
             align_items: UiAlign::Center,
-            gap: 8.0,
-            padding: UiSpacing::xy(8.0, 4.0),
+            gap: 6.0,
+            padding: UiSpacing::xy(8.0, 2.0),
             width_mode: UiSizeMode::Fill,
             height_mode: UiSizeMode::Fixed,
             basis: [0.0, DOCK_TOOL_ROW_HEIGHT],
+            overflow: UiOverflow::Clip,
             ..UiLayout::default()
         })
         .with_child(
@@ -217,15 +234,16 @@ pub(super) fn dock_tool_entry(
                 format!("agent.message.{index}.row.toggle"),
                 UiNodeKind::Button,
             )
-            .with_class("agent-icon-button")
-            .with_layout(UiLayout::fixed(24.0, 24.0))
+            .with_layout(UiLayout::fixed(18.0, 18.0))
+            .with_style(UiStyle::transparent())
             .with_icon(
                 UiIcon::new(if tool_expanded {
                     UiIconId::ChevronDown
                 } else {
                     UiIconId::ChevronRight
                 })
-                .with_size(UiIconSize::Small),
+                .with_size(UiIconSize::Toolbar)
+                .with_tint(tokens.text_muted),
             )
             .with_tooltip_key("app.agent_tool_result")
             .with_accessibility_label_key("app.agent_tool_result")
@@ -238,14 +256,26 @@ pub(super) fn dock_tool_entry(
             )),
         )
         .with_child(
+            UiNode::new(format!("agent.message.{index}.row.icon"), UiNodeKind::Label)
+                .with_layout(UiLayout::fixed(14.0, 14.0))
+                .with_icon(
+                    UiIcon::new(status_icon)
+                        .with_size(UiIconSize::Small)
+                        .with_tint(status_fill),
+                )
+                .with_text_value("")
+                .with_accessibility_role(UiAccessibilityRole::Status)
+                .with_tooltip_key(status_key),
+        )
+        .with_child(
             UiNode::new(
                 format!("agent.message.{index}.row.status"),
                 UiNodeKind::Panel,
             )
-            .with_layout(UiLayout::fixed(8.0, 8.0))
+            .with_layout(UiLayout::fixed(6.0, 6.0))
             .with_style(UiStyle {
                 fill: status_fill,
-                radius: 4.0,
+                radius: 3.0,
                 ..UiStyle::transparent()
             })
             .with_accessibility_role(UiAccessibilityRole::Status)
@@ -266,9 +296,15 @@ pub(super) fn dock_tool_entry(
                 UiNodeKind::Label,
             )
             .with_class("agent-tool-chip")
-            .with_text_value(format!("Rev {revision}"))
+            .with_text_value(
+                t("agent_workspace.revision_short", language)
+                    .replace("{revision}", &revision.to_string()),
+            )
             .with_text_style(UiTextStyle::button(tokens.text_muted))
-            .with_layout(UiLayout::fit_content()),
+            .with_layout(UiLayout {
+                padding: UiSpacing::xy(6.0, 1.0),
+                ..UiLayout::fit_content()
+            }),
         );
         if result.partial {
             toggle_row = toggle_row.with_child(
@@ -292,7 +328,7 @@ pub(super) fn dock_tool_entry(
                     .with_class("agent-tool-chip")
                     .with_text_value(format!(
                         "{} · {}",
-                        t("app.agent_tool_plan", Language::English),
+                        t("app.agent_tool_plan", language),
                         plan_id
                     ))
                     .with_text_style(UiTextStyle::button(tokens.accent_hot))
@@ -308,7 +344,7 @@ pub(super) fn dock_tool_entry(
                 .with_class("agent-tool-chip")
                 .with_text_value(format!(
                     "{} · {}",
-                    t("app.agent_tool_artifacts", Language::English),
+                    t("app.agent_tool_artifacts", language),
                     result.artifacts.len()
                 ))
                 .with_text_style(UiTextStyle::button(tokens.positive))
@@ -321,7 +357,7 @@ pub(super) fn dock_tool_entry(
     }
     let body_style = UiTextStyle::body(tokens.text);
     let display_chunks = message_text_tiles(&content, MessageRole::Tool);
-    let card_width = (width * MESSAGE_WIDTH_RATIO).clamp(220.0, 760.0);
+    let card_width = message_card_width(width, MessageRole::Tool);
     let body_height = display_chunks
         .iter()
         .enumerate()
@@ -356,13 +392,13 @@ pub(super) fn dock_tool_entry(
                     gap: 6.0,
                     width_mode: UiSizeMode::Fill,
                     height_mode: UiSizeMode::Fixed,
-                    basis: [0.0, 28.0],
+                    basis: [0.0, 24.0],
                     ..UiLayout::default()
                 })
                 .with_child(
                     UiNode::new(format!("agent.message.{index}.label"), UiNodeKind::Label)
                         .with_text_key("app.agent_tool_result")
-                        .with_text_style(UiTextStyle::button(status_fill))
+                        .with_text_style(UiTextStyle::button(tokens.text_muted).with_size(11.0))
                         .with_layout(UiLayout {
                             grow: 1.0,
                             width_mode: UiSizeMode::Fill,
@@ -370,6 +406,7 @@ pub(super) fn dock_tool_entry(
                         }),
                 )
                 .with_child(copy_message_button(
+                    palette,
                     format!("agent.message.{index}.copy"),
                     &message.content,
                 )),
@@ -688,7 +725,10 @@ pub(super) fn strip_inline_markdown(value: &str) -> String {
     value.replace("**", "").replace("__", "").replace('`', "")
 }
 
-pub(super) fn display_message_content(message: &ChatMessage) -> String {
+pub(super) fn display_message_content_localized(
+    message: &ChatMessage,
+    language: Language,
+) -> String {
     if message.role != MessageRole::Tool {
         let mut content = message.content.clone();
         for image in message.images.iter().take(raf_ai::chat_media::MAX_IMAGES) {
@@ -704,7 +744,10 @@ pub(super) fn display_message_content(message: &ChatMessage) -> String {
     };
     let mut lines = vec![result.summary];
     if let Some(revision) = result.revision {
-        lines.push(format!("Revision {revision}"));
+        lines.push(format!(
+            "{} {revision}",
+            t("agent_workspace.revision", language)
+        ));
     }
     if let Some(status) = result
         .verification
@@ -712,10 +755,10 @@ pub(super) fn display_message_content(message: &ChatMessage) -> String {
         .and_then(|verification| verification.get("status"))
         .and_then(serde_json::Value::as_str)
     {
-        lines.push(format!("Verification: {status}"));
+        lines.push(t("agent_workspace.verification_status", language).replace("{status}", status));
     }
     if result.partial {
-        lines.push("Partial result: some requested targets were not found.".to_string());
+        lines.push(t("agent_workspace.partial_result", language));
     }
     if let Some(diff) = result.diff.as_ref() {
         let count = |key: &str| {
@@ -727,9 +770,12 @@ pub(super) fn display_message_content(message: &ChatMessage) -> String {
         let updated = count("updated");
         let deleted = count("deleted");
         if created + updated + deleted > 0 {
-            lines.push(format!(
-                "Changes: {created} created, {updated} updated, {deleted} deleted."
-            ));
+            lines.push(
+                t("agent_workspace.changes_summary", language)
+                    .replace("{created}", &created.to_string())
+                    .replace("{updated}", &updated.to_string())
+                    .replace("{deleted}", &deleted.to_string()),
+            );
         }
     }
     if let Some(plan_id) = result
@@ -737,7 +783,7 @@ pub(super) fn display_message_content(message: &ChatMessage) -> String {
         .get("plan_id")
         .and_then(serde_json::Value::as_str)
     {
-        lines.push(format!("Plan: {plan_id}"));
+        lines.push(t("agent_workspace.plan_label", language).replace("{plan}", plan_id));
     }
     if let Some(preview_lines) = result
         .data
@@ -745,7 +791,7 @@ pub(super) fn display_message_content(message: &ChatMessage) -> String {
         .and_then(|preview| preview.get("lines"))
         .and_then(serde_json::Value::as_array)
     {
-        lines.push("Plan preview:".to_string());
+        lines.push(t("agent_workspace.plan_preview", language));
         lines.extend(
             preview_lines
                 .iter()
@@ -760,7 +806,7 @@ pub(super) fn display_message_content(message: &ChatMessage) -> String {
         .and_then(|audit| audit.get("status"))
         .and_then(serde_json::Value::as_str)
     {
-        lines.push(format!("Design audit: {status}."));
+        lines.push(t("agent_workspace.design_audit_status", language).replace("{status}", status));
     }
     if let Some(overlaps) = result
         .data
@@ -768,17 +814,22 @@ pub(super) fn display_message_content(message: &ChatMessage) -> String {
         .and_then(serde_json::Value::as_u64)
     {
         if overlaps > 0 {
-            lines.push(format!("Conservative overlaps: {overlaps}."));
+            lines.push(
+                t("agent_workspace.overlaps_summary", language)
+                    .replace("{count}", &overlaps.to_string()),
+            );
         }
     }
     if !result.artifacts.is_empty() {
-        lines.push(format!("Evidence artifacts: {}.", result.artifacts.len()));
+        lines.push(
+            t("agent_workspace.artifacts_summary", language)
+                .replace("{count}", &result.artifacts.len().to_string()),
+        );
     }
     lines.extend(
-        result
-            .warnings
-            .into_iter()
-            .map(|warning| format!("Warning: {warning}")),
+        result.warnings.into_iter().map(|warning| {
+            t("agent_workspace.warning_line", language).replace("{warning}", &warning)
+        }),
     );
     lines.join("\n")
 }

@@ -21,6 +21,7 @@ All AI models and code contributors must strictly adhere to these fundamental op
    - Eliminate hardcoded values: Never use magic numbers, rigid inline style blobs, or inflexible data structures that prevent future expansion.
    - Eliminate God-functions and God-files: Never write monster functions or bloated files. Decompose logic into clean, focused, composable units.
    - Proactive modular file creation: The AI is explicitly empowered and expected to create as many dedicated files (helpers, sub-surfaces, hosts, models) as needed to maintain high modularity and clean architectural growth.
+8. **PERFORMANCE CHANGES REQUIRE REAL FRAME-PATH EVIDENCE**: Never claim an optimization from a build, a microbenchmark, a CAP number, or a benchmark lane that bypasses normal pacing. Measure the focused editor/player with the same project, quality and target FPS; report p50/p95/p99, CPU/GPU cost, retained-packet rebuilds, UI rebuilds and upload bytes. Fix the identified blocking path. Do not add threads, queues or blanket rebuilds as a substitute for diagnosis, and never degrade authored quality silently.
 
 ---
 
@@ -33,6 +34,7 @@ Load only the documents relevant to your active task:
 | **Repo Structure & Coding Standards** | [.ai/SYSTEM_TRUTH.md](.ai/SYSTEM_TRUTH.md), [.ai/instructions.md](.ai/instructions.md), [.ai/roles/cto_lead.md](.ai/roles/cto_lead.md) |
 | **Large File Splits / Refactoring** | [docs/MODULARIZATION.md](docs/MODULARIZATION.md) + *Large File & God Module Guardrail* below |
 | **Graphics, WGPU, ApiGraphicBasic, Render** | [.ai/APIGRAPHICBASIC.md](.ai/APIGRAPHICBASIC.md), [docs/APIGRAPHICBASIC.md](docs/APIGRAPHICBASIC.md), [docs/AGB_MIGRATION.md](docs/AGB_MIGRATION.md), [.ai/roles/render_math.md](.ai/roles/render_math.md) |
+| **Performance, stutter, retained packets, terrain sculpt** | [.ai/skills/raf-performance-optimization/SKILL.md](.ai/skills/raf-performance-optimization/SKILL.md), [docs/RENDERER.md](docs/RENDERER.md), [.ai/APIGRAPHICBASIC.md](.ai/APIGRAPHICBASIC.md) |
 | **RafUI Surfaces, Editor Chrome, Panels** | [docs/RAF_UI.md](docs/RAF_UI.md), [docs/EDITOR_RAFUI.md](docs/EDITOR_RAFUI.md) + *Dual Authority Design* below |
 | **UI Visual Design (System Defaults)** | [.ai/STUDIO_GRADE_UI.md](.ai/STUDIO_GRADE_UI.md) |
 | **UI Visual Design (New UI / Features / Craft)** | [.ai/CREATIVE_DESIGN_AUTHORSHIP.md](.ai/CREATIVE_DESIGN_AUTHORSHIP.md), [.agents/skills/raf-creative-ui-craftsmanship/SKILL.md](.agents/skills/raf-creative-ui-craftsmanship/SKILL.md) |
@@ -94,6 +96,19 @@ Any task touching a retained surface, editor chrome, menus, docks, scroll, inspe
 ### UI Motion Default
 
 For interface work, prioritize purposeful motion wherever the user perceives a state change: opening menus, selecting controls, dragging or reordering panels, creating or removing dock groups, and changing layout density. Use the shared `raf_ui::motion::UiTween` / `UiMotionSpec` primitives; hosts own transient targets and timing while surfaces remain declarative. Motion must communicate continuity and spatial cause, respect reduced-motion preferences, and avoid decorative always-on effects. Keep GPU/CPU frame time, allocations, texture/atlas work, and idle repaint cost bounded (and benchmark/measure when builds or runs are authorized by the user).
+
+### Performance & Frame-Path Guardrails
+
+Load [.ai/skills/raf-performance-optimization/SKILL.md](.ai/skills/raf-performance-optimization/SKILL.md) before any FPS, stutter, hitch, sculpt, texture, upload or retained-packet work.
+
+- **Measure the real path first.** A build, a microbenchmark or the benchmark lane is not evidence. Record the focused editor/player, target FPS, p50/p95/p99, CPU/GPU timing, scene/UI packet rebuilds and upload bytes on the same project and quality. `CAP` is not presented FPS.
+- **Protect retained topology.** Camera matrices, light projections, instance transforms, selection/gizmo/brush overlays, diagnostics and other frame state must not enter the world packet's structure hash. Use frame uniforms for camera/light, instance patches for transforms, and a separate cached overlay packet for gizmos, selection outlines, cursors, helpers and grids.
+- **Native capability parity.** Every native wrapper must forward the full `Backend` capability surface (frame mesh/instance patches, texture-cache budget, HDR, local shadows, baked lighting) or explicitly document the omission. A wrapper default of `false`/no-op must not silently disable an owner capability. Add a parity regression when forwarding changes.
+- **Never block redraw.** Disk scans, manifest/page-size reads, texture decode, terrain sculpt, worker `join`, fence/`wait`, and over-budget uploads do not belong in the main frame. Move them to bounded workers/queues, keep the resident scene visible, defer patches/upload to the next frame, reuse staging after GPU completion, and cancel/coalesce stale work.
+- **Paint-only UI.** FPS, status, brush cursor and other frequently changing diagnostics must not rebuild the workbench. Freeze structural sync and inspector seeding during camera/gizmo/sculpt gestures; update on settle.
+- **Threading policy.** Keep the graphics device under one owner. The main thread owns input, camera, UI and presentation. Workers own heavy terrain/sculpt/asset work, with interactive work prioritized over thumbnails/background. Add a render thread only with measured submit/present contention, never as a safety blanket.
+- **Quality is a contract.** Preserve authored/max settings; any adaptive reduction must be explicit, reported and measured. No silent downgrade to make a benchmark look better.
+- **Evidence before/after.** For sculpt, measure separately: Ctrl+T entry, pointer hover, sculpt stroke and heavy texture load. Show that a local stroke does not rebuild the world and that the cursor stays responsive while persistence runs.
 
 ---
 

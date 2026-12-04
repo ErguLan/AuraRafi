@@ -15,8 +15,12 @@ Project Settings / Inspector "Use as startup camera" stores one UUID.
 Selecting B replaces A; other cameras remain inactive until a script selects
 them. Each player's `RuntimeViewState` copies that starting UUID. Runtime
 activation changes only that instance, not the authored scene/project.
-No implicit first-camera fallback, player, character, rig or controller exists.
-A missing camera shows the existing diagnostic; scripts may still run.
+If the startup UUID is missing, stale or has an invalid lens, preparation
+selects the first authored, visible camera with a valid lens and records a
+warning. This fallback never uses the editor navigation camera, creates a
+camera, or selects a player, character, rig or controller. When no authored
+camera is available, the scene presents black with the no-camera diagnostic;
+scripts may still run.
 
 New Game projects now seed one editable root `Camera` in their Main session
 and persist its UUID as the startup camera. The template uses a perspective

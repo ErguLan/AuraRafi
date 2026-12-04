@@ -498,7 +498,10 @@ fn lift_focus_color(mut color: [u8; 4]) -> [u8; 4] {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StudioUiPalette {
+    /// Blue-tinted workstation used by Electronics.
     IndustrialDark,
+    /// Neutral graphite used by Game, the Hub and the Agent workspace.
+    StudioGray,
     PaperLight,
 }
 
@@ -762,6 +765,27 @@ impl StudioUiPalette {
                 danger: [203, 73, 73, 255],
                 skeleton: [48, 48, 48, 255],
             },
+            Self::StudioGray => UiTokens {
+                chrome: None,
+                background: [9, 9, 10, 255],
+                surface: [14, 14, 15, 255],
+                surface_alt: [20, 20, 21, 255],
+                surface_raised: [26, 26, 27, 255],
+                canvas: [11, 11, 12, 255],
+                border: [48, 48, 50, 255],
+                text: [237, 239, 242, 255],
+                text_muted: [148, 148, 152, 255],
+                accent: [232, 133, 28, 255],
+                accent_hot: [255, 166, 61, 255],
+                focus: [255, 166, 61, 255],
+                selection: [232, 133, 28, 72],
+                positive: [78, 162, 102, 255],
+                // Informational status stays neutral in the graphite theme.
+                info: [164, 166, 172, 255],
+                warning: [224, 160, 42, 255],
+                danger: [203, 73, 73, 255],
+                skeleton: [48, 48, 48, 255],
+            },
             Self::PaperLight => UiTokens {
                 chrome: None,
                 background: [250, 250, 250, 255],
@@ -851,7 +875,7 @@ impl StudioUiPalette {
             fill: tokens.accent,
             border: tokens.accent_hot,
             text: match self {
-                Self::IndustrialDark => [18, 18, 20, 255],
+                Self::IndustrialDark | Self::StudioGray => [18, 18, 20, 255],
                 Self::PaperLight => [255, 255, 255, 255],
             },
             border_width: 1.0,

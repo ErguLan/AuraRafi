@@ -70,6 +70,7 @@ impl NativeEditorApplication {
                 self.apply_settings_actions(settings_actions);
             }
             self.ensure_agent_surface();
+            let editor_open = self.agent_editor_open_feedback();
             let projects = self.agent_projects();
             let mut intents = Vec::new();
             let mounted = self
@@ -95,6 +96,7 @@ impl NativeEditorApplication {
                     &projects,
                     &self.settings_state,
                     laboratory,
+                    &editor_open,
                 );
                 if !self.settings_open && !self.exit_confirmation_open {
                     intents = surface.process_input(
@@ -111,6 +113,7 @@ impl NativeEditorApplication {
                         &projects,
                         &self.settings_state,
                         laboratory,
+                        &editor_open,
                     );
                 } else {
                     surface.suspend_preview_input(runtime.input_router_mut());
@@ -337,29 +340,42 @@ impl NativeEditorApplication {
                 workbench.sync_terrain_panel(runtime.terrain().panel_view());
                 let terrain_reference = workbench.terrain_asset_reference().trim().to_string();
                 if !terrain_reference.is_empty()
-                    && runtime.terrain().reference() != terrain_reference.as_str()
+                    && (runtime.terrain().reference() != terrain_reference.as_str()
+                        || (runtime.terrain().summary().is_none()
+                            && runtime.terrain().last_error().is_none()))
                 {
                     runtime.terrain_mut().set_reference(terrain_reference);
                     let _ = runtime.terrain_mut().refresh();
                 }
-                let terrain_cursor = if workbench.terrain_sculpt_active()
-                    && workbench.terrain_tool().uses_brush_cursor()
+                let terrain_cursor = if !self.settings_open
+                    && !self.exit_confirmation_open
                 {
                     crate::native_workbench::project_brush_cursor(
                         runtime,
                         &self.scene,
                         workbench.terrain_asset_reference(),
-                        workbench.host().session().interaction.pointer_position(),
+                        workbench.terrain_brush_hover_position(
+                            runtime.layout(),
+                            self.input.snapshot(),
+                        ),
                         &workbench.terrain_brush_settings(),
                         workbench.terrain_tool(),
+                        workbench.terrain_stamp_preset(),
                     )
                 } else {
                     None
                 };
+                let canvas = runtime.layout().canvas;
+                let viewport = [canvas.width.max(1.0), canvas.height.max(1.0)];
+                if runtime.game_viewport_mut().set_terrain_brush(terrain_cursor, viewport) {
+                    runtime.request_canvas_frame();
+                }
                 workbench.sync_terrain_brush_cursor(terrain_cursor);
                 workbench.sync_terrain_view_geometry(runtime, &self.scene);
                 workbench.sync_terrain_thumbnails();
-                workbench.sync_lighting_bake_panel(crate::lighting_bake_panel::runtime_view(runtime));
+                workbench.sync_terrain_history();
+                workbench
+                    .sync_lighting_bake_panel(crate::lighting_bake_panel::runtime_view(runtime));
                 workbench.sync(
                     runtime.layout(),
                     &self.scene,
@@ -494,8 +510,18 @@ impl NativeEditorApplication {
                             crate::native_workbench::NativeWorkbenchIntent::AgentSettingsChanged(
                                 settings,
                             ) => {
+                                self.attached_host
+                                    .set_enabled(settings.allow_external_agents);
                                 self.settings_state = settings;
                                 persist_agent_settings = true;
+                            }
+                            crate::native_workbench::NativeWorkbenchIntent::RestartAttachHost => {
+                                if let Err(error) = self.attached_host.restart() {
+                                    tracing::warn!(
+                                        %error,
+                                        "could not restart the attached editor endpoint"
+                                    );
+                                }
                             }
                             crate::native_workbench::NativeWorkbenchIntent::ImportAssetFile => {
                                 if let Some(path) = crate::folder_picker::pick_asset_file() {
@@ -881,6 +907,14 @@ impl NativeEditorApplication {
                     );
                 }
             }
+            if !self.settings_open
+                && !self.exit_confirmation_open
+                && self.workbench.as_ref().is_some_and(|workbench| {
+                    workbench.terrain_cursor_visible()
+                })
+            {
+                cursor_hint = Some(raf_ui::UiCursorIcon::Crosshair);
+            }
             if let Some(cursor) = cursor_hint {
                 if let Some(window) = self.window.as_ref() {
                     window.set_cursor(native_cursor_icon(cursor));
@@ -985,7 +1019,10 @@ impl NativeEditorApplication {
                 }
                 runtime.request_ui_frame();
             }
-            if dispatched.iter().any(|command| command == "terrain.sculpt.toggle") {
+            if dispatched
+                .iter()
+                .any(|command| command == "terrain.sculpt.toggle")
+            {
                 let reference = self
                     .workbench
                     .as_mut()
@@ -1090,6 +1127,9 @@ impl NativeEditorApplication {
 
         let has_active_text_repeat =
             self.has_active_text_repeat(loading_active, exit_confirmation_was_open);
+        // Resolve the palette before borrowing the runtime; Electron and PCB
+        // canvas sync both need the palette and the mutable runtime at once.
+        let app_palette = self.app_palette();
         let Some(runtime) = self.runtime.as_mut() else {
             return;
         };
@@ -1132,16 +1172,11 @@ impl NativeEditorApplication {
                 return;
             };
             let preview = self.workbench.as_ref().and_then(|workbench| {
-                workbench.animation_preview_scene(
-                    &self.scene,
-                    &runtime.game_viewport().selected,
-                )
+                workbench.animation_preview_scene(&self.scene, &runtime.game_viewport().selected)
             });
             if let Some(canvas) = runtime.render_game_canvas(&self.scene, preview) {
-                let mut layer = studio.compositor_layer(
-                    self.input.scale_factor() as f32,
-                    target_size,
-                );
+                let mut layer =
+                    studio.compositor_layer(self.input.scale_factor() as f32, target_size);
                 let rendered = host.render_editor_layers(
                     compositor,
                     Some(canvas),
@@ -1165,20 +1200,14 @@ impl NativeEditorApplication {
                 let scene_rendered = runtime.scene_rendered_this_frame();
                 let scene_metrics = runtime.graphics().snapshot().last_frame_metrics;
                 let frame_cpu_ms = scene_metrics.frame_cpu_ms;
-                let frame_gpu_ms =
-                    if scene_rendered && scene_metrics.gpu_timing_sampled {
-                        scene_metrics.gpu_frame_ms
-                    } else {
-                        0.0
-                    };
+                let frame_gpu_ms = if scene_rendered && scene_metrics.gpu_timing_sampled {
+                    scene_metrics.gpu_frame_ms
+                } else {
+                    0.0
+                };
                 let presented_at = self.started_at.elapsed().as_secs_f64();
                 let total_cpu_ms = redraw_started_at.elapsed().as_secs_f32() * 1000.0;
-                runtime.finish_frame(
-                    presented_at,
-                    frame_cpu_ms,
-                    frame_gpu_ms,
-                    total_cpu_ms,
-                );
+                runtime.finish_frame(presented_at, frame_cpu_ms, frame_gpu_ms, total_cpu_ms);
                 self.input.begin_frame();
                 if let Some(window) = self.window.as_ref() {
                     window.request_redraw();
@@ -1228,13 +1257,14 @@ impl NativeEditorApplication {
             );
             let canvas_target =
                 electronics_canvas_rect.to_physical(self.input.scale_factor() as f32, target_size);
+            let palette = app_palette;
             sync_electronics_canvas(
                 self.electronics_editor.as_mut(),
                 self.electronics_canvas.as_mut(),
                 &mut self.electronics_frame_key,
                 electronics_canvas_rect,
                 canvas_target,
-                native_palette(self.settings_state.theme),
+                palette,
                 self.input.scale_factor() as f32,
             );
             self.electronics_canvas
@@ -1358,9 +1388,10 @@ impl NativeEditorApplication {
             // Present and publish the resulting surface in this same frame.
             let navigation_panel_changed =
                 workbench.sync_navigation_panel(runtime.navigation().panel_view());
-            let terrain_panel_changed = workbench.sync_terrain_panel(runtime.terrain().panel_view());
-            let lighting_panel_changed =
-                workbench.sync_lighting_bake_panel(crate::lighting_bake_panel::runtime_view(runtime));
+            let terrain_panel_changed =
+                workbench.sync_terrain_panel(runtime.terrain().panel_view());
+            let lighting_panel_changed = workbench
+                .sync_lighting_bake_panel(crate::lighting_bake_panel::runtime_view(runtime));
             refresh_workbench_after_input |=
                 navigation_panel_changed || terrain_panel_changed || lighting_panel_changed;
             if refresh_workbench_after_input {

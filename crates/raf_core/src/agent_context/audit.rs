@@ -523,11 +523,7 @@ pub fn scene_design_audit(
         let renderable_ids = ids
             .iter()
             .copied()
-            .filter(|id| {
-                scene
-                    .get(*id)
-                    .is_some_and(|node| !node.is_folder && node.primitive != Primitive::Empty)
-            })
+            .filter(|id| scene.get(*id).is_some_and(node_is_renderable))
             .collect::<Vec<_>>();
         let references = ids
             .iter()
@@ -578,11 +574,7 @@ pub fn scene_design_audit(
     let renderable = scope
         .iter()
         .copied()
-        .filter(|id| {
-            scene
-                .get(*id)
-                .is_some_and(|node| !node.is_folder && node.primitive != Primitive::Empty)
-        })
+        .filter(|id| scene.get(*id).is_some_and(node_is_renderable))
         .collect::<Vec<_>>();
     let mut aggregate_bounds = None;
     for id in &renderable {
@@ -622,10 +614,15 @@ pub fn scene_design_audit(
                 renderable.len()
             )
         } else {
+            let first = failures
+                .first()
+                .map(String::as_str)
+                .unwrap_or("Inspect verification.failures.");
             format!(
-                "Design audit found {} issue(s) in {} renderable node(s).",
+                "Design audit found {} issue(s) in {} renderable node(s): {}",
                 failures.len(),
-                renderable.len()
+                renderable.len(),
+                first
             )
         },
         json!({
@@ -654,6 +651,14 @@ pub fn scene_design_audit(
         failures,
     });
     result
+}
+
+fn node_is_renderable(node: &SceneNode) -> bool {
+    !node.is_folder
+        && node.visible
+        && (node.primitive != Primitive::Empty
+            || node.mesh_asset.is_some()
+            || node.editable_mesh.is_some())
 }
 
 fn feature_matches(node: &SceneNode, feature: &str) -> bool {

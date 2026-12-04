@@ -130,6 +130,9 @@ fn apply_inspector_commit(
             "restitution" => scalar.is_some_and(|v| (0.0..=1.0).contains(&v)),
             "angular_damping" => scalar.is_some_and(|v| (0.0..=10.0).contains(&v)),
             "gravity_scale" => scalar.is_some_and(|v| (-10.0..=10.0).contains(&v)),
+            "wind_area_m2" => scalar.is_some_and(|v| {
+                (0.0..=raf_core::environment::MAX_WIND_AREA_M2).contains(&v)
+            }),
             "collision_layer" | "collision_mask" => unsigned.is_some(),
             _ => false,
         };
@@ -147,6 +150,7 @@ fn apply_inspector_commit(
                     "restitution" => node.rigid_body.restitution = scalar.unwrap(),
                     "angular_damping" => node.rigid_body.angular_damping = scalar.unwrap(),
                     "gravity_scale" => node.rigid_body.gravity_scale = scalar.unwrap(),
+                    "wind_area_m2" => node.rigid_body.wind_area_m2 = scalar.unwrap(),
                     "collision_layer" => node.collider.collision_layer = unsigned.unwrap(),
                     "collision_mask" => node.collider.collision_mask = unsigned.unwrap(),
                     _ => {}
@@ -1002,6 +1006,10 @@ pub(crate) fn apply_workbench_intents(
                 // Agent settings are copied to the global settings store by
                 // the native application after the workbench input boundary.
             }
+            NativeWorkbenchIntent::RestartAttachHost => {
+                // The native application rebinds the loopback attach listener
+                // after the retained workbench releases its input borrow.
+            }
             NativeWorkbenchIntent::EnvironmentGesture { active } => {
                 runtime.set_environment_gesture(active);
             }
@@ -1018,8 +1026,9 @@ pub(crate) fn apply_workbench_intents(
                     }
                 }
             }
-            NativeWorkbenchIntent::ReplaceEnvironment { settings } => {
+            NativeWorkbenchIntent::ReplaceEnvironment { mut settings } => {
                 let before = scene.clone();
+                settings.wind = scene.environment().wind;
                 if scene.set_environment(settings) {
                     if runtime.environment_gesture_active() {
                         runtime.record_environment_scene_change(before, scene);
@@ -1137,9 +1146,19 @@ pub(crate) fn apply_workbench_intents(
                 ));
             }
             NativeWorkbenchIntent::Terrain(action) => {
-                console_outputs.push(crate::terrain_panel::apply_panel_action(
-                    runtime, scene, action,
-                ));
+                let quiet_brush = match &action {
+                    crate::terrain_panel::TerrainPanelAction::Sculpt { request, .. } => {
+                        !request.dry_run
+                    }
+                    crate::terrain_panel::TerrainPanelAction::Paint { dry_run, .. } => !dry_run,
+                    _ => false,
+                };
+                let output = crate::terrain_panel::apply_panel_action(runtime, scene, action);
+                // Brush feedback belongs to Terrain's own status panel. Keep
+                // explicit previews and non-brush error diagnostics in Console.
+                if !quiet_brush && !output.changed {
+                    console_outputs.push(output);
+                }
             }
             NativeWorkbenchIntent::LightingBake(action) => {
                 console_outputs.push(crate::lighting_bake_panel::apply_panel_action(

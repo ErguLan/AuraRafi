@@ -258,8 +258,7 @@ mod tests {
             });
         let normal =
             UiNode::new("normal", UiNodeKind::Panel).with_layout(UiLayout::fixed(20.0, 24.0));
-        let root =
-            UiNode::row("root", [normal, anchored]).with_layout(UiLayout::fill(UiFlow::Row));
+        let root = UiNode::row("root", [normal, anchored]).with_layout(UiLayout::fill(UiFlow::Row));
         let mut host = CpuUiSurfaceHost::new(
             UiSurface::new("anchors", StudioUiPalette::IndustrialDark, root),
             [0; 4],

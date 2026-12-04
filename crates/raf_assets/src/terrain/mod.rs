@@ -11,6 +11,7 @@ pub mod page;
 pub mod preview;
 pub mod regions;
 pub mod stream;
+pub mod surface_palette;
 pub mod template;
 
 #[cfg(test)]

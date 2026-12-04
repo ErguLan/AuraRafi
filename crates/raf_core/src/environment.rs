@@ -6,6 +6,8 @@ use serde_json::Value;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 mod presets;
+mod wind;
+pub use wind::{WindSettings, MAX_WIND_AREA_M2, MAX_WIND_GUST_HZ, MAX_WIND_SPEED_MPS};
 pub use presets::{environment_presets, EnvironmentPreset};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +169,7 @@ pub struct EnvironmentSettings {
     pub ambient_intensity: f32,
     pub clock: EnvironmentClock,
     pub shadows: ShadowSettings,
+    pub wind: WindSettings,
 }
 impl Default for EnvironmentSettings {
     fn default() -> Self {
@@ -181,6 +184,7 @@ impl Default for EnvironmentSettings {
             ambient_intensity: 0.3,
             clock: Default::default(),
             shadows: Default::default(),
+            wind: WindSettings::default(),
         }
     }
 }
@@ -205,6 +209,66 @@ pub struct EnvironmentProperty {
 }
 use EnvironmentPropertyKind::{Bool, Choice, Color, Number};
 pub const ENVIRONMENT_PROPERTIES: &[EnvironmentProperty] = &[
+    EnvironmentProperty {
+        path: "wind.enabled",
+        label: "lighting.wind_enabled",
+        kind: Bool,
+    },
+    EnvironmentProperty {
+        path: "wind.direction_deg",
+        label: "lighting.wind_direction",
+        kind: Number {
+            min: 0.0,
+            max: 360.0,
+            display_scale: 1.0,
+            step: 1.0,
+        },
+    },
+    EnvironmentProperty {
+        path: "wind.elevation_deg",
+        label: "lighting.wind_elevation",
+        kind: Number {
+            min: -90.0,
+            max: 90.0,
+            display_scale: 1.0,
+            step: 1.0,
+        },
+    },
+    EnvironmentProperty {
+        path: "wind.speed_mps",
+        label: "lighting.wind_speed",
+        kind: Number {
+            min: 0.0,
+            max: MAX_WIND_SPEED_MPS,
+            display_scale: 1.0,
+            step: 0.1,
+        },
+    },
+    EnvironmentProperty {
+        path: "wind.gust_mps",
+        label: "lighting.wind_gust",
+        kind: Number {
+            min: 0.0,
+            max: MAX_WIND_SPEED_MPS,
+            display_scale: 1.0,
+            step: 0.1,
+        },
+    },
+    EnvironmentProperty {
+        path: "wind.gust_hz",
+        label: "lighting.wind_frequency",
+        kind: Number {
+            min: 0.0,
+            max: MAX_WIND_GUST_HZ,
+            display_scale: 1.0,
+            step: 0.05,
+        },
+    },
+    EnvironmentProperty {
+        path: "wind.affects_physics",
+        label: "lighting.wind_physics",
+        kind: Bool,
+    },
     EnvironmentProperty {
         path: "technology",
         label: "lighting.technology",
@@ -553,6 +617,13 @@ impl EnvironmentSettings {
         // Script reads and numeric validation must not serialize the entire world environment.
         use serde_json::json;
         Ok(match path {
+            "wind.enabled" => json!(self.wind.enabled),
+            "wind.direction_deg" => json!(self.wind.direction_deg),
+            "wind.elevation_deg" => json!(self.wind.elevation_deg),
+            "wind.speed_mps" => json!(self.wind.speed_mps),
+            "wind.gust_mps" => json!(self.wind.gust_mps),
+            "wind.gust_hz" => json!(self.wind.gust_hz),
+            "wind.affects_physics" => json!(self.wind.affects_physics),
             "technology" => json!(self.technology),
             "exposure" => json!(self.exposure),
             "sun.toon_softness" => json!(self.sun.toon_softness),
@@ -706,6 +777,7 @@ mod tests {
         let mut legacy = serde_json::to_value(env).unwrap();
         legacy.as_object_mut().unwrap().remove("technology");
         legacy.as_object_mut().unwrap().remove("exposure");
+        legacy.as_object_mut().unwrap().remove("wind");
         legacy["sun"]
             .as_object_mut()
             .unwrap()

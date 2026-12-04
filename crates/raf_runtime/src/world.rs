@@ -4,7 +4,7 @@ use crate::physics::PhysicsWorld;
 use crate::terrain::{RuntimeTerrainSet, TerrainRayHit, TerrainSample, TerrainSetSnapshot};
 use glam::Vec3;
 use raf_core::runtime_config::{
-    two_d_camera_issue, RuntimeCameraPose, RuntimeErrorPolicy, RuntimePreferences,
+    two_d_camera_issue, GameCamera, RuntimeCameraPose, RuntimeErrorPolicy, RuntimePreferences,
 };
 use raf_core::scene::vehicle::{VehicleIssue, VehicleTelemetry, MAX_VEHICLE_TELEMETRY};
 use raf_core::{
@@ -12,9 +12,11 @@ use raf_core::{
     project::ProjectSettings,
     SceneGraph,
 };
+use crate::wire::{RuntimeDiagnostic, RuntimeDiagnosticSeverity};
 use raf_script::{
     navigation_api::NavigationHost, view::RuntimeQuality, AudioCommand, InputSnapshot,
-    RhaiScriptRuntime, ScriptLoadProgress, ScriptRuntimeOptions, ScriptRuntimeReport,
+    RhaiScriptRuntime, ScriptLoadProgress, ScriptLogLevel, ScriptRuntimeOptions,
+    ScriptRuntimeReport,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -74,7 +76,7 @@ pub struct RuntimeWorld {
     physics_debug_loads: Vec<PhysicsDebugLoad>,
     /// Last fixed-tick vehicle telemetry, ordered by scene node index.
     vehicle_telemetry: Vec<VehicleTelemetry>,
-    diagnostics: VecDeque<String>,
+    diagnostics: VecDeque<RuntimeDiagnostic>,
     audio: Vec<AudioCommand>,
     last_reload: Instant,
     focus_paused: bool,
@@ -101,22 +103,17 @@ impl RuntimeWorld {
         instance: Uuid,
         mut scene: SceneGraph,
         root: &std::path::Path,
-        settings: ProjectSettings,
+        mut settings: ProjectSettings,
         preferences: RuntimePreferences,
         cancellation: Arc<AtomicBool>,
         progress: impl FnMut(ScriptLoadProgress),
     ) -> Result<Self, Vec<String>> {
         let preferences = preferences.normalized();
-        settings.runtime.validate_input().map_err(|e| vec![e])?;
-        crate::validation::validate_scene(&scene).map_err(|e| vec![e])?;
-        if let Some(issue) = two_d_camera_issue(&scene, &settings.runtime) {
-            let mut message = issue.message(raf_core::config::Language::English);
-            if let Some(detail) = issue.detail() {
-                message.push_str(": ");
-                message.push_str(&detail);
-            }
-            return Err(vec![message]);
+        let mut preparation_errors = Vec::new();
+        if let Err(error) = settings.runtime.validate_input() {
+            preparation_errors.push(format!("input: {error}"));
         }
+        crate::validation::validate_scene(&scene).map_err(|e| vec![e])?;
         if cancellation.load(Ordering::Relaxed) {
             return Err(vec!["Runtime preparation cancelled".into()]);
         }
@@ -124,9 +121,33 @@ impl RuntimeWorld {
         if scene.len() > entity_limit {
             return Err(vec!["Scene exceeds the configured entity limit".into()]);
         }
-        raf_assets::animation_asset::resolve_scene(root, &mut scene)
-            .map_err(|error| vec![error])?;
-        let animation = AnimationPlayback::prepare(&scene).map_err(|error| vec![error])?;
+        // A missing or stale active camera must never turn into an empty scene.
+        // Prefer the authored camera and report the fallback as a warning.
+        let mut preparation_warnings = Vec::new();
+        select_runtime_camera(
+            &scene,
+            &mut settings,
+            &mut preparation_warnings,
+            &mut preparation_errors,
+        );
+        if let Some(issue) = two_d_camera_issue(&scene, &settings.runtime) {
+            let mut message = issue.message(raf_core::config::Language::English);
+            if let Some(detail) = issue.detail() {
+                message.push_str(": ");
+                message.push_str(&detail);
+            }
+            preparation_errors.push(message);
+        }
+        if let Err(error) = raf_assets::animation_asset::resolve_scene(root, &mut scene) {
+            preparation_errors.push(format!("animation: {error}"));
+        }
+        let animation = match AnimationPlayback::prepare(&scene) {
+            Ok(animation) => animation,
+            Err(error) => {
+                preparation_errors.push(format!("animation: {error}"));
+                AnimationPlayback::default()
+            }
+        };
         let (scripts, report) = if settings.enable_scripting
             && settings.script_execution_mode != ScriptExecutionMode::Disabled
         {
@@ -146,17 +167,19 @@ impl RuntimeWorld {
         } else {
             (None, ScriptRuntimeReport::default())
         };
-        if !report.errors.is_empty() {
-            return Err(report.errors);
-        }
         if cancellation.load(Ordering::Relaxed) {
             return Err(vec!["Runtime preparation cancelled".into()]);
         }
-        let physics = if settings.enable_physics {
-            PhysicsWorld::prepare(&scene)?
+        let (physics, physics_errors) = if settings.enable_physics {
+            PhysicsWorld::prepare_lenient(&scene)
         } else {
-            PhysicsWorld::default()
+            (PhysicsWorld::default(), Vec::new())
         };
+        preparation_errors.extend(
+            physics_errors
+                .into_iter()
+                .map(|error| format!("physics: {error}")),
+        );
         let mut terrain = RuntimeTerrainSet::default();
         let terrain_messages = terrain.prepare(
             &scene,
@@ -205,18 +228,22 @@ impl RuntimeWorld {
             shutdown_started: None,
         };
         world.record(report);
+        for warning in preparation_warnings {
+            world.note_warning(warning);
+        }
+        for error in preparation_errors {
+            world.note_error(error);
+        }
         for message in terrain_messages {
-            world.note(message);
+            world.note_warning(message);
         }
         if let Some(scripts) = &mut world.scripts {
             scripts.set_navigation_host(Some(script_navigation));
         }
         let progress_policy = world.settings.runtime.progress.clone();
-        world
-            .services_mut()
-            .progress
-            .configure(progress_policy)
-            .map_err(|e| vec![e.to_string()])?;
+        if let Err(error) = world.services_mut().progress.configure(progress_policy) {
+            world.note_error(format!("progress: {error}"));
+        }
         if let Some(scripts) = &mut world.scripts {
             scripts.view.active_camera = world.settings.runtime.active_camera;
             scripts.view.view_mode = world.settings.runtime.view_mode;
@@ -302,11 +329,38 @@ impl RuntimeWorld {
     ) -> Option<TerrainRayHit> {
         self.terrain.raycast(origin, direction, max_distance_m)
     }
-    fn note(&mut self, message: String) {
+    fn push_diagnostic(&mut self, diagnostic: RuntimeDiagnostic) {
         if self.diagnostics.len() == 256 {
             self.diagnostics.pop_front();
         }
-        self.diagnostics.push_back(message);
+        self.diagnostics.push_back(diagnostic);
+    }
+
+    fn note(&mut self, message: String) {
+        self.push_diagnostic(RuntimeDiagnostic::info("runtime.note", "runtime", message));
+    }
+
+    /// Records a recoverable runtime problem without changing the phase.
+    /// Structured severity survives to every console instead of relying on a
+    /// display prefix.
+    pub fn note_error(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        self.status.last_error = Some(message.clone());
+        self.push_diagnostic(RuntimeDiagnostic::error(
+            "runtime.error",
+            "runtime",
+            message,
+        ));
+    }
+
+    /// Records a degraded-but-usable condition. Warnings never become
+    /// `last_error`, so `runtime.state` does not report them as script errors.
+    pub fn note_warning(&mut self, message: impl Into<String>) {
+        self.push_diagnostic(RuntimeDiagnostic::warning(
+            "runtime.warning",
+            "runtime",
+            message,
+        ));
     }
     pub fn animation_bones(&self) -> &[(raf_core::scene::SceneNodeId, Uuid)] {
         self.animation.bone_nodes()
@@ -409,9 +463,7 @@ impl RuntimeWorld {
         }
         if let Some(receipt) = self.storage.as_ref().and_then(|s| s.poll()) {
             if let raf_script::services::ProgressOutcome::Failed(error) = &receipt.outcome {
-                if self.diagnostics.len() < 256 {
-                    self.diagnostics.push_back(error.clone());
-                }
+                self.note_error(error.clone());
             }
             self.services_mut().progress.complete(receipt);
         }
@@ -585,9 +637,8 @@ impl RuntimeWorld {
                     .shutdown_started
                     .is_some_and(|time| time.elapsed() >= Duration::from_secs(2))
             {
-                if self.services().progress.busy() && self.diagnostics.len() < 256 {
-                    self.diagnostics
-                        .push_back("progress.write_not_confirmed_on_stop".into());
+                if self.services().progress.busy() {
+                    self.note("progress.write_not_confirmed_on_stop".into());
                 }
                 self.finish_stop();
             }
@@ -653,7 +704,23 @@ impl RuntimeWorld {
         self.status.camera_ready = self.camera_pose().is_some();
         completed == ticks
     }
+    /// Legacy plain-text view of the diagnostic queue.
+    ///
+    /// New hosts should drain structured events so severity and script source
+    /// do not have to be parsed back out of the text.
     pub fn drain_diagnostics(&mut self) -> Vec<String> {
+        self.diagnostics
+            .drain(..)
+            .map(|diagnostic| match diagnostic.severity {
+                RuntimeDiagnosticSeverity::Info => diagnostic.message,
+                RuntimeDiagnosticSeverity::Warning => format!("WARNING: {}", diagnostic.message),
+                RuntimeDiagnosticSeverity::Error => format!("ERROR: {}", diagnostic.message),
+            })
+            .collect()
+    }
+
+    /// Structured diagnostics for the editor console and the inline runtime log.
+    pub fn drain_diagnostic_events(&mut self) -> Vec<RuntimeDiagnostic> {
         self.diagnostics.drain(..).collect()
     }
     pub fn drain_audio(&mut self) -> Vec<AudioCommand> {
@@ -683,6 +750,16 @@ impl RuntimeWorld {
                 || self.physics.has_dynamic_bodies()
                 || self.terrain.has_nodes()
                 || self.navigation().is_active()
+                || self.animation.is_active()
+                || (self.settings.particle_runtime.enabled
+                    && self.scene.iter().any(|(id, node)| {
+                        self.scene.is_valid_node(id)
+                            && node.particle_system.as_ref().is_some_and(|particles| {
+                                particles.visible
+                                    && particles.playback
+                                        == raf_core::scene::ParticlePlayback::Playing
+                            })
+                    }))
                 || self.scene.environment().advanced(1.0) != *self.scene.environment())
     }
     pub fn presentation_environment(&self) -> raf_core::environment::EnvironmentSettings {
@@ -942,6 +1019,7 @@ impl RuntimeWorld {
             let gravity = self.physics_gravity();
             if self.settings.runtime.advanced_physics {
                 self.animation.drive_bodies(&mut self.scene);
+                crate::wind::step(&mut self.scene, self.status.elapsed_seconds, dt);
             }
             self.sample_physics_debug_loads();
             self.step_vehicles(dt, &input);
@@ -1015,15 +1093,56 @@ impl RuntimeWorld {
         if let Some(error) = report.errors.last() {
             self.status.last_error = Some(error.clone());
         }
-        for message in report
-            .logs
-            .into_iter()
-            .chain(report.errors.into_iter().map(|e| format!("ERROR: {e}")))
-        {
-            if self.diagnostics.len() == 256 {
-                self.diagnostics.pop_front();
+        let at_ms = (self.status.elapsed_seconds.max(0.0) * 1000.0).round() as u64;
+        if report.log_entries.is_empty() {
+            for message in report.logs {
+                self.push_diagnostic(
+                    RuntimeDiagnostic::info("runtime.script.log", "runtime", message).at_ms(at_ms),
+                );
             }
-            self.diagnostics.push_back(message);
+        } else {
+            for log in report.log_entries {
+                let (code, severity) = match log.level {
+                    ScriptLogLevel::Info => {
+                        ("runtime.script.log", RuntimeDiagnosticSeverity::Info)
+                    }
+                    ScriptLogLevel::Warning => {
+                        ("runtime.script.warning", RuntimeDiagnosticSeverity::Warning)
+                    }
+                    ScriptLogLevel::Error => {
+                        ("runtime.script.error", RuntimeDiagnosticSeverity::Error)
+                    }
+                };
+                let source = if log.script_file.is_empty() {
+                    "runtime".to_string()
+                } else {
+                    log.script_file
+                };
+                let detail = if log.owner.is_empty() {
+                    log.hook
+                } else {
+                    format!("{} / {}", log.owner, log.hook)
+                };
+                self.push_diagnostic(
+                    RuntimeDiagnostic::new(code, severity, source, log.message)
+                        .detail(detail)
+                        .at_ms(at_ms),
+                );
+            }
+        }
+        for error in report.errors {
+            let source = error
+                .split_once(": ")
+                .filter(|(prefix, _)| {
+                    prefix.ends_with(".rhai")
+                        || prefix.ends_with(".wasm")
+                        || prefix.starts_with("session:")
+                })
+                .map(|(prefix, _)| prefix.to_string())
+                .unwrap_or_else(|| "runtime".to_string());
+            self.push_diagnostic(
+                RuntimeDiagnostic::error("runtime.script.error", source, error).at_ms(at_ms),
+            );
         }
         if let Some(scripts) = &mut self.scripts {
             let audio = scripts.drain_audio();
@@ -1036,7 +1155,10 @@ impl RuntimeWorld {
             }
             self.status.script_instances = scripts.active_script_count();
         }
-        if failed && self.status.phase != RuntimePhase::Stopping {
+        if failed
+            && self.status.phase != RuntimePhase::Stopping
+            && self.status.phase != RuntimePhase::Preparing
+        {
             match self.preferences.error_policy {
                 RuntimeErrorPolicy::Pause => {
                     self.status.phase = RuntimePhase::Paused;
@@ -1128,6 +1250,75 @@ impl RuntimeWorld {
             projection,
         })
     }
+}
+/// Resolves the runtime camera without failing the whole world.
+///
+/// A valid authored active camera wins. A stale or missing reference falls
+/// back to the first usable authored game camera; 2D sessions require an
+/// orthographic camera. The result is written back to project settings so
+/// scripts, terrain and presentation all see the same camera.
+fn select_runtime_camera(
+    scene: &SceneGraph,
+    settings: &mut ProjectSettings,
+    warnings: &mut Vec<String>,
+    errors: &mut Vec<String>,
+) {
+    let two_d = settings.runtime.view_mode.is_2d();
+    let usable = |node: &raf_core::scene::SceneNode| {
+        node.visible
+            && node
+                .game_camera
+                .as_ref()
+                .is_some_and(|camera| usable_game_camera(camera, two_d))
+    };
+    let requested = settings.runtime.active_camera;
+    let requested_node = requested.and_then(|uuid| {
+        scene
+            .iter()
+            .find(|(id, node)| scene.is_valid_node(*id) && node.uuid == uuid && usable(node))
+    });
+    let selected = requested_node.or_else(|| {
+        scene
+            .iter()
+            .find(|(id, node)| scene.is_valid_node(*id) && usable(node))
+    });
+    match selected {
+        Some((_id, node)) => {
+            settings.runtime.active_camera = Some(node.uuid);
+            if requested != Some(node.uuid) {
+                if let Some(requested) = requested {
+                    warnings.push(format!(
+                        "active camera {requested} is unavailable; using '{}'",
+                        node.name
+                    ));
+                } else {
+                    warnings.push(format!("no active camera was set; using '{}'", node.name));
+                }
+            }
+        }
+        None => {
+            settings.runtime.active_camera = None;
+            errors.push("runtime.no_camera: no authored game camera is available".to_string());
+        }
+    }
+}
+
+/// Matches the projection rules used by camera_pose so a camera with invalid
+/// authored values is never selected as the fallback.
+fn usable_game_camera(camera: &GameCamera, two_d: bool) -> bool {
+    valid_projection(camera) && (!two_d || camera.orthographic)
+}
+
+fn valid_projection(camera: &GameCamera) -> bool {
+    camera.fov_degrees.is_finite()
+        && (1.0..179.0).contains(&camera.fov_degrees)
+        && camera.near.is_finite()
+        && camera.far.is_finite()
+        && camera.near > 0.0
+        && camera.far > camera.near
+        && camera.far <= 100_000.0
+        && camera.ortho_scale.is_finite()
+        && camera.ortho_scale > 0.0
 }
 fn vehicle_issue(
     scene: &SceneGraph,
@@ -1594,7 +1785,7 @@ fn on_destroy() { let me = self_node(); me.set_property("cleaned", true); }
         );
     }
     #[test]
-    fn error_pause_aborts_remaining_hooks_and_camera_reference_is_explicit() {
+    fn error_pause_aborts_remaining_hooks_and_camera_fallback_is_local() {
         let fixture = Fixture::new(
             r#"
 fn on_update(dt) { throw "stop tick"; }
@@ -1608,9 +1799,9 @@ fn on_fixed_update(dt) { let me = self_node(); me.set_property("should_not_run",
         node.scripts.push("scripts/main.rhai".into());
         let uuid = node.uuid;
         let mut world = fixture.world(scene);
-        assert!(world.camera_pose().is_none());
-        world.settings.runtime.active_camera = Some(uuid);
-        world.scripts.as_mut().unwrap().view.active_camera = Some(uuid);
+        // The authored camera is resolved during preparation, without a
+        // player/character choice or an editor camera.
+        assert_eq!(world.active_camera_uuid(), Some(uuid));
         assert!(world.camera_pose().is_some());
         world.start();
         world.advance(0.02, &InputSnapshot::default());
@@ -1660,7 +1851,11 @@ fn on_fixed_update(dt) { let me = self_node(); me.set_property("should_not_run",
             "{:?}",
             world.drain_diagnostics()
         );
-        assert!(independent.camera_pose().is_none());
+        // Each world resolves its own fallback; the script activation of the
+        // first world does not leak into the independent runtime.
+        let independent_camera = independent.active_camera_uuid();
+        assert!(independent_camera.is_some());
+        assert!(independent.camera_pose().is_some());
         world.advance(
             0.02,
             &InputSnapshot {
@@ -1681,6 +1876,7 @@ fn on_fixed_update(dt) { let me = self_node(); me.set_property("should_not_run",
             world.active_camera_uuid(),
             Some(world.scene.get(other).unwrap().uuid)
         );
+        assert_eq!(independent.active_camera_uuid(), independent_camera);
         world.scene.remove_node(target);
         world.advance(0.02, &InputSnapshot::default());
         assert_eq!(world.status().phase, RuntimePhase::Running);
@@ -1850,16 +2046,16 @@ fn on_fixed_update(dt) { let me = self_node(); me.set_property("should_not_run",
         let mut world = fixture.world(SceneGraph::new());
         world.attach_graph(&graph).unwrap();
         world.start();
-        let logs = world.drain_diagnostics();
+        let logs = world.drain_diagnostic_events();
         assert_eq!(
-            logs.iter().filter(|s| s.ends_with(": body")).count(),
+            logs.iter().filter(|event| event.message.ends_with("body")).count(),
             3,
             "{logs:?}"
         );
         world.advance(0.04, &InputSnapshot::default());
-        let logs = world.drain_diagnostics();
+        let logs = world.drain_diagnostic_events();
         assert_eq!(
-            logs.iter().filter(|s| s.ends_with(": after")).count(),
+            logs.iter().filter(|event| event.message.ends_with("after")).count(),
             1,
             "{logs:?}"
         );

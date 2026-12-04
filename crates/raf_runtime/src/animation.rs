@@ -251,6 +251,12 @@ impl AnimationPlayback {
         }
     }
 
+    /// True when at least one authored rig is present. The fixed tick samples
+    /// rigs even without scripts, so frame pacing must treat them as active.
+    pub fn is_active(&self) -> bool {
+        !self.rigs.is_empty()
+    }
+
     pub(crate) fn drive_bodies(&self, scene: &mut SceneGraph) {
         for follower in &self.followers {
             follower.drive(scene);

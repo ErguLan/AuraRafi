@@ -20,6 +20,9 @@ use crate::commands::terrain::{
 };
 use crate::native_editor_runtime::NativeEditorRuntime;
 
+/// Maximum interactive pointer ray length in meters.
+pub(crate) const TERRAIN_INTERACTIVE_RAYCAST_METERS: f32 = 4096.0;
+
 /// Sculpt modes exposed by the panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerrainBrushMode {
@@ -119,6 +122,8 @@ pub struct TerrainSculptRequest {
     pub noise_frequency: f32,
     pub noise_seed: u64,
     pub terrace_step_m: f32,
+    /// Relief preset stamped by this request instead of a brush mode.
+    pub preset: Option<String>,
 }
 
 /// One typed action emitted by the retained terrain panel.
@@ -135,6 +140,9 @@ pub enum TerrainPanelAction {
         overwrite: bool,
     },
     Refresh {
+        reference: String,
+    },
+    InstallStarterPalette {
         reference: String,
     },
     Sculpt {
@@ -164,6 +172,11 @@ pub enum TerrainPanelAction {
         dry_run: bool,
     },
     Cancel,
+    /// Undo or redo one committed terrain history entry for the active asset.
+    Undo {
+        reference: String,
+        forward: bool,
+    },
     ApplyNode {
         reference: String,
         seed: u64,
@@ -206,6 +219,64 @@ fn output_changed(runtime: &mut NativeEditorRuntime) {
     runtime.request_canvas_frame();
 }
 
+/// Which preview refresh one applied command needs.
+///
+/// Only structural operations reset the whole preview. Authored page edits
+/// either push their in-memory pages (sculpt) or reload the touched chunks on
+/// the worker-first path (paint), keeping worker pools and unrelated pages
+/// alive.
+enum TerrainPreviewUpdate {
+    None,
+    Chunks(Vec<raf_core::terrain::ChunkCoord>),
+    Full,
+}
+
+fn affected_chunks(output: &CommandOutput) -> Vec<raf_core::terrain::ChunkCoord> {
+    output
+        .json
+        .get("chunks")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let x = row.get("x").and_then(Value::as_i64)? as i32;
+                    let z = row.get("z").and_then(Value::as_i64)? as i32;
+                    Some(raf_core::terrain::ChunkCoord::new(x, z))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn apply_preview_update(
+    runtime: &mut NativeEditorRuntime,
+    output: &CommandOutput,
+    update: TerrainPreviewUpdate,
+) {
+    match update {
+        TerrainPreviewUpdate::None => {}
+        TerrainPreviewUpdate::Chunks(chunks) => {
+            let reference = output
+                .json
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if reference.is_empty() || chunks.is_empty() {
+                runtime.game_viewport_mut().invalidate_terrain_preview();
+            } else {
+                runtime
+                    .game_viewport_mut()
+                    .refresh_terrain_pages(&reference, &chunks);
+            }
+        }
+        TerrainPreviewUpdate::Full => {
+            runtime.game_viewport_mut().invalidate_terrain_preview();
+        }
+    }
+    runtime.request_canvas_frame();
+}
+
 /// Applies one panel action. Asset mutations go through the same commands as
 /// the Console; bake runs on the bounded worker.
 pub fn apply_panel_action(
@@ -213,6 +284,14 @@ pub fn apply_panel_action(
     scene: &mut raf_core::scene::SceneGraph,
     action: TerrainPanelAction,
 ) -> CommandOutput {
+    // Every non-sculpt action ends the open interactive stroke first so page
+    // order, undo order and later commands always observe committed heights.
+    if !matches!(
+        action,
+        TerrainPanelAction::Sculpt { .. } | TerrainPanelAction::SetDebug { .. }
+    ) {
+        runtime.terrain_mut().flush_stroke();
+    }
     let root = runtime
         .terrain()
         .project_root()
@@ -246,6 +325,7 @@ pub fn apply_panel_action(
                     "height_scale": height_scale_m,
                     "base_height": base_height_m,
                     "overwrite": overwrite,
+                    "starter_palette": true,
                 }),
             );
             let output = crate::commands::terrain::execute(&command, Some(root.as_path()));
@@ -278,20 +358,82 @@ pub fn apply_panel_action(
             }
             output
         }
+        TerrainPanelAction::InstallStarterPalette { reference } => {
+            let Some(root) = root else {
+                return panel_error(runtime, "Terrain authoring requires an open project.");
+            };
+            let command = parsed_command(
+                "terrain.root.update",
+                json!({"path": reference, "starter_palette": true}),
+            );
+            let output = crate::commands::terrain::execute_with_scene(
+                &command,
+                Some(root.as_path()),
+                scene,
+            );
+            apply_command_result(runtime, &output, false, TerrainPreviewUpdate::Full);
+            if output.changed {
+                runtime.terrain_mut().set_reference(reference);
+                let _ = runtime.terrain_mut().refresh();
+            }
+            output
+        }
         TerrainPanelAction::Sculpt { reference, request } => {
             let Some(root) = root else {
                 return panel_error(runtime, "Terrain authoring requires an open project.");
             };
             let reference = reference.trim().to_string();
             let [x, z] = resolve_brush_xz(runtime, scene, &reference, request.x, request.z);
-            let args = sculpt_arguments(&reference, &request, x, z);
+            let mut args = sculpt_arguments(&reference, &request, x, z);
+            // Interactive dabs join one stroke session: the command mutates the
+            // touched pages in memory and the stroke is committed once by the
+            // terrain worker poll. A relief stamp is one completed gesture, so
+            // it goes through the synchronous path and returns its own undo
+            // token for that single stamp.
+            let stamp = request.preset.is_some();
+            let stroke_id = if request.dry_run || stamp {
+                None
+            } else {
+                let id = runtime.terrain_mut().interactive_sculpt_stroke_id();
+                args["interactive"] = json!(true);
+                args["stroke_id"] = json!(id.clone());
+                Some(id)
+            };
             let command = parsed_command("terrain.sculpt", args);
             let output = crate::commands::terrain::execute_with_scene(
                 &command,
                 Some(root.as_path()),
                 scene,
             );
-            apply_command_result(runtime, &output, request.dry_run);
+            if let Some(stroke_id) = stroke_id.as_deref() {
+                let edits =
+                    crate::commands::terrain::take_interactive_preview(stroke_id, &reference);
+                if !edits.is_empty() {
+                    runtime
+                        .game_viewport_mut()
+                        .apply_terrain_page_edits(&reference, &edits);
+                }
+            }
+            if stroke_id.is_some() {
+                // One stroke publishes one summary when the committer finishes.
+                // Updating the retained workbench per dab recompiled its whole
+                // UI paint at pointer rate; the 3D preview already shows the
+                // live heights and the cursor owns its own layer.
+                if output.level == crate::commands::CommandLevel::Error {
+                    if let Some(error) = output_error(&output) {
+                        runtime.terrain_mut().set_error(error);
+                    }
+                } else {
+                    runtime.terrain_mut().clear_error();
+                }
+            } else {
+                let update = if stamp {
+                    TerrainPreviewUpdate::Chunks(affected_chunks(&output))
+                } else {
+                    TerrainPreviewUpdate::None
+                };
+                apply_command_result(runtime, &output, request.dry_run, update);
+            }
             output
         }
         TerrainPanelAction::Paint {
@@ -345,7 +487,12 @@ pub fn apply_panel_action(
                 runtime.terrain_mut().set_error(error.to_string());
                 return CommandOutput::error("Terrain paint fill", error);
             }
-            apply_command_result(runtime, &output, dry_run);
+            apply_command_result(
+                runtime,
+                &output,
+                dry_run,
+                TerrainPreviewUpdate::Chunks(affected_chunks(&output)),
+            );
             output
         }
         TerrainPanelAction::Bake {
@@ -465,6 +612,31 @@ pub fn apply_panel_action(
                 vec!["Terrain bake cancelled.".to_string()],
                 json!({"ok": true, "job": "cancelled"}),
             )
+        }
+        TerrainPanelAction::Undo { reference, forward } => {
+            let Some(root) = root else {
+                return panel_error(runtime, "Terrain authoring requires an open project.");
+            };
+            let reference = reference.trim().to_string();
+            if reference.is_empty() {
+                return panel_error(runtime, "Choose a .rterrain asset first.");
+            }
+            let command = parsed_command(
+                if forward { "terrain.redo" } else { "terrain.undo" },
+                json!({"path": reference}),
+            );
+            let output = crate::commands::terrain::execute_with_scene(
+                &command,
+                Some(root.as_path()),
+                scene,
+            );
+            if output.changed {
+                runtime.terrain_mut().set_reference(reference.clone());
+                let _ = runtime.terrain_mut().refresh();
+                crate::native_workbench::invalidate_terrain_hover_cache();
+            }
+            apply_command_result(runtime, &output, false, TerrainPreviewUpdate::Full);
+            output
         }
         TerrainPanelAction::ApplyNode {
             reference,
@@ -641,7 +813,12 @@ pub fn apply_panel_action(
     }
 }
 
-fn apply_command_result(runtime: &mut NativeEditorRuntime, output: &CommandOutput, dry_run: bool) {
+fn apply_command_result(
+    runtime: &mut NativeEditorRuntime,
+    output: &CommandOutput,
+    dry_run: bool,
+    preview: TerrainPreviewUpdate,
+) {
     if output.level == crate::commands::CommandLevel::Error {
         if let Some(error) = output_error(output) {
             runtime.terrain_mut().set_error(error);
@@ -653,7 +830,7 @@ fn apply_command_result(runtime: &mut NativeEditorRuntime, output: &CommandOutpu
             runtime.terrain_mut().set_last_operation(operation);
         }
         runtime.terrain_mut().clear_error();
-        output_changed(runtime);
+        apply_preview_update(runtime, output, preview);
     }
 }
 
@@ -778,6 +955,9 @@ pub(crate) fn sculpt_arguments(
     }
     if let Some(target) = request.target_height {
         args["target_height"] = json!(target);
+    }
+    if let Some(preset) = request.preset.as_deref().filter(|preset| !preset.trim().is_empty()) {
+        args["preset"] = json!(preset);
     }
     args
 }
@@ -914,9 +1094,12 @@ pub fn terrain_local_to_world(matrix: Mat4, local: [f32; 3]) -> Vec3 {
     matrix.transform_point3(Vec3::new(local[0], local[1], local[2]))
 }
 
-/// Runs `terrain.raycast` for a terrain-local ray and records failures on the
-/// terrain runtime. Success returns the command JSON so the caller can use the
-/// authoritative hit point and height.
+/// Resolves a terrain-local pointer ray to a surface hit.
+///
+/// The resident preview pages are the same surface the brush cursor shows, so
+/// the interactive pick uses that raycast first and never loads the manifest or
+/// marches the disk-backed command path on every press/drag. The command path
+/// remains the fallback for headless hosts, cold streaming and empty regions.
 pub fn raycast_terrain(
     runtime: &mut NativeEditorRuntime,
     reference: &str,
@@ -924,6 +1107,51 @@ pub fn raycast_terrain(
     origin: [f32; 3],
     direction: [f32; 3],
 ) -> CommandOutput {
+    let reference = reference.trim().to_string();
+    if reference.is_empty() {
+        return panel_error(runtime, "Choose a .rterrain asset first.");
+    }
+    let fast = runtime.game_viewport().terrain_raycast_asset(
+        &reference,
+        Vec3::from_array(origin),
+        Vec3::from_array(direction),
+        TERRAIN_INTERACTIVE_RAYCAST_METERS,
+    );
+    if fast.authoritative {
+        let data = match fast.hit {
+            Some(hit) => json!({
+                "ok": true,
+                "path": reference,
+                "hit": true,
+                "point": [hit.point.x, hit.point.y, hit.point.z],
+                "normal": [hit.normal.x, hit.normal.y, hit.normal.z],
+                "height_m": hit.height_m,
+                "distance_m": hit.distance_m,
+                "region": Value::Null,
+                "chunk": {"x": hit.chunk.x, "z": hit.chunk.z},
+                "lod": lod,
+                "preview": true,
+                "scene_changed": false,
+            }),
+            None => json!({
+                "ok": true,
+                "path": reference,
+                "hit": false,
+                "lod": lod,
+                "preview": true,
+                "scene_changed": false,
+            }),
+        };
+        let lines = vec![if data["hit"] == json!(true) {
+            format!(
+                "Raycast hit the resident terrain preview at {:.2} m.",
+                data["distance_m"].as_f64().unwrap_or(0.0)
+            )
+        } else {
+            "Raycast found no resident terrain surface.".to_string()
+        }];
+        return CommandOutput::info("terrain.raycast", lines, data);
+    }
     let Some(root) = runtime
         .terrain()
         .project_root()
@@ -931,10 +1159,6 @@ pub fn raycast_terrain(
     else {
         return panel_error(runtime, "Terrain authoring requires an open project.");
     };
-    let reference = reference.trim().to_string();
-    if reference.is_empty() {
-        return panel_error(runtime, "Choose a .rterrain asset first.");
-    }
     let command = parsed_command(
         "terrain.raycast",
         json!({
@@ -942,7 +1166,7 @@ pub fn raycast_terrain(
             "origin": origin,
             "direction": direction,
             "lod": lod,
-            "max_distance": 4096.0,
+            "max_distance": TERRAIN_INTERACTIVE_RAYCAST_METERS,
         }),
     );
     let output = crate::commands::terrain::execute(&command, Some(root.as_path()));
@@ -1020,7 +1244,17 @@ mod tests {
             noise_frequency: 0.25,
             noise_seed: 77,
             terrace_step_m: 3.5,
+            preset: None,
         }
+    }
+
+    #[test]
+    fn stamp_arguments_carry_the_relief_preset() {
+        let mut request = request(TerrainBrushMode::Raise);
+        request.preset = Some("mountain".to_string());
+        let args = sculpt_arguments("terrain/a.rterrain", &request, 4.0, 6.0);
+        assert_eq!(args["preset"].as_str(), Some("mountain"));
+        assert_eq!(args["mode"].as_str(), Some("raise"));
     }
 
     #[test]

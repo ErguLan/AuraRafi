@@ -1,3 +1,4 @@
+mod patch;
 mod pipeline;
 mod window;
 
@@ -16,8 +17,8 @@ use crate::{
         BakedLighting, BAKED_PAGE_DIMENSION, BAKED_PROBE_VECS, BAKED_SLOT_TABLE_BYTES,
         MAX_BAKED_PAGES, MAX_BAKED_PROBE_RECORDS, MAX_BAKED_PROBE_VOLUMES,
     },
-    AdapterInfo, Backend, Batch, DrawMode, Error, Frame, FrameMetrics, FramePlan, Instance, Output,
-    ResourcePatch, Result, Vertex, Workload, LOCAL_SHADOW_RECORD_VECS,
+    AdapterInfo, Backend, Batch, DrawMode, Error, Frame, FrameMetrics, FramePlan, Output,
+    ResourcePatch, Result, Workload, LOCAL_SHADOW_RECORD_VECS,
 };
 
 use pipeline::Pipelines;
@@ -49,6 +50,9 @@ pub struct Metal {
     /// gets a one-texel depth dummy and a zeroed record table.
     local_shadow_atlas: Texture,
     local_shadow_records: Buffer,
+    /// Frame patch batch. Shared buffers are written in place; texture patches
+    /// share one blit command buffer and one completion wait.
+    patch_batch: patch::Batch,
 }
 
 const BAKED_PROBE_STRIDE: usize =
@@ -241,6 +245,7 @@ impl Metal {
                 baked,
                 local_shadow_atlas,
                 local_shadow_records,
+                patch_batch: patch::Batch::new(),
             })
         })
     }
@@ -461,77 +466,7 @@ impl Backend for Metal {
     }
 
     unsafe fn patch(&mut self, resident: &mut Resident, patch: ResourcePatch<'_>) -> Result<()> {
-        self.wait()?;
-        match patch {
-            ResourcePatch::Vertices { first, data } => write_buffer(
-                &resident.vertices,
-                first as usize * size_of::<Vertex>(),
-                bytemuck::cast_slice(data),
-            ),
-            ResourcePatch::Instances { first, data } => write_buffer(
-                &resident.instances,
-                first as usize * size_of::<Instance>(),
-                bytemuck::cast_slice(data),
-            ),
-            ResourcePatch::Mesh {
-                vertex_first,
-                vertices,
-                index_first,
-                indices,
-            } => {
-                let index_buffer = resident
-                    .indices
-                    .as_ref()
-                    .ok_or(Error::Invalid("no index stream"))?;
-                write_buffer(
-                    &resident.vertices,
-                    vertex_first as usize * size_of::<Vertex>(),
-                    bytemuck::cast_slice(vertices),
-                )?;
-                write_buffer(
-                    index_buffer,
-                    index_first as usize * size_of::<u32>(),
-                    bytemuck::cast_slice(indices),
-                )
-            }
-            ResourcePatch::Texture {
-                index,
-                origin,
-                size,
-                rgba,
-            } => autoreleasepool(|| {
-                let row = size[0] as usize * 4;
-                let pitch = row.div_ceil(BLIT_ROW_ALIGNMENT) * BLIT_ROW_ALIGNMENT;
-                let staging = self.device.new_buffer(
-                    (pitch * size[1] as usize) as u64,
-                    MTLResourceOptions::StorageModeShared,
-                );
-                for (y, source) in rgba.chunks_exact(row).enumerate() {
-                    write_buffer(&staging, y * pitch, source)?;
-                }
-                let command = self.queue.new_command_buffer();
-                let blit = command.new_blit_command_encoder();
-                blit.copy_from_buffer_to_texture(
-                    &staging,
-                    0,
-                    pitch as u64,
-                    0,
-                    extent(size),
-                    &resident.textures[index as usize],
-                    0,
-                    0,
-                    MTLOrigin {
-                        x: origin[0].into(),
-                        y: origin[1].into(),
-                        z: 0,
-                    },
-                    MTLBlitOption::empty(),
-                );
-                blit.end_encoding();
-                command.commit();
-                finish(command)
-            }),
-        }
+        patch::record(self, resident, patch)
     }
 
     fn draw(
@@ -729,6 +664,8 @@ impl Backend for Metal {
     }
 
     fn wait(&mut self) -> Result<()> {
+        // Closes the frame patch batch (one blit command buffer) first.
+        patch::flush(self)?;
         match self.pending.take() {
             Some(command) => finish(&command),
             None => Ok(()),

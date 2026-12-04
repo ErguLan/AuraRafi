@@ -1,4 +1,4 @@
 interface:
   display_name: "Raf Game Authoring"
   short_description: "Create and validate game scenes and scripts"
-  default_prompt: "Use Raf attached authoring tools to inspect, preview, create, and verify a game scene without Play or Runtime."
+  default_prompt: "Use Raf attached authoring tools to inspect, preview, create, and verify a game scene. Capture and state are read-only; play, pause, step, and stop require explicit confirmation."

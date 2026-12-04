@@ -1,8 +1,18 @@
 //! Bounded background worker for terrain bake jobs.
 //!
-//! Terrain sculpt and paint strokes are single-page-batch operations and run on
-//! the editor thread. Full bakes can write thousands of pages, so the panel
-//! submits them here and polls one non-blocking receiver per frame.
+//! Full bakes can write thousands of pages, so the panel submits them here and
+//! polls one non-blocking receiver per frame. The same module owns the bounded
+//! summary worker (manifest census off the redraw) and the ordered stroke
+//! committer that persists interactive strokes without blocking the editor
+//! thread and without depending on a future frame.
+
+pub mod commit;
+pub mod summary;
+
+pub use commit::{TerrainStrokeCommitFinished, TerrainStrokeCommitState};
+pub use summary::{
+    TerrainSummaryFinished, TerrainSummaryKey, TerrainSummaryPayload, TerrainSummaryState,
+};
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};

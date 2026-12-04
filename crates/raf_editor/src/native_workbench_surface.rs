@@ -89,7 +89,9 @@ impl NativeGameWorkbench {
                     "agent_workspace.title",
                     "agent.workspace",
                     &self.palette.tokens(),
-                ),
+                )
+                .with_icon(raf_ui::UiIcon::new(UiIconId::ChevronRight))
+                .with_tooltip_key("agent_workspace.go_forward"),
             );
         }
         if self.project_type == ProjectType::Game {
@@ -371,7 +373,7 @@ impl NativeGameWorkbench {
                     .with_single_line(true);
                     atlas.measure_prefix_width(&request, text, text.chars().count())
                 };
-                build_viewport_toolbar_surface_measured(
+                let mut toolbar = build_viewport_toolbar_surface_measured(
                     self.palette,
                     toolbar_state,
                     toolbar_width,
@@ -380,7 +382,13 @@ impl NativeGameWorkbench {
                     measure_text,
                     toolbar_state.actions_menu_open,
                 )
-                .0
+                .0;
+                if !selected.is_empty() {
+                    toolbar.root = toolbar.root.with_child(
+                        crate::panels::viewport_toolbar_surface::agent_selection_button(self.palette),
+                    );
+                }
+                toolbar
             },
             if self.project_type == ProjectType::Electronics {
                 layout.electronics_toolbar_rect()
@@ -940,6 +948,7 @@ impl NativeGameWorkbench {
                             region_points: self.terrain_workspace.region().points(),
                             measure: self.terrain_workspace.measure(),
                             sculpt: self.terrain_workspace.sculpt_settings(),
+                            brush: self.terrain_workspace.brush().clone(),
                             language: self.agent_panel.borrow().language,
                         };
                         crate::panels::terrain_surface::build_terrain_surface(
@@ -1543,7 +1552,8 @@ impl NativeGameWorkbench {
             theme: raf_ui::UiTheme::raf_ui(),
             root,
             style_sheet: UiStyleSheet { rules },
-            retained_tooltips: self.project_type == ProjectType::Electronics,
+            retained_tooltips: self.project_type == ProjectType::Electronics
+                || self.terrain_sculpt_active(),
         }
     }
 }

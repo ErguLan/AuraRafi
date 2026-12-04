@@ -2,25 +2,27 @@
 
 use raf_ai::agent_runtime::{AgentStatus, AgentToolResult};
 use raf_ai::chat::{ChatMessage, MessageRole};
+use raf_core::config::Language;
 use raf_core::i18n::t;
 use raf_core::project::ProjectType;
 use raf_render::api_graphic_basic::ui_surface::{
     StudioUiPalette, UiAccessibilityRole, UiAlign, UiEventBinding, UiEventKind, UiFlow, UiIcon,
-    UiIconId, UiIconSize, UiJustify, UiLayout, UiNode, UiNodeKind, UiOverflow, UiRect,
-    UiScrollAxis, UiSizeMode, UiSpacing, UiStyle, UiTextOverflow, UiTextStyle, UiVirtualRange,
+    UiIconId, UiIconSize, UiLayout, UiNode, UiNodeKind, UiOverflow, UiRect, UiScrollAxis,
+    UiSizeMode, UiSpacing, UiStyle, UiTextOverflow, UiTextStyle, UiVirtualRange,
 };
 
 use crate::panels::ai_chat::AgentPanel;
 
 use super::evidence::{plan_review_card, plan_review_from_message};
 use super::layout::{
-    bounded_text, copy_message_button, icon_button, message_chrome_height, short_text, spacer,
-    AgentSurfaceVariant, MessageViewport, DOCK_TOOL_ROW_GAP, DOCK_TOOL_ROW_HEIGHT,
-    HISTORY_OVERSCAN, HISTORY_VIEWPORT_ESTIMATE, MAX_VISIBLE_MESSAGE_CHARS, MESSAGE_TEXT_TILE_GAP,
-    MESSAGE_WIDTH_RATIO, PLAN_REVIEW_HEIGHT, SESSION_DOT_SIZE,
+    bounded_text, copy_message_button, message_chrome_height, short_text, spacer,
+    AgentSurfaceVariant, MessageViewport, ACTIVITY_GROUP_HEIGHT, DOCK_TOOL_ROW_GAP,
+    DOCK_TOOL_ROW_HEIGHT, HISTORY_OVERSCAN, HISTORY_VIEWPORT_ESTIMATE, MAX_VISIBLE_MESSAGE_CHARS,
+    MESSAGE_TEXT_TILE_GAP, PLAN_REVIEW_HEIGHT, SESSION_DOT_SIZE, SESSION_ROW_HEIGHT,
+    SIDEBAR_CTA_HEIGHT, SIDEBAR_HEADER_HEIGHT,
 };
 use super::messages::{
-    display_message_content, estimated_text_tile_height, message_card_with_variant,
+    display_message_content_localized, estimated_text_tile_height, message_card_with_language,
     message_text_tiles,
 };
 
@@ -29,7 +31,7 @@ pub(super) fn build_sidebar(
     panel: &AgentPanel,
     width: f32,
     height: f32,
-    variant: AgentSurfaceVariant,
+    _variant: AgentSurfaceVariant,
 ) -> UiNode {
     let tokens = crate::agent_workspace_surface::workspace_tokens(palette);
     let active = panel.history.active_index;
@@ -38,8 +40,8 @@ pub(super) fn build_sidebar(
         .with_layout(UiLayout {
             flow: UiFlow::Column,
             grow: 1.0,
-            gap: 3.0,
-            padding: UiSpacing::xy(8.0, 8.0),
+            gap: 2.0,
+            padding: UiSpacing::xy(8.0, 4.0),
             overflow: UiOverflow::ScrollY,
             ..UiLayout::default()
         });
@@ -48,8 +50,11 @@ pub(super) fn build_sidebar(
         sessions = sessions.with_child(
             UiNode::new("agent.sessions.empty", UiNodeKind::Label)
                 .with_text_key("app.agent_no_messages")
-                .with_text_style(UiTextStyle::body(tokens.text_muted))
-                .with_layout(UiLayout::fit_content()),
+                .with_text_style(UiTextStyle::button(tokens.text_muted))
+                .with_layout(UiLayout {
+                    padding: UiSpacing::xy(4.0, 6.0),
+                    ..UiLayout::fit_content()
+                }),
         );
     } else {
         for (index, session) in panel.history.sessions.iter().enumerate() {
@@ -61,65 +66,75 @@ pub(super) fn build_sidebar(
                 } else {
                     "agent-session"
                 })
-                .with_layout(if running && variant == AgentSurfaceVariant::Dock {
-                    UiLayout {
-                        flow: UiFlow::Row,
-                        align_items: UiAlign::Center,
-                        gap: 6.0,
-                        grow: 1.0,
-                        width_mode: UiSizeMode::Fill,
-                        height_mode: UiSizeMode::Fixed,
-                        basis: [0.0, 36.0],
-                        padding: UiSpacing::xy(10.0, 8.0),
-                        ..UiLayout::default()
-                    }
+                .with_layout(UiLayout {
+                    flow: UiFlow::Row,
+                    align_items: UiAlign::Center,
+                    gap: 6.0,
+                    grow: 1.0,
+                    width_mode: UiSizeMode::Fill,
+                    height_mode: UiSizeMode::Fixed,
+                    basis: [0.0, SESSION_ROW_HEIGHT],
+                    padding: UiSpacing::xy(if running { 18.0 } else { 8.0 }, 4.0),
+                    overflow: UiOverflow::Clip,
+                    ..UiLayout::default()
+                })
+                .with_text_overflow(UiTextOverflow::Ellipsis)
+                .with_text_style(UiTextStyle::button(if is_active {
+                    tokens.text
                 } else {
-                    UiLayout {
-                        grow: 1.0,
-                        width_mode: UiSizeMode::Fill,
-                        height_mode: UiSizeMode::Fixed,
-                        basis: [0.0, 36.0],
-                        padding: UiSpacing::xy(10.0, 8.0),
-                        ..UiLayout::default()
-                    }
-                });
-            if running && variant == AgentSurfaceVariant::Dock {
-                select = select
-                    .with_child(
-                        UiNode::new(format!("agent.session.dot.{index}"), UiNodeKind::Panel)
-                            .with_layout(UiLayout::fixed(SESSION_DOT_SIZE, SESSION_DOT_SIZE))
-                            .with_style(UiStyle {
-                                fill: tokens.accent_hot,
-                                radius: 3.5,
-                                ..UiStyle::transparent()
-                            })
-                            .with_accessibility_role(UiAccessibilityRole::Status)
-                            .with_tooltip_key("agent_workspace.running"),
-                    )
-                    .with_child(
-                        UiNode::new(format!("agent.session.name.{index}"), UiNodeKind::Label)
-                            .with_text_value(short_text(&session.title, 72))
-                            .with_text_overflow(UiTextOverflow::Ellipsis)
-                            .with_text_style(UiTextStyle::button(if is_active {
-                                tokens.text
-                            } else {
-                                tokens.text_muted
-                            }))
-                            .with_layout(UiLayout {
-                                grow: 1.0,
-                                width_mode: UiSizeMode::Fill,
-                                ..UiLayout::fit_content()
-                            }),
-                    );
-            } else {
-                select = select
-                    .with_text_value(short_text(&session.title, 72))
-                    .with_text_overflow(UiTextOverflow::Ellipsis)
-                    .with_text_style(UiTextStyle::button(if is_active {
-                        tokens.text
-                    } else {
-                        tokens.text_muted
-                    }));
+                    tokens.text_muted
+                }));
+            if !running {
+                select = select.with_text_value(short_text(&session.title, 72));
+            }
+            if is_active {
+                select = select.with_child(
+                    UiNode::new(format!("agent.session.accent.{index}"), UiNodeKind::Panel)
+                        .with_layout(UiLayout::absolute(UiRect::new(
+                            0.0,
+                            0.0,
+                            2.0,
+                            SESSION_ROW_HEIGHT,
+                        )))
+                        .with_style(UiStyle {
+                            fill: tokens.accent_hot,
+                            radius: 1.0,
+                            ..UiStyle::transparent()
+                        }),
+                );
+            }
+            if running {
+                select = select.with_child(
+                    UiNode::new(format!("agent.session.dot.{index}"), UiNodeKind::Panel)
+                        .with_layout(UiLayout::absolute(UiRect::new(
+                            8.0,
+                            (SESSION_ROW_HEIGHT - SESSION_DOT_SIZE) * 0.5,
+                            SESSION_DOT_SIZE,
+                            SESSION_DOT_SIZE,
+                        )))
+                        .with_style(UiStyle {
+                            fill: tokens.positive,
+                            radius: SESSION_DOT_SIZE * 0.5,
+                            ..UiStyle::transparent()
+                        })
+                        .with_accessibility_role(UiAccessibilityRole::Status)
+                        .with_tooltip_key("agent_workspace.running"),
+                );
+                select = select.with_child(
+                    UiNode::new(format!("agent.session.name.{index}"), UiNodeKind::Label)
+                        .with_text_value(short_text(&session.title, 72))
+                        .with_text_overflow(UiTextOverflow::Ellipsis)
+                        .with_text_style(UiTextStyle::button(if is_active {
+                            tokens.text
+                        } else {
+                            tokens.text_muted
+                        }))
+                        .with_layout(UiLayout {
+                            grow: 1.0,
+                            width_mode: UiSizeMode::Fill,
+                            ..UiLayout::fit_content()
+                        }),
+                );
             }
             let select = select
                 .with_accessibility_role(UiAccessibilityRole::Button)
@@ -129,35 +144,77 @@ pub(super) fn build_sidebar(
                     UiEventKind::Click,
                     format!("agent.session.select:{index}"),
                 ));
-            let delete = UiNode::new(format!("agent.session.delete.{index}"), UiNodeKind::Button)
-                .with_class("agent-icon-button")
-                .with_layout(UiLayout::fixed(30.0, 30.0))
-                .with_icon(UiIcon::new(UiIconId::Close).with_size(UiIconSize::Small))
-                .with_tooltip_key("app.agent_delete")
-                .with_accessibility_label_key("app.agent_delete")
-                .with_accessibility_role(UiAccessibilityRole::Button)
-                .focusable()
-                .disabled(panel.session_is_running(index))
-                .with_event(UiEventBinding::command(
-                    UiEventKind::Click,
-                    format!("agent.session.delete:{index}"),
-                ));
-            sessions = sessions.with_child(
-                UiNode::new(format!("agent.session.row.{index}"), UiNodeKind::Toolbar)
-                    .with_class("agent-session-row")
-                    .with_layout({
-                        let mut layout =
-                            UiLayout::fixed(0.0, 36.0).with_width_mode(UiSizeMode::Fill);
-                        layout.flow = UiFlow::Row;
-                        layout.gap = 4.0;
-                        layout.align_items = UiAlign::Center;
-                        layout
-                    })
-                    .with_child(select)
-                    .with_child(delete),
-            );
+            let mut row = UiNode::new(format!("agent.session.row.{index}"), UiNodeKind::Toolbar)
+                .with_class("agent-session-row")
+                .with_layout({
+                    let mut layout =
+                        UiLayout::fixed(0.0, SESSION_ROW_HEIGHT).with_width_mode(UiSizeMode::Fill);
+                    layout.flow = UiFlow::Row;
+                    layout.gap = 2.0;
+                    layout.align_items = UiAlign::Center;
+                    layout
+                })
+                .with_child(select);
+            if is_active {
+                row = row.with_child(
+                    UiNode::new(format!("agent.session.delete.{index}"), UiNodeKind::Button)
+                        .with_class("agent-session-delete")
+                        .with_layout(UiLayout::fixed(22.0, 22.0))
+                        .with_icon(UiIcon::new(UiIconId::Close).with_size(UiIconSize::Small))
+                        .with_tooltip_key("app.agent_delete")
+                        .with_accessibility_label_key("app.agent_delete")
+                        .with_accessibility_role(UiAccessibilityRole::Button)
+                        .focusable()
+                        .disabled(panel.session_is_running(index))
+                        .with_event(UiEventBinding::command(
+                            UiEventKind::Click,
+                            format!("agent.session.delete:{index}"),
+                        )),
+                );
+            }
+            sessions = sessions.with_child(row);
         }
     }
+
+    let header = UiNode::new("agent.sidebar.header", UiNodeKind::Toolbar)
+        .with_class("agent-sidebar-header")
+        .with_layout(UiLayout {
+            flow: UiFlow::Row,
+            align_items: UiAlign::Center,
+            padding: UiSpacing::xy(12.0, 0.0),
+            ..UiLayout::fixed(0.0, SIDEBAR_HEADER_HEIGHT).with_width_mode(UiSizeMode::Fill)
+        })
+        .with_child(
+            UiNode::new("agent.sessions.title", UiNodeKind::Label)
+                .with_text_value(t("app.agent_sessions", panel.language).to_uppercase())
+                .with_text_style(UiTextStyle::button(tokens.text_muted).with_size(11.0))
+                .with_text_overflow(UiTextOverflow::Ellipsis)
+                .with_accessibility_label_key("app.agent_sessions")
+                .with_layout(UiLayout::fit_content()),
+        );
+    let new_chat = UiNode::new("agent.sidebar.new", UiNodeKind::Button)
+        .with_class("agent-new-chat")
+        .with_layout(UiLayout {
+            flow: UiFlow::Row,
+            align_items: UiAlign::Center,
+            gap: 6.0,
+            padding: UiSpacing::xy(8.0, 0.0),
+            width_mode: UiSizeMode::Fill,
+            height_mode: UiSizeMode::Fixed,
+            basis: [0.0, SIDEBAR_CTA_HEIGHT],
+            ..UiLayout::default()
+        })
+        .with_icon(UiIcon::new(UiIconId::Add).with_size(UiIconSize::Small))
+        .with_text_key("app.agent_new_chat")
+        .with_text_style(UiTextStyle::button(tokens.text))
+        .with_text_overflow(UiTextOverflow::Ellipsis)
+        .with_accessibility_label_key("app.agent_new_chat")
+        .with_accessibility_role(UiAccessibilityRole::Button)
+        .focusable()
+        .with_event(UiEventBinding::command(
+            UiEventKind::Click,
+            "agent.new-chat",
+        ));
 
     let mut sidebar_layout = UiLayout::absolute(UiRect::new(0.0, 0.0, width, height));
     sidebar_layout.flow = UiFlow::Column;
@@ -165,28 +222,15 @@ pub(super) fn build_sidebar(
     UiNode::new("agent.sidebar", UiNodeKind::Panel)
         .with_class("agent-sidebar")
         .with_layout(sidebar_layout)
+        .with_child(header)
         .with_child(
-            UiNode::new("agent.sidebar.header", UiNodeKind::Toolbar)
-                .with_class("agent-sidebar-header")
+            UiNode::new("agent.sidebar.new.wrap", UiNodeKind::Panel)
                 .with_layout(UiLayout {
-                    flow: UiFlow::Row,
-                    align_items: UiAlign::Center,
-                    justify_content: UiJustify::SpaceBetween,
-                    padding: UiSpacing::xy(12.0, 8.0),
-                    ..UiLayout::fixed(0.0, 48.0).with_width_mode(UiSizeMode::Fill)
+                    flow: UiFlow::Column,
+                    padding: UiSpacing::xy(8.0, 0.0),
+                    ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
                 })
-                .with_child(
-                    UiNode::new("agent.sessions.title", UiNodeKind::Label)
-                        .with_text_key("app.agent_sessions")
-                        .with_text_style(UiTextStyle::panel_title(tokens.text))
-                        .with_layout(UiLayout::fit_content()),
-                )
-                .with_child(icon_button(
-                    "agent.sidebar.new",
-                    UiIconId::Add,
-                    "app.agent_new_chat",
-                    "agent.new-chat",
-                )),
+                .with_child(new_chat),
         )
         .with_child(sessions)
 }
@@ -276,24 +320,28 @@ pub(super) fn activity_group(
     expanded: bool,
 ) -> UiNode {
     let tokens = crate::agent_workspace_surface::workspace_tokens(palette);
+    let summary = t("agent_workspace.activity_summary", panel.language)
+        .replace("{count}", &count.to_string());
     UiNode::new(format!("agent.activity.{}", message.id), UiNodeKind::Button)
-        .with_class("agent-tool-row")
+        .with_class("agent-activity-group")
         .with_icon(
             UiIcon::new(if expanded {
                 UiIconId::ChevronDown
             } else {
                 UiIconId::ChevronRight
             })
-            .with_size(UiIconSize::Small),
+            .with_size(UiIconSize::Toolbar)
+            .with_tint(tokens.text_muted),
         )
-        .with_text_value(format!(
-            "{count} {}",
-            t("agent.activity.group", panel.language)
-        ))
+        .with_text_value(summary)
         .with_text_style(UiTextStyle::button(tokens.text_muted))
+        .with_text_overflow(UiTextOverflow::Ellipsis)
         .with_layout(UiLayout {
+            gap: 6.0,
             padding: UiSpacing::xy(8.0, 4.0),
-            ..UiLayout::fixed(0.0, DOCK_TOOL_ROW_HEIGHT).with_width_mode(UiSizeMode::Fill)
+            min_size: [0.0, ACTIVITY_GROUP_HEIGHT],
+            max_size: [0.0, ACTIVITY_GROUP_HEIGHT],
+            ..UiLayout::fixed(0.0, ACTIVITY_GROUP_HEIGHT).with_width_mode(UiSizeMode::Fill)
         })
         .with_accessibility_role(UiAccessibilityRole::Button)
         .with_accessibility_expanded(expanded)
@@ -350,7 +398,7 @@ pub(super) fn build_history(
     let message_heights = entries
         .iter()
         .map(|entry| match entry {
-            HistoryEntry::Activity { .. } => DOCK_TOOL_ROW_HEIGHT,
+            HistoryEntry::Activity { .. } => ACTIVITY_GROUP_HEIGHT,
             HistoryEntry::Plan(_) => PLAN_REVIEW_HEIGHT,
             HistoryEntry::Reasoning(index) => {
                 if panel
@@ -362,11 +410,12 @@ pub(super) fn build_history(
                     DOCK_TOOL_ROW_HEIGHT
                 }
             }
-            HistoryEntry::Message(index) => estimated_message_height_with_variant(
+            HistoryEntry::Message(index) => estimated_message_height_with_language(
                 messages[*index],
                 width,
                 variant,
                 tool_expansion(messages[*index]),
+                panel.language,
             ),
         })
         .collect::<Vec<_>>();
@@ -420,6 +469,7 @@ pub(super) fn build_history(
         );
     } else {
         let mut message_top = top_height + if top_height > 0.0 { 8.0 } else { 0.0 };
+        let mut activity_first = None;
         for (entry_index, entry) in entries
             .iter()
             .enumerate()
@@ -428,13 +478,21 @@ pub(super) fn build_history(
         {
             let viewport =
                 MessageViewport::for_message(scroll_offset, HISTORY_VIEWPORT_ESTIMATE, message_top);
-            scroll = scroll.with_child(match entry {
+            if let HistoryEntry::Activity { first, .. } = entry {
+                activity_first = Some(*first);
+            } else if let HistoryEntry::Message(index) = entry {
+                if messages[*index].role == MessageRole::User {
+                    activity_first = None;
+                }
+            }
+            let node = match entry {
                 HistoryEntry::Activity {
                     first,
                     count,
                     expanded,
                 } => activity_group(palette, panel, messages[*first], *count, *expanded),
                 HistoryEntry::Plan(index) => {
+                    activity_first = None;
                     if let Some(review) = plan_review_from_message(messages[*index]) {
                         plan_review_card(palette, panel, &review, width, *index)
                     } else {
@@ -442,7 +500,7 @@ pub(super) fn build_history(
                     }
                 }
                 HistoryEntry::Reasoning(index) => reasoning_entry(palette, panel, messages[*index]),
-                HistoryEntry::Message(index) => message_card_with_variant(
+                HistoryEntry::Message(index) => message_card_with_language(
                     palette,
                     messages[*index],
                     width,
@@ -450,7 +508,32 @@ pub(super) fn build_history(
                     viewport,
                     variant,
                     tool_expansion(messages[*index]),
+                    panel.language,
                 ),
+            };
+            let indented = activity_first.is_some_and(|first| match entry {
+                HistoryEntry::Message(index) => {
+                    *index >= first && messages[*index].role == MessageRole::Tool
+                }
+                HistoryEntry::Reasoning(index) => *index >= first,
+                HistoryEntry::Activity { .. } | HistoryEntry::Plan(_) => false,
+            });
+            scroll = scroll.with_child(if indented {
+                UiNode::new(
+                    format!("agent.activity.child.{entry_index}"),
+                    UiNodeKind::Panel,
+                )
+                .with_layout(UiLayout {
+                    flow: UiFlow::Column,
+                    padding: UiSpacing {
+                        left: 20.0,
+                        ..UiSpacing::ZERO
+                    },
+                    ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+                })
+                .with_child(node)
+            } else {
+                node
             });
             message_top += message_heights[entry_index] + 8.0;
         }
@@ -534,6 +617,7 @@ pub(super) fn reasoning_entry(
             }),
         )
         .with_child(copy_message_button(
+            palette,
             format!("agent.reasoning.{}.copy", message.id),
             trace,
         ))
@@ -665,14 +749,34 @@ pub(super) fn tool_needs_attention(message: &ChatMessage) -> bool {
         .unwrap_or_else(|_| message.content.trim_start().starts_with("Error:"))
 }
 
+#[cfg(test)]
 pub(super) fn estimated_message_height_with_variant(
     message: &ChatMessage,
     width: f32,
     variant: AgentSurfaceVariant,
     tool_expanded: bool,
 ) -> f32 {
-    let content = bounded_text(&display_message_content(message), MAX_VISIBLE_MESSAGE_CHARS);
-    let card_width = (width * MESSAGE_WIDTH_RATIO).clamp(220.0, 760.0);
+    estimated_message_height_with_language(
+        message,
+        width,
+        variant,
+        tool_expanded,
+        Language::English,
+    )
+}
+
+pub(super) fn estimated_message_height_with_language(
+    message: &ChatMessage,
+    width: f32,
+    variant: AgentSurfaceVariant,
+    tool_expanded: bool,
+    language: Language,
+) -> f32 {
+    let content = bounded_text(
+        &display_message_content_localized(message, language),
+        MAX_VISIBLE_MESSAGE_CHARS,
+    );
+    let card_width = super::messages::message_card_width(width, message.role);
     let line_height = 18.0;
     let chunks = message_text_tiles(&content, message.role);
     let body_height = chunks

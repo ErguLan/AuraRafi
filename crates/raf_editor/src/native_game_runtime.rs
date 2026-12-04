@@ -425,11 +425,13 @@ impl NativeRuntimeController {
             host_settings: safe_settings.clone(),
         };
         let player_version = if settings.runtime.launch_mode == RuntimeLaunchMode::SameWindow {
+            let project_name = manifest.project_name.clone();
             self.in_place = Some(PlayerSession::new(
                 host,
                 PlayerSource::Snapshot(Box::new(manifest)),
                 safe_settings,
                 instance,
+                project_name,
             ));
             env!("CARGO_PKG_VERSION").to_string()
         } else {
@@ -656,6 +658,10 @@ impl NativeRuntimeController {
                                     child.status = status
                                 }
                                 RuntimePacket::DiagnosticEvent(diagnostic) => {
+                                    if child.status.phase == RuntimePhase::Preparing {
+                                        child.ready_deadline =
+                                            Instant::now() + RUNTIME_READY_TIMEOUT;
+                                    }
                                     child.last_diagnostic = Some(diagnostic.clone());
                                     push_diagnostic(
                                         &mut report.entries,

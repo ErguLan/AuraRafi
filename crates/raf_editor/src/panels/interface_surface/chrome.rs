@@ -16,7 +16,10 @@ pub fn components(t: UiTokens) -> UiComponents {
 pub fn tokens(palette: StudioUiPalette) -> UiTokens {
     let mut t = palette.tokens();
     let gray = |v| [v, v, v, 255];
-    let dark = palette == StudioUiPalette::IndustrialDark;
+    let dark = matches!(
+        palette,
+        StudioUiPalette::IndustrialDark | StudioUiPalette::StudioGray
+    );
     t.background = gray(if dark { 19 } else { 242 });
     t.surface = gray(if dark { 25 } else { 250 });
     t.surface_alt = gray(if dark { 31 } else { 238 });

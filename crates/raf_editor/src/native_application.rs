@@ -98,11 +98,20 @@ fn editor_window_icon() -> Option<winit::window::Icon> {
         .ok()
 }
 
-fn native_palette(theme: Theme) -> StudioUiPalette {
+/// Editor palette for a project family. Game, the Hub and Agent use the
+/// neutral graphite family; Electronics keeps the blue-tinted workstation.
+pub(super) fn palette_for(theme: Theme, project_type: Option<ProjectType>) -> StudioUiPalette {
     match theme {
         Theme::Light => StudioUiPalette::PaperLight,
-        Theme::Dark | Theme::System => StudioUiPalette::IndustrialDark,
+        Theme::Dark | Theme::System => match project_type {
+            Some(ProjectType::Electronics) => StudioUiPalette::IndustrialDark,
+            _ => StudioUiPalette::StudioGray,
+        },
     }
+}
+
+fn native_palette(theme: Theme) -> StudioUiPalette {
+    palette_for(theme, None)
 }
 
 fn native_environment(settings: &EngineSettings, logical_size: [f32; 2]) -> UiEnvironment {
@@ -146,12 +155,17 @@ pub struct NativeEditorApplication {
     agents: crate::agent_service::AgentService,
     agent_surface: Option<crate::agent_workspace_surface_host::AgentWorkspaceSurfaceHost>,
     agents_open: bool,
+    agents_forward: Option<agents::AgentLocation>,
     pending_editor_project: Option<std::path::PathBuf>,
     pending_editor_document: Option<SessionId>,
     editor_project_error: Option<String>,
     pending_agents_open: bool,
     pending_lab_open: Option<&'static str>,
     last_live_agent_poll: Instant,
+    /// Next poll while a visible texture decode is in flight. The editor is
+    /// event-driven, so the loop wakes the scene renderer at a display-friendly
+    /// cadence until the ingress admits or rejects the texture.
+    next_texture_admission_poll: Instant,
     studio: Option<NativeStudioSurface>,
     settings_surface: Option<SettingsSurfaceHost>,
     exit_confirmation_surface: Option<ExitConfirmationSurfaceHost>,
@@ -205,6 +219,8 @@ impl Default for NativeEditorApplication {
         let scene = SceneGraph::new();
         let observed_scene_revision = scene.document_revision();
         let observed_scene_render_fingerprint = scene.render_fingerprint();
+        let settings_state = EngineSettings::load(&EngineSettings::user_config_dir());
+        let attach_enabled = settings_state.allow_external_agents;
         Self {
             #[cfg(windows)]
             accessibility: None,
@@ -222,16 +238,18 @@ impl Default for NativeEditorApplication {
             agents: Default::default(),
             agent_surface: None,
             agents_open: false,
+            agents_forward: None,
             pending_editor_project: None,
             pending_editor_document: None,
             editor_project_error: None,
             pending_agents_open: false,
             pending_lab_open: None,
             last_live_agent_poll: Instant::now(),
+            next_texture_admission_poll: Instant::now(),
             studio: None,
             settings_surface: None,
             exit_confirmation_surface: None,
-            settings_state: EngineSettings::load(&EngineSettings::user_config_dir()),
+            settings_state,
             settings_open: false,
             settings_restore_focus: None,
             settings_section: SettingsSection::Appearance,
@@ -246,7 +264,7 @@ impl Default for NativeEditorApplication {
             electronics_frame_key: None,
             scene,
             project: None,
-            attached_host: AttachedCommandHost::start(),
+            attached_host: AttachedCommandHost::start_with_enabled(attach_enabled),
             attached_ledger: TransactionLedger::default(),
             boot_started_at,
             started_at: Instant::now(),
@@ -265,5 +283,19 @@ impl Default for NativeEditorApplication {
             pending_document_save_failed: false,
             last_auto_save_at: Instant::now(),
         }
+    }
+}
+
+impl NativeEditorApplication {
+    /// Palette for the current surface: Electronics keeps its blue family,
+    /// everything else uses graphite. Falls back to the runtime type while a
+    /// project is being activated.
+    pub(super) fn app_palette(&self) -> StudioUiPalette {
+        let project_type = self
+            .project
+            .as_ref()
+            .map(|project| project.project_type)
+            .or_else(|| self.runtime.as_ref().map(|runtime| runtime.project_type()));
+        palette_for(self.settings_state.theme, project_type)
     }
 }

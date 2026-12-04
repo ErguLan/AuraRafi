@@ -89,6 +89,7 @@ pub fn seed_scene(project_root: &Path, scene: &mut SceneGraph) -> Result<SeededT
     manifest.name = DEFAULT_TERRAIN_ROOT_NAME.to_string();
     manifest.region_model = true;
     manifest.procedural_surface = false;
+    manifest.layers = super::surface_palette::starter_layers();
     let region_uuid = manifest.ensure_default_region(DEFAULT_TERRAIN_REGION_NAME);
     // The manifest owns local coordinates from 0..size. Center the node so the
     // default editor camera at the origin looks into the terrain instead of
@@ -97,6 +98,7 @@ pub fn seed_scene(project_root: &Path, scene: &mut SceneGraph) -> Result<SeededT
     manifest
         .validate()
         .map_err(|error| format!("invalid default terrain manifest: {error}"))?;
+    super::surface_palette::install_starter_surfaces(project_root)?;
     manifest
         .save_json(&asset_path)
         .map_err(|error| format!("cannot write terrain asset '{}': {error}", asset_path.display()))?;
@@ -158,6 +160,13 @@ mod tests {
         assert_eq!(manifest.regions.len(), 1);
         assert!(manifest.regions[0].pages.is_empty());
         assert_eq!(manifest.regions[0].uuid, seeded.region_uuid);
+        assert_eq!(manifest.layers.len(), 3);
+        for layer in &manifest.layers {
+            let material =
+                crate::material_document::load_material_document(&root, &layer.material).unwrap();
+            let texture = material.asset.base_color_texture.unwrap();
+            assert!(root.join("assets").join(texture).is_file());
+        }
         let (_, root_node) = scene.iter().find(|(_, node)| node.terrain_root).expect("root");
         assert!(root_node.locked);
         assert_eq!(root_node.name, DEFAULT_TERRAIN_ROOT_NAME);

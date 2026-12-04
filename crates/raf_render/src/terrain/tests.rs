@@ -923,6 +923,21 @@ fn terrain_layer_weights_are_normalized_and_bounded_to_four_layers() {
     let first = weights[0];
     assert!(first[0] > 0.4 && first[1] > 0.4, "{first:?}");
 
+    let textured = asset(node, layers).with_layer_materials(vec![
+        super::TerrainLayerMaterial {
+            base_color_texture: Some(Arc::from("terrain/grass.jpg")),
+            tiling: 2.5,
+        },
+        super::TerrainLayerMaterial {
+            base_color_texture: Some(Arc::from("terrain/earth.jpg")),
+            tiling: 3.0,
+        },
+    ]);
+    let unpainted = build_chunk_mesh(&textured, &page, None).expect("unpainted chunk mesh");
+    assert!(unpainted.has_layer_weights);
+    let weights = unpainted.mesh.layer_weights.expect("default layer weights");
+    assert_eq!(weights[0], [1.0, 0.0, 0.0, 0.0]);
+
     // An asset above the four-texture bound must not silently lose layers: it
     // keeps the vertex-color preview path.
     let wide_layers: Vec<TerrainLayerDef> = (0..5).map(layer).collect();

@@ -77,6 +77,9 @@ pub struct RigidBody {
     pub angular_damping: f32,
     #[serde(default = "default_mass")]
     pub gravity_scale: f32,
+    /// Effective aerodynamic area in square meters. Zero opts out.
+    #[serde(default)]
+    pub wind_area_m2: f32,
     #[serde(default)]
     pub translation_locks: [bool; 3],
     #[serde(default)]
@@ -113,6 +116,7 @@ impl Default for RigidBody {
             restitution: 0.0,
             angular_damping: default_damping(),
             gravity_scale: 1.0,
+            wind_area_m2: 0.0,
             translation_locks: [false; 3],
             rotation_locks: [false; 3],
             force: Vec3::ZERO,

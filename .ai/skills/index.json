@@ -1,0 +1,188 @@
+{
+  "version": 1,
+  "budget": {
+    "index_tokens": 1200,
+    "max_loaded": 2,
+    "max_body_tokens": 9000
+  },
+  "skills": [
+    {
+      "id": "raf-game-authoring",
+      "name": "Raf Game Authoring",
+      "description": "Inspect, preview, create, and validate AuraRafi game scenes and Rhai scripts through an attached editor or headless CLI.",
+      "path": ".ai/skills/raf-game-authoring/SKILL.md",
+      "project_types": [
+        "game"
+      ],
+      "intents": [
+        "inspect",
+        "author",
+        "script",
+        "validate",
+        "save"
+      ],
+      "priority": 100,
+      "budget_tokens": 1500,
+      "triggers": [
+        "game scene",
+        "entity",
+        "prefab",
+        "Rhai script",
+        "camera",
+        "lighting",
+        "gameplay",
+        "juego",
+        "juegos",
+        "nivel",
+        "escena",
+        "entidad",
+        "guion",
+        "guión"
+      ],
+      "tools": [
+        "raf doctor",
+        "raf editors",
+        "raf attach",
+        "raf mcp serve"
+      ],
+      "requires": [
+        "attached editor for scene mutations"
+      ],
+      "conflicts": [],
+      "references": [
+        "references/cli.md",
+        "references/mcp.md",
+        "references/commands.md",
+        "references/safety-and-transactions.md"
+      ]
+    },
+    {
+      "id": "raf-runtime-verify",
+      "name": "Raf Runtime Verify",
+      "description": "Prove AuraRafi Game behavior with attached runtime state, a bounded headless capture and an input tape, then report pass or fail with evidence.",
+      "path": ".ai/skills/raf-runtime-verify/SKILL.md",
+      "project_types": [
+        "game"
+      ],
+      "intents": [
+        "verify",
+        "playtest",
+        "capture",
+        "regression"
+      ],
+      "priority": 95,
+      "budget_tokens": 3000,
+      "triggers": [
+        "runtime",
+        "playtest",
+        "capture",
+        "input tape",
+        "frames",
+        "report",
+        "gameplay evidence",
+        "probar",
+        "prueba",
+        "jugar",
+        "jugabilidad",
+        "testear",
+        "captura",
+        "depurar"
+      ],
+      "tools": [
+        "raf editors",
+        "raf attach command runtime.state",
+        "raf attach command runtime.capture",
+        "raf attach command runtime.play"
+      ],
+      "requires": [
+        "Game project open in the attached editor",
+        "aurarafi-player available or AURARAFI_PLAYER set"
+      ],
+      "conflicts": [],
+      "references": []
+    },
+    {
+      "id": "raf-performance-optimization",
+      "name": "Raf Performance Optimization",
+      "description": "Diagnose and fix AuraRafi frame drops, stutter, hitches, upload stalls, retained-packet rebuilds, and UI resubmission with real frame-path evidence.",
+      "path": ".ai/skills/raf-performance-optimization/SKILL.md",
+      "project_types": [
+        "game",
+        "electronics"
+      ],
+      "intents": [
+        "performance",
+        "profiling",
+        "optimization",
+        "diagnosis"
+      ],
+      "priority": 90,
+      "budget_tokens": 4200,
+      "triggers": [
+        "fps",
+        "stutter",
+        "hitch",
+        "frame time",
+        "upload stall",
+        "packet rebuild",
+        "sculpt lag",
+        "rendimiento",
+        "lag",
+        "tirones",
+        "optimizar"
+      ],
+      "tools": [
+        "raf perf",
+        "raf benchmark"
+      ],
+      "requires": [
+        "authorized live measurement window"
+      ],
+      "conflicts": [],
+      "references": []
+    },
+    {
+      "id": "raf-creative-ui-craftsmanship",
+      "name": "Raf Creative UI Craftsmanship",
+      "description": "Design and implement expressive AuraRafi and RafUI interfaces: tactile surfaces, node canvases, toolbars, and desktop-grade interaction craft.",
+      "path": ".ai/skills/raf-creative-ui-craftsmanship/SKILL.md",
+      "project_types": [
+        "game",
+        "electronics"
+      ],
+      "intents": [
+        "design",
+        "ui",
+        "interaction",
+        "canvas"
+      ],
+      "priority": 80,
+      "budget_tokens": 3400,
+      "triggers": [
+        "new UI",
+        "surface",
+        "panel",
+        "node canvas",
+        "toolbar",
+        "interaction",
+        "motion",
+        "interfaz",
+        "hud",
+        "menú",
+        "menu",
+        "diseño"
+      ],
+      "tools": [],
+      "requires": [
+        ".ai/STUDIO_GRADE_UI.md baseline",
+        "docs/RAF_UI.md ownership rules"
+      ],
+      "conflicts": [],
+      "references": [
+        "references/desktop-interaction-laws.md",
+        "references/technical-canvases-and-toolbars.md",
+        "references/visual-scripting-and-nodes.md"
+      ]
+    }
+  ]
+}

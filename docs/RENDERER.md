@@ -151,6 +151,13 @@ second renderer or a PBR material system.
   project-relative texture files and rewrites material paths; runtime packets
   never carry `embedded:` markers. Unsupported embedded image formats are
   dropped with an import warning instead of failing the model.
+- Visible texture misses are queued on the existing `raf-texture-prefetch`
+  worker with visible priority. The frame keeps the node's previous admitted
+  variant or the shared renderer placeholder until the decode is admitted; it
+  never decodes on the redraw. The host polls
+  `SceneRenderer::texture_admission_pending` and schedules one render while the
+  decode is in flight. Canonical path confinement, decode limits and
+  residency/frame budgets are identical to the synchronous path.
 - Remaining limits: `.rafmat` document loading is owned by the material-document
   pass, and CPU local lights still use a scalar luminance approximation while
   the shader uses RGB.

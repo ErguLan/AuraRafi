@@ -1,7 +1,6 @@
 //! World, plan, and scene build request handling.
 
 use raf_ai::agent_runtime::{AgentToolKind, AgentToolResult, ToolExecutionMode};
-use raf_core::config::EngineSettings;
 use raf_core::project::Project;
 use raf_core::session::ProjectSessionRegistry;
 use serde_json::{Map, Value};
@@ -71,31 +70,10 @@ impl AgentToolExecutor<'_> {
 
     pub(super) fn execute_runtime_capture(
         &mut self,
+        call_id: &str,
         arguments: Value,
     ) -> Result<AgentToolResult, String> {
-        let Some(project) = self.project_info else {
-            return Ok(runtime_failure(
-                "runtime_capture",
-                "A Game project must be open for runtime.capture.",
-                self.ledger.revision(),
-            ));
-        };
-        let mut settings = EngineSettings::default();
-        settings.language = self.language;
-        match crate::native_attached_executor::run_headless_capture(
-            project,
-            self.scene,
-            None,
-            &settings,
-            &arguments,
-        ) {
-            Ok(outcome) => Ok(runtime_capture_tool_result(outcome, self.ledger.revision())),
-            Err(error) => Ok(runtime_failure(
-                "runtime_capture",
-                &error,
-                self.ledger.revision(),
-            )),
-        }
+        self.queue_runtime_capture(call_id, "capture", arguments)
     }
 
     pub(super) fn execute_runtime_state(&self) -> AgentToolResult {
@@ -122,8 +100,177 @@ impl AgentToolExecutor<'_> {
         result
     }
 
+    /// Read the existing runtime report with explicit filters. This never
+    /// starts a process: it is a projection of runtime_state_value, so a
+    /// missing report is reported as unavailable instead of invented.
+    ///
+    /// Served by the typed runtime_probe tool and by the runtime.probe
+    /// capability of capabilities_call. The unfiltered typed surface remains
+    /// runtime_state, which returns the same snapshot without filters.
+    pub(super) fn execute_runtime_probe(&self, arguments: &Value) -> AgentToolResult {
+        let Some(project) = self.project_info else {
+            return runtime_failure(
+                "runtime_probe",
+                "A Game project must be open for runtime.probe.",
+                self.ledger.revision(),
+            );
+        };
+        let state = crate::native_attached_executor::runtime_state_value(project, self.scene, None);
+        let report = state
+            .get("last_report")
+            .cloned()
+            .filter(|report| report.is_object())
+            .unwrap_or(Value::Null);
+        let has_report = !report.is_null();
+
+        let query = arguments
+            .get("query")
+            .and_then(Value::as_str)
+            .map(|query| query.trim().to_ascii_lowercase())
+            .filter(|query| !query.is_empty());
+        let max_diagnostics = arguments
+            .get("max_diagnostics")
+            .and_then(Value::as_u64)
+            .unwrap_or(RUNTIME_PROBE_DEFAULT_DIAGNOSTICS as u64)
+            .min(RUNTIME_PROBE_MAX_DIAGNOSTICS as u64) as usize;
+        let mut diagnostics = string_list(report.get("diagnostics"));
+        let mut script_errors = string_list(state.get("script_errors"));
+        if let Some(query) = query.as_deref() {
+            diagnostics.retain(|line| line.to_ascii_lowercase().contains(query));
+            script_errors.retain(|line| line.to_ascii_lowercase().contains(query));
+        }
+        diagnostics.truncate(max_diagnostics);
+        script_errors.truncate(max_diagnostics);
+
+        // Report fields come from the report itself, never from the compact
+        // snapshot defaults. A missing report therefore yields unavailable
+        // values instead of invented zero ticks or "not_started".
+        let fixed_ticks = report.get("fixed_ticks").cloned().unwrap_or(Value::Null);
+        let camera_ready = report.get("camera_ready").cloned().unwrap_or(Value::Null);
+        let phase = report.get("phase").cloned().unwrap_or(Value::Null);
+        let last_frame_hash = report
+            .get("last_frame_hash")
+            .cloned()
+            .unwrap_or(Value::Null);
+
+        let missing_fields = RUNTIME_PROBE_REPORT_FIELDS
+            .iter()
+            .filter(|field| report.get(*field).is_none())
+            .map(|field| Value::String((*field).to_string()))
+            .collect::<Vec<_>>();
+        let available = has_report && missing_fields.is_empty();
+        let reason = if !has_report {
+            "No headless runtime report exists for this project. Run runtime_capture or runtime_control(action=play|step) first."
+        } else if !missing_fields.is_empty() {
+            "The last runtime report does not expose every probed field; missing fields are listed instead of invented."
+        } else {
+            ""
+        };
+
+        let mut probe = Map::from_iter([
+            (
+                "source".to_string(),
+                state.get("source").cloned().unwrap_or(Value::Null),
+            ),
+            (
+                "report_path".to_string(),
+                state
+                    .get("last_report_path")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            ),
+            ("fixed_ticks".to_string(), fixed_ticks),
+            (
+                "entity_count".to_string(),
+                state.get("entity_count").cloned().unwrap_or(Value::Null),
+            ),
+            ("camera_ready".to_string(), camera_ready),
+            ("phase".to_string(), phase),
+            ("diagnostics".to_string(), serde_json::json!(diagnostics)),
+            (
+                "script_errors".to_string(),
+                serde_json::json!(script_errors),
+            ),
+            ("last_frame_hash".to_string(), last_frame_hash),
+            (
+                "backend".to_string(),
+                state.get("backend").cloned().unwrap_or(Value::Null),
+            ),
+            (
+                "gameplay".to_string(),
+                report.get("gameplay").cloned().unwrap_or(Value::Null),
+            ),
+        ]);
+        // Build the summary from the complete projection so a fields filter
+        // never makes an existing value look unavailable.
+        let summary = format!(
+            "Runtime probe: available={}, source={}, fixed_ticks={}, entities={}, camera_ready={}, phase={}, last_frame_hash={}.",
+            available,
+            scalar_text(probe.get("source")),
+            scalar_text(probe.get("fixed_ticks")),
+            scalar_text(probe.get("entity_count")),
+            scalar_text(probe.get("camera_ready")),
+            scalar_text(probe.get("phase")),
+            scalar_text(probe.get("last_frame_hash")),
+        );
+        if let Some(fields) = arguments.get("fields") {
+            let Some(fields) = fields.as_array() else {
+                return runtime_failure(
+                    "runtime_probe",
+                    "runtime.probe fields must be an array of field names.",
+                    self.ledger.revision(),
+                );
+            };
+            let requested = fields
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|field| field.trim().to_ascii_lowercase())
+                .collect::<Vec<_>>();
+            let unknown = requested
+                .iter()
+                .filter(|field| !RUNTIME_PROBE_FIELDS.contains(&field.as_str()))
+                .cloned()
+                .collect::<Vec<_>>();
+            if !unknown.is_empty() {
+                return runtime_failure(
+                    "runtime_probe",
+                    &format!(
+                        "Unknown runtime.probe field(s): {}. Allowed fields: {}.",
+                        unknown.join(", "),
+                        RUNTIME_PROBE_FIELDS.join(", ")
+                    ),
+                    self.ledger.revision(),
+                );
+            }
+            probe.retain(|key, _| requested.contains(key));
+        }
+
+        let mut data = Map::from_iter([
+            ("available".to_string(), Value::Bool(available)),
+            (
+                "max_diagnostics".to_string(),
+                serde_json::json!(max_diagnostics),
+            ),
+        ]);
+        if !reason.is_empty() {
+            data.insert("reason".to_string(), Value::String(reason.to_string()));
+        }
+        if !missing_fields.is_empty() {
+            data.insert("missing_fields".to_string(), Value::Array(missing_fields));
+        }
+        if let Some(query) = query {
+            data.insert("query".to_string(), Value::String(query));
+        }
+        data.extend(probe);
+
+        let mut result = AgentToolResult::success(summary, Value::Object(data));
+        result.revision = Some(self.ledger.revision());
+        result
+    }
+
     pub(super) fn execute_runtime_control(
         &mut self,
+        call_id: &str,
         arguments: &Value,
         mode: ToolExecutionMode,
     ) -> Result<AgentToolResult, String> {
@@ -160,13 +307,6 @@ impl AgentToolExecutor<'_> {
             result.revision = Some(self.ledger.revision());
             return Ok(result);
         }
-        let Some(project) = self.project_info else {
-            return Ok(runtime_failure(
-                "runtime_control",
-                "A Game project must be open for runtime control.",
-                self.ledger.revision(),
-            ));
-        };
         let headless = arguments
             .get("headless")
             .and_then(Value::as_bool)
@@ -197,38 +337,11 @@ impl AgentToolExecutor<'_> {
             result.revision = Some(self.ledger.revision());
             return Ok(result);
         }
-        let mut settings = EngineSettings::default();
-        settings.language = self.language;
         let mut params = arguments.clone();
         if params.get("frames").is_none() {
             params["frames"] = serde_json::json!(if action == "step" { 1 } else { 30 });
         }
-        match crate::native_attached_executor::run_headless_capture(
-            project,
-            self.scene,
-            None,
-            &settings,
-            &params,
-        ) {
-            Ok(outcome) => {
-                let mut result = runtime_capture_tool_result(outcome, self.ledger.revision());
-                result.data["action"] = Value::String(action);
-                result.data["mode"] = Value::String("headless".to_string());
-                result.data["applied"] = Value::Bool(true);
-                if !headless {
-                    result.warnings.push(
-                        "No live editor runtime was available; a bounded headless player run was used."
-                            .to_string(),
-                    );
-                }
-                Ok(result)
-            }
-            Err(error) => Ok(runtime_failure(
-                "runtime_control",
-                &error,
-                self.ledger.revision(),
-            )),
-        }
+        self.queue_runtime_capture(call_id, &action, params)
     }
 
     pub(super) fn execute_project_settings_set(
@@ -343,10 +456,8 @@ impl AgentToolExecutor<'_> {
             result.revision = Some(self.ledger.revision());
             return Ok(result);
         }
-        let mut registry = ProjectSessionRegistry::load_or_legacy(
-            &context.root,
-            context.project_type,
-        );
+        let mut registry =
+            ProjectSessionRegistry::load_or_legacy(&context.root, context.project_type);
         let mut events = Vec::new();
         let parsed = ParsedCommand {
             raw: command_name.to_string(),
@@ -429,7 +540,10 @@ impl AgentToolExecutor<'_> {
             }
         };
         let assets_root = context.root.join("assets");
-        let path = match raf_core::project_store::confined_path(&assets_root, std::path::Path::new(&relative)) {
+        let path = match raf_core::project_store::confined_path(
+            &assets_root,
+            std::path::Path::new(&relative),
+        ) {
             Ok(path) => path,
             Err(_) => {
                 return Ok(runtime_failure(
@@ -442,7 +556,10 @@ impl AgentToolExecutor<'_> {
         if !path.is_file() {
             return Ok(runtime_failure(
                 "assets_manage",
-                &format!("Asset '{relative}' was not found under {}.", assets_root.display()),
+                &format!(
+                    "Asset '{relative}' was not found under {}.",
+                    assets_root.display()
+                ),
                 self.ledger.revision(),
             ));
         }
@@ -500,6 +617,56 @@ impl AgentToolExecutor<'_> {
     }
 }
 
+/// Fields runtime.probe can return. Used to reject typos instead of silently
+/// returning an empty object.
+const RUNTIME_PROBE_FIELDS: &[&str] = &[
+    "source",
+    "report_path",
+    "fixed_ticks",
+    "entity_count",
+    "camera_ready",
+    "phase",
+    "diagnostics",
+    "script_errors",
+    "last_frame_hash",
+    "backend",
+    "gameplay",
+];
+
+/// Fields the headless report must expose for a complete probe. When any is
+/// absent the result is marked available=false and lists the missing fields.
+const RUNTIME_PROBE_REPORT_FIELDS: &[&str] = &[
+    "fixed_ticks",
+    "camera_ready",
+    "phase",
+    "diagnostics",
+    "last_frame_hash",
+];
+
+const RUNTIME_PROBE_DEFAULT_DIAGNOSTICS: usize = 16;
+const RUNTIME_PROBE_MAX_DIAGNOSTICS: usize = 64;
+
+fn string_list(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn scalar_text(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Null) | None => "unavailable".to_string(),
+        Some(other) => other.to_string(),
+    }
+}
+
 fn runtime_failure(tool: &str, message: &str, revision: u64) -> AgentToolResult {
     let mut result = AgentToolResult::success(
         message,
@@ -514,63 +681,10 @@ fn runtime_failure(tool: &str, message: &str, revision: u64) -> AgentToolResult 
     result
 }
 
-fn runtime_capture_tool_result(
-    outcome: crate::native_attached_executor::RuntimeCaptureOutcome,
-    revision: u64,
-) -> AgentToolResult {
-    let mut data = outcome.report.clone();
-    if let Some(object) = data.as_object_mut() {
-        let content_hash = object
-            .get("last_frame_hash")
-            .cloned()
-            .unwrap_or(Value::Null);
-        object.insert(
-            "output_dir".to_string(),
-            Value::String(outcome.output_dir_uri.clone()),
-        );
-        object.insert(
-            "report_path".to_string(),
-            Value::String(outcome.report_uri.clone()),
-        );
-        object.insert(
-            "frames".to_string(),
-            serde_json::json!(outcome.frames.clone()),
-        );
-        object.insert(
-            "label".to_string(),
-            serde_json::json!(outcome.label.clone()),
-        );
-        object.insert("content_hash".to_string(), content_hash);
-    }
-    let mut result = AgentToolResult::success(
-        format!(
-            "Captured {} frame(s) at {}x{}; fixed_ticks={}, camera_ready={}, backend={}.",
-            outcome.frame_count,
-            outcome.width,
-            outcome.height,
-            outcome.fixed_ticks,
-            outcome.camera_ready,
-            outcome.backend
-        ),
-        data,
-    );
-    result.revision = Some(revision);
-    result.artifacts = outcome
-        .frames
-        .iter()
-        .enumerate()
-        .map(|(index, uri)| {
-            serde_json::json!({
-                "id": format!("runtime-frame-{index}"),
-                "kind": "image/png",
-                "uri": uri,
-                "label": outcome.label.clone().unwrap_or_else(|| "runtime_capture".to_string()),
-            })
-        })
-        .collect();
-    result
-}
-
+/// Evenly spaced frame indices for a bounded image budget.
+///
+/// Always includes the first and last frame when at least two slots exist, so
+/// a long input tape is evidenced by both its opening and its outcome.
 pub(super) fn add_game_program_tools(pack: &mut AgentToolPack) {
     pack.push_native(
         "scene_camera",
@@ -629,7 +743,7 @@ pub(super) fn add_game_program_tools(pack: &mut AgentToolPack) {
                 "rigid_body".to_string(),
                 serde_json::json!({
                     "type": "object",
-                    "description": "enabled, body_type (static/dynamic/kinematic), use_gravity, velocity, mass, damping, is_trigger."
+                    "description": "enabled, body_type (static/dynamic/kinematic), use_gravity, velocity, mass, damping, is_trigger and wind_area_m2 (0..1000). On an existing body, send only wind_area_m2 to preserve its other fields. Configure world air through lighting_set with wind.* paths."
                 }),
             ),
             (
@@ -850,7 +964,7 @@ pub(super) fn add_game_program_tools(pack: &mut AgentToolPack) {
     );
     pack.push_native(
         "capabilities_call",
-        "Execute one catalog command by name through the same revision, permission, idempotency and undo gateway. Use capabilities_search first. This is the escape hatch for an Inspector or engine command that is not in the current typed pack; runtime.* commands are always rejected.",
+        "Execute one catalog command by name through the same revision, permission, idempotency and undo gateway. Use capabilities_search first. This is the escape hatch for an Inspector or engine command that is not in the current typed pack. Runtime names are routed, not rejected: runtime.capture, runtime.state, runtime.probe, runtime.play, runtime.resume, runtime.pause, runtime.step and runtime.stop use the typed runtime handlers; every other runtime.* name is rejected.",
         object_schema(
             Map::from_iter([
                 ("name".to_string(), string_schema("Exact catalog command name, for example game.camera.")),

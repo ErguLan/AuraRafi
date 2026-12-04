@@ -14,7 +14,7 @@ use raf_nodes::node::NodeId;
 
 use crate::host_api::ScriptContext;
 
-use super::ExecutionResult;
+use super::{ExecutionResult, ScriptLogEntry};
 
 /// Execute a node graph's `on_start` equivalent.
 ///
@@ -65,7 +65,7 @@ fn execute_entries(
         // Apply the execution output to the scene via the Host API.
         apply_execution_output(ctx, &output);
 
-        all_logs.extend(output.logs);
+        all_logs.extend(output.logs.into_iter().map(ScriptLogEntry::info));
         all_errors.extend(output.errors);
         if !output.success {
             success = false;

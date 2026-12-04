@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use raf_ai::agent_history::AgentHistory;
-use raf_ai::agent_runtime::{AgentToolKind, AgentToolResult, ToolExecutionMode, ToolExecutor};
+use raf_ai::agent_runtime::{AgentStatus, AgentToolKind, AgentToolResult, ToolExecutionMode, ToolExecutor};
 use raf_core::project_store::{confined_path, read_recoverable, write_atomic, ProjectWriteLease};
 use raf_core::session::{ProjectSession, ProjectSessionRegistry, SessionId};
 use raf_core::{EngineSettings, Project, ProjectType, SceneGraph, TransactionLedger};
@@ -18,7 +18,7 @@ use raf_render::bridge::RenderRuntime;
 use crate::agent_asset_tools::AgentAssetTools;
 use crate::agent_context::AgentObservationContext;
 use crate::agent_executor::{AgentEditorAction, AgentProjectContext, AgentToolExecutor};
-use crate::agent_project_store::{self, DocumentSave, ProjectSaveQueue};
+use crate::agent_project_store::{self, DocumentSave, PendingAgentSave, ProjectSaveQueue};
 use crate::commands::catalog::CommandCatalog;
 use crate::commands::game::{GameViewportPort, HeadlessGameViewportPort, SceneSelectionState};
 use crate::electronics_controller::NativeElectronicsEditor;
@@ -423,7 +423,12 @@ impl AgentService {
     }
 
     pub fn error(&self) -> Option<&str> {
-        match self.entries.get(self.selected.as_ref()?) {
+        self.load_error(self.selected.as_deref()?)
+    }
+
+    pub(crate) fn load_error(&self, path: &Path) -> Option<&str> {
+        let path = self.aliases.get(path).map(PathBuf::as_path).unwrap_or(path);
+        match self.entries.get(path) {
             Some(WorkspaceSlot::Failed(error)) => Some(error),
             _ => None,
         }
@@ -615,9 +620,7 @@ impl AgentService {
                 if attached_here.is_some_and(|(_, id)| id == document_id) {
                     return;
                 }
-                if reserved_document.is_some_and(|(root, id)| root == path && id == document_id) {
-                    return;
-                }
+                let reserved = reserved_document.is_some_and(|(root, id)| root == path && id == document_id);
                 if !workspace
                     .registry
                     .sessions
@@ -650,6 +653,7 @@ impl AgentService {
                     workspace.catalog.is_pending(),
                     workspace.catalog.error(),
                     &mut document.history,
+                    reserved,
                 );
                 document.viewport = viewport;
                 for action in actions {
@@ -679,16 +683,7 @@ impl AgentService {
             let calls = panel.pending_calls();
             workspace.assets.borrow_mut().cancel_abandoned(&calls);
             for document in workspace.documents.values() {
-                let mut save = document.save.borrow_mut();
-                if !save.is_running()
-                    && save
-                        .pending_call
-                        .as_ref()
-                        .is_some_and(|id| !calls.iter().any(|call| &call.id == id))
-                {
-                    save.pending_call = None;
-                    save.pending_result = None;
-                }
+                release_abandoned_receipt(&mut document.save.borrow_mut(), &panel);
             }
             changed |= revision_before != panel.visual_revision();
             if ledger_before != ledger.revision() {
@@ -734,6 +729,16 @@ impl AgentService {
         } else {
             Err(failures.join("\n"))
         }
+    }
+}
+
+fn release_abandoned_receipt(save: &mut ProjectSaveQueue, panel: &AgentPanel) {
+    if !save.is_pending()
+        && save.agent_receipt.as_ref().is_some_and(|receipt| {
+            !panel.owns_pending_call(&receipt.conversation, receipt.task, &receipt.call)
+        })
+    {
+        save.agent_receipt = None;
     }
 }
 
@@ -889,26 +894,29 @@ pub(crate) fn poll_conversation(
     catalog_pending: bool,
     catalog_error: Option<&str>,
     history: &mut SceneHistory,
+    defer_tools: bool,
 ) -> Vec<AgentEditorAction> {
     panel.sync_execution_permissions(settings.agent_mode);
     save.poll();
-    panel.set_save_state(save.saved_revision, save.error.clone(), save.is_running());
-    if panel.defer_context_open() || save.error.is_some() {
+    release_abandoned_receipt(save, panel);
+    let Some(conversation) = panel.history.active_session().map(|session| session.id.clone()) else {
+        return Vec::new();
+    };
+    let waiting_for_receipt = save.agent_receipt.as_ref().is_some_and(|receipt| {
+        receipt.conversation != conversation || receipt.task != panel.runtime.task_id()
+    });
+    panel.set_save_state(save.saved_revision, save.error.clone(), save.is_running() || waiting_for_receipt);
+    if panel.defer_context_open() {
         return Vec::new();
     }
     panel.bind_document(session.id, &session.name);
     if panel.document_id() != Some(session.id) {
         return Vec::new();
     }
-    // One document publishes one operation at a time, even across conversations.
-    // Keep the original receipt until its owning runtime has consumed it.
-    if save.pending_call.as_ref().is_some_and(|id| {
-        !panel
-            .runtime
-            .pending_calls
-            .iter()
-            .any(|call| &call.id == id)
-    }) {
+    // Provider responses can arrive while a different chat owns the document.
+    // Snapshotting a new run and executing a tool both require a stable document.
+    let tools_blocked = defer_tools || save.is_pending() || waiting_for_receipt;
+    if tools_blocked && panel.runtime.status != AgentStatus::Thinking {
         return Vec::new();
     }
     if !panel.runtime.status.blocks_input() && panel.readiness(settings) != AgentReadiness::Ready {
@@ -923,7 +931,7 @@ pub(crate) fn poll_conversation(
     };
     // Scene observations traverse real documents. Build them only for a new
     // submission, not for every streaming or HTTP-wait scheduler tick.
-    if panel.has_pending_submission() {
+    if !tools_blocked && panel.has_pending_submission() {
         #[cfg(test)]
         OBSERVATION_BUILDS.with(|count| count.set(count.get() + 1));
         let snapshot = AgentObservationContext {
@@ -951,8 +959,12 @@ pub(crate) fn poll_conversation(
         .unwrap_or_default();
     let mut actions = Vec::new();
     let mut changed = false;
+    let mut runtime_captures = std::mem::take(&mut panel.runtime_captures);
+    runtime_captures.retain_pending(&panel.runtime.pending_calls);
     let inner = AgentToolExecutor {
         asset_tools: assets,
+        runtime_captures: &mut runtime_captures,
+        runtime_document: Some((session, nodes)),
         asset_studio: &settings.external_asset_studio,
         image_provider,
         image_model,
@@ -964,6 +976,7 @@ pub(crate) fn poll_conversation(
         electronics,
         project: Some(AgentProjectContext::from_project(Some(project)).unwrap()),
         project_info: Some(project),
+        engine_settings: settings,
         project_assets,
         active_session: &session.id.0.to_string(),
         catalog_pending,
@@ -981,8 +994,10 @@ pub(crate) fn poll_conversation(
         session,
         nodes,
         history,
+        conversation,
+        task: panel.runtime.task_id(),
     };
-    if let Some(decision) = panel.decision.take() {
+    if let Some(decision) = (!tools_blocked).then(|| panel.decision.take()).flatten() {
         match decision {
             AgentDecision::ApproveAll => panel.approve_with_executor(&mut executor),
             AgentDecision::DenyAll => panel.deny_with_executor(&mut executor),
@@ -992,7 +1007,11 @@ pub(crate) fn poll_conversation(
     }
     panel.poll(&mut executor);
     drop(executor);
-    viewport.set_selected_ids(selection.selected_nodes);
+    runtime_captures.retain_pending(&panel.runtime.pending_calls);
+    panel.runtime_captures = runtime_captures;
+    if !tools_blocked {
+        viewport.set_selected_ids(selection.selected_nodes);
+    }
     actions
 }
 
@@ -1002,6 +1021,16 @@ struct DurableExecutor<'a> {
     session: &'a ProjectSession,
     nodes: &'a NodeGraph,
     history: &'a mut SceneHistory,
+    conversation: String,
+    task: Option<raf_core::AgentTaskId>,
+}
+
+impl DurableExecutor<'_> {
+    fn owns_receipt(&self, id: &str) -> bool {
+        self.save.agent_receipt.as_ref().is_some_and(|receipt| {
+            receipt.conversation == self.conversation && receipt.task == self.task && receipt.call == id
+        })
+    }
 }
 
 impl ToolExecutor for DurableExecutor<'_> {
@@ -1023,16 +1052,15 @@ impl ToolExecutor for DurableExecutor<'_> {
         self.inner.describe(name)
     }
     fn is_pending(&self, id: &str) -> bool {
-        self.save.pending_call.as_deref() == Some(id) || self.inner.is_pending(id)
+        self.owns_receipt(id) || self.inner.is_pending(id)
     }
     fn poll_pending(&mut self, id: &str) -> Option<Result<AgentToolResult, String>> {
-        if self.save.pending_call.as_deref() == Some(id) {
+        if self.owns_receipt(id) {
             self.save.poll();
             if self.save.is_pending() {
                 return None;
             }
-            self.save.pending_call = None;
-            let mut result = self.save.pending_result.take()?;
+            let mut result = self.save.agent_receipt.take()?.result;
             if !result.data.is_object() {
                 result.data = serde_json::json!({"value": result.data});
             }
@@ -1078,7 +1106,11 @@ impl ToolExecutor for DurableExecutor<'_> {
                 *self.inner.canvas_changed = true;
             }
         } else if let Some(before) = before {
-            self.history.record_if_changed(before, self.inner.scene);
+            // The tool already reports whether it changed the graph. Re-hashing
+            // the whole scene here serialized it twice per mutation.
+            if result.changed {
+                self.history.record_known_change(before);
+            }
         }
         if result.changed && mode == ToolExecutionMode::Apply {
             if let Some(project) = self.inner.project_info {
@@ -1090,8 +1122,12 @@ impl ToolExecutor for DurableExecutor<'_> {
                     self.inner.electronics.as_deref(),
                     self.inner.ledger,
                 );
-                self.save.pending_call = Some(id.to_string());
-                self.save.pending_result = Some(result.clone());
+                self.save.agent_receipt = Some(PendingAgentSave {
+                    conversation: self.conversation.clone(),
+                    task: self.task,
+                    call: id.to_string(),
+                    result: result.clone(),
+                });
                 self.save.submit(request);
             }
         }
@@ -1485,6 +1521,63 @@ mod tests {
     }
 
     #[test]
+    fn parked_chat_and_active_chat_keep_distinct_receipts_for_the_same_provider_call_id() {
+        let root = std::env::temp_dir().join(format!("raf-agent-concurrency-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let project = Project::create("Concurrency", ProjectType::Game, &root).unwrap();
+        let mut settings = EngineSettings::default();
+        let mut service = AgentService::default();
+        service.request(project.path.clone());
+        drive_until(&mut service, |s| s.is_open(&project.path) && !s.has_work());
+        let workspace = service.selected_workspace().unwrap();
+        let panel = workspace.panel.clone();
+        let session = workspace.registry.active().unwrap().clone();
+        let save = workspace.documents[&session.id.0.to_string()].save.clone();
+        let first_chat;
+        {
+            let mut panel = panel.borrow_mut();
+            first_chat = panel.history.active_session().unwrap().id.clone();
+            panel.bind_document(session.id, &session.name);
+            panel.runtime.status = AgentStatus::ExecutingTools;
+            panel.runtime.pending_calls.push(raf_ai::agent_runtime::PendingToolCall::new(
+                "shared-id", "scene_create", serde_json::json!({}),
+            ));
+            save.borrow_mut().agent_receipt = Some(PendingAgentSave {
+                conversation: first_chat.clone(), task: None, call: "shared-id".into(),
+                result: AgentToolResult::success("Created", serde_json::Value::Null),
+            });
+            save.borrow_mut().error = Some("agent_workspace.save_worker_failed".into());
+            panel.apply_action(crate::panels::ai_chat::AgentAction::NewChat, &mut settings);
+            panel.bind_document(session.id, &session.name);
+            panel.runtime.status = AgentStatus::Thinking;
+        }
+        for _ in 0..3 {
+            service.last_poll = None;
+            service.poll(&settings, None, None, None);
+        }
+        // A disconnected provider still has a response edge for the scheduler to drain.
+        assert_eq!(panel.borrow().runtime.status, AgentStatus::Done);
+        assert_eq!(save.borrow().agent_receipt.as_ref().unwrap().conversation, first_chat);
+
+        let mut panel = panel.borrow_mut();
+        panel.runtime.pending_calls.push(raf_ai::agent_runtime::PendingToolCall::new(
+            "shared-id", "scene_create", serde_json::json!({}),
+        ));
+        let mut save = save.borrow_mut();
+        save.error = None;
+        release_abandoned_receipt(&mut save, &panel);
+        assert!(save.agent_receipt.is_some());
+        panel.select_session_by_id(&first_chat);
+        panel.runtime.cancel();
+        release_abandoned_receipt(&mut save, &panel);
+        assert!(save.agent_receipt.is_none());
+        drop(save);
+        drop(panel);
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn agent_workspace_wait_ticks_do_not_rebuild_project_observations() {
         let root =
             std::env::temp_dir().join(format!("raf-agent-idle-context-{}", uuid::Uuid::new_v4()));
@@ -1528,6 +1621,7 @@ mod tests {
                 false,
                 None,
                 &mut document.history,
+                false,
             );
         }
         eprintln!(

@@ -451,12 +451,19 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
         ),
         mcp_tool(
             "raf_lighting_inspect",
-            "Read the authored Sun, Sky, Shadow, Clock and technology lighting values.",
-            schema(Vec::new(), &[], false),
+            "Read authored Sun, Sky, Shadow, Clock and world wind values with supported property bounds.",
+            schema(
+                vec![("wind_sample", json!({"type":"object","properties":{
+                    "position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},
+                    "seconds":{"type":"number","minimum":0}
+                },"required":["position"],"additionalProperties":false}))],
+                &[],
+                false,
+            ),
         ),
         mcp_tool(
             "raf_lighting_set",
-            "Set validated lighting properties atomically. Use raf_lighting_inspect first for supported paths and bounds.",
+            "Set world lighting or wind atomically. Query raf_lighting_inspect for paths and bounds. For wind, use wind.enabled, wind.direction_deg, wind.elevation_deg, wind.speed_mps, wind.gust_mps, wind.gust_hz and wind.affects_physics. Dynamic bodies opt in through rigid_body.wind_area_m2.",
             schema(
                 vec![
                     ("patch", json!({"type":"object","maxProperties":20})),
@@ -469,7 +476,7 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
         ),
         mcp_tool(
             "raf_lighting_reset",
-            "Reset one authored lighting property, or all properties when omitted.",
+            "Reset one authored environment property. Omitting property resets lighting and preserves wind.",
             schema(vec![("property", json!({"type":"string"}))], &[], true),
         ),
         mcp_tool(

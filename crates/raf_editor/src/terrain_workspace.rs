@@ -29,6 +29,7 @@ pub use brush::{
 pub use measure::{TerrainMeasurePoint, TerrainMeasureReport, TerrainMeasureState};
 pub use cursor::{
     camera_right, cursor_from_hit, pixels_per_meter, project_to_viewport, TerrainBrushCursor,
+    TERRAIN_CURSOR_INNER_SAMPLES, TERRAIN_CURSOR_OUTER_SAMPLES,
 };
 pub use presets::{
     generate_preview, preset_by_id, presets, thumbnail_image_key, thumbnail_image_key_with_hash,
@@ -263,6 +264,22 @@ impl TerrainWorkspaceState {
         self.selected_preset = preset_id;
         true
     }
+
+    /// Drops the armed relief stamp without changing the active brush.
+    pub fn clear_selected_preset(&mut self) -> bool {
+        self.set_selected_preset(None)
+    }
+
+    /// Relief preset armed for the next stamp, when any.
+    pub fn stamp_preset(&self) -> Option<&str> {
+        self.selected_preset.as_deref()
+    }
+
+    /// True when the next terrain click applies one relief stamp instead of a
+    /// continuous brush stroke.
+    pub fn stamp_armed(&self) -> bool {
+        self.selected_preset.is_some()
+    }
 }
 
 #[cfg(test)]
@@ -288,6 +305,17 @@ mod tests {
         assert_eq!(workspace.tool(), TerrainTool::Measure);
         assert!(workspace.set_tool(TerrainTool::Noise));
         assert_eq!(workspace.tool(), TerrainTool::Noise);
+    }
+
+    #[test]
+    fn selecting_a_relief_preset_arms_exactly_one_stamp_state() {
+        let mut workspace = TerrainWorkspaceState::default();
+        assert!(!workspace.stamp_armed());
+        assert!(workspace.set_selected_preset(Some("mountain".to_string())));
+        assert!(workspace.stamp_armed());
+        assert_eq!(workspace.stamp_preset(), Some("mountain"));
+        assert!(workspace.clear_selected_preset());
+        assert!(!workspace.stamp_armed());
     }
 
     #[test]

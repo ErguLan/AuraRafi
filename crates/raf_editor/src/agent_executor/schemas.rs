@@ -159,6 +159,13 @@ pub(super) fn command_to_openai_tool(
                 {"type":"array","items":{"type":"integer","minimum":0,"maximum":255},"minItems":3,"maxItems":3}
             ]});
         }
+        if command.name == "lighting.inspect" && parameter.name == "wind_sample" {
+            schema = serde_json::json!({"type":"object","description":description,
+                "properties":{
+                    "position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},
+                    "seconds":{"type":"number","minimum":0}
+                },"required":["position"],"additionalProperties":false});
+        }
         if command.name == "ui.document.apply" && parameter.name == "edits" {
             schema = serde_json::json!({"type":"array","description":description,"maxItems":128,
                 "items":{"type":"object","properties":{

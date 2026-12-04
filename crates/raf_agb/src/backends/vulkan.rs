@@ -198,6 +198,9 @@ pub struct Vulkan {
     /// lifetime so descriptor sets never reference a destroyed image.
     local_shadow_atlas: local_shadow::Atlas,
     local_shadow: Option<local_shadow::Pass>,
+    /// Frame patch staging and its single command buffer. Every instance and
+    /// mesh-slot patch of a frame lands here and submits once.
+    patch_batch: patch::Batch,
 }
 
 pub struct Resident {
@@ -277,6 +280,7 @@ impl Vulkan {
             baked: None,
             local_shadow_atlas,
             local_shadow: None,
+            patch_batch: patch::Batch::new(),
         })
     }
 
@@ -333,6 +337,9 @@ impl Vulkan {
     }
 
     fn begin(&mut self) -> Result<vk::CommandBuffer> {
+        // An open patch batch owns the command buffer the pool is about to
+        // reset; complete it and its fence before recording anything else.
+        patch::flush(self)?;
         self.wait_render()?;
         self.submit.begin()
     }
@@ -661,7 +668,12 @@ impl Backend for Vulkan {
     }
 
     unsafe fn patch(&mut self, resident: &mut Resident, patch: ResourcePatch<'_>) -> Result<()> {
-        patch::update(self, resident, patch)
+        patch::record(self, resident, patch)
+    }
+
+    /// Buffer-to-buffer copies need four-byte aligned staging offsets.
+    fn patch_row_alignment(&self) -> u64 {
+        4
     }
 
     fn supports_layers(&self) -> bool {
@@ -756,6 +768,9 @@ impl Backend for Vulkan {
         if layers.is_empty() {
             return Err(Error::Invalid("layered draw needs at least one layer"));
         }
+        // Frame patches are visible to this draw because they share the queue;
+        // complete their batch before the draw buffer starts.
+        patch::flush(self)?;
         self.complete_render(if plan.output == Output::Present {
             0
         } else {
@@ -1030,6 +1045,8 @@ impl Backend for Vulkan {
     }
 
     fn wait(&mut self) -> Result<()> {
+        // Closes the frame patch batch and waits for its single fence.
+        patch::flush(self)?;
         self.wait_render()?;
         if self.surface.is_some() {
             unsafe { self.gpu.device.queue_wait_idle(self.gpu.queue) }.map_err(vk_error)?;

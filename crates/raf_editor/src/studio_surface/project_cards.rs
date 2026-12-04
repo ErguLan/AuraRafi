@@ -603,6 +603,7 @@ pub(crate) fn project_thumbnail_style(
     style.radius = 5.0;
     style.fill = match palette {
         StudioUiPalette::IndustrialDark => [18, 23, 29, 255],
+        StudioUiPalette::StudioGray => [18, 18, 19, 255],
         StudioUiPalette::PaperLight => [239, 241, 244, 255],
     };
     style.border = match project_type {

@@ -343,9 +343,7 @@ impl PaintContext<'_, '_> {
             return Ok(*index);
         }
         let (texture, updated) = {
-            let (texture, updated) =
-                self.cache
-                    .atlas(self.atlas, self.atlas_height);
+            let (texture, updated) = self.cache.atlas(self.atlas, self.atlas_height);
             (texture.clone(), updated)
         };
         let bytes = texture.rgba.len() as u64;

@@ -28,7 +28,10 @@ fn animation_action_uses_an_available_variant_and_keeps_held_items() {
         "left_hand",
         raf_core::scene::VariableValue::Entity(Some(cup)),
     );
-    actor.set_variable("right_hand", raf_core::scene::VariableValue::Entity(Some(controller)));
+    actor.set_variable(
+        "right_hand",
+        raf_core::scene::VariableValue::Entity(Some(controller)),
+    );
     let mut playback = AnimationPlayback::prepare(&scene).unwrap();
     playback.tick(&mut scene, 0.0, 0.0, &[], None);
     assert_eq!(scene.get(head).unwrap().position.x, 2.0);
@@ -36,7 +39,10 @@ fn animation_action_uses_an_available_variant_and_keeps_held_items() {
         scene.get(owner).unwrap().get_variable("left_hand"),
         Some(&raf_core::scene::VariableValue::Entity(Some(cup)))
     );
-    assert_eq!(scene.get(owner).unwrap().get_variable("right_hand"), Some(&raf_core::scene::VariableValue::Entity(Some(controller))));
+    assert_eq!(
+        scene.get(owner).unwrap().get_variable("right_hand"),
+        Some(&raf_core::scene::VariableValue::Entity(Some(controller)))
+    );
 }
 
 #[test]
@@ -54,7 +60,10 @@ fn animation_contact_does_not_cross_a_wall_on_the_first_step() {
     let wall = scene.add_root("Wall");
     let wall = scene.get_mut(wall).unwrap();
     wall.collider.collider_type = ColliderType::Aabb;
-    wall.collider.aabb = Aabb { min: Vec3::new(0.5,-1.0,-1.0), max: Vec3::new(0.53,1.0,1.0) };
+    wall.collider.aabb = Aabb {
+        min: Vec3::new(0.5, -1.0, -1.0),
+        max: Vec3::new(0.53, 1.0, 1.0),
+    };
     scene.get_mut(actor).unwrap().animation = Some(serde_json::from_value(serde_json::json!({"layers":[],"contacts":[{
         "chain":[["Upper"],["Upper","Mid"],["Upper","Mid","Tip"]],"goal":{"target":{"entity":goal,"offset":[0,0,0]}},
         "pole":[0,1,0],"radius":0.03
@@ -64,7 +73,10 @@ fn animation_contact_does_not_cross_a_wall_on_the_first_step() {
     physics.step(&mut scene, 1.0 / 60.0).unwrap();
     playback.solve_contacts(&mut scene, &mut physics, -Vec3::Y);
     let x = scene.world_matrix(tip).w_axis.x;
-    assert!((0.46..0.471).contains(&x), "tip crossed obstacle or did not reach it: {x}");
+    assert!(
+        (0.46..0.471).contains(&x),
+        "tip crossed obstacle or did not reach it: {x}"
+    );
 }
 
 #[test]
@@ -104,12 +116,24 @@ fn animation_motion_matching_keeps_phase_when_feature_values_tie() {
     layer.looping = true;
     layer.motion_speed = Some(0.0);
     layer.tracks[0].keys.truncate(1);
-    layer.tracks.push(serde_json::from_value(serde_json::json!({"path":["Head"],"channel":"rotation","keys":[
-        {"time":0.0,"value":[0,0,0]}, {"time":1.0,"value":[0,0,90]}]})).unwrap());
-    rig.motion_match = Some(serde_json::from_value(serde_json::json!({"pose_path":["Head"],"lookahead":0.5,"pose_weight":1.0})).unwrap());
+    layer.tracks.push(
+        serde_json::from_value(
+            serde_json::json!({"path":["Head"],"channel":"rotation","keys":[
+        {"time":0.0,"value":[0,0,0]}, {"time":1.0,"value":[0,0,90]}]}),
+        )
+        .unwrap(),
+    );
+    rig.motion_match = Some(
+        serde_json::from_value(
+            serde_json::json!({"pose_path":["Head"],"lookahead":0.5,"pose_weight":1.0}),
+        )
+        .unwrap(),
+    );
     let mut playback = AnimationPlayback::prepare(&scene).unwrap();
     playback.tick(&mut scene, 0.0, 0.0, &[], None);
-    for tick in 1..=40 { playback.tick(&mut scene, f64::from(tick) / 60.0, 1.0 / 60.0, &[], None); }
+    for tick in 1..=40 {
+        playback.tick(&mut scene, f64::from(tick) / 60.0, 1.0 / 60.0, &[], None);
+    }
     assert!((scene.get(head).unwrap().rotation.z - 60.0).abs() < 1e-3);
 }
 

@@ -159,7 +159,10 @@ pub(crate) fn collect_evidence_artifacts(
                 compare_lines.push(format!("{width} x {height} px"));
             }
             if let Some(revision) = result.revision {
-                compare_lines.push(format!("Revision {revision}"));
+                compare_lines.push(format!(
+                    "{} {revision}",
+                    raf_core::i18n::t("agent_workspace.revision", panel.language)
+                ));
             }
             match kind {
                 EvidenceKind::TopDownMap => {
@@ -485,7 +488,10 @@ pub(super) fn world_panel(
     if let Some(revision) = model.saved_revision {
         header = header.with_child(
             UiNode::new("agent.workspace.world.revision", UiNodeKind::Label)
-                .with_text_value(format!("Rev {revision}"))
+                .with_text_value(
+                    raf_core::i18n::t("agent_workspace.revision_short", language)
+                        .replace("{revision}", &revision.to_string()),
+                )
                 .with_text_style(UiTextStyle::button(tokens.text_muted))
                 .with_layout(UiLayout::fit_content()),
         );
@@ -598,7 +604,10 @@ pub(super) fn world_panel(
         if let Some(revision) = plan.revision {
             plan_section = plan_section.with_child(
                 UiNode::new("agent.workspace.world.plan.revision", UiNodeKind::Label)
-                    .with_text_value(format!("Revision {revision}"))
+                    .with_text_value(format!(
+                        "{} {revision}",
+                        raf_core::i18n::t("agent_workspace.revision", language)
+                    ))
                     .with_text_style(UiTextStyle::body(tokens.text_muted))
                     .with_layout(UiLayout::fit_content()),
             );

@@ -7,7 +7,7 @@ use crate::native_studio::NativeStudioSurface;
 use crate::native_workbench::NativeGameWorkbench;
 use crate::settings_surface::SettingsSection;
 
-use super::{native_environment, native_palette, NativeEditorApplication};
+use super::{native_environment, palette_for, NativeEditorApplication};
 
 impl NativeEditorApplication {
     pub(super) fn open_settings(&mut self, section: SettingsSection) {
@@ -73,6 +73,11 @@ impl NativeEditorApplication {
         if !self.settings_open {
             return Vec::new();
         }
+        let project_type = self
+            .project
+            .as_ref()
+            .map(|project| project.project_type)
+            .or_else(|| self.runtime.as_ref().map(|runtime| runtime.project_type()));
         let Some(runtime) = self.runtime.as_mut() else {
             return Vec::new();
         };
@@ -86,7 +91,7 @@ impl NativeEditorApplication {
             self.settings_state.theme
         };
         settings_surface.sync(
-            native_palette(preview_theme),
+            palette_for(preview_theme, project_type),
             &self.settings_state,
             self.settings_section,
             rect,

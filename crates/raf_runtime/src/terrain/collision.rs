@@ -289,7 +289,7 @@ pub(crate) fn box_penetration(
 
 impl RuntimeTerrainNode {
     /// DDA traversal over LOD0 pages. `budget` is shared across terrain nodes.
-    fn raycast_lod0(
+    pub(super) fn raycast_lod0(
         &self,
         origin: Vec3,
         direction: Vec3,

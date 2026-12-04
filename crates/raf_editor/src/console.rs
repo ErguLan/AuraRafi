@@ -57,6 +57,20 @@ pub struct LogEntry {
     pub block: Option<ConsoleBlock>,
 }
 
+/// True when the row came from the runtime script bridge rather than a
+/// generic editor or runtime notice.
+fn console_entry_is_script(entry: &LogEntry) -> bool {
+    entry
+        .code
+        .as_deref()
+        .is_some_and(|code| code.starts_with("runtime.script."))
+        || entry.sender.as_deref().is_some_and(|sender| {
+            sender.ends_with(".rhai")
+                || sender.ends_with(".wasm")
+                || sender.starts_with("session:")
+        })
+}
+
 #[derive(Debug, Clone)]
 pub struct ConsoleBlock {
     pub title: String,
@@ -75,6 +89,8 @@ pub struct ConsolePanel {
     pub auto_scroll: bool,
     pub filters_open: bool,
     pub filter_level: Option<LogLevel>,
+    /// Restricts the console to structured runtime script output.
+    pub filter_scripts: bool,
     pub wrap_messages: bool,
     pub show_timestamps: bool,
     pub terminal_palette: bool,
@@ -104,6 +120,7 @@ impl Default for ConsolePanel {
             auto_scroll: true,
             filters_open: false,
             filter_level: None,
+            filter_scripts: false,
             wrap_messages: false,
             show_timestamps: true,
             terminal_palette: false,
@@ -234,6 +251,19 @@ impl ConsolePanel {
         self.content_revision
     }
 
+    pub fn set_script_filter(&mut self, enabled: bool) -> bool {
+        if self.filter_scripts == enabled {
+            return false;
+        }
+        self.filter_scripts = enabled;
+        self.content_revision = self.content_revision.wrapping_add(1);
+        true
+    }
+
+    pub fn toggle_script_filter(&mut self) -> bool {
+        self.set_script_filter(!self.filter_scripts)
+    }
+
     pub fn filtered_entries(&self) -> impl Iterator<Item = (usize, &LogEntry)> {
         self.entries
             .iter()
@@ -250,6 +280,9 @@ impl ConsolePanel {
     }
 
     fn entry_matches(&self, entry: &LogEntry) -> bool {
+        if self.filter_scripts && !console_entry_is_script(entry) {
+            return false;
+        }
         if let Some(filter) = self.filter_level {
             if entry.level != filter {
                 return false;
@@ -632,6 +665,26 @@ mod tests {
         let entries = console.filtered_entries().collect::<Vec<_>>();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].0, 1);
+    }
+
+    #[test]
+    fn script_filter_keeps_only_runtime_script_rows() {
+        let mut console = ConsolePanel::default();
+        console.log_structured(
+            LogLevel::Info,
+            "player.rhai",
+            "script line",
+            Some("runtime.script.log".into()),
+            None,
+        );
+        console.log_structured(LogLevel::Info, "editor", "editor line", None, None);
+
+        assert!(console.set_script_filter(true));
+        let entries = console.filtered_entries().collect::<Vec<_>>();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].1.message, "script line");
+        assert!(console.toggle_script_filter());
+        assert_eq!(console.filtered_entries().count(), 3);
     }
 
     #[test]

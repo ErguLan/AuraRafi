@@ -18,8 +18,7 @@ use super::{
 };
 use crate::Result;
 
-pub(super) const SOURCE_STATE: D3D12_RESOURCE_STATES =
-    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+pub(super) const SOURCE_STATE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
 pub(super) fn supported(support: D3D12_FORMAT_SUPPORT1) -> bool {
     support.contains(

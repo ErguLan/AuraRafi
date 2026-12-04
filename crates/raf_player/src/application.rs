@@ -4,8 +4,11 @@ use raf_render::api_graphic_basic::ui_surface::{
 };
 use raf_render::api_graphic_basic::NativeEditorCompositor;
 use raf_runtime::manifest::RuntimeHostSettings;
-use raf_runtime::wire::{RuntimePacket, RuntimePeer};
+use raf_runtime::wire::{
+    RuntimeDiagnostic, RuntimeDiagnosticSeverity, RuntimePacket, RuntimePeer,
+};
 use raf_runtime::RuntimeControl;
+use raf_ui::{UiResizeEdge, UiWindowCommand};
 use serde::{Deserialize, Serialize};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
@@ -15,7 +18,7 @@ use uuid::Uuid;
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition},
-    event::WindowEvent,
+    event::{ElementState, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     window::{Window, WindowId},
 };
@@ -43,12 +46,18 @@ pub fn run(launch: PlayerLaunch) -> Result<(), String> {
         last_status: Instant::now(),
         last_render: Instant::now(),
         minimized: false,
+        cursor_position: [0.0, 0.0],
         presentation_warning_active: false,
         presentation_fatal_reported: false,
+        exit_error: None,
     };
-    event_loop
+    let result = event_loop
         .run_app(&mut app)
-        .map_err(|e| format!("runtime event loop: {e}"))
+        .map_err(|e| format!("runtime event loop: {e}"));
+    if let Some(error) = app.exit_error {
+        return Err(error);
+    }
+    result
 }
 struct PlayerApplication {
     launch: PlayerLaunch,
@@ -62,10 +71,20 @@ struct PlayerApplication {
     last_status: Instant,
     last_render: Instant,
     minimized: bool,
+    cursor_position: [f32; 2],
     presentation_warning_active: bool,
     presentation_fatal_reported: bool,
+    /// Startup/presentation failure that must reach the process exit code.
+    exit_error: Option<String>,
 }
 impl PlayerApplication {
+    fn fail(&mut self, event_loop: &ActiveEventLoop, error: impl Into<String>) {
+        if self.exit_error.is_none() {
+            self.exit_error = Some(error.into());
+        }
+        event_loop.exit();
+    }
+
     fn stop(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(session) = &mut self.session {
             session.control(RuntimeControl::Stop);
@@ -109,6 +128,30 @@ impl PlayerApplication {
         }
     }
 }
+fn runtime_resize_edge(position: [f32; 2], size: [f32; 2]) -> Option<UiResizeEdge> {
+    const BORDER: f32 = 6.0;
+    let [x, y] = position;
+    let [width, height] = size;
+    if width <= 0.0 || height <= 0.0 || x < 0.0 || y < 0.0 || x > width || y > height {
+        return None;
+    }
+    let left = x <= BORDER;
+    let right = x >= width - BORDER;
+    let top = y <= BORDER;
+    let bottom = y >= height - BORDER;
+    match (left, right, top, bottom) {
+        (true, _, true, _) => Some(UiResizeEdge::NorthWest),
+        (_, true, true, _) => Some(UiResizeEdge::NorthEast),
+        (true, _, _, true) => Some(UiResizeEdge::SouthWest),
+        (_, true, _, true) => Some(UiResizeEdge::SouthEast),
+        (true, _, _, _) => Some(UiResizeEdge::West),
+        (_, true, _, _) => Some(UiResizeEdge::East),
+        (_, _, true, _) => Some(UiResizeEdge::North),
+        (_, _, _, true) => Some(UiResizeEdge::South),
+        _ => None,
+    }
+}
+
 impl ApplicationHandler for PlayerApplication {
     fn device_event(
         &mut self,
@@ -134,7 +177,7 @@ impl ApplicationHandler for PlayerApplication {
         }
         if let Some(address) = self.launch.control_address {
             if !address.ip().is_loopback() {
-                event_loop.exit();
+                self.fail(event_loop, "runtime control address is not loopback");
                 return;
             }
             let result = TcpStream::connect_timeout(&address, Duration::from_millis(250))
@@ -151,21 +194,33 @@ impl ApplicationHandler for PlayerApplication {
                 }
                 Err(error) => {
                     tracing::error!(%error, "runtime control connection failed");
-                    event_loop.exit();
+                    self.fail(
+                        event_loop,
+                        format!("runtime control connection failed: {error}"),
+                    );
                     return;
                 }
             }
         }
+        let configured = self.launch.settings.runtime.window_size;
+        let initial = [
+            configured[0].max(800) as f64,
+            configured[1].max(520) as f64,
+        ];
         let attributes = Window::default_attributes()
             .with_title(format!("{} — Runtime", self.launch.project_name))
-            .with_inner_size(LogicalSize::new(620.0, 500.0))
+            .with_inner_size(LogicalSize::new(initial[0], initial[1]))
+            .with_min_inner_size(LogicalSize::new(800.0, 520.0))
             .with_decorations(false)
-            .with_resizable(false);
+            .with_resizable(true);
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(error) => {
                 tracing::error!(%error);
-                event_loop.exit();
+                self.fail(
+                    event_loop,
+                    format!("runtime window creation failed: {error}"),
+                );
                 return;
             }
         };
@@ -192,20 +247,26 @@ impl ApplicationHandler for PlayerApplication {
             Ok(host) => host,
             Err(error) => {
                 tracing::error!(%error);
-                event_loop.exit();
+                self.fail(event_loop, format!("runtime graphics host failed: {error}"));
                 return;
             }
         };
         host.set_vsync(self.launch.settings.vsync);
+        let clear = if self.launch.settings.theme == raf_core::config::Theme::Light {
+            [250, 250, 250, 255]
+        } else {
+            [9, 9, 10, 255]
+        };
         self.compositor = Some(NativeEditorCompositor::new(
             &host.graphics_context(),
-            [8, 11, 15, 255],
+            clear,
         ));
         self.session = Some(PlayerSession::new(
             &host,
             PlayerSource::File(self.launch.manifest.clone()),
             self.launch.settings.clone(),
             self.launch.instance,
+            self.launch.project_name.clone(),
         ));
         self.input.set_scale_factor(window.scale_factor());
         self.window = Some(window.clone());
@@ -231,6 +292,25 @@ impl ApplicationHandler for PlayerApplication {
                     session.set_focused(*focused);
                 }
             }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor_position = [position.x as f32, position.y as f32];
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let size = self.window.as_ref().map(|window| window.inner_size());
+                if let (Some(size), Some(host)) = (size, self.host.as_mut()) {
+                    if let Some(edge) = runtime_resize_edge(
+                        self.cursor_position,
+                        [size.width as f32, size.height as f32],
+                    ) {
+                        let _ = host.execute_window_command(UiWindowCommand::BeginResize(edge));
+                        return;
+                    }
+                }
+            }
             WindowEvent::RedrawRequested => {
                 self.poll_control(event_loop);
                 let mut presentation_retry = None;
@@ -244,6 +324,19 @@ impl ApplicationHandler for PlayerApplication {
                                 self.presentation_fatal_reported = false;
                             }
                             Err(error) => {
+                                // A live runtime that never presented a frame is a
+                                // startup failure, even if the device still reports a
+                                // recoverable health state. Exit nonzero so the editor
+                                // classifies Play as failed instead of waiting.
+                                if !session.has_presented_game_frame() {
+                                    self.presentation_fatal_reported = true;
+                                    tracing::error!(%error, "runtime first frame failed");
+                                    self.fail(
+                                        event_loop,
+                                        format!("runtime first frame failed: {error}"),
+                                    );
+                                    return;
+                                }
                                 let health = host.presentation_health();
                                 if let PresentationHealth::Failed { fault } = health {
                                     if !self.presentation_fatal_reported {
@@ -254,7 +347,10 @@ impl ApplicationHandler for PlayerApplication {
                                             "runtime presentation failed"
                                         );
                                     }
-                                    self.stop(event_loop);
+                                    self.fail(
+                                        event_loop,
+                                        format!("runtime presentation failed: {error}"),
+                                    );
                                     return;
                                 }
                                 if !self.presentation_warning_active {
@@ -269,36 +365,54 @@ impl ApplicationHandler for PlayerApplication {
                                 }
                             }
                         }
-                        if session.entered_game() && !host.is_headless() {
-                            let size = session.settings.runtime.window_size;
-                            if let Some(window) = &self.window {
-                                window.set_decorations(true);
-                                window.set_resizable(true);
-                                window.set_min_inner_size(Some(LogicalSize::new(640.0, 360.0)));
-                                let _ = window.request_inner_size(LogicalSize::new(
-                                    size[0] as f64,
-                                    size[1] as f64,
-                                ));
-                            }
-                        }
                         for diagnostic in session.drain_diagnostic_events().into_iter().take(16) {
-                            tracing::info!(
-                                code = %diagnostic.code,
-                                severity = ?diagnostic.severity,
-                                source = %diagnostic.source,
-                                detail = ?diagnostic.detail,
-                                at_ms = diagnostic.at_ms,
-                                "{}",
-                                diagnostic.message
-                            );
+                            match diagnostic.severity {
+                                RuntimeDiagnosticSeverity::Error => tracing::error!(
+                                    code = %diagnostic.code,
+                                    source = %diagnostic.source,
+                                    detail = ?diagnostic.detail,
+                                    at_ms = diagnostic.at_ms,
+                                    "{}",
+                                    diagnostic.message
+                                ),
+                                RuntimeDiagnosticSeverity::Warning => tracing::warn!(
+                                    code = %diagnostic.code,
+                                    source = %diagnostic.source,
+                                    detail = ?diagnostic.detail,
+                                    at_ms = diagnostic.at_ms,
+                                    "{}",
+                                    diagnostic.message
+                                ),
+                                RuntimeDiagnosticSeverity::Info => tracing::info!(
+                                    code = %diagnostic.code,
+                                    source = %diagnostic.source,
+                                    detail = ?diagnostic.detail,
+                                    at_ms = diagnostic.at_ms,
+                                    "{}",
+                                    diagnostic.message
+                                ),
+                            }
                             if let Some(peer) = &mut self.peer {
                                 let _ = peer.send(RuntimePacket::DiagnosticEvent(diagnostic));
                             }
                         }
                         for message in session.drain_diagnostics().into_iter().take(16) {
-                            tracing::info!(%message, "runtime");
+                            let lower = message.to_ascii_lowercase();
+                            let diagnostic = if lower.starts_with("error:")
+                                || lower.contains(" error:")
+                                || lower.starts_with("panic")
+                            {
+                                tracing::error!(%message, "runtime");
+                                RuntimeDiagnostic::error("runtime.error", "runtime", message)
+                            } else if lower.starts_with("warning:") {
+                                tracing::warn!(%message, "runtime");
+                                RuntimeDiagnostic::warning("runtime.warning", "runtime", message)
+                            } else {
+                                tracing::info!(%message, "runtime");
+                                RuntimeDiagnostic::info("runtime.info", "runtime", message)
+                            };
                             if let Some(peer) = &mut self.peer {
-                                let _ = peer.send(RuntimePacket::Diagnostic(message));
+                                let _ = peer.send(RuntimePacket::DiagnosticEvent(diagnostic));
                             }
                         }
                         if self.last_status.elapsed() >= Duration::from_millis(250) {

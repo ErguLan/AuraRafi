@@ -929,6 +929,15 @@ impl ViewportBridge {
         )
     }
 
+    /// Whether a visible texture decode is still queued or in flight.
+    ///
+    /// The editor frame loop is event-driven and must schedule one render
+    /// while this is true; otherwise an admitted texture would stay invisible
+    /// until the next unrelated input event.
+    pub fn texture_admission_pending(&self) -> bool {
+        self.renderer.texture_admission_pending()
+    }
+
     /// Build a frame with an optional retained terrain frame.
     ///
     /// Editor viewports still call [`Self::build_scene_frame`]; this is the

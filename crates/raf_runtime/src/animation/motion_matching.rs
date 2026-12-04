@@ -103,7 +103,10 @@ impl MotionSearch {
             |play| layers[play.clip].tracks[self.pose_tracks[play.clip]].sample(play.time),
         );
         let candidate = self.best(pose, wanted);
-        if self.current.is_some_and(|active| active.clip == candidate.clip) {
+        if self
+            .current
+            .is_some_and(|active| active.clip == candidate.clip)
+        {
             return;
         }
         self.previous = self.current;

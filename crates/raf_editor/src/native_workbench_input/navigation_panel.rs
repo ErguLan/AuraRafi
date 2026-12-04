@@ -78,11 +78,7 @@ impl NativeGameWorkbench {
         }
     }
 
-    fn emit_navigation_bake(
-        &mut self,
-        intents: &mut Vec<NativeWorkbenchIntent>,
-        rebuild: bool,
-    ) {
+    fn emit_navigation_bake(&mut self, intents: &mut Vec<NativeWorkbenchIntent>, rebuild: bool) {
         if self.navigation_panel.runtime().status
             == crate::navigation_job::NavigationJobStatus::Running
         {
@@ -90,18 +86,11 @@ impl NativeGameWorkbench {
         }
         let reference = self.navigation_reference();
         let dry_run = self.navigation_panel.dry_run();
-        self.navigation_panel
-            .begin_job_reference(reference.clone());
+        self.navigation_panel.begin_job_reference(reference.clone());
         intents.push(NativeWorkbenchIntent::Navigation(if rebuild {
-            NavigationPanelAction::Rebuild {
-                reference,
-                dry_run,
-            }
+            NavigationPanelAction::Rebuild { reference, dry_run }
         } else {
-            NavigationPanelAction::Bake {
-                reference,
-                dry_run,
-            }
+            NavigationPanelAction::Bake { reference, dry_run }
         }));
         self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
     }

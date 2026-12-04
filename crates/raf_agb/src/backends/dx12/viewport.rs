@@ -65,18 +65,10 @@ pub(super) fn scene_rect(normalized: [f32; 4], [width, height]: [u32; 2]) -> Pix
     let ny = finite(ny, 0.);
     let nw = finite(nw, 1.);
     let nh = finite(nh, 1.);
-    let x = (nx * width as f32)
-        .round()
-        .clamp(0., (width - 1) as f32) as u32;
-    let y = (ny * height as f32)
-        .round()
-        .clamp(0., (height - 1) as f32) as u32;
-    let w = (nw * width as f32)
-        .round()
-        .clamp(1., (width - x) as f32) as u32;
-    let h = (nh * height as f32)
-        .round()
-        .clamp(1., (height - y) as f32) as u32;
+    let x = (nx * width as f32).round().clamp(0., (width - 1) as f32) as u32;
+    let y = (ny * height as f32).round().clamp(0., (height - 1) as f32) as u32;
+    let w = (nw * width as f32).round().clamp(1., (width - x) as f32) as u32;
+    let h = (nh * height as f32).round().clamp(1., (height - y) as f32) as u32;
     PixelRect {
         x,
         y,

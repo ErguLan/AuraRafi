@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use raf_ai::agent_runtime::{AgentToolKind, ToolExecutionMode};
 use raf_ai::provider::AgentMode;
+use raf_core::config::EngineSettings;
 use raf_core::project::ProjectType;
 use raf_core::scene::SceneGraph;
 use raf_core::{CommandEndpoint, CommandSource, EngineCommandRequest, Language, TransactionLedger};
@@ -160,6 +161,7 @@ fn viewport_capture_top_down_map_returns_a_structured_artifact_with_obstacles() 
     let mut selection = SceneSelectionState::default();
     let mut viewport = HeadlessGameViewportPort::default();
     let mut asset_tools = crate::agent_asset_tools::AgentAssetTools::default();
+    let mut runtime_captures = super::AgentRuntimeCaptures::default();
     let studio = raf_core::ai::ExternalAssetStudio::default();
     let mut ledger = TransactionLedger::default();
     let mut editor_actions = Vec::new();
@@ -177,8 +179,11 @@ fn viewport_capture_top_down_map_returns_a_structured_artifact_with_obstacles() 
         root: project.path.clone(),
         project_type: raf_core::project::ProjectType::Game,
     };
+    let engine_settings = EngineSettings::default();
     let mut executor = AgentToolExecutor {
         asset_tools: &mut asset_tools,
+        runtime_captures: &mut runtime_captures,
+        runtime_document: None,
         asset_studio: &studio,
         image_provider: None,
         image_model: String::new(),
@@ -190,6 +195,7 @@ fn viewport_capture_top_down_map_returns_a_structured_artifact_with_obstacles() 
         electronics: None,
         project: Some(agent_project),
         project_info: Some(&project),
+        engine_settings: &engine_settings,
         project_assets: &[],
         active_session: "test",
         catalog_pending: false,
@@ -226,6 +232,7 @@ fn scene_visual_review_without_a_vision_model_returns_a_structured_fallback() {
     let mut selection = SceneSelectionState::default();
     let mut viewport = HeadlessGameViewportPort::default();
     let mut asset_tools = crate::agent_asset_tools::AgentAssetTools::default();
+    let mut runtime_captures = super::AgentRuntimeCaptures::default();
     let studio = raf_core::ai::ExternalAssetStudio::default();
     let mut ledger = TransactionLedger::default();
     let mut editor_actions = Vec::new();
@@ -238,8 +245,11 @@ fn scene_visual_review_without_a_vision_model_returns_a_structured_fallback() {
             kind: AgentToolKind::Read,
         },
     );
+    let engine_settings = EngineSettings::default();
     let mut executor = AgentToolExecutor {
         asset_tools: &mut asset_tools,
+        runtime_captures: &mut runtime_captures,
+        runtime_document: None,
         asset_studio: &studio,
         image_provider: None,
         image_model: String::new(),
@@ -251,6 +261,7 @@ fn scene_visual_review_without_a_vision_model_returns_a_structured_fallback() {
         electronics: None,
         project: None,
         project_info: None,
+        engine_settings: &engine_settings,
         project_assets: &[],
         active_session: "",
         catalog_pending: false,

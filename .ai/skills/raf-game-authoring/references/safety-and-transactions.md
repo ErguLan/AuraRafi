@@ -20,5 +20,9 @@ inspect -> dry-run -> confirm -> apply -> inspect result -> validate -> save
 - Keep paths project-relative and reject traversal or arbitrary shell commands.
 - Bound generated entities, script writes, workspace bytes, and tool calls for
   potato hardware.
-- Do not enable Play, Stop, Runtime, or pretend that an unsupported graphics
-  system was generated.
+- `runtime.capture` and `runtime.state` are read-only evidence; they never write
+  runtime changes into the project document. `runtime.play`, `runtime.pause`,
+  `runtime.step`, and `runtime.stop` require `confirm=true` and an explicit
+  request. Headless play is bounded; pause and stop only apply to a live runtime.
+  Any gameplay task attaches the capture frames, `report.json`, and the unchanged
+  revision as evidence.

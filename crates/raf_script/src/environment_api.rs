@@ -117,8 +117,8 @@ impl ScriptContext<'_> {
             return Err(invalid("Server scripts cannot write local presentation"));
         }
         // The view is a presentation override, not another clock or source of shared time.
-        if path.starts_with("clock.") {
-            return Err(invalid("View overrides cannot own the simulation clock"));
+        if path.starts_with("clock.") || path.starts_with("wind.") {
+            return Err(invalid("View overrides cannot change simulation clock or wind"));
         }
         let mut patch = self.view.environment_overrides.clone();
         patch.insert(path.into(), json_value(value)?);

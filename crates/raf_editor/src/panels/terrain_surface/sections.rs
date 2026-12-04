@@ -36,7 +36,7 @@ pub fn build_section(
     match host.section() {
         TerrainPanelSection::Asset => asset_section(palette, view, width, language),
         TerrainPanelSection::Sculpt => sculpt_section(palette, view, tool, language),
-        TerrainPanelSection::Paint => paint_section(palette, host, tool, width, language),
+        TerrainPanelSection::Paint => paint_section(palette, view, tool, width, language),
         TerrainPanelSection::Region => region_section(palette, view, width, language),
         TerrainPanelSection::Debug => debug_section(palette, host, language),
     }
@@ -280,6 +280,34 @@ fn sculpt_section(
         "terrain.sculpt.brush.hint",
         "terrain.sculpt.brush_hint",
     ));
+    if let Some(preset) = host.selected_preset() {
+        let mut stamp = row("terrain.sculpt.stamp", 30.0);
+        stamp = stamp.with_child(
+            UiNode::new("terrain.sculpt.stamp.name", UiNodeKind::Label)
+                .with_text_value(format!(
+                    "{}: {}",
+                    t("terrain.sculpt.stamp.title", language),
+                    t(&format!("terrain.preset.{preset}"), language)
+                ))
+                .with_text_style(UiTextStyle::body(tokens.accent))
+                .with_text_overflow(UiTextOverflow::Ellipsis)
+                .with_layout(UiLayout::fixed(0.0, 18.0).fill_width().grow(1.0)),
+        );
+        stamp = stamp.with_child(action_button(
+            "terrain.stamp.cancel",
+            "terrain.stamp.cancel",
+            "terrain.stamp.cancel",
+            palette,
+            false,
+            92.0,
+        ));
+        section = section.with_child(stamp);
+        section = section.with_child(note_line(
+            palette,
+            "terrain.sculpt.stamp.hint",
+            "terrain.sculpt.stamp_hint",
+        ));
+    }
 
     let mut position = row("terrain.sculpt.position", 44.0);
     position = position
@@ -318,6 +346,9 @@ fn sculpt_section(
             84.0,
         ));
     section = section.with_child(position);
+    section = section.with_child(crate::panels::terrain_overlay::build_brush_details(
+        palette, &view.brush,
+    ));
     match tool {
         TerrainTool::Noise => {
             let sculpt = view.sculpt;
@@ -399,6 +430,16 @@ fn sculpt_section(
             .with_accessibility_label_key("terrain.bake.dry_run"),
         );
     section = section.with_child(actions);
+    let mut exit = row("terrain.sculpt.exit.row", 28.0);
+    exit = exit.with_child(action_button(
+        "terrain.sculpt.exit",
+        "terrain.sculpt.exit",
+        "terrain.sculpt.exit",
+        palette,
+        !runtime.project_open,
+        92.0,
+    ));
+    section = section.with_child(exit);
     section = section.with_child(note_line(
         palette,
         "terrain.brush.auto-hint",
@@ -497,15 +538,19 @@ fn measure_block(
 
 fn paint_section(
     palette: StudioUiPalette,
-    host: &TerrainPanelHost,
+    view: &TerrainPanelView<'_>,
     tool: TerrainTool,
     width: f32,
     language: Language,
 ) -> UiNode {
+    let host = view.host;
     let tokens = palette.tokens();
     let runtime = host.runtime();
     let mut section = column("terrain.paint.section");
     section = section.with_child(build_paint_modes(palette, host.paint_eraser()));
+    section = section.with_child(crate::panels::terrain_overlay::build_brush_details(
+        palette, &view.brush,
+    ));
     section = section.with_child(section_title(
         palette,
         "terrain.paint.stack.title",
@@ -518,6 +563,16 @@ fn paint_section(
         host.layer(),
         width,
     ));
+    if runtime.summary.is_some() && runtime.layers.is_empty() {
+        section = section.with_child(action_button(
+            "terrain.paint.install-starter",
+            "terrain.paint.install_starter",
+            "terrain.panel.paint.install-starter",
+            palette,
+            false,
+            182.0,
+        ));
+    }
     section = section.with_child(build_auto_rules(
         palette,
         &runtime.auto_rules,

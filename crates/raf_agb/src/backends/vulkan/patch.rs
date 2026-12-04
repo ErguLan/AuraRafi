@@ -3,24 +3,95 @@ use ash::vk;
 use super::*;
 use memory::{copy_region, transition, LayoutTransition};
 
-pub(super) fn update(
+/// Smallest staging allocation kept across frames.
+///
+/// The batch grows it to the admitted set instead of allocating one host
+/// buffer per range; a steady frame reuses the same allocation forever.
+const MIN_PATCH_STAGING: u64 = 64 * 1024;
+/// Buffer copies need four-byte aligned offsets and sizes.
+const PATCH_ALIGNMENT: u64 = 4;
+
+fn align_up(value: u64) -> u64 {
+    value.div_ceil(PATCH_ALIGNMENT) * PATCH_ALIGNMENT
+}
+
+/// Host-visible staging and command recording reused by every patch batch.
+///
+/// A batch opens one command buffer, records every admitted range and submits
+/// it exactly once. [`flush`] waits for that submission before the staging
+/// cursor is reset, so the allocation is only replaced when the declared slot
+/// capacities outgrow it.
+pub(super) struct Batch {
+    staging: Option<Buffer>,
+    capacity: u64,
+    used: u64,
+    cmd: vk::CommandBuffer,
+    open: bool,
+}
+
+impl Batch {
+    pub(super) fn new() -> Self {
+        Self {
+            staging: None,
+            capacity: 0,
+            used: 0,
+            cmd: vk::CommandBuffer::null(),
+            open: false,
+        }
+    }
+}
+
+/// Byte layout of one patch inside the staging buffer.
+struct Layout {
+    /// Exact payload bytes of the patch.
+    bytes: u64,
+    /// Start of the index blob for a mesh-slot patch.
+    index_offset: u64,
+}
+
+impl Layout {
+    fn of(patch: ResourcePatch<'_>) -> Result<Self> {
+        match patch {
+            ResourcePatch::Vertices { data, .. } => Ok(Self {
+                bytes: std::mem::size_of_val(data) as u64,
+                index_offset: 0,
+            }),
+            ResourcePatch::Instances { data, .. } => Ok(Self {
+                bytes: std::mem::size_of_val(data) as u64,
+                index_offset: 0,
+            }),
+            ResourcePatch::Mesh {
+                vertices, indices, ..
+            } => {
+                if vertices.is_empty() || indices.is_empty() {
+                    return Err(crate::Error::Invalid("empty mesh slot patch"));
+                }
+                let vertex_bytes = std::mem::size_of_val(vertices) as u64;
+                let index_offset = align_up(vertex_bytes);
+                Ok(Self {
+                    bytes: index_offset + std::mem::size_of_val(indices) as u64,
+                    index_offset,
+                })
+            }
+            ResourcePatch::Texture { rgba, .. } => Ok(Self {
+                bytes: rgba.len() as u64,
+                index_offset: 0,
+            }),
+        }
+    }
+
+    /// Bytes the staging cursor advances, padded so the next copy starts on an
+    /// aligned offset.
+    fn staged(&self) -> u64 {
+        align_up(self.bytes)
+    }
+}
+
+pub(super) fn record(
     backend: &mut Vulkan,
     resident: &Resident,
     patch: ResourcePatch<'_>,
 ) -> Result<()> {
-    let bytes = match patch {
-        ResourcePatch::Vertices { data, .. } => bytemuck::cast_slice(data),
-        ResourcePatch::Instances { data, .. } => bytemuck::cast_slice(data),
-        ResourcePatch::Mesh {
-            vertices, indices, ..
-        } => {
-            if vertices.is_empty() || indices.is_empty() {
-                return Err(crate::Error::Invalid("empty mesh slot patch"));
-            }
-            bytemuck::cast_slice(vertices)
-        }
-        ResourcePatch::Texture { rgba, .. } => rgba,
-    };
     if let ResourcePatch::Texture { index, .. } = patch {
         if let Some(key) = resident.texture_keys.get(index as usize).copied() {
             // The cached pixels no longer match the bytes that were hashed.
@@ -28,47 +99,69 @@ pub(super) fn update(
             backend.invalidate_texture_cache(key);
         }
     }
-    let (staging_bytes, vertex_bytes) = match patch {
-        ResourcePatch::Mesh {
-            vertices, indices, ..
-        } => (
-            (std::mem::size_of_val(vertices) + std::mem::size_of_val(indices)) as u64,
-            std::mem::size_of_val(vertices) as u64,
-        ),
-        _ => (bytes.len() as u64, 0),
-    };
-    let mut staging = Buffer::host(
-        &backend.gpu,
-        staging_bytes,
-        vk::BufferUsageFlags::TRANSFER_SRC,
-    )?;
-    staging.write(0, bytes);
-    if let ResourcePatch::Mesh { indices, .. } = patch {
-        staging.write(vertex_bytes, bytemuck::cast_slice(indices));
+    let layout = Layout::of(patch)?;
+    if backend
+        .patch_batch
+        .used
+        .saturating_add(layout.staged())
+        > backend.patch_batch.capacity
+    {
+        // A recorded command references the old handle, so the batch must
+        // complete before the staging allocation can be replaced.
+        flush(backend)?;
+        reserve(backend, layout.staged())?;
     }
-    let cmd = backend.begin()?;
+    let base = backend.patch_batch.used;
+    {
+        let staging = backend
+            .patch_batch
+            .staging
+            .as_mut()
+            .ok_or(crate::Error::Invalid("patch staging is not allocated"))?;
+        match patch {
+            ResourcePatch::Vertices { data, .. } => {
+                staging.write(base, bytemuck::cast_slice(data));
+            }
+            ResourcePatch::Instances { data, .. } => {
+                staging.write(base, bytemuck::cast_slice(data));
+            }
+            ResourcePatch::Mesh {
+                vertices, indices, ..
+            } => {
+                staging.write(base, bytemuck::cast_slice(vertices));
+                staging.write(base + layout.index_offset, bytemuck::cast_slice(indices));
+            }
+            ResourcePatch::Texture { rgba, .. } => staging.write(base, rgba),
+        }
+    }
+    if !backend.patch_batch.open {
+        // begin flushes a stale batch and waits for the previous draw before
+        // the command pool is reset. Here the batch is already closed.
+        let cmd = backend.begin()?;
+        backend.patch_batch.cmd = cmd;
+        backend.patch_batch.open = true;
+    }
+    let cmd = backend.patch_batch.cmd;
     let device = &backend.gpu.device;
-    // begin waits for the previous draw. The staging range remains alive
-    // until the fence for this transfer is signalled.
     unsafe {
         match patch {
-            ResourcePatch::Vertices { first, .. } => copy_geometry(
+            ResourcePatch::Vertices { first, data } => copy_geometry(
                 device,
                 cmd,
-                staging.raw,
-                0,
+                backend.patch_batch.staging.as_ref().unwrap().raw,
+                base,
                 resident.geometry.raw,
                 u64::from(first) * size_of::<Vertex>() as u64,
-                bytes.len() as u64,
+                std::mem::size_of_val(data) as u64,
             ),
-            ResourcePatch::Instances { first, .. } => copy_geometry(
+            ResourcePatch::Instances { first, data } => copy_geometry(
                 device,
                 cmd,
-                staging.raw,
-                0,
+                backend.patch_batch.staging.as_ref().unwrap().raw,
+                base,
                 resident.geometry.raw,
                 resident.instance_offset + u64::from(first) * size_of::<Instance>() as u64,
-                bytes.len() as u64,
+                std::mem::size_of_val(data) as u64,
             ),
             ResourcePatch::Mesh {
                 vertex_first,
@@ -76,26 +169,25 @@ pub(super) fn update(
                 index_first,
                 indices,
             } => {
-                let vertex_bytes = std::mem::size_of_val(vertices) as u64;
-                let index_bytes = std::mem::size_of_val(indices) as u64;
+                let staging = backend.patch_batch.staging.as_ref().unwrap().raw;
                 copy_geometry(
                     device,
                     cmd,
-                    staging.raw,
-                    0,
+                    staging,
+                    base,
                     resident.geometry.raw,
                     u64::from(vertex_first) * size_of::<Vertex>() as u64,
-                    vertex_bytes,
+                    std::mem::size_of_val(vertices) as u64,
                 );
                 copy_geometry(
                     device,
                     cmd,
-                    staging.raw,
-                    vertex_bytes,
+                    staging,
+                    base + layout.index_offset,
                     resident.geometry.raw,
                     resident.index_offset.ok_or(crate::Error::Invalid("no index stream"))?
                         + u64::from(index_first) * size_of::<u32>() as u64,
-                    index_bytes,
+                    std::mem::size_of_val(indices) as u64,
                 );
             }
             ResourcePatch::Texture {
@@ -108,10 +200,10 @@ pub(super) fn update(
                 transition(device, cmd, image, LayoutTransition::PatchTexture);
                 device.cmd_copy_buffer_to_image(
                     cmd,
-                    staging.raw,
+                    backend.patch_batch.staging.as_ref().unwrap().raw,
                     image,
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    &[copy_region(0, size).image_offset(vk::Offset3D {
+                    &[copy_region(base, size).image_offset(vk::Offset3D {
                         x: origin[0] as i32,
                         y: origin[1] as i32,
                         z: 0,
@@ -121,8 +213,39 @@ pub(super) fn update(
             }
         }
     }
+    backend.patch_batch.used = base + layout.staged();
+    Ok(())
+}
+
+/// Submits the open batch and waits for its fence.
+///
+/// Called before the command pool is reused, before any other submit and by
+/// [`Vulkan::wait`]. A closed batch is a no-op, so every caller can invoke it
+/// unconditionally.
+pub(super) fn flush(backend: &mut Vulkan) -> Result<()> {
+    if !backend.patch_batch.open {
+        return Ok(());
+    }
+    // Close first so an error path can never submit the same batch twice.
+    backend.patch_batch.open = false;
+    backend.patch_batch.used = 0;
     backend.submit.submit(None)?;
     backend.wait_render()
+}
+
+/// Grows the staging allocation to the admitted set.
+///
+/// The previous batch already completed, so replacing the host buffer never
+/// invalidates a recorded command. The cursor restarts at the new base.
+pub(super) fn reserve(backend: &mut Vulkan, need: u64) -> Result<()> {
+    let capacity = need
+        .max(backend.patch_batch.capacity.saturating_mul(2))
+        .max(MIN_PATCH_STAGING);
+    let staging = Buffer::host(&backend.gpu, capacity, vk::BufferUsageFlags::TRANSFER_SRC)?;
+    backend.patch_batch.staging = Some(staging);
+    backend.patch_batch.capacity = capacity;
+    backend.patch_batch.used = 0;
+    Ok(())
 }
 
 unsafe fn copy_geometry(

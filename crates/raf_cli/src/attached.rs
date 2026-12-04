@@ -14,9 +14,11 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The editor queues attached commands onto its frame loop, so the Welcome
-/// and command responses stay patient even while the editor is busy.
-const IO_TIMEOUT: Duration = Duration::from_secs(5);
+/// The editor queues attached commands onto its frame loop and allows a
+/// command up to 120 s. The transport must not give up earlier: a 5 s client
+/// timeout turned a busy editor into a reported transport failure while the
+/// server was still processing the same command.
+const IO_TIMEOUT: Duration = Duration::from_secs(130);
 
 pub struct AttachedClient {
     stream: TcpStream,

@@ -4,6 +4,11 @@ use crate::agent_preview::PreviewTarget;
 use crate::agent_project_store::{read_document_files, DocumentSave};
 use crate::agent_workspace_surface_host::{AgentWorkspaceIntent, AgentWorkspaceSurfaceHost};
 
+pub(super) struct AgentLocation {
+    project: Option<std::path::PathBuf>,
+    conversation: Option<String>,
+}
+
 /// Resolve the one live owner; a mounted editor leaves only a placeholder in
 /// the service. Never render that placeholder or a different chat's world.
 pub(super) fn preview_document<'a>(
@@ -230,8 +235,21 @@ impl NativeEditorApplication {
 
     pub(super) fn open_agents(&mut self, path: Option<std::path::PathBuf>) {
         self.cancel_editor_project();
-        let path = path.or_else(|| self.project.as_ref().map(|p| p.path.clone()));
-        if let Some(path) = path {
+        let forward = self.agents_forward.take().filter(|_| path.is_none());
+        if let Some(AgentLocation { project, conversation }) = forward {
+            if let Some(path) = project.filter(|path| !self.agents.is_closing(path)
+                && (self.agents.is_open(path) || self.agents.is_loading(path) || self.agents.load_error(path).is_some()))
+            {
+                self.agents.request(path);
+                if let (Some(workspace), Some(id)) = (self.agents.selected_workspace(), conversation) {
+                    workspace.panel.borrow_mut().select_session_by_id(&id);
+                }
+            } else {
+                self.agents.selected = None;
+            }
+        } else if let Some(path) = path.or_else(|| {
+            if self.agents_open { None } else { self.project.as_ref().map(|p| p.path.clone()) }
+        }) {
             self.agents.request(path);
         }
         self.agents_open = true;
@@ -249,9 +267,36 @@ impl NativeEditorApplication {
         }
     }
 
+    fn remember_agent_location(&mut self) {
+        self.agents_forward = Some(AgentLocation {
+            project: self.agents.selected.clone(),
+            conversation: self.agents.selected_workspace().and_then(|workspace| {
+                workspace.panel.borrow().history.active_session().map(|session| session.id.clone())
+            }),
+        });
+    }
+
+    fn hide_agents(&mut self) {
+        self.remember_agent_location();
+        self.agents_open = false;
+        if let Some(runtime) = self.runtime.as_mut() {
+            runtime.input_router_mut().cancel_all();
+            if let Some(surface) = self.agent_surface.as_mut() {
+                surface.reset(runtime.input_router_mut());
+            }
+            runtime.request_canvas_frame();
+        }
+        if let Some(window) = self.window.as_ref() {
+            window.request_redraw();
+        }
+    }
+
     pub(super) fn request_editor_project(&mut self, path: std::path::PathBuf) {
         // Loading a project is not navigation to the Agents section.
         let from_agents = self.agents_open;
+        if !from_agents {
+            self.agents_forward = None;
+        }
         if !from_agents && self.project.is_none() {
             self.ensure_studio();
         }
@@ -299,6 +344,36 @@ impl NativeEditorApplication {
         }
     }
 
+    pub(super) fn agent_editor_open_feedback(&self) -> crate::agent_workspace_surface::EditorOpenFeedback {
+        use crate::agent_workspace_surface::EditorOpenFeedback;
+        let Some(path) = self.pending_editor_project.as_deref() else {
+            return EditorOpenFeedback::Idle;
+        };
+        if let Some(error) = &self.editor_project_error {
+            return EditorOpenFeedback::Failed(error.clone());
+        }
+        let saving = self.agents.workspace(path).is_some_and(|workspace| {
+            let id = self.pending_editor_document.unwrap_or(workspace.registry.active_session);
+            workspace.documents.get(&id.0.to_string()).is_some_and(|document| {
+                document.save.borrow().is_running()
+            })
+        });
+        if saving || self.mounted_agent_save_running() {
+            EditorOpenFeedback::Saving
+        } else {
+            EditorOpenFeedback::Opening
+        }
+    }
+
+    fn mounted_agent_save_running(&self) -> bool {
+        self.project.as_ref().zip(self.workbench.as_ref()).is_some_and(|(project, workbench)| {
+            let document = workbench.active_session_id();
+            self.agents.workspace(&project.path)
+                .and_then(|workspace| workspace.documents.get(&document.0.to_string()))
+                .is_some_and(|document| document.save.borrow().is_running())
+        })
+    }
+
     fn update_editor_open_feedback(&mut self) {
         if !self.agents_open && self.project.is_none() {
             let name = self.pending_editor_project.as_ref().map(|path| {
@@ -320,13 +395,12 @@ impl NativeEditorApplication {
     }
 
     fn poll_editor_open(&mut self) {
+        if self.editor_project_error.is_some() || self.mounted_agent_save_running() {
+            return;
+        }
         let Some(path) = self.pending_editor_project.clone() else {
             return;
         };
-        if self.agents.selected.as_ref() != Some(&path) {
-            self.cancel_editor_project();
-            return;
-        }
         let prepared = self.agents.workspace_mut(&path).map(
             |workspace| -> Result<Option<(Project, SessionId)>, String> {
                 if workspace.closing {
@@ -376,19 +450,27 @@ impl NativeEditorApplication {
                         .as_ref()
                         .is_some_and(|workbench| workbench.active_session_id() == target)
                 {
-                    self.agents_open = false;
-                    if let Some(runtime) = self.runtime.as_mut() {
-                        runtime.input_router_mut().cancel_all();
-                        runtime.request_canvas_frame();
+                    if self.agents_open {
+                        self.hide_agents();
                     }
                     Ok(())
                 } else {
-                    self.activate_project(project)
+                    let remember = self.agents_open;
+                    let result = self.activate_project(project);
+                    if remember && result.is_ok() {
+                        self.remember_agent_location();
+                    }
+                    result
                 }
             }
             Some(Err(error)) => Err(error),
-            None if self.agents.error().is_some() => Err(self.agents.error().unwrap().to_string()),
-            _ => return,
+            None => {
+                let Some(error) = self.agents.load_error(&path) else {
+                    return;
+                };
+                Err(error.to_string())
+            }
+            Some(Ok(None)) => return,
         };
         match result {
             Ok(()) => {
@@ -397,9 +479,6 @@ impl NativeEditorApplication {
             }
             Err(error) => {
                 if self.editor_project_error.as_ref() != Some(&error) {
-                    if let Some(workspace) = self.agents.workspace(&path) {
-                        workspace.panel.borrow_mut().save_error = Some(error.clone());
-                    }
                     self.editor_project_error = Some(error);
                     self.update_editor_open_feedback();
                 }
@@ -441,18 +520,18 @@ impl NativeEditorApplication {
                         }
                         continue;
                     }
+                    self.hide_agents();
+                }
+                AgentWorkspaceIntent::Projects => {
+                    self.cancel_editor_project();
+                    self.remember_agent_location();
                     if self.project.is_some() {
                         self.return_to_hub(false);
-                        continue;
-                    }
-                    self.agents_open = false;
-                    if let Some(runtime) = self.runtime.as_mut() {
-                        if let Some(surface) = self.agent_surface.as_mut() {
-                            surface.reset(runtime.input_router_mut());
-                        }
-                        runtime.request_canvas_frame();
+                    } else {
+                        self.hide_agents();
                     }
                 }
+                AgentWorkspaceIntent::RetryEditor => self.retry_editor_project(),
                 AgentWorkspaceIntent::Settings => {
                     self.pending_settings_open = Some(SettingsSection::Ai)
                 }
@@ -693,7 +772,9 @@ impl NativeEditorApplication {
                 .as_ref()
                 .map(|w| (project.path.as_path(), w.active_session_id()))
         });
-        let reserved = self.pending_editor_project.as_ref().and_then(|path| {
+        let reserved = self.pending_editor_project.as_ref()
+            .filter(|_| self.editor_project_error.is_none())
+            .and_then(|path| {
             self.agents.workspace(path).map(|workspace| {
                 (
                     path.clone(),
@@ -701,7 +782,7 @@ impl NativeEditorApplication {
                         .unwrap_or(workspace.registry.active_session),
                 )
             })
-        });
+            });
         let mut changed = self.agents.poll(
             &self.settings_state,
             attached,
@@ -725,67 +806,67 @@ impl NativeEditorApplication {
                 self.workbench.as_mut(),
             ) {
                 workbench.set_engine_settings(self.settings_state.clone());
-                if !runtime.game_viewport().transform_drag_active() {
-                    let session = self
-                        .agents
-                        .workspace(&project.path)
-                        .and_then(|workspace| {
-                            workspace
-                                .registry
-                                .sessions
-                                .iter()
-                                .find(|session| session.id == workbench.active_session_id())
-                        })
-                        .cloned();
-                    if let Some(session) = session {
-                        let visual_before = workbench.agent_visual_revision();
-                        let revision_before = self.attached_ledger.revision();
-                        let (viewport, graphics, history, nodes) =
-                            runtime.agent_document_ports_mut();
-                        let actions = workbench.poll_agent(
-                            &mut self.scene,
-                            nodes,
-                            &session,
-                            viewport,
-                            if self.agents_open {
-                                None
-                            } else {
-                                Some(graphics)
-                            },
-                            self.electronics_editor.as_mut(),
-                            Some(project),
-                            &mut self.attached_ledger,
-                            history,
+                let dragging = runtime.game_viewport().transform_drag_active();
+                let session = self
+                    .agents
+                    .workspace(&project.path)
+                    .and_then(|workspace| {
+                        workspace
+                            .registry
+                            .sessions
+                            .iter()
+                            .find(|session| session.id == workbench.active_session_id())
+                    })
+                    .cloned();
+                if let Some(session) = session {
+                    let visual_before = workbench.agent_visual_revision();
+                    let revision_before = self.attached_ledger.revision();
+                    let (viewport, graphics, history, nodes) =
+                        runtime.agent_document_ports_mut();
+                    let actions = workbench.poll_agent(
+                        &mut self.scene,
+                        nodes,
+                        &session,
+                        viewport,
+                        if self.agents_open {
+                            None
+                        } else {
+                            Some(graphics)
+                        },
+                        self.electronics_editor.as_mut(),
+                        Some(project),
+                        &mut self.attached_ledger,
+                        history,
+                        dragging,
+                    );
+                    let scene_changed = workbench.take_agent_canvas_changed();
+                    changed |= visual_before != workbench.agent_visual_revision()
+                        || scene_changed
+                        || !actions.is_empty();
+                    if scene_changed {
+                        self.attached_ledger.mark_document(
+                            crate::scene_history::scene_fingerprint(&self.scene),
                         );
-                        let scene_changed = workbench.take_agent_canvas_changed();
-                        changed |= visual_before != workbench.agent_visual_revision()
-                            || scene_changed
-                            || !actions.is_empty();
-                        if scene_changed {
-                            self.attached_ledger.mark_document(
-                                crate::scene_history::scene_fingerprint(&self.scene),
-                            );
-                            runtime.request_document_frame();
-                        }
-                        for action in actions {
-                            match action {
-                                crate::agent_executor::AgentEditorAction::Undo => {
-                                    runtime.undo(&mut self.scene)
-                                }
-                                crate::agent_executor::AgentEditorAction::Redo => {
-                                    runtime.redo(&mut self.scene)
-                                }
-                                crate::agent_executor::AgentEditorAction::RefreshAssets => {
-                                    workbench.refresh_asset_catalog()
-                                }
+                        runtime.request_document_frame();
+                    }
+                    for action in actions {
+                        match action {
+                            crate::agent_executor::AgentEditorAction::Undo => {
+                                runtime.undo(&mut self.scene)
+                            }
+                            crate::agent_executor::AgentEditorAction::Redo => {
+                                runtime.redo(&mut self.scene)
+                            }
+                            crate::agent_executor::AgentEditorAction::RefreshAssets => {
+                                workbench.refresh_asset_catalog()
                             }
                         }
-                        if revision_before != self.attached_ledger.revision() {
-                            if let Err(error) =
-                                self.attached_ledger.persist_for_project(&project.path)
-                            {
-                                tracing::warn!(%error, "Agent ledger save failed");
-                            }
+                    }
+                    if revision_before != self.attached_ledger.revision() {
+                        if let Err(error) =
+                            self.attached_ledger.persist_for_project(&project.path)
+                        {
+                            tracing::warn!(%error, "Agent ledger save failed");
                         }
                     }
                 }
@@ -942,6 +1023,33 @@ mod tests {
     }
 
     #[test]
+    fn agent_navigation_returns_to_the_mounted_editor_and_reopens_the_same_chat() {
+        let (mut app, root, project) = loaded_application();
+        app.request_editor_project(project.path.clone());
+        app.poll_editor_open();
+        app.scene.add_root_folder("Live editor marker");
+        let revision = app.scene.document_revision();
+        app.open_agents(None);
+        let panel = app.agents.selected_workspace().unwrap().panel.clone();
+        let chat_id = panel.borrow().history.active_session().unwrap().id.clone();
+        app.apply_agent_workspace_intents(vec![AgentWorkspaceIntent::Back]);
+        assert!(!app.agents_open);
+        assert_eq!(app.project.as_ref().unwrap().id, project.id);
+        assert_eq!(app.scene.document_revision(), revision);
+        panel.borrow_mut().apply_action(
+            crate::panels::ai_chat::AgentAction::NewChat, &mut app.settings_state,
+        );
+        assert_ne!(panel.borrow().history.active_session().unwrap().id, chat_id);
+        app.open_agents(None);
+        assert_eq!(panel.borrow().history.active_session().unwrap().id, chat_id);
+        app.apply_agent_workspace_intents(vec![AgentWorkspaceIntent::Back]);
+        assert_eq!(app.scene.document_revision(), revision);
+        drop(panel);
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn agent_workspace_hub_open_ignores_chat_target_and_opens_editor_directly() {
         let (mut app, root, project) = loaded_application();
         // A stale saved conversation must not hijack normal Hub navigation.
@@ -1047,6 +1155,10 @@ mod tests {
             Some("agent_workspace.save_worker_failed")
         );
         assert!(app.project.is_none());
+        assert!(matches!(
+            app.agent_editor_open_feedback(),
+            crate::agent_workspace_surface::EditorOpenFeedback::Failed(_)
+        ));
         save.borrow_mut().error = None;
         app.poll_editor_open();
         assert_eq!(

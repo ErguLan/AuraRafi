@@ -43,6 +43,13 @@ pub(crate) struct SaveReceipt {
     pub files: BTreeMap<PathBuf, Option<Vec<u8>>>,
 }
 
+pub(crate) struct PendingAgentSave {
+    pub conversation: String,
+    pub task: Option<raf_core::AgentTaskId>,
+    pub call: String,
+    pub result: raf_ai::agent_runtime::AgentToolResult,
+}
+
 #[derive(Default)]
 pub(crate) struct ProjectSaveQueue {
     receiver: Option<Receiver<Result<SaveReceipt, String>>>,
@@ -50,8 +57,7 @@ pub(crate) struct ProjectSaveQueue {
     pub error: Option<String>,
     pub saved_revision: Option<u64>,
     pub expected: BTreeMap<PathBuf, Option<Vec<u8>>>,
-    pub pending_call: Option<String>,
-    pub pending_result: Option<raf_ai::agent_runtime::AgentToolResult>,
+    pub agent_receipt: Option<PendingAgentSave>,
 }
 
 impl ProjectSaveQueue {

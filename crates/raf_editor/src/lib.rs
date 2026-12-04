@@ -27,6 +27,7 @@ pub mod application_bar_surface;
 pub mod application_menu;
 mod asset_previews;
 pub mod attached;
+pub(crate) mod attach_status;
 mod authoring_placement;
 pub mod building_mode;
 pub(crate) mod color_math;

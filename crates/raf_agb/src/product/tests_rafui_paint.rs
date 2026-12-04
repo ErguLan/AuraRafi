@@ -161,9 +161,7 @@ fn feather_uses_a_bounded_kernel_with_a_transparent_outer_edge() {
         alphas.push(vertex.rgba[3]);
     }
     assert!(alphas.iter().any(|alpha| *alpha < 1e-5));
-    assert!(alphas
-        .iter()
-        .any(|alpha| (*alpha - 0.8).abs() < 1e-5));
+    assert!(alphas.iter().any(|alpha| (*alpha - 0.8).abs() < 1e-5));
     let bands = alphas
         .iter()
         .filter(|alpha| **alpha > 1e-5 && **alpha < 0.8 - 1e-5)
@@ -182,9 +180,7 @@ fn nested_rounded_clips_intersect_in_declared_order() {
         textures: vec![white()],
         commands: vec![Command::StyledPaint {
             paint: Paint::Solid(quad([0., 0., 1., 1.], [1., 1., 1., 1.])),
-            style: Box::new(
-                PaintStyle::default().with_clips([outer, middle, innermost]),
-            ),
+            style: Box::new(PaintStyle::default().with_clips([outer, middle, innermost])),
         }],
         ..ProductPacket::default()
     });
@@ -199,9 +195,8 @@ fn nested_rounded_clips_intersect_in_declared_order() {
         }
     }
 
-    let too_deep = PaintStyle::default().with_clips(
-        std::iter::repeat(RoundedClip::uniform([0.1, 0.1, 0.8, 0.8], 0.)).take(9),
-    );
+    let too_deep = PaintStyle::default()
+        .with_clips(std::iter::repeat(RoundedClip::uniform([0.1, 0.1, 0.8, 0.8], 0.)).take(9));
     let result = super::encode::encode(
         ProductPacket {
             textures: vec![white()],
@@ -341,10 +336,9 @@ fn image_fit_and_nine_slice_emit_expected_patches() {
                 quad: quad([0., 0., 0.5, 0.5], [1.; 4]),
                 texture: 0,
             },
-            style: Box::new(PaintStyle::default().with_image(ImageLayout::sliced(
-                [10., 10., 10., 10.],
-                OUTPUT,
-            ))),
+            style: Box::new(
+                PaintStyle::default().with_image(ImageLayout::sliced([10., 10., 10., 10.], OUTPUT)),
+            ),
         }],
         ..ProductPacket::default()
     });
@@ -359,17 +353,21 @@ fn image_fit_and_nine_slice_emit_expected_patches() {
 }
 
 fn bounds(workload: &Workload) -> [f32; 4] {
-    workload
-        .vertices
-        .iter()
-        .map(normalized)
-        .fold([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], |mut rect, point| {
+    workload.vertices.iter().map(normalized).fold(
+        [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ],
+        |mut rect, point| {
             rect[0] = rect[0].min(point.x);
             rect[1] = rect[1].min(point.y);
             rect[2] = rect[2].max(point.x);
             rect[3] = rect[3].max(point.y);
             rect
-        })
+        },
+    )
 }
 
 #[test]
@@ -412,10 +410,9 @@ fn unsupported_combinations_reject_explicitly() {
                     clip: FULL,
                     color: [1.; 4],
                 }),
-                style: Box::new(PaintStyle::default().with_border(PaintBorder::outline(
-                    0.01,
-                    [1.; 4],
-                ))),
+                style: Box::new(
+                    PaintStyle::default().with_border(PaintBorder::outline(0.01, [1.; 4])),
+                ),
             }],
             ..ProductPacket::default()
         },
@@ -423,7 +420,9 @@ fn unsupported_combinations_reject_explicitly() {
     );
     assert!(matches!(
         stroke_border,
-        Err(Error::Unsupported("stroke corner radii or per-side borders"))
+        Err(Error::Unsupported(
+            "stroke corner radii or per-side borders"
+        ))
     ));
 }
 
@@ -450,9 +449,13 @@ fn dpi_fixture_keeps_stroke_width_radius_and_text_sharp() {
         let ny = |points: f32| points * scale / output[1] as f32;
         let panel = [nx(100.), ny(100.), nx(300.), ny(200.)];
         let radius = [nx(RADIUS), ny(RADIUS)];
-        let style = PaintStyle::default().with_radii([radius; 4]).with_border(
-            PaintBorder::uniform([ny(BORDER), nx(BORDER), ny(BORDER), nx(BORDER)], panel_border),
-        );
+        let style =
+            PaintStyle::default()
+                .with_radii([radius; 4])
+                .with_border(PaintBorder::uniform(
+                    [ny(BORDER), nx(BORDER), ny(BORDER), nx(BORDER)],
+                    panel_border,
+                ));
         let glyph_texels = (GLYPH * scale) as u32;
         let workload = encode(ProductPacket {
             textures: vec![
@@ -520,10 +523,7 @@ fn dpi_fixture_keeps_stroke_width_radius_and_text_sharp() {
 
         // The outer radius stays physical: every painted vertex near the
         // top-left corner sits on or inside the authored arc.
-        let center = Vec2::new(
-            (100. + RADIUS) * scale,
-            (100. + RADIUS) * scale,
-        );
+        let center = Vec2::new((100. + RADIUS) * scale, (100. + RADIUS) * scale);
         for vertex in &workload.vertices {
             let point = physical(vertex, output);
             if point.x < center.x && point.y < center.y && point.x > 100. * scale + 1e-3 {
@@ -535,7 +535,9 @@ fn dpi_fixture_keeps_stroke_width_radius_and_text_sharp() {
         }
 
         // Text keeps one atlas texel per output pixel at every density.
-        let text = with_color(&workload, text_color).copied().collect::<Vec<_>>();
+        let text = with_color(&workload, text_color)
+            .copied()
+            .collect::<Vec<_>>();
         let left = text
             .iter()
             .map(|vertex| physical(vertex, output).x)
@@ -561,14 +563,14 @@ fn dpi_fixture_keeps_stroke_width_radius_and_text_sharp() {
         let clipped = with_color(&workload, clip_color)
             .map(|vertex| physical(vertex, output))
             .collect::<Vec<_>>();
-        let low = clipped.iter().fold(
-            Vec2::splat(f32::INFINITY),
-            |low, point| low.min(*point),
-        );
-        let high = clipped.iter().fold(
-            Vec2::splat(f32::NEG_INFINITY),
-            |high, point| high.max(*point),
-        );
+        let low = clipped
+            .iter()
+            .fold(Vec2::splat(f32::INFINITY), |low, point| low.min(*point));
+        let high = clipped
+            .iter()
+            .fold(Vec2::splat(f32::NEG_INFINITY), |high, point| {
+                high.max(*point)
+            });
         assert!(
             (low - Vec2::new(520., 370.) * scale).length() < 1e-3,
             "{scale}: {low:?}"
@@ -632,7 +634,10 @@ fn text_atlas_patch_uploads_only_its_rectangle() {
         .patch(handle, 1, 2, patch.into_resource_patch([64, 16]).unwrap())
         .unwrap();
     assert_eq!(
-        device.draw(handle, &FrameUniforms::default()).unwrap().upload_bytes,
+        device
+            .draw(handle, &FrameUniforms::default())
+            .unwrap()
+            .upload_bytes,
         8 * 8 * 4
     );
 

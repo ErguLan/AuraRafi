@@ -27,6 +27,10 @@ impl AgentParsedExecutor<'_> {
         let _project_root = crate::commands::game::bind_project_root(
             self.project.map(|project| project.root.clone()),
         );
+        if command.name.starts_with("terrain.") {
+            let root = self.project.map(|project| project.root.as_path());
+            return crate::commands::terrain::execute_with_scene(command, root, self.scene);
+        }
         if crate::commands::ui::supports(&command.name) {
             let assets = self.project.map(|p| p.root.join("assets"));
             return crate::commands::ui::execute(command, assets.as_deref(), false);
@@ -99,6 +103,28 @@ impl ParsedCommandExecutor for AgentParsedExecutor<'_> {
         let _project_root = crate::commands::game::bind_project_root(
             self.project.map(|project| project.root.clone()),
         );
+        if command.name.starts_with("terrain.") {
+            if matches!(command.name.as_str(), "terrain.undo" | "terrain.redo") {
+                return CommandOutput::info(
+                    format!("Preview {}", command.name),
+                    vec!["No terrain pages or road nodes were changed.".to_string()],
+                    serde_json::json!({
+                        "ok": true,
+                        "preview": true,
+                        "changed": false,
+                        "command": command.name,
+                    }),
+                );
+            }
+            let mut preview = command.clone();
+            preview.args.insert("dry_run".to_string(), "true".to_string());
+            if let Some(Value::Object(args)) = preview.structured_args.as_mut() {
+                args.insert("dry_run".to_string(), Value::Bool(true));
+            }
+            let root = self.project.map(|project| project.root.as_path());
+            let mut scene = (*self.scene).clone();
+            return crate::commands::terrain::execute_with_scene(&preview, root, &mut scene);
+        }
         if crate::commands::ui::supports(&command.name) {
             let assets = self.project.map(|p| p.root.join("assets"));
             return crate::commands::ui::execute(command, assets.as_deref(), true);

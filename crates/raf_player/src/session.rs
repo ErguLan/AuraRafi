@@ -1,7 +1,10 @@
 //! Shared native host lifecycle for separate-window and in-place Play.
 use crate::audio::RuntimeAudio;
 use crate::loading::{failure_diagnostic, stage_diagnostic, PreparationLoading};
-use crate::surface::player_surface;
+use crate::runtime_log::{
+    RuntimeConsolePresentation, RuntimeLogBuffer, RuntimeLogFilter, RUNTIME_LOG_CAPACITY,
+};
+use crate::surface::{player_surface, RuntimeShellView, RUNTIME_SHELL_HEIGHT};
 use crate::terrain_frame::TerrainFrameCache;
 use raf_core::{i18n::t, InputKey, InputOwner, InputRegionId, InputRouter, InputSnapshot};
 use raf_render::api_graphic_basic::device::{BasicBackendType, BasicDevice};
@@ -26,7 +29,7 @@ use raf_render::{
 use raf_runtime::manifest::{RuntimeHostSettings, RuntimeManifest};
 use raf_runtime::wire::RuntimeDiagnostic;
 use raf_runtime::{RuntimeControl, RuntimePhase, RuntimeStatus, RuntimeWorld};
-use raf_ui::{UiColorMode, UiDocument, UiEnvironment, UiRect};
+use raf_ui::{UiColorMode, UiDocument, UiEnvironment, UiRect, UiWindowCommand};
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -70,6 +73,17 @@ struct SurfaceKey {
     error: Option<String>,
     debug_interval: u64,
     debug_text: Option<String>,
+    compact: bool,
+    console: RuntimeConsolePresentation,
+    filter: RuntimeLogFilter,
+    log_revision: u64,
+    menu_open: bool,
+    fps: u32,
+    frame_ms_tenths: u32,
+    elapsed_secs: u64,
+    entities: u32,
+    scripts: u32,
+    two_d: bool,
 }
 /// Retained loading document changes only when one of these facts changes.
 #[derive(Clone, PartialEq)]
@@ -94,6 +108,19 @@ struct FramePresentation {
 }
 pub struct PlayerSession {
     cursor: raf_render::api_graphic_basic::ui_surface::NativeCursorLease,
+    project_name: String,
+    logs: RuntimeLogBuffer,
+    console: RuntimeConsolePresentation,
+    console_filter: RuntimeLogFilter,
+    console_dismissed: bool,
+    shell_compact: bool,
+    shell_menu_open: bool,
+    display_fps: u32,
+    display_frame_ms: f32,
+    display_elapsed_secs: f64,
+    smoothed_frame_ms: f64,
+    last_shell_metrics: Instant,
+    last_shell_build: Instant,
     context: Option<raf_runtime::session_loader::SessionSource>,
     transition_previous: Option<RuntimePhase>,
     cursor_suspended: bool,
@@ -128,6 +155,7 @@ pub struct PlayerSession {
     last_diagnostics: Vec<String>,
     last_diagnostic_events: Vec<RuntimeDiagnostic>,
     startup_presented: bool,
+    game_frame_presented: bool,
     has_entered_game: bool,
     retry_source: Option<PlayerSource>,
     loading: PreparationLoading,
@@ -162,8 +190,14 @@ impl PlayerSession {
         source: PlayerSource,
         settings: RuntimeHostSettings,
         instance: Uuid,
+        project_name: impl Into<String>,
     ) -> Self {
         let palette = palette(settings.theme);
+        let clear = if settings.theme == raf_core::config::Theme::Light {
+            [250, 250, 250, 255]
+        } else {
+            [9, 9, 10, 255]
+        };
         let language = settings.language;
         let loading = PreparationLoading::new("runtime.loading_snapshot", language);
         let status = t(&loading.stage_key, language);
@@ -176,11 +210,24 @@ impl PlayerSession {
                 &status,
                 "",
             ),
-            [8, 11, 15, 255],
+            clear,
         );
         insert_loading_brand(&mut ui);
         Self {
             cursor: host.cursor_lease(),
+            project_name: project_name.into(),
+            logs: RuntimeLogBuffer::new(RUNTIME_LOG_CAPACITY),
+            console: RuntimeConsolePresentation::Closed,
+            console_filter: RuntimeLogFilter::All,
+            console_dismissed: false,
+            shell_compact: false,
+            shell_menu_open: false,
+            display_fps: 0,
+            display_frame_ms: 0.0,
+            display_elapsed_secs: 0.0,
+            smoothed_frame_ms: 0.0,
+            last_shell_metrics: Instant::now(),
+            last_shell_build: Instant::now(),
             context: None,
             transition_previous: None,
             cursor_suspended: false,
@@ -217,6 +264,7 @@ impl PlayerSession {
             last_diagnostics: Vec::new(),
             last_diagnostic_events: Vec::new(),
             startup_presented: false,
+            game_frame_presented: false,
             has_entered_game: false,
             retry_source: None,
             loading,
@@ -236,6 +284,83 @@ impl PlayerSession {
             last_compositor_metrics: EditorCompositorMetrics::default(),
             last_scene_stats: raf_render::scene_renderer::FrameStats::default(),
         }
+    }
+    /// Bounded read-only gameplay snapshot for the Agent runtime probe.
+    ///
+    /// It never mutates the world. Entities are capped so the report stays a
+    /// compact observation instead of a second scene serialization.
+    pub fn gameplay_snapshot(&self) -> serde_json::Value {
+        use serde_json::json;
+        // Keep the semantic observation inside the Agent tool-result budget.
+        // The total count still reports the real scene size.
+        const ENTITY_LIMIT: usize = 32;
+        const VARIABLE_LIMIT: usize = 32;
+        let Some(world) = self.world.as_ref() else {
+            return json!({
+                "available": false,
+                "reason": "world_not_ready",
+                "entity_count": 0,
+                "entity_limit": ENTITY_LIMIT,
+                "variable_limit": VARIABLE_LIMIT,
+                "entities_truncated": false,
+                "variables_truncated": false,
+                "entities": [],
+                "variables": [],
+            });
+        };
+        let scene = &world.scene;
+        let total = scene.all_live_ids().len();
+        let mut entities = Vec::new();
+        let mut variables = Vec::new();
+        let mut entities_truncated = false;
+        let mut variables_truncated = false;
+        for (id, node) in scene.iter() {
+            if !scene.is_valid_node(id)
+                || node.is_folder
+                || node.primitive == raf_core::scene::Primitive::Empty
+            {
+                continue;
+            }
+            if entities.len() >= ENTITY_LIMIT {
+                entities_truncated = true;
+                break;
+            }
+            let position = scene.world_matrix(id).w_axis.truncate();
+            entities.push(json!({
+                "uuid": node.uuid,
+                "name": node.name,
+                "primitive": node.primitive.label(),
+                "position": [position.x, position.y, position.z],
+                "visible": node.visible,
+                "tags": node.tags.iter().take(4).cloned().collect::<Vec<_>>(),
+                "scripts": node.scripts.iter().take(4).cloned().collect::<Vec<_>>(),
+            }));
+            for variable in node.variables.iter().take(4) {
+                if variables.len() >= VARIABLE_LIMIT {
+                    variables_truncated = true;
+                    break;
+                }
+                variables.push(json!({
+                    "entity": node.uuid,
+                    "name": variable.name,
+                    "value": variable.value,
+                }));
+            }
+        }
+        if entities_truncated {
+            variables_truncated = true;
+        }
+        json!({
+            "available": true,
+            "entity_count": total,
+            "returned_entities": entities.len(),
+            "entities_truncated": entities_truncated,
+            "variables_truncated": variables_truncated,
+            "entity_limit": ENTITY_LIMIT,
+            "variable_limit": VARIABLE_LIMIT,
+            "entities": entities,
+            "variables": variables,
+        })
     }
     pub fn status(&self) -> &RuntimeStatus {
         &self.status
@@ -257,8 +382,23 @@ impl PlayerSession {
     pub fn last_render_millis(&self) -> f64 {
         self.last_render_ms
     }
+    /// True once the committed world presented one complete game frame.
+    pub fn has_presented_game_frame(&self) -> bool {
+        self.game_frame_presented
+    }
     pub fn is_preparing(&self) -> bool {
         self.status.phase == RuntimePhase::Preparing
+    }
+    fn fixed_hz(&self) -> u32 {
+        self.world
+            .as_ref()
+            .map(|world| world.project_settings().runtime.fixed_hz)
+            .unwrap_or(60)
+    }
+    fn two_d(&self) -> bool {
+        self.world.as_ref().is_some_and(|world| {
+            world.project_settings().runtime.view_mode.is_2d()
+        })
     }
     fn is_loading_failed(&self) -> bool {
         self.loading.failed || self.status.phase == RuntimePhase::Failed
@@ -338,10 +478,61 @@ impl PlayerSession {
         std::mem::take(&mut self.last_diagnostic_events)
     }
     fn push_diagnostic_event(&mut self, diagnostic: RuntimeDiagnostic) {
+        if diagnostic.severity == raf_runtime::wire::RuntimeDiagnosticSeverity::Error
+            && self.console == RuntimeConsolePresentation::Closed
+            && !self.console_dismissed
+        {
+            self.console = RuntimeConsolePresentation::Open;
+            self.shell_compact = false;
+        }
+        let at_ms = (self.status.elapsed_seconds.max(0.0) * 1000.0).round() as u64;
+        if runtime_console_relevant(&diagnostic) {
+            self.logs.push(diagnostic.clone(), at_ms);
+        }
         if self.last_diagnostic_events.len() < 256 {
             self.last_diagnostic_events.push(diagnostic);
         }
     }
+    fn execute_window(&mut self, host: &mut NativeUiWindowHost, command: UiWindowCommand) {
+        if let Err(error) = host.execute_window_command(command) {
+            self.push_diagnostic_event(RuntimeDiagnostic::error(
+                "runtime.window",
+                "runtime",
+                error,
+            ));
+        }
+    }
+
+    fn runtime_report(&self) -> String {
+        let mut report = String::new();
+        report.push_str("AuraRafi runtime report\n");
+        report.push_str(&format!("project: {}\n", self.project_name));
+        report.push_str(&format!("instance: {}\n", self.instance));
+        report.push_str(&format!("phase: {:?}\n", self.status.phase));
+        report.push_str(&format!("backend: {}\n", self.backend_name()));
+        report.push_str(&format!("fps: {}\n", self.display_fps));
+        report.push_str(&format!("frame_ms: {:.2}\n", self.display_frame_ms));
+        report.push_str(&format!("fixed_hz: {}\n", self.fixed_hz()));
+        report.push_str(&format!(
+            "view_mode: {}\n",
+            if self.two_d() { "2d" } else { "3d" }
+        ));
+        report.push_str(&format!("fixed_ticks: {}\n", self.status.fixed_ticks));
+        report.push_str(&format!("elapsed_s: {:.2}\n", self.status.elapsed_seconds));
+        report.push_str(&format!(
+            "entities: {}\n",
+            self.last_scene_stats.total_entities
+        ));
+        report.push_str(&format!("scripts: {}\n", self.status.script_instances));
+        report.push_str(&format!("camera_ready: {}\n", self.status.camera_ready));
+        if let Some(error) = self.status.last_error.as_deref() {
+            report.push_str(&format!("last_error: {error}\n"));
+        }
+        report.push_str("\nlog:\n");
+        report.push_str(&self.logs.format_for_clipboard());
+        report
+    }
+
     pub fn frame_interval(&self) -> std::time::Duration {
         std::time::Duration::from_secs_f64(if self.is_preparing() || self.is_loading_failed() {
             1.0 / 30.0
@@ -366,6 +557,8 @@ impl PlayerSession {
         let language = self.settings.language;
         let origin = self.loading.origin_key;
         self.loading.begin(origin, language);
+        self.logs.clear();
+        self.console_dismissed = false;
         let stage_message = t(origin, language);
         self.push_diagnostic_event(stage_diagnostic(&stage_message, origin, 0));
         tracing::info!(
@@ -383,48 +576,110 @@ impl PlayerSession {
         // Detached workers own only the snapshot and a cancellation flag. Dropping
         // the receiver releases their bounded channel; they never touch editor state.
         std::thread::spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Preparation, Vec<String>> {
-                let manifest = match source {
-                    PlayerSource::Snapshot(manifest) => *manifest,
-                    PlayerSource::File(path) => RuntimeManifest::read(&path).map_err(|e| vec![e])?,
-                    PlayerSource::Session(context,id) => context.load(id,instance).map_err(|e| vec![e])?,
-                };
-                if manifest.instance != instance { return Err(vec!["runtime snapshot instance mismatch".into()]); }
-                let context = raf_runtime::session_loader::SessionSource::from_manifest(&manifest);
-                let session_id = manifest.session_id;
-                let storage = raf_runtime::storage::StorageConfig {
-                    project: manifest.project_id, project_root: manifest.project_root.clone(),
-                    custom_root: manifest.save_root_grant.clone(), development_slot: manifest.development_slot,
-                    policy: manifest.project_settings.runtime.progress.clone(),
-                };
-                let root = manifest.project_root;
-                let enable_audio = manifest.project_settings.enable_audio;
-                let ui_path = manifest.ui_document_file;
-                let mut world = RuntimeWorld::prepare(instance, manifest.scene, &root, manifest.project_settings,
-                    settings, cancellation.clone(), |progress| { let _ = sender.try_send(Preparation::Compile(progress)); })?;
-                world.configure_storage(storage);
-                world.services_mut().current_session = session_id;
-                world.services_mut().transition_status = "ready";
-                if let Some(graph) = &manifest.node_graph {
-                    let _ = sender.try_send(Preparation::Stage("runtime.compiling_nodes"));
-                    world.attach_graph(graph)?;
-                }
-                let _ = sender.try_send(Preparation::Stage("runtime.loading_ui"));
-                let document = load_ui_document(&root, ui_path)?;
-                if let Some(document) = &document {
-                    if document.space == raf_ui::UiDocumentSpace::Camera {
-                        let binding = document.camera_binding.as_ref().ok_or_else(|| vec!["camera-space UI has no camera binding".into()])?;
-                        let matched = world.scene.iter().any(|(id,node)| world.scene.is_valid_node(id) && node.game_camera.is_some() &&
-                            (binding.camera_key == node.uuid.to_string() || binding.camera_key == node.name));
-                        if !matched || binding.document_id != document.id {
-                            return Err(vec!["camera-space UI must reference an authored camera and the same document ID".into()]);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || -> Result<Preparation, Vec<String>> {
+                    let manifest = match source {
+                        PlayerSource::Snapshot(manifest) => *manifest,
+                        PlayerSource::File(path) => {
+                            RuntimeManifest::read(&path).map_err(|e| vec![e])?
+                        }
+                        PlayerSource::Session(context, id) => {
+                            context.load(id, instance).map_err(|e| vec![e])?
+                        }
+                    };
+                    if manifest.instance != instance {
+                        return Err(vec!["runtime snapshot instance mismatch".into()]);
+                    }
+                    let context =
+                        raf_runtime::session_loader::SessionSource::from_manifest(&manifest);
+                    let session_id = manifest.session_id;
+                    let storage = raf_runtime::storage::StorageConfig {
+                        project: manifest.project_id,
+                        project_root: manifest.project_root.clone(),
+                        custom_root: manifest.save_root_grant.clone(),
+                        development_slot: manifest.development_slot,
+                        policy: manifest.project_settings.runtime.progress.clone(),
+                    };
+                    let root = manifest.project_root;
+                    let enable_audio = manifest.project_settings.enable_audio;
+                    let ui_path = manifest.ui_document_file;
+                    let mut world = RuntimeWorld::prepare(
+                        instance,
+                        manifest.scene,
+                        &root,
+                        manifest.project_settings,
+                        settings,
+                        cancellation.clone(),
+                        |progress| {
+                            let _ = sender.try_send(Preparation::Compile(progress));
+                        },
+                    )?;
+                    world.configure_storage(storage);
+                    world.services_mut().current_session = session_id;
+                    world.services_mut().transition_status = "ready";
+                    if let Some(graph) = &manifest.node_graph {
+                        let _ = sender.try_send(Preparation::Stage("runtime.compiling_nodes"));
+                        if let Err(errors) = world.attach_graph(graph) {
+                            for error in errors {
+                                world.note_error(format!("nodes: {error}"));
+                            }
                         }
                     }
-                }
-                if cancellation.load(Ordering::Relaxed) { return Err(vec!["Runtime preparation cancelled".into()]); }
-                let _ = sender.try_send(Preparation::Stage("runtime.initializing"));
-                Ok(Preparation::Ready(Box::new(world), document, root, enable_audio, Box::new(context)))
-            })).unwrap_or_else(|_| Err(vec!["Runtime preparation panicked; launch was cancelled".into()]));
+                    let _ = sender.try_send(Preparation::Stage("runtime.loading_ui"));
+                    if let Some(path) = ui_path.as_ref() {
+                        if !root.join(path).is_file() {
+                            world.note_error(format!("ui: document not found: {}", path.display()));
+                        }
+                    }
+                    let mut document = match load_ui_document(&root, ui_path) {
+                        Ok(document) => document,
+                        Err(errors) => {
+                            for error in errors {
+                                world.note_error(format!("ui: {error}"));
+                            }
+                            None
+                        }
+                    };
+                    let invalid_binding = document.as_ref().and_then(|document| {
+                        if document.space != raf_ui::UiDocumentSpace::Camera {
+                            return None;
+                        }
+                        let Some(binding) = document.camera_binding.as_ref() else {
+                            return Some("camera-space UI has no camera binding".to_string());
+                        };
+                        let matched = world.scene.iter().any(|(id, node)| {
+                            world.scene.is_valid_node(id)
+                                && node.game_camera.is_some()
+                                && (binding.camera_key == node.uuid.to_string()
+                                    || binding.camera_key == node.name)
+                        });
+                        (!matched || binding.document_id != document.id).then_some(
+                        "camera-space UI must reference an authored camera and the same document ID"
+                            .to_string(),
+                    )
+                    });
+                    if let Some(error) = invalid_binding {
+                        world.note_error(format!("ui: {error}"));
+                        document = None;
+                    }
+                    if cancellation.load(Ordering::Relaxed) {
+                        return Err(vec!["Runtime preparation cancelled".into()]);
+                    }
+                    let _ = sender.try_send(Preparation::Stage("runtime.initializing"));
+                    Ok(Preparation::Ready(
+                        Box::new(world),
+                        document,
+                        root,
+                        enable_audio,
+                        Box::new(context),
+                    ))
+                },
+            ))
+            .unwrap_or_else(|_| {
+                Err(vec![
+                    "Runtime preparation panicked; launch was cancelled".into()
+                ])
+            });
             let message = match result {
                 Ok(message) => message,
                 Err(errors) => Preparation::Failed(errors),
@@ -495,8 +750,7 @@ impl PlayerSession {
             Preparation::Ready(mut world, document, root, audio, context) => {
                 if let Some(document) = &document {
                     if let Err(error) = world.game_ui_mut().mount_document(document) {
-                        self.fail_preparation(vec![error]);
-                        return;
+                        world.note_error(format!("ui: mount failed: {error}"));
                     }
                 }
                 if self.transition_previous.is_some() {
@@ -507,12 +761,21 @@ impl PlayerSession {
                 // Bounded on_start runs against the candidate before committing it.
                 // No disk requests are polled until the candidate becomes the live world.
                 world.start();
-                if self.transition_previous.is_some() && world.status().last_error.is_some() {
+                // A preparation warning (for example a missing camera that
+                // still presents the no-camera diagnostic) must not abort a
+                // session transition. Only a script start failure that already
+                // changed the runtime phase fails the candidate.
+                if self.transition_previous.is_some()
+                    && matches!(
+                        world.status().phase,
+                        RuntimePhase::Paused | RuntimePhase::Stopped | RuntimePhase::Stopping
+                    )
+                {
                     self.fail_preparation(vec![world
                         .status()
                         .last_error
                         .clone()
-                        .unwrap_or_default()]);
+                        .unwrap_or_else(|| "session start failed".into())]);
                     return;
                 }
                 if let Some(previous) = &mut self.world {
@@ -634,11 +897,6 @@ impl PlayerSession {
             self.status.phase = RuntimePhase::Failed;
         }
         self.status.last_error = Some(message.clone());
-        self.last_diagnostics.extend(
-            errors
-                .into_iter()
-                .take(256usize.saturating_sub(self.last_diagnostics.len())),
-        );
         tracing::error!(
             stage = %stage,
             progress = self.loading.progress as f64,
@@ -681,7 +939,10 @@ impl PlayerSession {
         self.status.phase = RuntimePhase::Preparing;
         self.status.last_error = None;
         self.loading.begin("runtime.loading_session", language);
+        self.logs.clear();
+        self.console_dismissed = false;
         self.startup_presented = false;
+        self.game_frame_presented = false;
         self.surface_key = None;
         self.loading_surface_key = None;
     }
@@ -915,6 +1176,7 @@ impl PlayerSession {
                         palette,
                         progress: self.loading.progress,
                         language,
+                        project_name: &self.project_name,
                         detail: &self.loading.detail,
                         status: &status,
                         count: &self.loading.count,
@@ -937,10 +1199,19 @@ impl PlayerSession {
             InputOwner::RetainedUi(InputRegionId(0x6c6f6164)),
             UiRect::new(0.0, 0.0, view.logical[0] as f32, view.logical[1] as f32),
         );
-        if actions.iter().any(|action| {
-            matches!(&action.action, UiAction::Command { name } if name == "runtime.cancel")
-        }) {
-            self.control(RuntimeControl::Stop);
+        for action in actions {
+            if let UiAction::Command { name } = action.action {
+                match name.as_str() {
+                    "runtime.cancel" => self.control(RuntimeControl::Stop),
+                    "window.drag" => self.execute_window(host, UiWindowCommand::BeginDrag),
+                    "window.minimize" => self.execute_window(host, UiWindowCommand::Minimize),
+                    "window.maximize" => {
+                        self.execute_window(host, UiWindowCommand::ToggleMaximize)
+                    }
+                    "window.close" => self.control(RuntimeControl::Stop),
+                    _ => {}
+                }
+            }
         }
         if self.should_close() || self.loading.failed {
             return Ok(());
@@ -1006,6 +1277,7 @@ impl PlayerSession {
                         palette,
                         progress: self.loading.progress,
                         language,
+                        project_name: &self.project_name,
                         detail: &detail,
                         status: &status,
                         count: &self.loading.count,
@@ -1034,6 +1306,12 @@ impl PlayerSession {
                 match name.as_str() {
                     "runtime.retry" => self.retry_preparation(),
                     "runtime.cancel" => self.control(RuntimeControl::Stop),
+                    "window.drag" => self.execute_window(host, UiWindowCommand::BeginDrag),
+                    "window.minimize" => self.execute_window(host, UiWindowCommand::Minimize),
+                    "window.maximize" => {
+                        self.execute_window(host, UiWindowCommand::ToggleMaximize)
+                    }
+                    "window.close" => self.control(RuntimeControl::Stop),
                     _ => {}
                 }
             }
@@ -1081,6 +1359,7 @@ impl PlayerSession {
         self.surface_key = None;
         self.cached_canvas = None;
         self.startup_presented = false;
+        self.game_frame_presented = false;
         self.last_frame = Instant::now();
         tracing::info!(
             stage = %self.loading.stage_key,
@@ -1105,6 +1384,23 @@ impl PlayerSession {
         let mut environment = view.environment;
         let language = self.settings.language;
         let palette = palette(self.settings.theme);
+        if self.status.phase == RuntimePhase::Running && dt.is_finite() && dt > 0.0 {
+            let frame_ms = (dt * 1000.0).clamp(0.1, 1000.0);
+            self.smoothed_frame_ms = if self.smoothed_frame_ms <= f64::EPSILON {
+                frame_ms
+            } else {
+                self.smoothed_frame_ms * 0.9 + frame_ms * 0.1
+            };
+        }
+        if self.last_shell_metrics.elapsed() >= Duration::from_millis(250) {
+            self.display_fps = (1000.0 / self.smoothed_frame_ms.max(0.001))
+                .round()
+                .clamp(0.0, 999.0) as u32;
+            self.display_frame_ms = self.smoothed_frame_ms as f32;
+            self.display_elapsed_secs = self.status.elapsed_seconds;
+            self.last_shell_metrics = Instant::now();
+            self.surface_key = None;
+        }
         let debug_world = self.world.as_ref().filter(|world| {
             let settings = world.project_settings();
             !headless
@@ -1131,6 +1427,7 @@ impl PlayerSession {
                 .and_then(|key| key.debug_text.clone())
                 .unwrap_or_else(|| crate::physics_debug::stats(world))
         });
+        let two_d = self.two_d();
         let key = SurfaceKey {
             phase: self.status.phase,
             size: logical,
@@ -1138,18 +1435,63 @@ impl PlayerSession {
             error: self.status.last_error.clone(),
             debug_interval,
             debug_text,
+            compact: self.shell_compact,
+            console: self.console,
+            filter: self.console_filter,
+            log_revision: self.logs.revision(),
+            menu_open: self.shell_menu_open,
+            fps: self.display_fps,
+            frame_ms_tenths: (self.display_frame_ms * 10.0).round() as u32,
+            elapsed_secs: self.display_elapsed_secs.max(0.0) as u64,
+            entities: self.last_scene_stats.total_entities,
+            scripts: self.status.script_instances as u32,
+            two_d,
         };
-        if self.surface_key.as_ref() != Some(&key) {
-            self.ui.set_surface(player_surface(
-                palette,
-                Some(key.phase),
-                logical,
-                !key.camera,
-                key.error.as_deref(),
-                self.settings.runtime.diagnostics,
-                key.debug_text.as_deref(),
-            ));
+        let key_changed = self.surface_key.as_ref() != Some(&key);
+        let log_only = self.surface_key.as_ref().is_some_and(|previous| {
+            let mut comparable = previous.clone();
+            comparable.log_revision = key.log_revision;
+            comparable == key
+        });
+        if key_changed
+            && (!log_only || self.last_shell_build.elapsed() >= Duration::from_millis(100))
+        {
+            let project_name = if self.project_name.is_empty() {
+                t("runtime.local", language)
+            } else {
+                self.project_name.clone()
+            };
+            let entries = self.logs.tail(self.console_filter, 80);
+            let shell_view = RuntimeShellView {
+                project_name: &project_name,
+                phase: Some(key.phase),
+                can_launch: false,
+                instances: 1,
+                fps: self.display_fps,
+                frame_ms: self.display_frame_ms,
+                elapsed_secs: self.display_elapsed_secs,
+                fixed_hz: self.fixed_hz(),
+                entities: self.last_scene_stats.total_entities,
+                scripts: self.status.script_instances as u32,
+                camera_mode: if two_d { "2D" } else { "3D" },
+                compact: self.shell_compact,
+                console: self.console,
+                filter: self.console_filter,
+                entries: &entries,
+                error_count: self.logs.error_count(),
+                warning_count: self.logs.warning_count(),
+                total_entries: self.logs.len(),
+                script_count: self.logs.script_count(),
+                menu_open: self.shell_menu_open,
+                missing_camera: !self.status.camera_ready,
+                diagnostics: self.settings.runtime.diagnostics,
+                debug_text: key.debug_text.as_deref(),
+                language,
+            };
+            self.ui
+                .set_surface(player_surface(palette, &shell_view, logical));
             self.surface_key = Some(key);
+            self.last_shell_build = Instant::now();
         }
         let mut actions = self.ui.process_routed_input(
             logical,
@@ -1164,11 +1506,16 @@ impl PlayerSession {
         let mut ui_consumed_pointer =
             self.ui.has_interactive_hover() || self.ui.has_pointer_capture();
         let mut ui_consumed_keyboard = self.ui.captures_keyboard_input();
+        let shell_top = if headless || self.shell_compact {
+            0.0
+        } else {
+            RUNTIME_SHELL_HEIGHT
+        };
         let game_rect = UiRect::new(
             0.0,
-            if headless { 0.0 } else { 34.0 },
+            shell_top,
             logical[0] as f32,
-            (logical[1] as f32 - if headless { 0.0 } else { 34.0 }).max(1.0),
+            (logical[1] as f32 - shell_top).max(1.0),
         );
         environment.viewport_size = [game_rect.width, game_rect.height];
         if let Some((world, root)) = self.world.as_mut().zip(self.root.as_ref()) {
@@ -1215,14 +1562,26 @@ impl PlayerSession {
                     ]));
                 if name.len() <= 128 && name != "ui.event" {
                     if let Err(error) = world.emit_ui_event(&name, value) {
-                        if self.last_diagnostics.len() < 256 {
-                            self.last_diagnostics.push(error);
+                        let diagnostic =
+                            RuntimeDiagnostic::error("runtime.ui_event", "runtime", error);
+                        self.logs.push(
+                            diagnostic.clone(),
+                            (self.status.elapsed_seconds.max(0.0) * 1000.0) as u64,
+                        );
+                        if self.last_diagnostic_events.len() < 256 {
+                            self.last_diagnostic_events.push(diagnostic);
                         }
                     }
                 }
                 if let Err(error) = world.emit_ui_event("ui.event", structured) {
-                    if self.last_diagnostics.len() < 256 {
-                        self.last_diagnostics.push(error);
+                    let diagnostic =
+                        RuntimeDiagnostic::error("runtime.ui_event", "runtime", error);
+                    self.logs.push(
+                        diagnostic.clone(),
+                        (self.status.elapsed_seconds.max(0.0) * 1000.0) as u64,
+                    );
+                    if self.last_diagnostic_events.len() < 256 {
+                        self.last_diagnostic_events.push(diagnostic);
                     }
                 }
             }
@@ -1242,11 +1601,104 @@ impl PlayerSession {
         }
         for action in actions.drain(..) {
             if let UiAction::Command { name } = action.action {
+                if name != "runtime.menu.toggle" {
+                    self.shell_menu_open = false;
+                }
                 match name.as_str() {
                     "runtime.pause" => self.control(RuntimeControl::Pause),
                     "runtime.resume" => self.control(RuntimeControl::Resume),
                     "runtime.step" => self.control(RuntimeControl::Step),
                     "runtime.stop" => self.control(RuntimeControl::Stop),
+                    "runtime.reload" => {
+                        self.shell_menu_open = false;
+                        self.control(RuntimeControl::Reload);
+                    }
+                    "runtime.play" => {
+                        if self.status.phase == RuntimePhase::Paused {
+                            self.control(RuntimeControl::Resume);
+                        }
+                    }
+                    "runtime.shell.compact" => {
+                        self.shell_compact = true;
+                        self.shell_menu_open = false;
+                        self.surface_key = None;
+                    }
+                    "runtime.shell.expand" => {
+                        self.shell_compact = false;
+                        self.shell_menu_open = false;
+                        self.surface_key = None;
+                    }
+                    "runtime.menu.toggle" => {
+                        self.shell_menu_open = !self.shell_menu_open;
+                        self.surface_key = None;
+                    }
+                    "runtime.console.toggle" => {
+                        self.shell_menu_open = false;
+                        self.console = match self.console {
+                            RuntimeConsolePresentation::Open => {
+                                self.console_dismissed = true;
+                                RuntimeConsolePresentation::Closed
+                            }
+                            RuntimeConsolePresentation::Closed
+                            | RuntimeConsolePresentation::Strip => {
+                                self.console_dismissed = false;
+                                RuntimeConsolePresentation::Open
+                            }
+                        };
+                        self.surface_key = None;
+                    }
+                    "runtime.console.expand" => {
+                        self.console = RuntimeConsolePresentation::Open;
+                        self.console_dismissed = false;
+                        self.surface_key = None;
+                    }
+                    "runtime.console.collapse" => {
+                        self.console = RuntimeConsolePresentation::Strip;
+                        self.console_dismissed = false;
+                        self.surface_key = None;
+                    }
+                    "runtime.console.close" => {
+                        self.console = RuntimeConsolePresentation::Closed;
+                        self.console_dismissed = true;
+                        self.surface_key = None;
+                    }
+                    "runtime.console.clear" => {
+                        self.logs.clear();
+                        self.surface_key = None;
+                    }
+                    "runtime.console.copy" => {
+                        input.write_clipboard(&self.logs.format_for_clipboard());
+                    }
+                    "runtime.console.filter.all" => {
+                        self.console_filter = RuntimeLogFilter::All;
+                        self.surface_key = None;
+                    }
+                    "runtime.console.filter.scripts" => {
+                        self.console_filter = RuntimeLogFilter::Scripts;
+                        self.surface_key = None;
+                    }
+                    "runtime.console.filter.errors" => {
+                        self.console_filter = RuntimeLogFilter::Errors;
+                        self.surface_key = None;
+                    }
+                    "runtime.copy_report" => {
+                        let report = self.runtime_report();
+                        input.write_clipboard(&report);
+                        self.shell_menu_open = false;
+                        self.surface_key = None;
+                    }
+                    "window.drag" => self.execute_window(host, UiWindowCommand::BeginDrag),
+                    "window.minimize" => {
+                        self.shell_menu_open = false;
+                        self.execute_window(host, UiWindowCommand::Minimize);
+                    }
+                    "window.maximize" => {
+                        self.shell_menu_open = false;
+                        self.execute_window(host, UiWindowCommand::ToggleMaximize);
+                    }
+                    "window.close" => {
+                        self.control(RuntimeControl::Stop);
+                    }
                     _ => {}
                 }
             }
@@ -1270,18 +1722,35 @@ impl PlayerSession {
                 Err(error) => {
                     world.services_mut().effective_cursor =
                         raf_script::services::CursorCapture::Free;
-                    if self.last_diagnostics.len() < 256 {
-                        self.last_diagnostics.push(error);
+                    let diagnostic =
+                        RuntimeDiagnostic::error("runtime.cursor", "runtime", error);
+                    self.logs.push(
+                        diagnostic.clone(),
+                        (self.status.elapsed_seconds.max(0.0) * 1000.0) as u64,
+                    );
+                    if self.last_diagnostic_events.len() < 256 {
+                        self.last_diagnostic_events.push(diagnostic);
                     }
                 }
             }
             self.status = world.status().clone();
-            let diagnostics = world.drain_diagnostics();
-            self.last_diagnostics.extend(
-                diagnostics
-                    .into_iter()
-                    .take(256usize.saturating_sub(self.last_diagnostics.len())),
-            );
+            let at_ms = (self.status.elapsed_seconds.max(0.0) * 1000.0).round() as u64;
+            for diagnostic in world.drain_diagnostic_events() {
+                if diagnostic.severity == raf_runtime::wire::RuntimeDiagnosticSeverity::Error
+                    && self.console == RuntimeConsolePresentation::Closed
+                    && !self.console_dismissed
+                {
+                    self.console = RuntimeConsolePresentation::Open;
+                    self.shell_compact = false;
+                    self.surface_key = None;
+                }
+                if runtime_console_relevant(&diagnostic) {
+                    self.logs.push(diagnostic.clone(), at_ms);
+                }
+                if self.last_diagnostic_events.len() < 256 {
+                    self.last_diagnostic_events.push(diagnostic);
+                }
+            }
             if self.status.phase == RuntimePhase::Stopped {
                 self.audio.stop();
                 return Ok(());
@@ -1296,11 +1765,14 @@ impl PlayerSession {
                 let audio = self.audio.consume(&world.scene, root, commands);
                 self.audio
                     .set_paused(self.status.phase == RuntimePhase::Paused);
-                self.last_diagnostics.extend(
-                    audio
-                        .into_iter()
-                        .take(256usize.saturating_sub(self.last_diagnostics.len())),
-                );
+                for error in audio.into_iter().take(256) {
+                    let diagnostic =
+                        RuntimeDiagnostic::error("runtime.audio", "runtime", error);
+                    self.logs.push(diagnostic.clone(), at_ms);
+                    if self.last_diagnostic_events.len() < 256 {
+                        self.last_diagnostic_events.push(diagnostic);
+                    }
+                }
             }
         }
         let requested = self
@@ -1318,7 +1790,11 @@ impl PlayerSession {
                 .sync(host, world, root, self.settings.theme, environment);
         }
         let canvas = self.render_canvas(host, size, scale, dt as f32);
-        let top = if headless { 0 } else { (34.0 * scale) as u32 };
+        let top = if headless {
+            0
+        } else {
+            (shell_top * scale) as u32
+        };
         let mut layers = self.game_ui.overlay_layers(
             CanvasTargetRect {
                 x: 0,
@@ -1343,6 +1819,7 @@ impl PlayerSession {
         let render_started = Instant::now();
         host.render_editor_layers(compositor, canvas, &mut layers, |key| t(key, language))
             .map_err(|e| format!("runtime presentation: {e}"))?;
+        self.game_frame_presented = true;
         self.last_render_ms = render_started.elapsed().as_secs_f64() * 1000.0;
         self.router.reconcile_input(snapshot);
         Ok(())
@@ -1357,10 +1834,15 @@ impl PlayerSession {
         let world = self.world.as_ref()?;
         let pose = world.presentation_camera_pose()?;
         let quality = world.presentation_quality();
+        let shell_top = if self.shell_compact {
+            0.0
+        } else {
+            RUNTIME_SHELL_HEIGHT
+        };
         let top = if host.is_headless() {
             0
         } else {
-            (34.0 * scale) as u32
+            (shell_top * scale) as u32
         };
         let target = CanvasTargetRect {
             x: 0,
@@ -1504,11 +1986,16 @@ impl Drop for PlayerSession {
         self.control(RuntimeControl::Stop);
     }
 }
+fn runtime_console_relevant(diagnostic: &RuntimeDiagnostic) -> bool {
+    diagnostic.code.starts_with("runtime.script.")
+        || diagnostic.severity != raf_runtime::wire::RuntimeDiagnosticSeverity::Info
+}
+
 pub fn palette(theme: raf_core::config::Theme) -> StudioUiPalette {
     if theme == raf_core::config::Theme::Light {
         StudioUiPalette::PaperLight
     } else {
-        StudioUiPalette::IndustrialDark
+        StudioUiPalette::StudioGray
     }
 }
 fn load_ui_document(

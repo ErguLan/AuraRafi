@@ -19,6 +19,7 @@ pub const SECTIONS: &[&str] = &[
     "sky",
     "shadows",
     "time",
+    "wind",
     "performance",
     "bake",
 ];
@@ -123,9 +124,13 @@ fn preset_block(palette: StudioUiPalette, env: &EnvironmentSettings) -> UiNode {
         });
         for preset in chunk {
             let sky = preset.settings.sky;
+            let is_active = *env == (EnvironmentSettings {
+                wind: env.wind,
+                ..preset.settings
+            });
             let mut button =
                 UiNode::new(format!("lighting.preset.{}", preset.id), UiNodeKind::Button)
-                    .with_class(if *env == preset.settings {
+                    .with_class(if is_active {
                         "lighting-preset lighting-preset-active"
                     } else {
                         "lighting-preset"
@@ -1091,6 +1096,13 @@ pub fn inspector_with_state(
             "lighting.description_technology",
         ));
     }
+    if section == "wind" {
+        root = root.with_child(label(
+            palette,
+            "lighting.wind.hint",
+            "lighting.wind_physics_hint",
+        ));
+    }
     if section == "shadows" || section == "performance" {
         root = root.with_child(label(
             palette,
@@ -1193,6 +1205,7 @@ pub fn inspector_with_state(
         }
         "shadows" => p.path.starts_with("shadows."),
         "time" => p.path.starts_with("clock.") || p.path == "sun.control",
+        "wind" => p.path.starts_with("wind."),
         "technologies" => p.path == "technology",
         "overview" => matches!(
             p.path,

@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use crate::api_graphic_basic::asset_ingress::TextureIngress;
+use crate::api_graphic_basic::asset_ingress::{TextureIngress, TextureLookup};
 use crate::api_graphic_basic::command_list::{BasicCommandList, BasicLine, GraphicCommand};
 use crate::api_graphic_basic::grid::{build_3d_grid, GridLineKind};
 use crate::api_graphic_basic::mesh::BasicMesh;
@@ -278,6 +278,14 @@ pub struct SceneRenderer {
     /// Interned base-color texture paths for retained render jobs. The same
     /// path must not allocate a new `String` for every visible node per frame.
     texture_key_cache: BoundedCache<String, Arc<str>>,
+    /// Last base-color path admitted for each scene node. While a replacement
+    /// texture decodes on the ingress worker, the node keeps its previous
+    /// resident texture visible instead of dropping to the placeholder.
+    node_texture_paths: BoundedCache<SceneNodeId, Arc<str>>,
+    /// Scene revision that last pruned the per-node texture bindings. Node
+    /// ids are indices, so a deleted node must not lend its path to a reused
+    /// id.
+    node_texture_revision: u64,
     /// Bounded cache of primitives with tiled UVs, keyed by primitive, LOD and
     /// the authored tiling bits. Texture sampling stays per-instance; only the
     /// UV attribute is regenerated.
@@ -394,6 +402,8 @@ impl SceneRenderer {
             model_basic_cache: BoundedCache::new(MAX_MODEL_BASIC_CACHE_ENTRIES),
             mesh_bounds_cache: BoundedCache::new(MAX_MESH_BOUNDS_CACHE_ENTRIES),
             texture_key_cache: BoundedCache::new(MAX_TEXTURE_KEY_CACHE_ENTRIES),
+            node_texture_paths: BoundedCache::new(MAX_NODE_TEXTURE_PATH_ENTRIES),
+            node_texture_revision: 0,
             primitive_tiling_cache: BoundedCache::new(MAX_PRIMITIVE_TILING_CACHE_ENTRIES),
             editable_meshes: BoundedCache::new(MAX_EDITABLE_MESH_CACHE_ENTRIES),
             editable_prune_revision: 0,
@@ -498,6 +508,8 @@ impl SceneRenderer {
             self.asset_root = assets_root;
             self.texture_paths.clear();
             self.texture_ingress.clear();
+            self.node_texture_paths.clear();
+            self.node_texture_revision = 0;
             self.model_mesh_cache.clear();
             self.skinning = Default::default();
             self.model_basic_cache.clear();
@@ -605,12 +617,14 @@ impl SceneRenderer {
         );
     }
 
-    /// Resolve one authored texture path through the budgeted ingress.
+    /// Resolve one authored texture path for the visible frame.
     ///
     /// Relative paths are normalized once and cached; a resident texture hit
-    /// allocates no new path or pixel buffer on later frames. The caller passes
-    /// the three disjoint fields so mesh borrows stay alive during the scene
-    /// loop without borrowing the whole renderer mutably.
+    /// allocates no new path or pixel buffer on later frames. A miss is queued
+    /// on the ingress worker and this frame keeps the resident placeholder, so
+    /// the redraw never decodes on the calling thread. The caller passes the
+    /// disjoint fields so mesh borrows stay alive during the scene loop without
+    /// borrowing the whole renderer mutably.
     fn resolve_base_color_texture(
         asset_root: Option<&Path>,
         texture_paths: &mut HashMap<String, Option<PathBuf>>,
@@ -620,17 +634,64 @@ impl SceneRenderer {
         frame: u64,
     ) -> Result<Arc<CpuTexture>, String> {
         let root = asset_root.ok_or_else(|| "no project asset root is configured".to_string())?;
-        if !texture_paths.contains_key(relative_path) {
-            texture_paths.insert(
-                relative_path.to_owned(),
-                resolve_texture_candidate(root, relative_path),
-            );
-        }
-        let path = texture_paths
-            .get(relative_path)
-            .and_then(|path| path.as_deref())
+        let path = cached_texture_path(texture_paths, root, relative_path)
             .ok_or_else(|| "texture path is outside the project asset root".to_string())?;
-        texture_ingress.get_or_decode(path, root, limits, frame)
+        match texture_ingress.lookup_or_request(path, root, limits, frame) {
+            TextureLookup::Resident(texture) => Ok(texture),
+            TextureLookup::Pending => Ok(texture_ingress.placeholder_texture()),
+            TextureLookup::Rejected(error) => Err(error),
+        }
+    }
+
+    /// Resolve the base-color texture of one scene node for the visible frame.
+    ///
+    /// The node keeps its previous admitted texture visible while a replacement
+    /// decodes, then switches to the new texture on the frame the worker
+    /// admits it. That keeps one packet change when the replacement is ready
+    /// and none on the decode frame. Without a previous resident variant the
+    /// shared placeholder keeps the mesh textured until the decode lands.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_visible_texture(
+        asset_root: Option<&Path>,
+        texture_paths: &mut HashMap<String, Option<PathBuf>>,
+        node_texture_paths: &mut BoundedCache<SceneNodeId, Arc<str>>,
+        texture_key_cache: &mut BoundedCache<String, Arc<str>>,
+        texture_ingress: &mut TextureIngress,
+        node_id: SceneNodeId,
+        relative_path: &str,
+        limits: TextureDecodeLimits,
+        frame: u64,
+    ) -> Result<Arc<CpuTexture>, String> {
+        let root = asset_root.ok_or_else(|| "no project asset root is configured".to_string())?;
+        let path = cached_texture_path(texture_paths, root, relative_path)
+            .ok_or_else(|| "texture path is outside the project asset root".to_string())?;
+        match texture_ingress.lookup_or_request(path, root, limits, frame) {
+            TextureLookup::Resident(texture) => {
+                remember_node_texture(
+                    node_texture_paths,
+                    texture_key_cache,
+                    node_id,
+                    relative_path,
+                );
+                Ok(texture)
+            }
+            TextureLookup::Pending => Ok(previous_or_placeholder_texture(
+                asset_root,
+                texture_paths,
+                node_texture_paths,
+                texture_ingress,
+                node_id,
+                relative_path,
+                limits,
+                frame,
+            )),
+            TextureLookup::Rejected(error) => {
+                // The authored path is not admissible. Forget the previous
+                // binding so the failure is visible instead of masked.
+                node_texture_paths.retain(|id, _| *id != node_id);
+                Err(error)
+            }
+        }
     }
 
     /// Snapshot of texture ingress residency and cumulative counters.
@@ -638,6 +699,16 @@ impl SceneRenderer {
         &self,
     ) -> crate::api_graphic_basic::asset_ingress::TextureIngressMetrics {
         self.texture_ingress.metrics()
+    }
+
+    /// Whether a visible texture decode is still queued or in flight.
+    ///
+    /// The editor presentation is event-driven. While this is true, the host
+    /// should schedule one redraw when the worker completes (or poll it on the
+    /// next interaction) instead of waiting for unrelated input to reveal the
+    /// texture that landed on a worker thread.
+    pub fn texture_admission_pending(&self) -> bool {
+        self.texture_ingress.visible_pending() > 0
     }
 
     fn mesh_bounds(&mut self, mesh: &Arc<MeshData>) -> (Vec3, Vec3) {
@@ -701,6 +772,11 @@ impl SceneRenderer {
         self.selected_ids.extend(selected.iter().copied());
         self.prune_editable_geometry(scene);
         let scene_revision = scene.geometry_revision();
+        if self.node_texture_revision != scene_revision {
+            self.node_texture_revision = scene_revision;
+            self.node_texture_paths
+                .retain(|id, _| scene.is_valid_node(*id));
+        }
         if self
             .world_transforms
             .as_ref()
@@ -864,8 +940,9 @@ impl SceneRenderer {
                         self.stream_visible_ids.insert(id);
                     }
                     // Decode offscreen base-color textures ahead of the camera.
-                    // The visible path stays synchronous, so this only fills
-                    // unused residency and never changes what a frame draws.
+                    // Speculative work fills unused residency only; it never
+                    // evicts a resident texture and never delays the visible
+                    // lane, which shares the same worker at higher priority.
                     if let (Some(root), Some(texture)) =
                         (asset_root.as_deref(), node.base_color_texture.as_deref())
                     {
@@ -2035,10 +2112,16 @@ impl SceneRenderer {
 
             let texture_started = std::time::Instant::now();
             let texture_id = match (job.material.is_none(), job.base_color_texture.as_deref()) {
-                (true, Some(path)) => Self::resolve_base_color_texture(
+                // The visible node keeps its previous admitted texture (or the
+                // resident placeholder) while a queued decode completes, so
+                // this frame never blocks on PNG decode.
+                (true, Some(path)) => Self::resolve_visible_texture(
                     self.asset_root.as_deref(),
                     &mut self.texture_paths,
+                    &mut self.node_texture_paths,
+                    &mut self.texture_key_cache,
                     &mut self.texture_ingress,
+                    job.id,
                     path,
                     texture_limits,
                     texture_frame,
@@ -2296,6 +2379,83 @@ impl SceneRenderer {
     pub fn dimensions(&self) -> (u32, u32) {
         (self.framebuffer.width(), self.framebuffer.height())
     }
+}
+
+/// Resolve and cache one authored texture path inside the project asset root.
+///
+/// The map is keyed by the authored string, so the normalization runs once per
+/// distinct reference instead of once per visible node per frame.
+fn cached_texture_path<'a>(
+    texture_paths: &'a mut HashMap<String, Option<PathBuf>>,
+    root: &Path,
+    relative_path: &str,
+) -> Option<&'a Path> {
+    if !texture_paths.contains_key(relative_path) {
+        texture_paths.insert(
+            relative_path.to_owned(),
+            resolve_texture_candidate(root, relative_path),
+        );
+    }
+    texture_paths
+        .get(relative_path)
+        .and_then(|path| path.as_deref())
+}
+
+/// Remember the base-color path a node currently renders with.
+///
+/// Only the path identity is stored. The pixels stay owned by the ingress, so
+/// this table cannot keep an evicted texture resident.
+fn remember_node_texture(
+    node_texture_paths: &mut BoundedCache<SceneNodeId, Arc<str>>,
+    texture_key_cache: &mut BoundedCache<String, Arc<str>>,
+    node_id: SceneNodeId,
+    relative_path: &str,
+) {
+    if node_texture_paths
+        .get(&node_id)
+        .is_some_and(|current| current.as_ref() == relative_path)
+    {
+        return;
+    }
+    let key = if let Some(key) = texture_key_cache.get_borrowed(relative_path) {
+        Arc::clone(key)
+    } else {
+        let key: Arc<str> = Arc::from(relative_path);
+        texture_key_cache.insert(relative_path.to_owned(), Arc::clone(&key));
+        key
+    };
+    node_texture_paths.insert(node_id, key);
+}
+
+/// Texture kept visible while the node's current base-color decode is pending.
+///
+/// The previous admitted texture wins when the ingress still holds it
+/// resident; otherwise the documented shared placeholder is used. This never
+/// queues work, never touches the filesystem and never evicts.
+#[allow(clippy::too_many_arguments)]
+fn previous_or_placeholder_texture(
+    asset_root: Option<&Path>,
+    texture_paths: &mut HashMap<String, Option<PathBuf>>,
+    node_texture_paths: &mut BoundedCache<SceneNodeId, Arc<str>>,
+    texture_ingress: &mut TextureIngress,
+    node_id: SceneNodeId,
+    relative_path: &str,
+    limits: TextureDecodeLimits,
+    frame: u64,
+) -> Arc<CpuTexture> {
+    let previous = node_texture_paths.get(&node_id).map(Arc::clone);
+    if let (Some(previous), Some(root)) = (previous, asset_root) {
+        if previous.as_ref() != relative_path {
+            if let Some(path) = cached_texture_path(texture_paths, root, previous.as_ref()) {
+                if let Some(texture) =
+                    texture_ingress.resident_texture(path, limits.max_dimension, frame)
+                {
+                    return texture;
+                }
+            }
+        }
+    }
+    texture_ingress.placeholder_texture()
 }
 
 /// Normalize an authored texture path and confine it to the project asset root.
@@ -2676,6 +2836,10 @@ const MAX_PRIMITIVE_TILING_CACHE_ENTRIES: usize = 64;
 const MAX_MODEL_BASIC_CACHE_ENTRIES: usize = 64;
 const MAX_MESH_BOUNDS_CACHE_ENTRIES: usize = 256;
 const MAX_TEXTURE_KEY_CACHE_ENTRIES: usize = 256;
+/// Bounded per-node memory of the last admitted base-color path. It is a path
+/// identity, not pixels: the previous texture stays visible only while the
+/// ingress still holds it resident.
+const MAX_NODE_TEXTURE_PATH_ENTRIES: usize = 512;
 /// Hard cap for editable topology variants. The cache evicts only its least
 /// recently used entry; a large authored scene must not rescan every editable
 /// mesh whenever one new variant appears.
@@ -4120,8 +4284,44 @@ mod tests {
             )
         };
 
+        // The first visible frame must not decode the PNG inline. It registers
+        // the documented resident placeholder and queues the decode.
         let first = build(&mut renderer, &scene);
-        let texture_id = first
+        let first_texture = first
+            .commands
+            .commands()
+            .iter()
+            .find_map(|command| match command {
+                GraphicCommand::DrawMesh {
+                    texture_id: Some(texture_id),
+                    ..
+                } => first.commands.texture(*texture_id),
+                _ => None,
+            })
+            .expect("the cube keeps a placeholder texture while the decode is queued");
+        assert_eq!((first_texture.width, first_texture.height), (8, 8));
+        assert_eq!(
+            first_texture.source,
+            PathBuf::from(crate::api_graphic_basic::asset_ingress::TEXTURE_PLACEHOLDER_SOURCE),
+            "an unqueued inline decode would put the authored pixels on the first frame"
+        );
+        let metrics = renderer.texture_ingress_metrics();
+        assert_eq!(metrics.misses, 0);
+        assert_eq!(metrics.visible_requests, 1);
+
+        // Each redraw keeps the placeholder until the worker admits the real
+        // texture on a later frame.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while renderer.texture_ingress_metrics().misses == 0
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let _ = build(&mut renderer, &scene);
+        }
+        assert_eq!(renderer.texture_ingress_metrics().misses, 1);
+
+        let ready = build(&mut renderer, &scene);
+        let texture_id = ready
             .commands
             .commands()
             .iter()
@@ -4133,7 +4333,7 @@ mod tests {
                 _ => None,
             })
             .expect("the cube should render with its base-color texture");
-        let texture = first
+        let texture = ready
             .commands
             .texture(texture_id)
             .expect("the texture should be registered for the frame");
@@ -4141,16 +4341,12 @@ mod tests {
         assert!(texture
             .source
             .starts_with(root.canonicalize().expect("canonical asset root")));
+        assert_eq!(&texture.data[..4], &[200, 40, 20, 255]);
 
         let metrics = renderer.texture_ingress_metrics();
         assert_eq!(metrics.misses, 1);
         assert_eq!(metrics.entries, 1);
-
-        let _ = build(&mut renderer, &scene);
-        let metrics = renderer.texture_ingress_metrics();
-        assert_eq!(metrics.misses, 1);
-        assert_eq!(metrics.hits, 1);
-        assert_eq!(metrics.entries, 1);
+        assert!(metrics.hits >= 1);
 
         scene.get_mut(cube).unwrap().base_color_texture = Some("../base.png".to_string());
         let escaped = build(&mut renderer, &scene);
@@ -4161,6 +4357,95 @@ mod tests {
                 ..
             }
         )));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_replacement_texture_keeps_the_previous_variant_until_the_decode_lands() {
+        let root = std::env::temp_dir().join(format!(
+            "raf-scene-texture-swap-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).expect("create temporary asset root");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 40, 20, 255]))
+            .save(root.join("a.png"))
+            .expect("write the first texture");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([20, 40, 200, 255]))
+            .save(root.join("b.png"))
+            .expect("write the replacement texture");
+
+        let mut scene = SceneGraph::new();
+        let cube = scene.add_root_with_primitive("Cube", Primitive::Cube);
+        scene.get_mut(cube).unwrap().base_color_texture = Some("a.png".to_string());
+        let camera = Camera::default();
+        let mut renderer = SceneRenderer::new(64, 64);
+        renderer.set_asset_root(Some(root.clone()));
+        renderer.prewarm_scene_textures(&scene, raf_core::project::TextureQualityMode::Adaptive);
+        let options = RenderOptions {
+            show_grid_3d: false,
+            ..RenderOptions::default()
+        };
+        let build = |renderer: &mut SceneRenderer, scene: &SceneGraph| {
+            renderer.build_frame(
+                scene,
+                &camera,
+                64.0,
+                64.0,
+                &[],
+                [20, 20, 20, 255],
+                Vec3::Y,
+                options,
+                None,
+            )
+        };
+        let drawn_texture_source = |frame: &SceneRenderFrame| -> Option<PathBuf> {
+            frame.commands.commands().iter().find_map(|command| match command {
+                GraphicCommand::DrawMesh {
+                    texture_id: Some(texture_id),
+                    ..
+                } => frame
+                    .commands
+                    .texture(*texture_id)
+                    .map(|texture| texture.source.clone()),
+                _ => None,
+            })
+        };
+
+        let warm = build(&mut renderer, &scene);
+        let source = drawn_texture_source(&warm).expect("the warmed texture is registered");
+        assert!(source.ends_with("a.png"));
+        let baseline_misses = renderer.texture_ingress_metrics().misses;
+
+        // The replacement is queued, not decoded on the redraw: the node must
+        // keep rendering its previous admitted texture this frame.
+        scene.get_mut(cube).unwrap().base_color_texture = Some("b.png".to_string());
+        let swapped = build(&mut renderer, &scene);
+        let source = drawn_texture_source(&swapped).expect("the previous texture stays visible");
+        assert!(
+            source.ends_with("a.png"),
+            "a queued replacement must not drop the previous visible texture"
+        );
+        let metrics = renderer.texture_ingress_metrics();
+        assert_eq!(metrics.misses, baseline_misses, "the redraw decoded inline");
+        assert_eq!(metrics.visible_requests, 1);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while renderer.texture_ingress_metrics().misses == baseline_misses
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let _ = build(&mut renderer, &scene);
+        }
+        assert_eq!(
+            renderer.texture_ingress_metrics().misses,
+            baseline_misses + 1,
+            "the replacement is admitted on a later frame"
+        );
+
+        let ready = build(&mut renderer, &scene);
+        let source = drawn_texture_source(&ready).expect("the replacement is registered");
+        assert!(source.ends_with("b.png"));
         let _ = std::fs::remove_dir_all(root);
     }
 

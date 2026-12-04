@@ -35,6 +35,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 mod history;
+pub(crate) mod stroke;
 
 use super::{CommandOutput, ParsedCommand};
 
@@ -225,6 +226,9 @@ impl TerrainWorld {
             .map_err(|error| format!("Cannot serialize terrain manifest: {error}"))?;
         asset_paths::write_atomic(&self.manifest_path, text.as_bytes())
             .map_err(|error| format!("Cannot write terrain '{}': {error}", self.reference))?;
+        // Keep the interactive overlay in sync: a stroke that is still queued
+        // must not overwrite this newer manifest with an older in-memory copy.
+        stroke::note_manifest_saved(&self.manifest_path, text.clone());
         Ok(text)
     }
 }
@@ -263,8 +267,7 @@ fn load_world(
             "Terrain asset '{reference}' was not found under the project assets directory."
         ));
     }
-    let manifest = TerrainManifest::load(&manifest_path)
-        .map_err(|error| format!("Cannot load terrain '{reference}': {error}"))?;
+    let manifest = load_manifest_with_overlay(&manifest_path, &reference)?;
     if root_id.is_none() {
         if let Some(scene) = scene {
             root_id = find_root_for_asset(scene, &reference);
@@ -283,6 +286,21 @@ fn load_world(
         root: root_id,
         root_uuid,
     })
+}
+
+/// Loads a manifest, preferring the newest committed in-memory copy while its
+/// atomic write is still queued on the terrain writer.
+fn load_manifest_with_overlay(
+    manifest_path: &Path,
+    reference: &str,
+) -> Result<TerrainManifest, String> {
+    if let Some(text) = stroke::manifest_overlay(manifest_path) {
+        if let Ok(overlay) = TerrainManifest::from_json_str(&text) {
+            return Ok(overlay);
+        }
+    }
+    TerrainManifest::load(manifest_path)
+        .map_err(|error| format!("Cannot load terrain '{reference}': {error}"))
 }
 
 fn find_root_for_asset(scene: &SceneGraph, reference: &str) -> Option<SceneNodeId> {
@@ -893,6 +911,16 @@ pub fn execute(command: &ParsedCommand, project_root: Option<&Path>) -> CommandO
     execute_inner(command, project_root, None)
 }
 
+/// True when the committed terrain history has an entry for this asset.
+pub fn history_can_undo(asset_path: Option<&Path>) -> bool {
+    history::can_undo(asset_path)
+}
+
+/// True when the committed terrain history has a redo entry for this asset.
+pub fn history_can_redo(asset_path: Option<&Path>) -> bool {
+    history::can_redo(asset_path)
+}
+
 /// Executes a terrain command with the live scene for road authoring.
 pub fn execute_with_scene(
     command: &ParsedCommand,
@@ -998,6 +1026,11 @@ fn run_create(
     if let Some(value) = bool_arg(command, &["collision"])? {
         manifest.collision = value;
     }
+    let starter_palette = bool_arg(command, &["starter_palette"])?.unwrap_or(false);
+    if starter_palette {
+        manifest.layers = raf_assets::terrain::surface_palette::starter_layers();
+        manifest.layer_presets_from_world_layers();
+    }
     manifest
         .validate()
         .map_err(|error| format!("Invalid terrain manifest: {error}"))?;
@@ -1038,8 +1071,13 @@ fn run_create(
     if dry_run {
         return Ok(CommandOutput::info(command.name.clone(), lines, data));
     }
+    if starter_palette {
+        raf_assets::terrain::surface_palette::install_starter_surfaces(root)?;
+    }
     asset_paths::write_atomic(&path, json_text.as_bytes())
         .map_err(|error| format!("Cannot write terrain asset '{reference}': {error}"))?;
+    // Keep the interactive overlay in sync with the authored file.
+    stroke::note_manifest_saved(&path, json_text);
     Ok(CommandOutput::changed(command.name.clone(), lines, data))
 }
 
@@ -1067,6 +1105,29 @@ fn delete_journaled_pages(deltas: &[history::TerrainPageDelta]) {
             let _ = std::fs::remove_file(&delta.path);
         }
     }
+}
+
+/// In-memory height pages edited by the dabs applied since the last call.
+///
+/// The terrain panel pushes these into the runtime preview so the authored
+/// surface is visible before the queued atomic write lands.
+pub(crate) fn take_interactive_preview(
+    stroke_id: &str,
+    reference: &str,
+) -> Vec<stroke::TerrainHeightPageEdit> {
+    stroke::take_interactive_preview(stroke_id, reference)
+}
+
+/// Commit one interactive stroke: each touched page is encoded and written
+/// exactly once, the manifest is registered once and one undo entry records the
+/// whole stroke.
+pub(crate) fn commit_interactive_stroke(stroke_id: &str) -> stroke::TerrainStrokeCommitOutcome {
+    stroke::commit_stroke(stroke_id)
+}
+
+/// Commit every open stroke (reference switch, project close, shutdown).
+pub(crate) fn commit_all_interactive_strokes() -> stroke::TerrainStrokeCommitOutcome {
+    stroke::commit_all()
 }
 
 fn record_operation_token(
@@ -1459,6 +1520,19 @@ fn run_root_update(
     let before_manifest = manifest_string(&world.manifest)?;
     let before_scene = scene.as_deref().cloned();
     let mut changed = false;
+    let starter_palette = bool_arg(command, &["starter_palette"])?.unwrap_or(false);
+    if starter_palette {
+        if !world.manifest.layers.is_empty()
+            || world.manifest.regions.iter().any(|region| !region.layers.is_empty())
+            || command.arg("layers").is_some()
+            || command.arg("layer_presets").is_some()
+        {
+            return Err("A starter palette can only be installed on a terrain without layers.".into());
+        }
+        world.manifest.layers = raf_assets::terrain::surface_palette::starter_layers();
+        world.manifest.layer_presets_from_world_layers();
+        changed = true;
+    }
     if let Some(name) = string_arg(command, &["name", "display_name"]) {
         world.manifest.name = name;
         changed = true;
@@ -1505,6 +1579,11 @@ fn run_root_update(
         .validate()
         .map_err(|error| format!("Invalid terrain update: {error}"))?;
     if !dry_run {
+        if starter_palette {
+            raf_assets::terrain::surface_palette::install_starter_surfaces(
+                open_project(project_root)?,
+            )?;
+        }
         world.save()?;
         if let (Some(scene), Some(root)) = (scene.as_deref_mut(), world.root) {
             if let Some(node) = scene.get_mut(root) {
@@ -2607,12 +2686,28 @@ fn run_terrain_undo(
         .arg("token")
         .or_else(|| command.arg("undo_token"))
         .and_then(|value| Uuid::parse_str(value.trim()).ok());
+    // Persist any open interactive stroke first so this undo addresses the
+    // whole stroke as one record instead of missing its in-memory heights.
+    let pending = stroke::commit_all();
+    for commit in pending.commits {
+        let (_, error) = stroke::write_commit(&commit);
+        if let Some(error) = error {
+            return Err(error);
+        }
+    }
+    if let Some(error) = pending.errors.into_iter().next() {
+        return Err(error);
+    }
     let outcome = if forward {
         history::redo(token, asset_path.as_deref())
     } else {
         history::undo(token, asset_path.as_deref())
     }
     .map_err(|error| format!("Terrain {} failed: {error}", if forward { "redo" } else { "undo" }))?;
+    // Undo/redo rewrote pages outside the interactive cache.
+    if let Some(path) = asset_path.as_deref() {
+        stroke::forget_pages(path);
+    }
     let mut restored_scene = false;
     if let Some(snapshot) = outcome.scene.clone() {
         if let Some(scene) = scene.as_deref_mut() {
@@ -3264,20 +3359,23 @@ fn region_for_stroke(
     Ok(Some(region_uuid))
 }
 
-fn run_sculpt(
+/// Parsed dab set for one sculpt command.
+struct SculptStrokePlan {
+    strokes: Vec<TerrainBrushStroke>,
+    mode_label: String,
+    preset_id: Option<String>,
+}
+
+/// Reads the mode/preset/brush parameters shared by the immediate and the
+/// interactive sculpt paths.
+fn parse_sculpt_stroke(
     command: &ParsedCommand,
-    project_root: Option<&Path>,
-    scene: &mut Option<&mut SceneGraph>,
-    dry_run: bool,
-) -> Result<CommandOutput, String> {
-    let mut world = load_world(command, project_root, scene.as_deref(), false)?;
-    let before_manifest = manifest_string(&world.manifest)?;
-    let lod = lod_arg(command)?.unwrap_or(0);
-    validate_lod(&world.manifest, lod)?;
+    manifest: &TerrainManifest,
+) -> Result<SculptStrokePlan, String> {
     let x = required_f32(command, &["x", "center_x"])?;
     let z = required_f32(command, &["z", "center_z"])?;
     let preset_id = string_arg(command, &["preset", "stamp"]);
-    let (strokes, mode_label, radius) = if let Some(preset_id) = preset_id.as_deref() {
+    let (strokes, mode_label) = if let Some(preset_id) = preset_id.as_deref() {
         let preset = terrain_preset(preset_id)
             .ok_or_else(|| format!("Unknown terrain preset '{preset_id}'."))?;
         let radius = f32_arg(command, &["radius", "radius_m"])?
@@ -3288,27 +3386,54 @@ fn run_sculpt(
             ));
         }
         (
-            preset.stamp_at(x, z, radius, world.manifest.base_height_m),
+            preset.stamp_at(x, z, radius, manifest.base_height_m),
             format!("preset:{preset_id}"),
-            radius,
         )
     } else {
-        let mode = brush_mode_arg(command, &world.manifest)?;
+        let mode = brush_mode_arg(command, manifest)?;
         if !mode.is_height_mode() {
             return Err("paint mode must use terrain.paint.".to_string());
         }
-        let radius = f32_arg(command, &["radius", "radius_m"])?
-            .unwrap_or(2.0);
-        let samples = brush_samples(
-            command,
-            &world.manifest,
-            mode.clone(),
-            radius,
-            [x, z],
-        )?;
-        (samples, mode.slug().to_string(), radius)
+        let radius = f32_arg(command, &["radius", "radius_m"])?.unwrap_or(2.0);
+        let samples = brush_samples(command, manifest, mode.clone(), radius, [x, z])?;
+        (samples, mode.slug().to_string())
     };
-    let _ = radius;
+    Ok(SculptStrokePlan {
+        strokes,
+        mode_label,
+        preset_id,
+    })
+}
+
+fn run_sculpt(
+    command: &ParsedCommand,
+    project_root: Option<&Path>,
+    scene: &mut Option<&mut SceneGraph>,
+    dry_run: bool,
+) -> Result<CommandOutput, String> {
+    // Interactive dabs arrive once per brush spacing sample. They join the
+    // open stroke session so a page is read, encoded and written once per
+    // stroke instead of once per sample.
+    if !dry_run && bool_arg(command, &["interactive", "coalesce"])?.unwrap_or(false) {
+        if let Some(stroke_id) =
+            string_arg(command, &["stroke_id", "stroke"]).filter(|id| !id.trim().is_empty())
+        {
+            return run_interactive_sculpt(
+                command,
+                project_root,
+                scene.as_deref(),
+                &stroke_id,
+            );
+        }
+    }
+    let mut world = load_world(command, project_root, scene.as_deref(), false)?;
+    let before_manifest = manifest_string(&world.manifest)?;
+    let lod = lod_arg(command)?.unwrap_or(0);
+    validate_lod(&world.manifest, lod)?;
+    let plan = parse_sculpt_stroke(command, &world.manifest)?;
+    let strokes = plan.strokes;
+    let mode_label = plan.mode_label;
+    let preset_id = plan.preset_id;
     let region = region_for_stroke(
         &world.manifest,
         command,
@@ -3345,6 +3470,11 @@ fn run_sculpt(
     } else {
         None
     };
+    if changed {
+        // A synchronous write bypasses the interactive page cache; a later
+        // stroke must read the authored file instead of a cached surface.
+        stroke::forget_pages(&world.manifest_path);
+    }
     let region_row = region
         .and_then(|uuid| world.manifest.region(uuid))
         .map(region_json);
@@ -3388,6 +3518,73 @@ fn run_sculpt(
         lines,
         data,
         changed,
+    ))
+}
+
+/// Applies one interactive dab to its stroke session and reports the deferred
+/// write. The editor injects the returned in-memory pages into the preview and
+/// commits the stroke once the pointer leaves the canvas.
+fn run_interactive_sculpt(
+    command: &ParsedCommand,
+    project_root: Option<&Path>,
+    scene: Option<&SceneGraph>,
+    stroke_id: &str,
+) -> Result<CommandOutput, String> {
+    let root = open_project(project_root)?;
+    let (reference, manifest_path, preloaded) = match required_reference(command) {
+        Ok(raw) => {
+            let (reference, manifest_path) = resolve_terrain_reference(root, raw)?;
+            (reference, manifest_path, None)
+        }
+        Err(_) => {
+            let world = load_world(command, Some(root), scene, false)?;
+            (
+                world.reference.clone(),
+                world.manifest_path.clone(),
+                Some(world),
+            )
+        }
+    };
+    let report = stroke::apply_dab(
+        &manifest_path,
+        &reference,
+        stroke_id,
+        preloaded,
+        command,
+        scene,
+        root,
+    )?;
+    let data = json!({
+        "ok": true,
+        "path": report.reference,
+        "dry_run": false,
+        "interactive": true,
+        "deferred": true,
+        "lod": report.lod,
+        "mode": report.mode,
+        "preset": string_arg(command, &["preset", "stamp"]),
+        "region": report.region.map(|uuid| uuid.to_string()),
+        "chunks": report.chunks.iter().map(chunk_json).collect::<Vec<_>>(),
+        "samples": report.samples_evaluated,
+        "changed_samples": report.samples_changed,
+        "dirty_pages": report.dirty_pages,
+        "written_pages": 0,
+        "written_bytes": 0,
+        "min_height_m": report.min_height_m,
+        "max_height_m": report.max_height_m,
+        "undo_token": Value::Null,
+        "stroke_id": stroke_id,
+        "warnings": report.warnings,
+        "scene_changed": false,
+    });
+    Ok(CommandOutput::changed_or_info(
+        command.name.clone(),
+        vec![format!(
+            "{} stroke on {}: {} page(s) deferred, {} samples evaluated",
+            report.mode, report.reference, report.dirty_pages, report.samples_evaluated
+        )],
+        data,
+        report.dirty_pages > 0,
     ))
 }
 
@@ -4157,6 +4354,9 @@ fn run_bake(
         &mut |_, _| {},
     )?;
     let changed = !dry_run && (report.height_pages + report.layer_pages) > 0;
+    if changed {
+        stroke::forget_pages(&world.manifest_path);
+    }
     let data = json!({
         "ok": true,
         "path": world.reference,
@@ -4841,6 +5041,9 @@ fn run_deform(
     )?;
     let after_manifest = manifest_string(&world.manifest)?;
     let changed = !dry_run && report.written_pages > 0;
+    if changed {
+        stroke::forget_pages(&world.manifest_path);
+    }
     let target = region.map(|region_uuid| {
         SurfaceTargetId::terrain(world.root_uuid_or_nil(), region_uuid)
     });
@@ -4919,46 +5122,206 @@ fn run_road(
         return Err("terrain.road requires a scene; run it from the editor.".to_string());
     };
     let value = road_json_value(command)?;
+    let grade_limit = f32_arg(command, &["max_grade", "max_grade_percent", "grade_limit"])?;
     if dry_run {
-        let mut preview_scene = scene.clone();
+        let mut preview_scene = (*scene).clone();
         let report = apply_road_operations(&mut preview_scene, &reference, &value)?;
+        let grades = road_grade_reports(
+            command,
+            project_root,
+            &preview_scene,
+            &reference,
+            grade_limit,
+        );
         let lines = vec![format!(
-            "Would apply {} road operation(s): {} added, {} updated, {} removed",
-            report.operations, report.added, report.updated, report.removed
+            "Would apply {} road operation(s): {} added, {} updated, {} removed{}",
+            report.operations,
+            report.added,
+            report.updated,
+            report.removed,
+            grade_summary_line(&grades)
         )];
         return Ok(CommandOutput::info(
             command.name.clone(),
             lines,
-            road_report_json(&report, true),
+            road_report_json(&report, true, &grades, grade_limit),
         ));
     }
     let report = apply_road_operations(scene, &reference, &value)?;
+    let grades = road_grade_reports(command, project_root, scene, &reference, grade_limit);
     let changed = report.changed;
     let lines = vec![format!(
-        "Applied {} road operation(s): {} added, {} updated, {} removed; {} road(s) in terrain",
+        "Applied {} road operation(s): {} added, {} updated, {} removed; {} road(s) in terrain{}",
         report.operations,
         report.added,
         report.updated,
         report.removed,
-        report.roads.len()
+        report.roads.len(),
+        grade_summary_line(&grades)
     )];
     if changed {
         Ok(CommandOutput::changed(
             command.name.clone(),
             lines,
-            road_report_json(&report, false),
+            road_report_json(&report, false, &grades, grade_limit),
         ))
     } else {
         Ok(CommandOutput::info(
             command.name.clone(),
             lines,
-            road_report_json(&report, false),
+            road_report_json(&report, false, &grades, grade_limit),
         ))
     }
 }
 
+/// Compact human-readable grade summary for road command lines.
+fn grade_summary_line(grades: &[Value]) -> String {
+    let max = grades
+        .iter()
+        .filter_map(|grade| grade.get("max_grade_percent"))
+        .filter_map(Value::as_f64)
+        .fold(None::<f64>, |max, value| Some(max.map_or(value, |max| max.max(value))));
+    match max {
+        Some(max) => format!("; steepest sampled grade {max:.1}%"),
+        None => String::new(),
+    }
+}
+
+/// Samples the authored height field along every enabled road centerline.
+///
+/// Road carving happens on the rendered surface, but the grade of the carved
+/// ribbon follows the authored terrain at the centerline. The report makes the
+/// slope and collision state of a cut verifiable by the editor, CLI and agent.
+fn road_grade_reports(
+    command: &ParsedCommand,
+    project_root: Option<&Path>,
+    scene: &SceneGraph,
+    reference: &str,
+    grade_limit: Option<f32>,
+) -> Vec<Value> {
+    if reference.trim().is_empty() {
+        return Vec::new();
+    }
+    let Ok(world) = load_world(command, project_root, Some(scene), false) else {
+        return Vec::new();
+    };
+    let Ok(terrain) = find_terrain_node(scene, reference) else {
+        return Vec::new();
+    };
+    let chunks_dir = terrain_chunks_dir(&world.manifest_path);
+    let mut cache = std::collections::BTreeMap::new();
+    let mut rows = Vec::new();
+    for (_, node) in scene.iter() {
+        if node.parent != Some(terrain) {
+            continue;
+        }
+        let Some(road) = node.road.as_ref().filter(|road| road.enabled) else {
+            continue;
+        };
+        let Ok(path) = road.spline.bake() else {
+            continue;
+        };
+        let total = path.total_length_m().max(0.0);
+        let step = road.spline.sample_step_m.max(2.0);
+        let sample_count = ((total / step).floor() as usize + 1).clamp(2, 512);
+        let mut heights: Vec<(f32, f32, f32)> = Vec::new();
+        let mut missing = 0usize;
+        for index in 0..sample_count {
+            let distance = if sample_count > 1 {
+                total * index as f32 / (sample_count - 1) as f32
+            } else {
+                0.0
+            };
+            let Some(sample) = path.sample_at_distance(distance) else {
+                missing += 1;
+                continue;
+            };
+            match sample_authored_surface(
+                &world,
+                &chunks_dir,
+                &mut cache,
+                sample.position[0],
+                sample.position[1],
+                0,
+            ) {
+                Ok(Some((surface, _, _))) => {
+                    heights.push((distance, surface.height_m, surface.slope_degrees));
+                }
+                Ok(None) | Err(_) => missing += 1,
+            }
+        }
+        let mut max_grade = 0.0f32;
+        let mut grade_sum = 0.0f32;
+        let mut grade_segments = 0usize;
+        for pair in heights.windows(2) {
+            let run = pair[1].0 - pair[0].0;
+            if run <= 1.0e-3 {
+                continue;
+            }
+            let grade = (pair[1].1 - pair[0].1) / run * 100.0;
+            if grade.is_finite() {
+                max_grade = max_grade.max(grade.abs());
+                grade_sum += grade.abs();
+                grade_segments += 1;
+            }
+        }
+        let (height_min, height_max, slope_max) = heights.iter().fold(
+            (f32::INFINITY, f32::NEG_INFINITY, 0.0f32),
+            |(min, max, slope), sample| {
+                (min.min(sample.1), max.max(sample.1), slope.max(sample.2))
+            },
+        );
+        let mean_grade = if grade_segments > 0 {
+            grade_sum / grade_segments as f32
+        } else {
+            0.0
+        };
+        let grade_ok = grade_limit.map_or(true, |limit| {
+            heights.len() >= 2 && max_grade <= limit.max(0.0)
+        });
+        rows.push(json!({
+            "name": node.name,
+            "uuid": node.uuid.to_string(),
+            "length_m": total,
+            "samples": heights.len(),
+            "missing_samples": missing,
+            "height_min_m": if height_min.is_finite() { height_min } else { 0.0 },
+            "height_max_m": if height_max.is_finite() { height_max } else { 0.0 },
+            "max_slope_degrees": slope_max,
+            "max_grade_percent": max_grade,
+            "mean_grade_percent": mean_grade,
+            "grade_limit_percent": grade_limit,
+            "grade_ok": grade_ok,
+            "collision": world.manifest.collision,
+        }));
+    }
+    rows
+}
+
+/// Manifest-derived asset description shared by `terrain.info` and the
+/// cached editor summary.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerrainAssetDescription {
+    pub reference: String,
+    pub manifest_path: PathBuf,
+    pub manifest: TerrainManifest,
+    pub summary: TerrainAssetSummary,
+}
+
 /// Reads the compact manifest/page summary used by terrain.info.
+///
+/// One manifest parse and one directory census. The previous implementation
+/// statted every expected page (and every expected layer page) individually,
+/// which is the crawl that made entering sculpt mode slow.
 pub fn describe_asset(root: &Path, reference: &str) -> Result<TerrainAssetSummary, String> {
+    describe_asset_projection(root, reference).map(|description| description.summary)
+}
+
+/// Loads the manifest and derives the full description in a single pass.
+pub fn describe_asset_projection(
+    root: &Path,
+    reference: &str,
+) -> Result<TerrainAssetDescription, String> {
     let (reference, path) = resolve_terrain_reference(root, reference)?;
     if !path.is_file() {
         return Err(format!(
@@ -4969,35 +5332,10 @@ pub fn describe_asset(root: &Path, reference: &str) -> Result<TerrainAssetSummar
         .map_err(|error| format!("Cannot load terrain '{reference}': {error}"))?;
     let builder = TerrainPageBuilder::new(manifest.clone())
         .map_err(|error| format!("Invalid terrain '{reference}': {error}"))?;
-    let chunks_dir = raf_assets::terrain::terrain_chunks_dir(&path);
+    let chunks_dir = terrain_chunks_dir(&path);
+    let census = census_pages(&chunks_dir);
     let side = builder.chunks_per_side() as i32;
     let lods = builder.max_lod() as usize + 1;
-    let mut height_pages = 0usize;
-    let mut layer_pages = 0usize;
-    let mut page_bytes = 0u64;
-    if let Ok(entries) = std::fs::read_dir(&chunks_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
-                continue;
-            };
-            let bytes = entry.metadata().map(|metadata| metadata.len()).unwrap_or(0);
-            match extension.to_ascii_lowercase().as_str() {
-                "rth" => {
-                    height_pages += 1;
-                    page_bytes = page_bytes.saturating_add(bytes);
-                }
-                "rtw" => {
-                    layer_pages += 1;
-                    page_bytes = page_bytes.saturating_add(bytes);
-                }
-                _ => {}
-            }
-        }
-    }
     let region_model = manifest.region_model || !manifest.regions.is_empty();
     let page_records: Vec<(Uuid, TerrainRegionPage)> = manifest
         .all_region_pages()
@@ -5023,48 +5361,41 @@ pub fn describe_asset(root: &Path, reference: &str) -> Result<TerrainAssetSummar
     let mut missing_samples = Vec::new();
     let mut missing_height_pages = 0usize;
     let mut missing_layer_pages = 0usize;
+    let note_missing = |chunk: ChunkCoord, lod: u8, layer: bool, samples: &mut Vec<String>| {
+        if samples.len() < 8 {
+            samples.push(format!(
+                "{} {},{} lod {lod}",
+                if layer { "layer" } else { "height" },
+                chunk.x,
+                chunk.z
+            ));
+        }
+    };
     if region_model {
         for (_, page) in &page_records {
             let chunk = ChunkCoord::new(page.chunk_x, page.chunk_z);
-            if !height_page_path(&chunks_dir, chunk, page.lod).is_file() {
+            if !census.heights.contains(&(page.chunk_x, page.chunk_z, page.lod)) {
                 missing_height_pages += 1;
-                if missing_samples.len() < 8 {
-                    missing_samples.push(format!(
-                        "height {},{}, lod {}",
-                        page.chunk_x, page.chunk_z, page.lod
-                    ));
-                }
+                note_missing(chunk, page.lod, false, &mut missing_samples);
             }
             if page.layer_checksum.is_some()
-                && !layer_page_path(&chunks_dir, chunk, page.lod).is_file()
+                && !census.layers.contains(&(page.chunk_x, page.chunk_z, page.lod))
             {
                 missing_layer_pages += 1;
-                if missing_samples.len() < 8 {
-                    missing_samples.push(format!(
-                        "layer {},{}, lod {}",
-                        page.chunk_x, page.chunk_z, page.lod
-                    ));
-                }
+                note_missing(chunk, page.lod, true, &mut missing_samples);
             }
         }
     } else {
         for lod in 0..=builder.max_lod() {
             for z in 0..side {
                 for x in 0..side {
-                    let chunk = ChunkCoord::new(x, z);
-                    if !height_page_path(&chunks_dir, chunk, lod).is_file() {
+                    if !census.heights.contains(&(x, z, lod)) {
                         missing_height_pages += 1;
-                        if missing_samples.len() < 8 {
-                            missing_samples.push(format!("height {x},{z} lod {lod}"));
-                        }
+                        note_missing(ChunkCoord::new(x, z), lod, false, &mut missing_samples);
                     }
-                    if !manifest.layers.is_empty()
-                        && !layer_page_path(&chunks_dir, chunk, lod).is_file()
-                    {
+                    if !manifest.layers.is_empty() && !census.layers.contains(&(x, z, lod)) {
                         missing_layer_pages += 1;
-                        if missing_samples.len() < 8 {
-                            missing_samples.push(format!("layer {x},{z} lod {lod}"));
-                        }
+                        note_missing(ChunkCoord::new(x, z), lod, true, &mut missing_samples);
                     }
                 }
             }
@@ -5115,8 +5446,8 @@ pub fn describe_asset(root: &Path, reference: &str) -> Result<TerrainAssetSummar
         .iter()
         .filter(|region| region.pages.is_empty())
         .count();
-    Ok(TerrainAssetSummary {
-        reference,
+    let summary = TerrainAssetSummary {
+        reference: reference.clone(),
         seed: manifest.seed,
         climate: manifest.climate,
         size_m: manifest.size_m,
@@ -5129,9 +5460,9 @@ pub fn describe_asset(root: &Path, reference: &str) -> Result<TerrainAssetSummar
         layer_count: effective_layers.len(),
         layer_names,
         auto_rules: manifest.auto_rules.len(),
-        height_pages,
-        layer_pages,
-        page_bytes,
+        height_pages: census.heights.len(),
+        layer_pages: census.layers.len(),
+        page_bytes: census.bytes(),
         expected_height_pages,
         expected_layer_pages,
         missing_height_pages,
@@ -5143,7 +5474,66 @@ pub fn describe_asset(root: &Path, reference: &str) -> Result<TerrainAssetSummar
         empty_region_count,
         page_records: page_records.len(),
         regions,
+    };
+    Ok(TerrainAssetDescription {
+        reference,
+        manifest_path: path,
+        manifest,
+        summary,
     })
+}
+
+/// One directory pass over the chunk store.
+///
+/// Reading the directory once reports the same counts as statting every
+/// expected page, without one `is_file` syscall per page/layer/LOD.
+#[derive(Debug, Default)]
+struct PageCensus {
+    heights: BTreeSet<(i32, i32, u8)>,
+    layers: BTreeSet<(i32, i32, u8)>,
+    height_bytes: u64,
+    layer_bytes: u64,
+}
+
+impl PageCensus {
+    fn bytes(&self) -> u64 {
+        self.height_bytes.saturating_add(self.layer_bytes)
+    }
+}
+
+fn census_pages(chunks_dir: &Path) -> PageCensus {
+    let mut census = PageCensus::default();
+    let Ok(entries) = std::fs::read_dir(chunks_dir) else {
+        return census;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let bytes = entry.metadata().map_or(0, |metadata| metadata.len());
+        if let Some(key) = page_file_identity(name, ".rth") {
+            census.heights.insert(key);
+            census.height_bytes = census.height_bytes.saturating_add(bytes);
+        } else if let Some(key) = page_file_identity(name, ".rtw") {
+            census.layers.insert(key);
+            census.layer_bytes = census.layer_bytes.saturating_add(bytes);
+        }
+    }
+    census
+}
+
+/// Parse `chunk_{x}_{z}_lod{n}<extension>` without touching the filesystem.
+fn page_file_identity(name: &str, extension: &str) -> Option<(i32, i32, u8)> {
+    let lower = name.to_ascii_lowercase();
+    if !lower.ends_with(extension) {
+        return None;
+    }
+    let stem = &lower[..lower.len() - extension.len()];
+    let rest = stem.strip_prefix("chunk_")?;
+    let (x, rest) = rest.split_once('_')?;
+    let (z, lod) = rest.split_once("_lod")?;
+    Some((x.parse().ok()?, z.parse().ok()?, lod.parse().ok()?))
 }
 
 /// Lists every .rterrain document below the project assets directory.
@@ -5860,7 +6250,21 @@ fn road_rows(scene: &SceneGraph, terrain: SceneNodeId) -> Vec<TerrainRoadRow> {
     rows
 }
 
-fn road_report_json(report: &TerrainRoadReport, dry_run: bool) -> Value {
+fn road_report_json(
+    report: &TerrainRoadReport,
+    dry_run: bool,
+    grades: &[Value],
+    grade_limit: Option<f32>,
+) -> Value {
+    let grade_ok = grade_limit.map_or(true, |_| {
+        !grades.is_empty()
+            && grades.iter().all(|grade| {
+                grade
+                    .get("grade_ok")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            })
+    });
     json!({
         "ok": true,
         "dry_run": dry_run,
@@ -5869,16 +6273,26 @@ fn road_report_json(report: &TerrainRoadReport, dry_run: bool) -> Value {
         "updated": report.updated,
         "removed": report.removed,
         "changed": report.changed && !dry_run,
-        "roads": report.roads.iter().map(|road| json!({
-            "name": road.name,
-            "uuid": road.uuid,
-            "points": road.points,
-            "width_m": road.width_m,
-            "shoulder_m": road.shoulder_m,
-            "priority": road.priority,
-            "carve_depth_m": road.carve_depth_m,
-            "enabled": road.enabled,
-        })).collect::<Vec<_>>(),
+        "grade_limit_percent": grade_limit,
+        "grade_ok": grade_ok,
+        "roads": report.roads.iter().map(|road| {
+            let grade = grades
+                .iter()
+                .find(|grade| grade.get("name").and_then(Value::as_str) == Some(road.name.as_str()))
+                .cloned();
+            json!({
+                "name": road.name,
+                "uuid": road.uuid,
+                "points": road.points,
+                "width_m": road.width_m,
+                "shoulder_m": road.shoulder_m,
+                "priority": road.priority,
+                "carve_depth_m": road.carve_depth_m,
+                "enabled": road.enabled,
+                "grade": grade,
+            })
+        }).collect::<Vec<_>>(),
+        "grades": grades,
     })
 }
 
@@ -6358,6 +6772,55 @@ mod tests {
     }
 
     #[test]
+    fn interactive_sculpt_stroke_defers_until_commit_and_writes_one_page() {
+        let root = project();
+        let (reference, _manifest) = create_small_terrain(&root);
+        bake_all(&root);
+        let chunks_dir =
+            raf_assets::terrain::terrain_chunks_dir(root.join("assets").join(&reference));
+        let before = read_baked_height_page(&chunks_dir, ChunkCoord::new(0, 0), 0).unwrap();
+        let first = execute(
+            &command(
+                "/terrain.sculpt path=terrain/test.rterrain mode=raise x=8 z=8 radius=5 strength=2 lod=0 interactive=true stroke_id=stroke-a",
+            ),
+            Some(root.as_path()),
+        );
+        assert_eq!(first.json["interactive"], json!(true), "{first:?}");
+        assert_eq!(first.json["dirty_pages"], json!(1), "{first:?}");
+        assert_eq!(first.json["written_pages"], json!(0));
+        let second = execute(
+            &command(
+                "/terrain.sculpt path=terrain/test.rterrain mode=raise x=10 z=8 radius=5 strength=2 lod=0 interactive=true stroke_id=stroke-a",
+            ),
+            Some(root.as_path()),
+        );
+        assert!(second.json["dirty_pages"].as_u64().unwrap_or(0) >= 1, "{second:?}");
+        let preview = take_interactive_preview("stroke-a", "terrain/test.rterrain");
+        assert!(
+            preview
+                .iter()
+                .any(|edit| edit.chunk == ChunkCoord::new(0, 0) && edit.lod == 0),
+            "the dab must publish its edited page to the preview"
+        );
+        // Dabs never touch the file; only the commit encodes/writes.
+        let unchanged = read_baked_height_page(&chunks_dir, ChunkCoord::new(0, 0), 0).unwrap();
+        assert_eq!(before.heights, unchanged.heights);
+        let outcome = commit_interactive_stroke("stroke-a");
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        assert_eq!(outcome.commits.len(), 1);
+        let commit = outcome.commits.into_iter().next().expect("commit");
+        assert_eq!(commit.pages, 1);
+        assert_eq!(commit.chunks, vec![ChunkCoord::new(0, 0)]);
+        assert!(commit.undo_token.is_some());
+        for write in &commit.writes {
+            std::fs::write(&write.path, &write.bytes).unwrap();
+        }
+        let after = read_baked_height_page(&chunks_dir, ChunkCoord::new(0, 0), 0).unwrap();
+        assert_ne!(before.heights, after.heights);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn terrain_paint_sets_layer_weights_and_rejects_bad_layers() {
         let root = project();
         let mut manifest = TerrainManifest::default();
@@ -6498,6 +6961,34 @@ mod tests {
         );
         assert!(remove.changed, "{remove:?}");
         assert_eq!(remove.json["roads"].as_array().unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn terrain_road_reports_centerline_grade_and_collision() {
+        let root = project();
+        let (reference, _) = create_small_terrain(&root);
+        bake_all(&root);
+        let mut scene = SceneGraph::new();
+        let terrain = scene.add_root("Terrain");
+        scene.get_mut(terrain).unwrap().terrain = Some(raf_core::terrain::TerrainComponent {
+            asset: raf_core::terrain::TerrainAssetRef::new(reference.clone()),
+            ..Default::default()
+        });
+        let road = execute_with_scene(
+            &command(&format!(
+                "/terrain.road path={reference} max_grade=12 json='[{{\"op\":\"add\",\"name\":\"Grade\",\"points\":[[2,2],[2,24]],\"width_m\":4}}]'"
+            )),
+            Some(root.as_path()),
+            &mut scene,
+        );
+        assert!(road.changed, "{road:?}");
+        let grades = road.json["grades"].as_array().expect("grade rows");
+        assert_eq!(grades.len(), 1, "{road:?}");
+        assert!(grades[0]["samples"].as_u64().unwrap_or(0) >= 2, "{road:?}");
+        assert!(grades[0]["max_grade_percent"].is_number(), "{road:?}");
+        assert!(grades[0]["collision"].is_boolean(), "{road:?}");
+        assert!(road.json.get("grade_ok").is_some(), "{road:?}");
         let _ = std::fs::remove_dir_all(root);
     }
 

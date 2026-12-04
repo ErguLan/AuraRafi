@@ -85,11 +85,7 @@ impl LocalShadowPass {
             D3D12_HEAP_TYPE_UPLOAD,
             D3D12_RESOURCE_STATE_GENERIC_READ,
         )?;
-        super::write(
-            &records,
-            |mapped| mapped.fill(0),
-            RECORDS_BYTES,
-        )?;
+        super::write(&records, |mapped| mapped.fill(0), RECORDS_BYTES)?;
         let mut caster = [None, None, None, None];
         if supports_depth {
             let source = ShaderSource::new(SHADOW_SOURCE, naga::back::hlsl::ShaderModel::V5_1)?;
@@ -148,7 +144,9 @@ impl LocalShadowPass {
         }
         super::write(
             &self.records,
-            |mapped| mapped[..RECORDS_BYTES].copy_from_slice(bytemuck::cast_slice(records.as_slice())),
+            |mapped| {
+                mapped[..RECORDS_BYTES].copy_from_slice(bytemuck::cast_slice(records.as_slice()))
+            },
             RECORDS_BYTES,
         )?;
         self.last_records = Some(*records);

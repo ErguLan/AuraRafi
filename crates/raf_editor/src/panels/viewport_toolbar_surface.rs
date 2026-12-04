@@ -61,6 +61,17 @@ pub enum ViewportTool {
     Scale,
 }
 
+impl ViewportTool {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Select => "select",
+            Self::Move => "move",
+            Self::Rotate => "rotate",
+            Self::Scale => "scale",
+        }
+    }
+}
+
 const TOP_BAR_HEIGHT: f32 = 46.0;
 const RAIL_TOP: f32 = 54.0;
 const RAIL_WIDTH: f32 = 42.0;
@@ -74,6 +85,21 @@ const DROPDOWN_PADDING: f32 = 8.0;
 /// Eight tool buttons, two separators and padding: the building-style dropdown
 /// sits below Create primitive at the bottom of the rail.
 const RAIL_HEIGHT: f32 = 308.0;
+
+pub(crate) fn agent_selection_button(palette: StudioUiPalette) -> UiNode {
+    UiNode::new("viewport.toolbar.agent-context", UiNodeKind::Toolbar)
+        .with_layout(UiLayout::absolute(UiRect::new(RAIL_WIDTH + 6.0, RAIL_TOP, 34.0, 34.0)))
+        .with_child(toolbar_button(
+            palette,
+            "viewport.toolbar.agent",
+            "agent.dock.open_selection",
+            UiIconId::Agent,
+            "agent.dock.selection",
+            false,
+            false,
+            34.0,
+        ))
+}
 
 pub fn build_viewport_toolbar_surface(
     palette: StudioUiPalette,

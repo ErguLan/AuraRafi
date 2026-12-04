@@ -617,8 +617,8 @@ fn session_rows_keep_distinct_vertical_tracks() {
         .find(|layout| layout.id == "agent.session.row.1")
         .expect("second session row");
 
-    assert_eq!(first.rect.height, 36.0);
-    assert_eq!(second.rect.height, 36.0);
+    assert_eq!(first.rect.height, 30.0);
+    assert_eq!(second.rect.height, 30.0);
     assert!(second.rect.y >= first.rect.bottom());
 }
 
@@ -943,7 +943,7 @@ fn model_menu_custom_id_action_is_reachable_and_compact_selectors_keep_their_wid
         "OpenRouter".to_string(),
         "Default".to_string(),
         "app.agent_mode_plan",
-        340.0,
+        500.0,
         AgentSurfaceVariant::Embedded,
     );
     let narrow_surface = UiSurface::new(
@@ -951,7 +951,7 @@ fn model_menu_custom_id_action_is_reachable_and_compact_selectors_keep_their_wid
         StudioUiPalette::IndustrialDark,
         UiNode::new("root", UiNodeKind::Root).with_child(narrow_header),
     );
-    let narrow_frame = narrow_surface.build_frame(340, 400, [0, 0, 0, 255]);
+    let narrow_frame = narrow_surface.build_frame(500, 400, [0, 0, 0, 255]);
     let model = narrow_frame
         .layout_boxes
         .iter()

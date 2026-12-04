@@ -80,10 +80,7 @@ impl RoundedClip {
 
     /// True when at least one corner has a curved edge.
     pub fn is_rounded(&self) -> bool {
-        self.radii
-            .iter()
-            .flatten()
-            .any(|radius| *radius > 0.)
+        self.radii.iter().flatten().any(|radius| *radius > 0.)
     }
 
     /// Replaces the corner radii with one uniform logical radius.
@@ -342,10 +339,8 @@ impl ImageLayout {
     /// Nine-slice keeps the source corners at their authored pixel size while
     /// the destination rectangle can hold both insets.
     pub fn sliced(source: [f32; 4], target_extent: [u32; 2]) -> Self {
-        Self::stretch(target_extent).with_nine_slice(NineSlice::from_source_pixels(
-            source,
-            target_extent,
-        ))
+        Self::stretch(target_extent)
+            .with_nine_slice(NineSlice::from_source_pixels(source, target_extent))
     }
 }
 

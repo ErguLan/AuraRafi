@@ -564,6 +564,25 @@ fn console_toolbar(
         }
         toolbar = toolbar.with_child(filter_button);
     }
+    let scripts_active = console.filter_scripts;
+    let mut scripts_filter = UiNode::new("console.filter.scripts", UiNodeKind::Button)
+        .with_class("console-filter")
+        .with_layout(UiLayout::fixed(62.0, 24.0).with_text_safe_area(true))
+        .with_text_key("app.scripts")
+        .with_text_style(UiTextStyle::button(if scripts_active {
+            tokens.text
+        } else {
+            tokens.text_muted
+        }))
+        .focusable()
+        .with_event(UiEventBinding::command(
+            UiEventKind::Click,
+            "console.filter.scripts",
+        ));
+    if scripts_active {
+        scripts_filter = scripts_filter.with_class("console-filter-active");
+    }
+    toolbar = toolbar.with_child(scripts_filter);
     toolbar.with_child(
         UiNode::new("console.count", UiNodeKind::Label)
             .with_class("console-count")

@@ -37,11 +37,11 @@ impl NativeGameWorkbench {
                 .text("navigation.bake.path")
                 .to_string();
             if current != reference {
-                self.host
-                    .session_mut()
-                    .interaction
-                    .controls
-                    .set_text("navigation.bake.path", reference, 512);
+                self.host.session_mut().interaction.controls.set_text(
+                    "navigation.bake.path",
+                    reference,
+                    512,
+                );
             }
         }
         if self.navigation_panel.traffic_json().is_empty()
@@ -60,11 +60,11 @@ impl NativeGameWorkbench {
                 .text("navigation.traffic.json")
                 .to_string();
             if !current.is_empty() {
-                self.host
-                    .session_mut()
-                    .interaction
-                    .controls
-                    .set_text("navigation.traffic.json", "", 16_384);
+                self.host.session_mut().interaction.controls.set_text(
+                    "navigation.traffic.json",
+                    "",
+                    16_384,
+                );
             }
         }
         if changed {
@@ -79,6 +79,7 @@ impl NativeGameWorkbench {
         &mut self,
         view: crate::terrain_authoring::TerrainRuntimeView,
     ) -> bool {
+        super::terrain::note_terrain_view(&view);
         let changed = self.terrain_panel.apply_runtime(view);
         let focused = self.host.session().interaction.focus.focused.clone();
         let values = [
@@ -167,8 +168,15 @@ impl NativeGameWorkbench {
                 32_768,
             ),
         ];
-        for (key, value, max) in values {
-            self.seed_control_text(focused.as_deref(), key, value, max);
+        // Pointer samples move `terrain.brush.x/z` on every dab. Seeding those
+        // drafts during a drag advanced the retained workbench paint revision
+        // and recompiled its whole UI packet at pointer rate. The viewport
+        // cursor and the live heights already carry that feedback; the panel
+        // fields resume on the next frame after the stroke releases.
+        if !self.terrain_stroke_active {
+            for (key, value, max) in values {
+                self.seed_control_text(focused.as_deref(), key, value, max);
+            }
         }
         if changed {
             self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
@@ -377,6 +385,18 @@ impl NativeGameWorkbench {
         editor_view: EditorViewMode,
     ) {
         self.rect = layout.window;
+        // The cursor layer is resolved before the surface early-out: hover,
+        // camera and terrain changes must stay responsive even when the
+        // retained workbench surface is cached and nothing structural changed.
+        self.sync_terrain_cursor_overlay(layout);
+        // A sculpt stroke owns the pointer. Keep the retained shell frozen for
+        // the duration so pointer-rate tooltip, control and atlas updates
+        // cannot recompile its whole UI packet; the cursor layer above already
+        // consumed the new geometry and the viewport renders the live heights.
+        // The shell catches up on the first frame after the stroke releases.
+        if self.terrain_stroke_active {
+            return;
+        }
         let project_root = project.map(|project| project.path.clone());
         let terrain_root = scene
             .iter()
@@ -469,6 +489,7 @@ impl NativeGameWorkbench {
             .set_target(self.open_menu.as_ref().map_or(0.0, |_| 1.0));
         let delta = (now_seconds - self.last_sync_time_seconds).clamp(0.0, 0.25) as f32;
         self.last_sync_time_seconds = now_seconds;
+        self.tick_terrain_motion(delta);
         let hierarchy_motion_disabled =
             !self.agent_settings.hierarchy_animations || self.agent_settings.prefers_reduced_motion;
         self.menu_motion.advance(delta, hierarchy_motion_disabled);
@@ -1233,6 +1254,7 @@ impl NativeGameWorkbench {
                 node.rigid_body.angular_damping.to_string(),
             ),
             ("gravity_scale", node.rigid_body.gravity_scale.to_string()),
+            ("wind_area_m2", node.rigid_body.wind_area_m2.to_string()),
             ("collision_layer", node.collider.collision_layer.to_string()),
             ("collision_mask", node.collider.collision_mask.to_string()),
         ] {

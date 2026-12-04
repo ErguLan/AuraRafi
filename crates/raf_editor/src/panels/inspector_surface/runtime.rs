@@ -302,6 +302,7 @@ pub(super) fn physics_section(
             "gravity_scale",
             "runtime.physics_gravity_scale",
         ))
+        .with_child(physics_text_row(palette, "wind_area_m2", "runtime.physics_wind_area"))
         .with_child(toggle_row(
             palette,
             "runtime.lock_translation_x",

@@ -58,6 +58,10 @@ impl GameUiPresenter {
         self.cpu_renderer = None;
         self.revision = self.revision.wrapping_add(1);
     }
+    /// Revision of the retained UI that is baked into the 3D canvas
+    /// (camera planes, surfaces and billboards). Screen-space and camera
+    /// overlays are composited separately, so their changes must not rebuild
+    /// the scene canvas.
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -76,15 +80,16 @@ impl GameUiPresenter {
     ) {
         let state = world.game_ui().instances();
         let image_budget = GAME_UI_IMAGE_BUDGET_BYTES / state.len().max(1) as u64;
-        let before = self.instances.len();
-        self.instances.retain(|id, _| {
+        let mut scene_changed = false;
+        self.instances.retain(|id, item| {
             let keep = state.contains_key(id);
             if !keep {
                 self.retired_owners.push(instance_owner(id));
+                scene_changed |= !is_overlay(item.mount.kind);
             }
             keep
         });
-        if before != self.instances.len() {
+        if scene_changed {
             self.revision = self.revision.wrapping_add(1);
         }
         let camera = world.presentation_camera_pose().map(camera_from_pose);
@@ -116,10 +121,11 @@ impl GameUiPresenter {
                 if item.generation != source.generation {
                     item.host.session_mut().interaction = Default::default();
                 }
-                item.host.replace_surface_incremental(UiSurface::from_document(
-                    &source.document,
-                    crate::session::palette(theme),
-                ));
+                item.host
+                    .replace_surface_incremental(UiSurface::from_document(
+                        &source.document,
+                        crate::session::palette(theme),
+                    ));
                 let mut keys = std::collections::BTreeSet::new();
                 raf_ui::game_ui::visit_ui_nodes(&source.document.root, &mut |n| {
                     if let raf_ui::UiControl::Image(image) = &n.control {
@@ -418,15 +424,30 @@ impl GameUiPresenter {
             let Some(transform) = item.transform else {
                 continue;
             };
+            if !transform
+                .to_cols_array()
+                .iter()
+                .all(|value| value.is_finite())
+            {
+                tracing::warn!(
+                    ui = %id,
+                    "skipping game UI layer with a non-finite canvas transform"
+                );
+                continue;
+            }
+            if item.mount.canvas_size[0] == 0 || item.mount.canvas_size[1] == 0 {
+                tracing::warn!(ui = %id, "skipping game UI layer with a zero canvas size");
+                continue;
+            }
             if item.dirty || item.host.has_active_motion() || item.cpu_texture.is_none() {
                 let renderer = self
                     .cpu_renderer
                     .get_or_insert_with(UiSurfaceCpuRenderer::new);
-                let data = item
-                    .host
-                    .rasterize_cpu_texture(item.mount.canvas_size, renderer, |key| {
-                        t(key, language)
-                    });
+                let data =
+                    item.host
+                        .rasterize_cpu_texture(item.mount.canvas_size, renderer, |key| {
+                            t(key, language)
+                        });
                 item.cpu_texture = Some(Arc::new(CpuTexture {
                     data,
                     width: item.mount.canvas_size[0],
@@ -438,6 +459,19 @@ impl GameUiPresenter {
             let Some(texture) = item.cpu_texture.as_ref() else {
                 continue;
             };
+            let expected_bytes =
+                item.mount.canvas_size[0] as usize * item.mount.canvas_size[1] as usize * 4;
+            if texture.width == 0 || texture.height == 0 || texture.data.len() != expected_bytes {
+                tracing::warn!(
+                    ui = %id,
+                    width = texture.width,
+                    height = texture.height,
+                    bytes = texture.data.len(),
+                    expected_bytes,
+                    "skipping game UI layer with an invalid CPU texture"
+                );
+                continue;
+            }
             let texture = frame.commands.register_texture(texture.clone());
             frame.commands.set_pipeline(if item.mount.always_on_top {
                 BasicPipelineKind::UiSurfaceOverlay

@@ -1,5 +1,7 @@
 //! Evidence tabs, gallery, comparison and read-only 3D preview.
 
+use raf_ai::agent_runtime::AgentStatus;
+
 use super::layout::label;
 use super::tools::{world_panel, WorldPanelModel};
 use super::*;
@@ -142,6 +144,50 @@ pub(super) fn evidence_surface(
                 }),
             );
         }
+        let agent_controls = matches!(
+            panel.runtime.status,
+            AgentStatus::Thinking | AgentStatus::ExecutingTools
+        );
+        let agent_waits = matches!(panel.runtime.status, AgentStatus::AwaitingApproval);
+        let gutter_color = if agent_controls {
+            tokens.accent
+        } else if agent_waits {
+            tokens.warning
+        } else {
+            tokens.border
+        };
+        // The gutter frames the canvas without painting over it. A one-pixel
+        // edge communicates whether the Agent owns the environment.
+        for (id, area) in [
+            (
+                "top",
+                UiRect::new(8.0, 85.0, (rect.width - 16.0).max(1.0), 1.0),
+            ),
+            (
+                "bottom",
+                UiRect::new(8.0, rect.height - 47.0, (rect.width - 16.0).max(1.0), 1.0),
+            ),
+            (
+                "left",
+                UiRect::new(7.0, 86.0, 1.0, (rect.height - 132.0).max(1.0)),
+            ),
+            (
+                "right",
+                UiRect::new(rect.width - 9.0, 86.0, 1.0, (rect.height - 132.0).max(1.0)),
+            ),
+        ] {
+            root = root.with_child(
+                UiNode::new(
+                    format!("agent.workspace.preview.gutter.{id}"),
+                    UiNodeKind::Panel,
+                )
+                .with_layout(UiLayout::absolute(area).with_z_index(1))
+                .with_style(UiStyle {
+                    fill: gutter_color,
+                    ..UiStyle::transparent()
+                }),
+            );
+        }
         let icon_button = |id: &str, key: &str, command: &str, icon| {
             let mut node = button(id, key, command, &tokens)
                 .with_icon(UiIcon::new(icon).with_tint(tokens.text))
@@ -150,39 +196,56 @@ pub(super) fn evidence_surface(
             node.layout = UiLayout::fixed(30.0, 28.0);
             node
         };
-        return root
+        let mut controls = UiNode::new("agent.workspace.preview.controls", UiNodeKind::Toolbar)
+            .with_layout(UiLayout {
+                flow: UiFlow::Row,
+                gap: 8.0,
+                align_items: UiAlign::Center,
+                ..UiLayout::absolute(UiRect::new(12.0, 50.0, rect.width - 24.0, 28.0))
+            });
+        if agent_controls {
+            controls = controls.with_child(preview_agent_chip(
+                &tokens,
+                "agent_workspace.preview_agent_using",
+                tokens.accent,
+                false,
+                (rect.width - 150.0).clamp(160.0, 360.0),
+            ));
+        } else if agent_waits {
+            controls = controls.with_child(preview_agent_chip(
+                &tokens,
+                "agent_workspace.preview_agent_waiting",
+                tokens.warning,
+                true,
+                (rect.width - 150.0).clamp(160.0, 360.0),
+            ));
+        }
+        controls = controls
             .with_child(
-                UiNode::new("agent.workspace.preview.controls", UiNodeKind::Toolbar)
-                    .with_layout(UiLayout {
-                        flow: UiFlow::Row,
-                        gap: 8.0,
-                        align_items: UiAlign::Center,
-                        ..UiLayout::absolute(UiRect::new(12.0, 50.0, rect.width - 24.0, 28.0))
-                    })
-                    .with_child(
-                        label(
-                            "agent.workspace.preview.readonly",
-                            "agent_workspace.preview_readonly",
-                            &tokens,
-                        )
-                        .with_layout(UiLayout {
-                            grow: 1.0,
-                            ..UiLayout::fit_content()
-                        }),
-                    )
-                    .with_child(icon_button(
-                        "agent.workspace.preview.fit",
-                        "agent_workspace.preview_fit",
-                        "agent.workspace.preview.fit",
-                        UiIconId::Focus,
-                    ))
-                    .with_child(icon_button(
-                        "agent.workspace.preview.close",
-                        "agent_workspace.preview_close",
-                        "agent.workspace.preview.close",
-                        UiIconId::Close,
-                    )),
+                label(
+                    "agent.workspace.preview.readonly",
+                    "agent_workspace.preview_readonly",
+                    &tokens,
+                )
+                .with_layout(UiLayout {
+                    grow: 1.0,
+                    ..UiLayout::fit_content()
+                }),
             )
+            .with_child(icon_button(
+                "agent.workspace.preview.fit",
+                "agent_workspace.preview_fit",
+                "agent.workspace.preview.fit",
+                UiIconId::Focus,
+            ))
+            .with_child(icon_button(
+                "agent.workspace.preview.close",
+                "agent_workspace.preview_close",
+                "agent.workspace.preview.close",
+                UiIconId::Close,
+            ));
+        return root
+            .with_child(controls)
             .with_child(
                 UiNode::new("agent.workspace.preview.canvas", UiNodeKind::Canvas)
                     .with_layout(UiLayout::absolute(UiRect::new(
@@ -365,6 +428,69 @@ pub(super) fn evidence_surface(
         );
     }
     root.with_child(list)
+}
+
+fn preview_agent_chip(
+    tokens: &UiTokens,
+    text_key: &str,
+    accent: [u8; 4],
+    take_control: bool,
+    max_width: f32,
+) -> UiNode {
+    let mut chip = UiNode::new("agent.workspace.preview.agent-chip", UiNodeKind::Panel)
+        .with_layout(UiLayout {
+            flow: UiFlow::Row,
+            align_items: UiAlign::Center,
+            gap: 6.0,
+            padding: UiSpacing::xy(8.0, 2.0),
+            min_size: [0.0, 24.0],
+            max_size: [max_width, 24.0],
+            ..UiLayout::fit_content()
+        })
+        .with_style(UiStyle {
+            fill: [accent[0], accent[1], accent[2], 34],
+            border: accent,
+            border_width: 1.0,
+            radius: 6.0,
+            ..UiStyle::transparent()
+        })
+        .with_accessibility_role(UiAccessibilityRole::Status)
+        .with_accessibility_label_key(text_key)
+        .with_child(
+            UiNode::new(
+                "agent.workspace.preview.agent-chip.label",
+                UiNodeKind::Label,
+            )
+            .with_text_key(text_key)
+            .with_text_style(UiTextStyle::button(tokens.text).with_size(11.0))
+            .with_text_overflow(UiTextOverflow::Ellipsis)
+            .with_tooltip_key(text_key)
+            .with_layout(UiLayout {
+                max_size: [
+                    (max_width - if take_control { 120.0 } else { 24.0 }).max(50.0),
+                    18.0,
+                ],
+                ..UiLayout::fit_content()
+            }),
+        );
+    if take_control {
+        chip = chip.with_child(
+            UiNode::new("agent.workspace.preview.take-control", UiNodeKind::Button)
+                .with_layout(UiLayout {
+                    padding: UiSpacing::xy(6.0, 1.0),
+                    min_size: [0.0, 18.0],
+                    ..UiLayout::fit_content()
+                })
+                .with_text_key("agent_workspace.preview_take_control")
+                .with_text_style(UiTextStyle::button(tokens.text).with_size(11.0))
+                .with_tooltip_key("agent_workspace.preview_take_control")
+                .with_accessibility_label_key("agent_workspace.preview_take_control")
+                .with_accessibility_role(UiAccessibilityRole::Button)
+                .focusable()
+                .with_event(UiEventBinding::command(UiEventKind::Click, "agent.stop")),
+        );
+    }
+    chip
 }
 
 fn evidence_image_node(
@@ -630,7 +756,7 @@ fn evidence_compare_panel(
     selected: &[&EvidenceArtifact],
 ) -> UiNode {
     let tokens = workspace_tokens(palette);
-    let mut root = UiNode::new("agent.workspace.evidence.compare", UiNodeKind::Panel)
+    let root = UiNode::new("agent.workspace.evidence.compare", UiNodeKind::Panel)
         .with_layout(UiLayout {
             flow: UiFlow::Column,
             gap: 6.0,
@@ -700,7 +826,7 @@ fn evidence_compare_panel(
 pub(super) fn evidence_gallery(
     palette: StudioUiPalette,
     panel: &crate::panels::ai_chat::AgentPanel,
-    language: Language,
+    _language: Language,
 ) -> UiNode {
     let tokens = workspace_tokens(palette);
     let artifacts = collect_evidence_artifacts(panel);

@@ -8,6 +8,8 @@ Antes de implementar, inspecciona el código real y confirma que la ruta sigue
 vigente. Las rutas retiradas o históricas no deben reactivarse por copiar una
 guía vieja.
 
+> Índice generado de skills cargables: [`.ai/skills/index.json`](index.json).
+
 ## skill: frontend-design-ui-ux
 
 **Cuando usar**: diseñar, revisar o implementar una interfaz a partir de un
@@ -142,3 +144,26 @@ viewport de escena o CAD.
 4. Emitir `UiAction` tipadas y resolverlas en el controlador/gateway, nunca
    mutar el modelo desde el builder.
 5. Verificar layout, foco, teclado, GPU y recuperación CPU.
+
+## skill: raf-performance-optimization
+
+**Cuando usar**: hay caídas de FPS, tirones, hitches, lag de escultura o
+terreno, subidas de textura, reconstrucciones de paquetes retenidos o
+re-subidas de UI.
+
+**Reglas**:
+
+- Leer `.ai/skills/raf-performance-optimization/SKILL.md` completo antes de
+  proponer cambios.
+- Medir la ruta real con foco, target, p50/p95/p99, CPU/GPU, rebuilds y
+  uploads; no usar `CAP` ni el carril de benchmark como FPS.
+- Mantener cámara, luz, transformaciones y overlays fuera de la topología del
+  paquete del mundo; parchear instancias y cachear overlays.
+- Verificar el forwarding de capacidades del backend nativo; un default
+  `false`/no-op no debe desactivar una capacidad real.
+- No bloquear el redraw con disco, `join`, `wait`, escultura, decode o
+  uploads sobre presupuesto; usar workers/colas y diferir.
+- UI, diagnósticos y cursor paint-only; congelar el sync estructural durante
+  gestos.
+- Evidencia antes/después en el mismo proyecto y calidad; un trazo local no
+  debe reconstruir el mundo y el cursor debe responder mientras se guarda.

@@ -282,7 +282,8 @@ pub fn build_chunk_mesh(
     );
 
     let local_bounds = bounds_of(&vertices)?;
-    let has_layer_weights = weight_pages.is_some();
+    // Unpainted pages still carry the default base-layer weight at each vertex.
+    let has_layer_weights = weight_pages.is_some() || asset.supports_layer_textures();
     let mut mesh = BasicMesh::new_with_colors(vertices, indices, colors);
     if has_layer_weights {
         mesh = mesh.with_layer_weights(weights);

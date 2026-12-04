@@ -4,6 +4,8 @@
 //! so the UI stays responsive. The caller calls `poll()` each frame to
 //! advance the state machine.
 
+mod request_history;
+
 use std::collections::HashSet;
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
@@ -341,6 +343,17 @@ pub struct AgentRuntime {
     task_id: Option<AgentTaskId>,
     task_event_cursor: u64,
     review_mutations: bool,
+    /// Deterministic completion-gate state for the current run. It is set only
+    /// from executed tools and real results, never from model prose.
+    turn_mutated_gameplay: bool,
+    turn_runtime_evidence: bool,
+    turn_runtime_revision: Option<u64>,
+    /// True when the current pack advertises a tool that can produce runtime
+    /// evidence. Electronics and Inspect packs never set it, so the gate cannot
+    /// block a project that cannot execute the runtime.
+    runtime_evidence_available: bool,
+    /// Bounded number of gate demands already injected into this run.
+    evidence_gate_prompts: usize,
 }
 
 impl AgentRuntime {
@@ -373,6 +386,11 @@ impl AgentRuntime {
             task_id: None,
             task_event_cursor: 0,
             review_mutations: false,
+            turn_mutated_gameplay: false,
+            turn_runtime_evidence: false,
+            turn_runtime_revision: None,
+            runtime_evidence_available: false,
+            evidence_gate_prompts: 0,
         }
     }
 
@@ -392,6 +410,7 @@ impl AgentRuntime {
         self.request_context.clear();
         self.evidence_images.clear();
         self.streaming_message_index = None;
+        self.reset_evidence_gate();
         self.cancel_active_task();
         if had_messages {
             self.bump_message_revision();
@@ -484,6 +503,7 @@ impl AgentRuntime {
         self.run_started_at = Some(Instant::now());
         self.streaming_message_index = None;
         self.evidence_images.clear();
+        self.reset_evidence_gate();
         self.start_task();
         self.repair_orphaned_tool_call_history();
         let mut user = ChatMessage::user(&content);
@@ -505,6 +525,63 @@ impl AgentRuntime {
         self.max_turns = max_turns.max(1);
         self.max_tool_calls = max_tool_calls.map(|limit| limit.max(1));
         self.max_tool_result_chars = max_tool_result_chars.max(256);
+    }
+
+    fn reset_evidence_gate(&mut self) {
+        self.turn_mutated_gameplay = false;
+        self.turn_runtime_evidence = false;
+        self.turn_runtime_revision = None;
+        self.runtime_evidence_available = false;
+        self.evidence_gate_prompts = 0;
+    }
+
+    /// Fold one executed tool outcome into the run's evidence state.
+    ///
+    /// A new gameplay mutation invalidates earlier evidence: a capture taken
+    /// before the last scene change cannot prove the current state.
+    fn record_turn_evidence(&mut self, evidence: TurnEvidence) {
+        if evidence.mutated_gameplay {
+            self.turn_mutated_gameplay = true;
+        }
+        if evidence.mutated_gameplay || evidence.runtime_rejected {
+            self.turn_runtime_evidence = false;
+            self.turn_runtime_revision = None;
+        }
+        if evidence.runtime_evidence {
+            self.turn_runtime_evidence = true;
+            self.turn_runtime_revision = evidence.runtime_revision;
+        }
+    }
+
+    /// Deterministic completion gate for gameplay runs.
+    ///
+    /// This is not a prompt suggestion. It runs exactly where the runtime
+    /// decides Done: the text-only branch of handle_assistant_message, which
+    /// is the only real completion boundary. The defensive branch in
+    /// execute_next_tool that finishes without a continuation cannot request
+    /// another provider turn, so it does not consume the gate.
+    ///
+    /// It fires only when every condition is real:
+    /// - an Apply-mode gameplay/scene/script mutation reported a project change;
+    /// - no runtime capture or play/step run produced visual evidence after it;
+    /// - the current pack advertises runtime_capture or runtime_control, so the
+    ///   demand can actually be executed. Electronics, none-project and
+    ///   Inspect-only packs never set that capability, so read-only turns are
+    ///   never blocked.
+    ///
+    /// The demand is bounded by MAX_EVIDENCE_GATE_PROMPTS so a provider that
+    /// ignores it cannot loop forever inside the existing turn budget.
+    fn evidence_gate(&mut self) -> Option<String> {
+        if !self.turn_mutated_gameplay || self.turn_runtime_evidence {
+            return None;
+        }
+        if !self.runtime_evidence_available
+            || self.evidence_gate_prompts >= MAX_EVIDENCE_GATE_PROMPTS
+        {
+            return None;
+        }
+        self.evidence_gate_prompts += 1;
+        Some(EVIDENCE_GATE_DEMAND.to_string())
     }
 
     /// Controls the minimum interval between editor-thread tool mutations.
@@ -706,6 +783,35 @@ impl AgentRuntime {
                 AgentStatus::Error
             }
         } else {
+            if let (Some(verified), Some(current)) = (
+                self.turn_runtime_revision,
+                executor.as_ref().and_then(|executor| executor.revision()),
+            ) {
+                if verified != current {
+                    self.turn_runtime_evidence = false;
+                    self.turn_runtime_revision = None;
+                }
+            }
+            // Done boundary: the model answered without tool calls. A run that
+            // changed gameplay state without runtime evidence may not finish
+            // here; the gate injects one deterministic demand and keeps the
+            // same tool pack, so the model can still capture and inspect.
+            if let Some(demand) = self.evidence_gate() {
+                self.discard_streaming_completion();
+                self.push_message(ChatMessage::system(&demand));
+                self.spawn_next_request(tools, execution_mode);
+                return self.status.clone();
+            }
+            if self.turn_mutated_gameplay && !self.turn_runtime_evidence
+                && self.evidence_gate_prompts > 0
+            {
+                self.discard_streaming_completion();
+                let error = "Gameplay changed, but a runtime capture for the current revision was not verified.".to_string();
+                self.last_error = Some(error.clone());
+                self.status = AgentStatus::Error;
+                self.emit(AgentEvent::StatusChanged(AgentStatus::Error, Some(error)));
+                return AgentStatus::Error;
+            }
             self.upsert_assistant_message(text, None);
             self.set_last_reasoning(completed_reasoning);
             self.status = AgentStatus::Done;
@@ -716,6 +822,15 @@ impl AgentRuntime {
 
     /// Spawn a background thread for the next API request.
     fn spawn_next_request(&mut self, tools: &[OpenAiTool], execution_mode: ToolExecutionMode) {
+        // Only a pack that can actually execute the runtime may be asked for
+        // runtime evidence. Game packs advertise these tools; Electronics,
+        // none-project and Inspect-only turns do not.
+        self.runtime_evidence_available = tools.iter().any(|tool| {
+            matches!(
+                tool.function.name.as_str(),
+                "runtime_capture" | "runtime_control"
+            )
+        });
         self.turn_count += 1;
         if self.turn_count > self.max_turns {
             let error = "Step safety limit reached; this task is not complete. Continue to inspect the saved state and resume without replaying completed mutations.".to_string();
@@ -726,7 +841,9 @@ impl AgentRuntime {
             return;
         }
 
-        let mut openai_messages: Vec<OpenAiMessage> = self.messages.iter().map(|message| {
+        let history = request_history::provider_history(&self.messages);
+        let mut openai_messages: Vec<OpenAiMessage> = history.iter().map(|&index| {
+            let message = &self.messages[index];
             let mut outbound = message_to_openai(message);
             if message.reasoning.as_ref().is_some_and(|reasoning|
                 reasoning.endpoint != self.client.config.base_url || reasoning.model != self.client.config.model
@@ -757,7 +874,10 @@ impl AgentRuntime {
             .allows_attempt();
         // Only images from the latest user turn are sent. A text-only turn
         // must not silently resend an older private image.
-        let mut last_images = crate::chat_media::latest_user_images(&self.messages);
+        let mut last_images = crate::chat_media::latest_user_images(&self.messages)
+            .and_then(|(index, images)| {
+                history.binary_search(&index).ok().map(|outbound| (outbound, images))
+            });
         // Tool-produced evidence is ephemeral and sent once. It never enters
         // persisted chat history or a later text-only turn.
         let mut evidence_images = std::mem::take(&mut self.evidence_images);
@@ -998,6 +1118,7 @@ impl AgentRuntime {
         self.last_tool_execution = None;
         self.run_started_at = None;
         self.streaming_message_index = None;
+        self.reset_evidence_gate();
         self.cancel_active_task();
         self.sync_task_events();
     }
@@ -1118,6 +1239,15 @@ impl AgentRuntime {
         });
     }
 
+    fn discard_streaming_completion(&mut self) {
+        if let Some(index) = self.streaming_message_index.take() {
+            if self.messages.get(index).is_some_and(|message| message.role == MessageRole::Assistant) {
+                self.messages.remove(index);
+                self.bump_message_revision();
+            }
+        }
+    }
+
     fn begin_tool_execution(&mut self, tools: &[OpenAiTool], execution_mode: ToolExecutionMode) {
         self.pending_tool_execution = Some(PendingToolExecution {
             tools: tools.to_vec(),
@@ -1187,8 +1317,12 @@ impl AgentRuntime {
             .iter_mut()
             .find(|call| call.result.is_none())
             .and_then(|call| {
-                let (result, images) = if call.approved == Some(false) {
-                    ("Denied by user.".to_string(), Vec::new())
+                let (result, images, evidence) = if call.approved == Some(false) {
+                    (
+                        "Denied by user.".to_string(),
+                        Vec::new(),
+                        TurnEvidence::default(),
+                    )
                 } else if let Some(error) = call.argument_error.as_deref() {
                     (
                         serde_json::json!({
@@ -1202,6 +1336,7 @@ impl AgentRuntime {
                         })
                         .to_string(),
                         Vec::new(),
+                        TurnEvidence::default(),
                     )
                 } else {
                     if execution_mode == ToolExecutionMode::Inspect
@@ -1213,6 +1348,7 @@ impl AgentRuntime {
                                 call.name
                             ),
                             Vec::new(),
+                            TurnEvidence::default(),
                         )
                     } else {
                         let output = if executor.is_pending(&call.id) {
@@ -1233,6 +1369,13 @@ impl AgentRuntime {
                             Ok(output) => (
                                 output.model_content(max_tool_result_chars),
                                 visual_evidence_from_result(&output),
+                                TurnEvidence::from_result(
+                                    &call.name,
+                                    &call.arguments,
+                                    executor.kind(&call.name),
+                                    execution_mode,
+                                    &output,
+                                ),
                             ),
                             Err(error) => {
                                 let result = AgentToolResult {
@@ -1256,16 +1399,21 @@ impl AgentRuntime {
                                     partial: false,
                                     artifacts: Vec::new(),
                                 };
-                                (result.model_content(max_tool_result_chars), Vec::new())
+                                (
+                                    result.model_content(max_tool_result_chars),
+                                    Vec::new(),
+                                    TurnEvidence::default(),
+                                )
                             }
                         }
                     }
                 };
                 let result = truncate_tool_result(result, max_tool_result_chars);
                 call.result = Some(result.clone());
-                Some((call.id.clone(), result, images))
+                Some((call.id.clone(), result, images, evidence))
             });
-        if let Some((id, mut result, images)) = executed {
+        if let Some((id, mut result, images, evidence)) = executed {
+            self.record_turn_evidence(evidence);
             self.tool_calls_executed = self.tool_calls_executed.saturating_add(1);
             let evicted = self.enqueue_evidence_images(images);
             if !evicted.is_empty() {
@@ -1298,6 +1446,10 @@ impl AgentRuntime {
         };
         self.flush_pending_as_tool_messages();
         self.pending_calls.clear();
+        // The gate is deliberately not injected here. This point requests the
+        // next model step, not completion; injecting after every tool batch
+        // would spend the bounded gate budget before the run actually closes.
+        // Completion is gated where Done is decided: a text-only answer.
         self.spawn_next_request(&continuation.tools, continuation.execution_mode);
         self.status.clone()
     }
@@ -1428,6 +1580,10 @@ impl AgentRuntime {
     /// attached CLI, or MCP without exposing the provider thread internals.
     pub fn task_snapshot(&self) -> Option<AgentTaskSnapshot> {
         self.task_id.and_then(|id| self.task_manager.snapshot(id))
+    }
+
+    pub fn task_id(&self) -> Option<AgentTaskId> {
+        self.task_id
     }
 
     /// Returns a retained task by id, including a completed or cancelled
@@ -1744,6 +1900,151 @@ fn strip_image_parts(messages: &mut [OpenAiMessage]) -> bool {
     changed
 }
 
+/// Maximum number of deterministic evidence demands injected into one run.
+const MAX_EVIDENCE_GATE_PROMPTS: usize = 2;
+
+/// Model-facing demand injected when a gameplay mutation has no runtime
+/// evidence. It names the only two tools that can satisfy the gate.
+const EVIDENCE_GATE_DEMAND: &str = "Runtime evidence gate: this run changed gameplay state, but the current revision has no accepted runtime evidence. Run runtime_capture with frames >= 2 and an input tape that exercises the requested behavior. When the report can observe the desired outcome, include expect checks. Inspect the returned report and PNGs. If a check or capture fails, repair the cause and repeat the scenario, or report the specific blocker.";
+
+/// Evidence observed from one executed tool.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct TurnEvidence {
+    mutated_gameplay: bool,
+    runtime_evidence: bool,
+    runtime_revision: Option<u64>,
+    runtime_rejected: bool,
+}
+
+impl TurnEvidence {
+    fn from_result(
+        name: &str,
+        arguments: &Value,
+        kind: AgentToolKind,
+        mode: ToolExecutionMode,
+        result: &AgentToolResult,
+    ) -> Self {
+        Self {
+            mutated_gameplay: tool_mutates_gameplay(name, arguments, kind, mode, result),
+            runtime_evidence: tool_reports_runtime_evidence(name, arguments, result),
+            runtime_revision: result.data.get("capture_revision").and_then(Value::as_u64),
+            runtime_rejected: result.data.pointer("/assertions/passed").and_then(Value::as_bool) == Some(false),
+        }
+    }
+}
+
+/// Resolve the command a tool really executes. capabilities_call is the one
+/// gateway whose advertised name hides the underlying command, so map it to
+/// the exact command it requested before classifying the result.
+fn effective_tool_target(name: &str, arguments: &Value) -> String {
+    let target = if name == "capabilities_call" {
+        arguments
+            .get("name")
+            .or_else(|| arguments.get("command"))
+            .and_then(Value::as_str)
+            .unwrap_or(name)
+    } else {
+        name
+    };
+    target.trim().trim_start_matches('/').to_ascii_lowercase()
+}
+
+fn has_gameplay_prefix(target: &str) -> bool {
+    const PREFIXES: &[&str] = &["scene", "game", "script", "light", "camera", "mesh"];
+    PREFIXES.iter().any(|prefix| {
+        target.starts_with(*prefix)
+            && target[prefix.len()..]
+                .chars()
+                .next()
+                .is_some_and(|separator| separator == '_' || separator == '.')
+    })
+}
+
+fn tool_mutates_gameplay(
+    name: &str,
+    arguments: &Value,
+    kind: AgentToolKind,
+    mode: ToolExecutionMode,
+    result: &AgentToolResult,
+) -> bool {
+    if mode != ToolExecutionMode::Apply
+        || kind != AgentToolKind::Mutation
+        || !result.ok
+        || !result.changed
+    {
+        return false;
+    }
+    let target = effective_tool_target(name, arguments);
+    // Plans, recipes and the world brief are authored documents, not scene or
+    // script mutations, even when a write reports a changed file.
+    const DOCUMENT_TOOLS: &[&str] = &[
+        "scene_program",
+        "scene_patch",
+        "scene_cancel",
+        "scene_recipe",
+        "scene_authoring_script",
+        "world_brief",
+    ];
+    let normalized = target.replace('.', "_");
+    if DOCUMENT_TOOLS.contains(&normalized.as_str()) {
+        return false;
+    }
+    has_gameplay_prefix(&target)
+}
+
+fn has_runtime_visual_evidence(data: &Value) -> bool {
+    let Some(items) = data.get("visual_evidence").and_then(Value::as_array) else {
+        return false;
+    };
+    let has_png = items.iter().any(|item| {
+        item.get("file")
+            .and_then(Value::as_str)
+            .is_some_and(|file| file.ends_with(".png"))
+    });
+    if !has_png {
+        return false;
+    }
+    // Runtime captures carry simulation markers at the top level. Editor
+    // viewport captures also use visual_evidence but never carry these.
+    [
+        "fixed_ticks",
+        "camera_ready",
+        "last_frame_hash",
+        "output_dir",
+        "report_path",
+    ]
+    .iter()
+    .any(|marker| data.get(*marker).is_some())
+}
+
+fn tool_reports_runtime_evidence(name: &str, arguments: &Value, result: &AgentToolResult) -> bool {
+    if !result.ok {
+        return false;
+    }
+    let target = effective_tool_target(name, arguments);
+    let target = target.replace('.', "_");
+    if !matches!(
+        target.as_str(),
+        "runtime_capture" | "runtime_control" | "runtime_play" | "runtime_resume" | "runtime_step"
+    ) || result.data.get("evidence_current").and_then(Value::as_bool) == Some(false)
+        || result.data.pointer("/assertions/passed").and_then(Value::as_bool) == Some(false)
+        || result.data.get("camera_ready").and_then(Value::as_bool) == Some(false)
+        || result.data.get("fixed_ticks").and_then(Value::as_u64) == Some(0)
+    {
+        return false;
+    }
+    if target == "runtime_control" {
+        let action = arguments
+            .get("action")
+            .and_then(Value::as_str)
+            .map(|action| action.trim().to_ascii_lowercase());
+        if !matches!(action.as_deref(), Some("play") | Some("step")) {
+            return false;
+        }
+    }
+    has_runtime_visual_evidence(&result.data)
+}
+
 fn visual_evidence_from_result(result: &AgentToolResult) -> Vec<crate::chat_media::ChatImage> {
     let Some(items) = result.data.get("visual_evidence").and_then(Value::as_array) else {
         return Vec::new();
@@ -1907,6 +2208,184 @@ mod tests {
         assert_eq!(images.len(), 2);
         assert_eq!(images[0].file, ".aura_rafi/agent_artifacts/front.png");
         assert_eq!(images[1].file, ".aura_rafi/agent_artifacts/side.png");
+    }
+
+    fn changed_result(data: Value) -> AgentToolResult {
+        let mut result = AgentToolResult::success("applied", data);
+        result.changed = true;
+        result
+    }
+
+    fn runtime_capture_result() -> AgentToolResult {
+        AgentToolResult::success(
+            "captured",
+            serde_json::json!({
+                "fixed_ticks": 20,
+                "camera_ready": true,
+                "frames": [".aura_rafi/agent_artifacts/runtime/frame_0000.png"],
+                "output_dir": ".aura_rafi/agent_artifacts/runtime",
+                "report_path": ".aura_rafi/agent_artifacts/runtime/report.json",
+                "visual_evidence": [{
+                    "file": ".aura_rafi/agent_artifacts/runtime/frame_0000.png",
+                    "width": 640,
+                    "height": 360,
+                    "label": "runtime_capture"
+                }]
+            }),
+        )
+    }
+
+    #[test]
+    fn stale_or_failed_capture_does_not_certify_gameplay() {
+        let mut stale = runtime_capture_result();
+        stale.data["evidence_current"] = serde_json::json!(false);
+        assert!(!tool_reports_runtime_evidence("runtime_capture", &Value::Null, &stale));
+
+        let mut failed = runtime_capture_result();
+        failed.data["assertions"] = serde_json::json!({"passed": false});
+        assert!(!tool_reports_runtime_evidence("runtime_capture", &Value::Null, &failed));
+    }
+
+    #[test]
+    fn evidence_classification_separates_scene_mutation_from_viewport_and_runtime_frames() {
+        let scene_mutation = TurnEvidence::from_result(
+            "scene_create",
+            &serde_json::json!({}),
+            AgentToolKind::Mutation,
+            ToolExecutionMode::Apply,
+            &changed_result(Value::Null),
+        );
+        assert!(scene_mutation.mutated_gameplay);
+        assert!(!scene_mutation.runtime_evidence);
+
+        let unscoped_mutation = TurnEvidence::from_result(
+            "session_manage",
+            &serde_json::json!({}),
+            AgentToolKind::Mutation,
+            ToolExecutionMode::Apply,
+            &changed_result(Value::Null),
+        );
+        assert!(!unscoped_mutation.mutated_gameplay);
+
+        let read = TurnEvidence::from_result(
+            "scene_digest",
+            &serde_json::json!({}),
+            AgentToolKind::Read,
+            ToolExecutionMode::Apply,
+            &AgentToolResult::success("scene", Value::Null),
+        );
+        assert!(!read.mutated_gameplay);
+
+        let viewport = TurnEvidence::from_result(
+            "viewport_capture",
+            &serde_json::json!({}),
+            AgentToolKind::Read,
+            ToolExecutionMode::Apply,
+            &AgentToolResult::success(
+                "captured",
+                serde_json::json!({
+                    "visual_evidence": [{
+                        "file": "captures/front.png",
+                        "width": 960,
+                        "height": 540
+                    }]
+                }),
+            ),
+        );
+        assert!(!viewport.runtime_evidence);
+
+        let capture = TurnEvidence::from_result(
+            "runtime_capture",
+            &serde_json::json!({}),
+            AgentToolKind::Read,
+            ToolExecutionMode::Apply,
+            &runtime_capture_result(),
+        );
+        assert!(capture.runtime_evidence);
+
+        let paused = TurnEvidence::from_result(
+            "runtime_control",
+            &serde_json::json!({"action": "pause", "confirm": true}),
+            AgentToolKind::Mutation,
+            ToolExecutionMode::Apply,
+            &runtime_capture_result(),
+        );
+        assert!(!paused.runtime_evidence);
+
+        let stepped = TurnEvidence::from_result(
+            "capabilities_call",
+            &serde_json::json!({"name": "runtime.step", "params": {"confirm": true}}),
+            AgentToolKind::Mutation,
+            ToolExecutionMode::Apply,
+            &runtime_capture_result(),
+        );
+        assert!(stepped.runtime_evidence);
+    }
+
+    #[test]
+    fn evidence_gate_requires_capability_and_is_bounded() {
+        let mut runtime = AgentRuntime::new(OpenAiConfig::default());
+        assert!(runtime.evidence_gate().is_none());
+
+        runtime.turn_mutated_gameplay = true;
+        // A pack without runtime tools (Electronics, none-project, Inspect)
+        // can never satisfy the demand, so it must never be blocked.
+        assert!(runtime.evidence_gate().is_none());
+
+        runtime.runtime_evidence_available = true;
+        let demand = runtime.evidence_gate().expect("first demand");
+        assert!(demand.contains("runtime_capture"));
+        assert_eq!(runtime.evidence_gate_prompts, 1);
+
+        runtime.turn_runtime_evidence = true;
+        assert!(runtime.evidence_gate().is_none());
+
+        runtime.turn_runtime_evidence = false;
+        assert!(runtime.evidence_gate().is_some());
+        assert!(runtime.evidence_gate().is_none());
+        assert_eq!(runtime.evidence_gate_prompts, MAX_EVIDENCE_GATE_PROMPTS);
+
+        runtime.turn_runtime_evidence = true;
+        runtime.record_turn_evidence(TurnEvidence {
+            mutated_gameplay: true,
+            runtime_evidence: false,
+            ..TurnEvidence::default()
+        });
+        assert!(runtime.turn_mutated_gameplay);
+        assert!(!runtime.turn_runtime_evidence);
+    }
+
+    #[test]
+    fn text_only_completion_without_runtime_evidence_is_rejected_at_the_done_boundary() {
+        let mut runtime = AgentRuntime::new(OpenAiConfig::default());
+        // Force the next request to hit the turn guard, so the gate can be
+        // exercised without spawning a provider thread.
+        runtime.set_run_limits(1, None, 512);
+        runtime.turn_count = 1;
+        runtime.turn_mutated_gameplay = true;
+        runtime.runtime_evidence_available = true;
+
+        let status = runtime.handle_assistant_message(
+            OpenAiMessage {
+                role: "assistant".to_string(),
+                content: serde_json::json!("The game is complete."),
+                tool_calls: None,
+                tool_call_id: None,
+                reasoning_content: None,
+                reasoning: None,
+                reasoning_details: Vec::new(),
+            },
+            None,
+            &[],
+            ToolExecutionMode::Apply,
+        );
+
+        assert_eq!(status, AgentStatus::Error);
+        assert!(runtime.messages.iter().any(|message| {
+            message.role == MessageRole::System
+                && message.content.contains("Runtime evidence gate")
+        }));
+        assert_eq!(runtime.evidence_gate_prompts, 1);
     }
 
     #[derive(Default)]

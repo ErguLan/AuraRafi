@@ -98,6 +98,9 @@ pub struct Dx12 {
     baked: BakedState,
     /// Fixed local spot-shadow atlas, record table and caster pipelines.
     local_shadow: local_shadow::LocalShadowPass,
+    /// Frame patch upload heap and its single command list recording. Every
+    /// instance and mesh-slot patch of a frame lands here and submits once.
+    patch_batch: patch::Batch,
 }
 
 /// Host-visible read-only tables the scene shader addresses as storage.
@@ -125,6 +128,7 @@ struct BakedPageSlot {
 struct BakedState {
     heap: ID3D12DescriptorHeap,
     gpu_handle: u64,
+    cpu_handle: usize,
     dummy: ID3D12Resource,
     radiance: Vec<Option<BakedPageSlot>>,
     visibility: Vec<Option<BakedPageSlot>>,
@@ -135,6 +139,22 @@ struct BakedState {
 }
 
 impl BakedState {
+    /// Copies the stable baked descriptor table into one resident heap.
+    fn copy_descriptors(&self, device: &ID3D12Device, destination_cpu: usize) {
+        unsafe {
+            device.CopyDescriptorsSimple(
+                BAKED_DESCRIPTORS,
+                D3D12_CPU_DESCRIPTOR_HANDLE {
+                    ptr: destination_cpu,
+                },
+                D3D12_CPU_DESCRIPTOR_HANDLE {
+                    ptr: self.cpu_handle,
+                },
+                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            );
+        }
+    }
+
     fn new(device: &ID3D12Device) -> Result<Self> {
         let dummy = image(
             device,
@@ -172,9 +192,11 @@ impl BakedState {
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         )?;
         let gpu_handle = unsafe { heap.GetGPUDescriptorHandleForHeapStart() }.ptr;
+        let cpu_handle = unsafe { heap.GetCPUDescriptorHandleForHeapStart() }.ptr;
         let state = Self {
             heap,
             gpu_handle,
+            cpu_handle,
             dummy,
             radiance: (0..MAX_BAKED_PAGES).map(|_| None).collect(),
             visibility: (0..MAX_BAKED_PAGES).map(|_| None).collect(),
@@ -203,30 +225,12 @@ impl BakedState {
                 .as_ref()
                 .map_or(&self.dummy, |page| &page.image);
             unsafe {
-                device.CreateShaderResourceView(
-                    radiance,
-                    None,
-                    handle((slot as u32) * 2),
-                );
-                device.CreateShaderResourceView(
-                    visibility,
-                    None,
-                    handle((slot as u32) * 2 + 1),
-                );
+                device.CreateShaderResourceView(radiance, None, handle((slot as u32) * 2));
+                device.CreateShaderResourceView(visibility, None, handle((slot as u32) * 2 + 1));
             }
         }
-        raw_buffer_view(
-            device,
-            &self.slots,
-            BAKED_SLOT_TABLE_BYTES,
-            handle(8),
-        );
-        raw_buffer_view(
-            device,
-            &self.probes,
-            BAKED_PROBE_BYTES.max(16),
-            handle(9),
-        );
+        raw_buffer_view(device, &self.slots, BAKED_SLOT_TABLE_BYTES, handle(8));
+        raw_buffer_view(device, &self.probes, BAKED_PROBE_BYTES.max(16), handle(9));
         Ok(())
     }
 }
@@ -235,7 +239,12 @@ pub struct Resident {
     geometry: ID3D12Resource,
     vertices: [D3D12_VERTEX_BUFFER_VIEW; 2],
     indices: Option<D3D12_INDEX_BUFFER_VIEW>,
-    heaps: [Option<ID3D12DescriptorHeap>; 2],
+    heaps: [Option<ID3D12DescriptorHeap>; 1],
+    /// CPU/GPU handle of the baked-lighting descriptors copied into this
+    /// resident heap. D3D12 permits only one shader-visible CBV/SRV/UAV heap
+    /// per draw, so the device-level baked heap cannot be bound separately.
+    baked_table_cpu: usize,
+    baked_table: u64,
     textures: Vec<ID3D12Resource>,
     _material_table: ID3D12Resource,
     material_address: u64,
@@ -402,6 +411,7 @@ impl Dx12 {
                 filter_capability,
                 baked,
                 local_shadow,
+                patch_batch: patch::Batch::new(),
             })
         }
     }
@@ -455,6 +465,32 @@ impl Dx12 {
                 .map_err(dx_error)
         }
     }
+
+    /// Waits for every submission up to the current signal.
+    ///
+    /// The caller already flushed any open patch batch, so this only drains
+    /// outstanding GPU work.
+    fn wait_for_fence(&mut self) -> Result<()> {
+        if self.completed == self.submitted {
+            return Ok(());
+        }
+        unsafe {
+            let done = self.fence.GetCompletedValue();
+            if done == u64::MAX {
+                return Err(Error::DeviceLost);
+            }
+            if done < self.submitted {
+                self.fence
+                    .SetEventOnCompletion(self.submitted, self.event.0)
+                    .map_err(dx_error)?;
+                if WaitForSingleObject(self.event.0, INFINITE) != WAIT_OBJECT_0 {
+                    return Err(Error::Backend("Direct3D 12 fence wait failed".into()));
+                }
+            }
+        }
+        self.completed = self.submitted;
+        Ok(())
+    }
 }
 
 impl Backend for Dx12 {
@@ -468,8 +504,7 @@ impl Backend for Dx12 {
     }
 
     fn supports_local_shadows(&self) -> bool {
-        self.local_shadow.supported()
-            && self.info.max_texture >= crate::LOCAL_SHADOW_ATLAS_SIDE
+        self.local_shadow.supported() && self.info.max_texture >= crate::LOCAL_SHADOW_ATLAS_SIDE
     }
 
     fn local_shadow_bytes(&self) -> u64 {
@@ -631,13 +666,16 @@ impl Backend for Dx12 {
                 "target output does not match Direct3D 12 surface",
             ));
         }
-        self.wait()?;
+        self.wait()
+            .map_err(|error| configure_error("wait", error))?;
         self.filter = None;
         self.shadow = None;
         let colors = if let Some(window) = &mut self.window {
             // ResizeBuffers requires all existing back-buffer references released.
             self.target = None;
-            window.colors(&self.queue, plan.extent)?
+            window
+                .colors(&self.queue, plan.extent)
+                .map_err(|error| configure_error("surface colors", error))?
         } else {
             vec![image(
                 &self.device,
@@ -645,7 +683,8 @@ impl Backend for Dx12 {
                 COLOR,
                 D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                 D3D12_RESOURCE_STATE_RENDER_TARGET,
-            )?]
+            )
+            .map_err(|error| configure_error("color target", error))?]
         };
         let depth = image(
             &self.device,
@@ -653,7 +692,8 @@ impl Backend for Dx12 {
             DEPTH,
             D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE,
             D3D12_RESOURCE_STATE_DEPTH_WRITE,
-        )?;
+        )
+        .map_err(|error| configure_error("depth target", error))?;
         let (hdr, hdr_rtv, hdr_rtv_heap) = if plan.hdr {
             let hdr = image(
                 &self.device,
@@ -661,35 +701,35 @@ impl Backend for Dx12 {
                 HDR_COLOR,
                 D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                 D3D12_RESOURCE_STATE_RENDER_TARGET,
-            )?;
+            )
+            .map_err(|error| configure_error("hdr target", error))?;
             let heap = heap(
                 &self.device,
                 D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
                 1,
                 D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
-            )?;
+            )
+            .map_err(|error| configure_error("hdr rtv heap", error))?;
             let handle = unsafe { heap.GetCPUDescriptorHandleForHeapStart() };
             unsafe { self.device.CreateRenderTargetView(&hdr, None, handle) };
             (Some(hdr), handle, Some(heap))
         } else {
-            (
-                None,
-                D3D12_CPU_DESCRIPTOR_HANDLE { ptr: 0 },
-                None,
-            )
+            (None, D3D12_CPU_DESCRIPTOR_HANDLE { ptr: 0 }, None)
         };
         let rtv = heap(
             &self.device,
             D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
             colors.len() as u32,
             D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
-        )?;
+        )
+        .map_err(|error| configure_error("rtv heap", error))?;
         let dsv = heap(
             &self.device,
             D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
             1,
             D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
-        )?;
+        )
+        .map_err(|error| configure_error("dsv heap", error))?;
         unsafe {
             let start = rtv.GetCPUDescriptorHandleForHeapStart().ptr;
             let step = self
@@ -710,7 +750,10 @@ impl Backend for Dx12 {
                 .collect();
             self.device.CreateDepthStencilView(&depth, None, dsv_handle);
             self.tonemap = if plan.hdr {
-                Some(tonemap::TonemapPass::new(&self.device)?)
+                Some(
+                    tonemap::TonemapPass::new(&self.device)
+                        .map_err(|error| configure_error("tonemap", error))?,
+                )
             } else {
                 None
             };
@@ -758,7 +801,8 @@ impl Backend for Dx12 {
             D3D12_RESOURCE_STATE_COPY_DEST,
         )?;
         let mut images = Vec::with_capacity(workload.textures.len());
-        for texture in &workload.textures {            let image = image(
+        for texture in &workload.textures {
+            let image = image(
                 &self.device,
                 texture.size,
                 COLOR,
@@ -806,10 +850,11 @@ impl Backend for Dx12 {
         let cluster_base = groups.len() as u32 * pipeline::MATERIAL_TEXTURE_DESCRIPTORS + 1;
         let terrain_base = cluster_base + pipeline::CLUSTER_DESCRIPTORS;
         let local_shadow_base = terrain_base + pipeline::TERRAIN_DESCRIPTORS;
+        let baked_base = local_shadow_base + pipeline::LOCAL_SHADOW_DESCRIPTORS;
         let heap = heap(
             &self.device,
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            local_shadow_base + pipeline::LOCAL_SHADOW_DESCRIPTORS,
+            baked_base + BAKED_DESCRIPTORS,
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         )?;
         self.begin()?;
@@ -837,14 +882,7 @@ impl Backend for Dx12 {
                 );
             }
             for (group_index, group) in groups.iter().enumerate() {
-                let textures = [
-                    group[0],
-                    group[0],
-                    group[1],
-                    group[2],
-                    group[3],
-                    group[4],
-                ];
+                let textures = [group[0], group[0], group[1], group[2], group[3], group[4]];
                 for (slot, texture) in textures.into_iter().enumerate() {
                     let image = &images[texture as usize].0;
                     let descriptor = (group_index as u32 * pipeline::MATERIAL_TEXTURE_DESCRIPTORS
@@ -894,6 +932,10 @@ impl Backend for Dx12 {
                 start + local_shadow_base as usize * descriptor_step as usize,
                 descriptor_step,
             );
+            self.baked.copy_descriptors(
+                &self.device,
+                start + baked_base as usize * descriptor_step as usize,
+            );
         }
         self.submit()?;
         self.wait()?;
@@ -919,7 +961,9 @@ impl Backend for Dx12 {
                 SizeInBytes: indices.len() as u32,
                 Format: DXGI_FORMAT_R32_UINT,
             }),
-            heaps: [Some(heap), Some(self.baked.heap.clone())],
+            heaps: [Some(heap)],
+            baked_table_cpu: descriptor_cpu_start + baked_base as usize * descriptor_step as usize,
+            baked_table: descriptor_start + u64::from(baked_base) * descriptor_step,
             textures: images.into_iter().map(|(image, _, _)| image).collect(),
             _material_table: material_table,
             material_address,
@@ -957,7 +1001,7 @@ impl Backend for Dx12 {
     }
 
     unsafe fn patch(&mut self, resident: &mut Resident, patch: ResourcePatch<'_>) -> Result<()> {
-        patch::update(self, resident, patch)
+        patch::record(self, resident, patch)
     }
 
     /// Records scene, optional shadow map, optional scene-only filter, overlays
@@ -982,8 +1026,16 @@ impl Backend for Dx12 {
             .as_ref()
             .map_or(Ok(0), window::WindowTarget::current_index)?;
         self.wait()?;
+        // The baked table lives in the resident heap so every draw binds one
+        // shader-visible CBV/SRV/UAV heap, as Direct3D 12 requires.
+        self.baked
+            .copy_descriptors(&self.device, resident.baked_table_cpu);
         let extent = self.target.as_ref().ok_or(Error::SurfaceOutdated)?.extent;
-        let hdr = plan.hdr && self.target.as_ref().is_some_and(|target| target.hdr.is_some());
+        let hdr = plan.hdr
+            && self
+                .target
+                .as_ref()
+                .is_some_and(|target| target.hdr.is_some());
         if frame.scene_filter {
             let recreate = self
                 .filter
@@ -1004,7 +1056,11 @@ impl Backend for Dx12 {
             .map_or((crate::device::SHADOW_MAP_SIDE, None), |(side, key)| {
                 (side, Some(key))
             });
-        let hdr = plan.hdr && self.target.as_ref().is_some_and(|target| target.hdr.is_some());
+        let hdr = plan.hdr
+            && self
+                .target
+                .as_ref()
+                .is_some_and(|target| target.hdr.is_some());
         let shadow_upload = if let Some(parameters) = frame.shadow {
             if self
                 .shadow
@@ -1027,9 +1083,7 @@ impl Backend for Dx12 {
         let cluster_upload = write_cluster_tables(&self.cluster, &frame.clusters)?;
         // Always sync the record table: the zeroed inactive header must land
         // before a disabled frame, not only when a selection exists.
-        let local_shadow_upload = self
-            .local_shadow
-            .prepare(&frame.local_shadow_records)?;
+        let local_shadow_upload = self.local_shadow.prepare(&frame.local_shadow_records)?;
         self.begin()?;
         let target = self.target.as_ref().ok_or(Error::SurfaceOutdated)?;
         let full = viewport::PixelRect::full(target.extent);
@@ -1042,7 +1096,8 @@ impl Backend for Dx12 {
         write(
             &self.camera,
             |mapped| {
-                mapped[..size_of::<RasterUniforms>()].copy_from_slice(bytemuck::bytes_of(&uniforms));
+                mapped[..size_of::<RasterUniforms>()]
+                    .copy_from_slice(bytemuck::bytes_of(&uniforms));
             },
             size_of::<RasterUniforms>(),
         )?;
@@ -1113,7 +1168,7 @@ impl Backend for Dx12 {
                     resident,
                     camera,
                     shadow,
-                    self.baked.gpu_handle,
+                    resident.baked_table,
                 );
                 set_view(list, scene);
                 draw_batches(
@@ -1156,7 +1211,7 @@ impl Backend for Dx12 {
                     resident,
                     camera,
                     shadow,
-                    self.baked.gpu_handle,
+                    resident.baked_table,
                 );
                 draw_batches(
                     list,
@@ -1184,7 +1239,7 @@ impl Backend for Dx12 {
                     resident,
                     camera,
                     shadow,
-                    self.baked.gpu_handle,
+                    resident.baked_table,
                 );
                 set_view(list, scene);
                 draw_batches(
@@ -1213,7 +1268,7 @@ impl Backend for Dx12 {
                     resident,
                     camera,
                     shadow,
-                    self.baked.gpu_handle,
+                    resident.baked_table,
                 );
                 filter.draw(list);
                 bind_scene(
@@ -1222,7 +1277,7 @@ impl Backend for Dx12 {
                     resident,
                     camera,
                     shadow,
-                    self.baked.gpu_handle,
+                    resident.baked_table,
                 );
                 set_view(list, full);
                 draw_batches(
@@ -1244,7 +1299,7 @@ impl Backend for Dx12 {
                     resident,
                     camera,
                     shadow,
-                    self.baked.gpu_handle,
+                    resident.baked_table,
                 );
                 for pass in &plan.graph.order {
                     let (batches, rect) = match pass {
@@ -1288,25 +1343,9 @@ impl Backend for Dx12 {
     }
 
     fn wait(&mut self) -> Result<()> {
-        if self.completed == self.submitted {
-            return Ok(());
-        }
-        unsafe {
-            let done = self.fence.GetCompletedValue();
-            if done == u64::MAX {
-                return Err(Error::DeviceLost);
-            }
-            if done < self.submitted {
-                self.fence
-                    .SetEventOnCompletion(self.submitted, self.event.0)
-                    .map_err(dx_error)?;
-                if WaitForSingleObject(self.event.0, INFINITE) != WAIT_OBJECT_0 {
-                    return Err(Error::Backend("Direct3D 12 fence wait failed".into()));
-                }
-            }
-        }
-        self.completed = self.submitted;
-        Ok(())
+        // Closes the frame patch batch and seals its single fence first.
+        patch::flush(self)?;
+        self.wait_for_fence()
     }
 
     fn capture(&mut self) -> Result<Vec<u8>> {
@@ -1383,7 +1422,10 @@ unsafe fn bind_scene(
         list.SetGraphicsRootSignature(pipelines.root());
         list.SetDescriptorHeaps(&resident.heaps);
         list.SetGraphicsRootConstantBufferView(pipeline::ROOT_FRAME_CBV, camera);
-        list.SetGraphicsRootConstantBufferView(pipeline::ROOT_MATERIAL_CBV, resident.material_address);
+        list.SetGraphicsRootConstantBufferView(
+            pipeline::ROOT_MATERIAL_CBV,
+            resident.material_address,
+        );
         list.SetGraphicsRootDescriptorTable(
             pipeline::ROOT_CLUSTER_TABLE,
             D3D12_GPU_DESCRIPTOR_HANDLE {
@@ -1392,9 +1434,7 @@ unsafe fn bind_scene(
         );
         list.SetGraphicsRootDescriptorTable(
             pipeline::ROOT_BAKED_TABLE,
-            D3D12_GPU_DESCRIPTOR_HANDLE {
-                ptr: baked_handle,
-            },
+            D3D12_GPU_DESCRIPTOR_HANDLE { ptr: baked_handle },
         );
         list.SetGraphicsRootDescriptorTable(
             pipeline::ROOT_TERRAIN_TABLE,
@@ -1511,8 +1551,10 @@ unsafe fn draw_batches(
                     Stage::SceneTwoSided => {
                         hdr.map_or_else(|| pipelines.scene_two_sided(), |hdr| &hdr.scene_two_sided)
                     }
-                    Stage::SceneTransparent => hdr
-                        .map_or_else(|| pipelines.scene_transparent(), |hdr| &hdr.scene_transparent),
+                    Stage::SceneTransparent => hdr.map_or_else(
+                        || pipelines.scene_transparent(),
+                        |hdr| &hdr.scene_transparent,
+                    ),
                     Stage::SceneTransparentTwoSided => hdr.map_or_else(
                         || pipelines.scene_transparent_two_sided(),
                         |hdr| &hdr.scene_transparent_two_sided,
@@ -1520,7 +1562,9 @@ unsafe fn draw_batches(
                     Stage::ReadDepth => {
                         hdr.map_or_else(|| pipelines.read_depth(), |hdr| &hdr.read_depth)
                     }
-                    Stage::Overlay => hdr.map_or_else(|| pipelines.overlay(), |hdr| &hdr.scene_overlay),
+                    Stage::Overlay => {
+                        hdr.map_or_else(|| pipelines.overlay(), |hdr| &hdr.scene_overlay)
+                    }
                 };
                 list.SetPipelineState(pipeline);
             }
@@ -1564,6 +1608,17 @@ fn format_support(device: &ID3D12Device, format: DXGI_FORMAT) -> D3D12_FORMAT_SU
     }
 }
 
+/// Labels a target-configuration failure with the Direct3D operation that
+/// produced it. Without this, every misconfigured target reports the same
+/// bare `E_INVALIDARG`/`0x80070057` message.
+fn configure_error(step: &str, error: Error) -> Error {
+    match error {
+        Error::Backend(message) => Error::Backend(format!("configure {step}: {message}")),
+        // Preserve surface/device recovery variants for the host.
+        other => other,
+    }
+}
+
 fn heap(
     device: &ID3D12Device,
     kind: D3D12_DESCRIPTOR_HEAP_TYPE,
@@ -1594,4 +1649,3 @@ fn dx_error(error: windows::core::Error) -> Error {
         _ => Error::Backend(error.to_string()),
     }
 }
-

@@ -19,7 +19,7 @@ use raf_runtime::RuntimePhase;
 ///
 /// The player owns its own 15 second slow-preparation warning; this is the
 /// editor's last-resort deadline so Play never leaves an invisible process.
-pub const RUNTIME_READY_TIMEOUT: Duration = Duration::from_secs(20);
+pub const RUNTIME_READY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Maximum bytes read from both player logs when the child exits.
 pub const LOG_TAIL_LIMIT: usize = 64 * 1024;
@@ -558,34 +558,36 @@ mod tests {
     fn readiness_timeout_only_applies_while_preparing() {
         let base = Instant::now();
         let deadline = base + RUNTIME_READY_TIMEOUT;
+        let within = RUNTIME_READY_TIMEOUT - Duration::from_secs(1);
+        let beyond = RUNTIME_READY_TIMEOUT + Duration::from_secs(1);
         assert!(!preparation_timed_out(
             false,
             RuntimePhase::Preparing,
-            base + Duration::from_secs(19),
+            base + within,
             deadline
         ));
         assert!(preparation_timed_out(
             false,
             RuntimePhase::Preparing,
-            base + Duration::from_secs(21),
+            base + beyond,
             deadline
         ));
         assert!(preparation_timed_out(
             true,
             RuntimePhase::Preparing,
-            base + Duration::from_secs(21),
+            base + beyond,
             deadline
         ));
         assert!(!preparation_timed_out(
             true,
             RuntimePhase::Running,
-            base + Duration::from_secs(21),
+            base + beyond,
             deadline
         ));
         assert!(!preparation_timed_out(
             true,
             RuntimePhase::Paused,
-            base + Duration::from_secs(21),
+            base + beyond,
             deadline
         ));
     }

@@ -12,9 +12,9 @@ use glam::Mat4;
 use crate::{Batch, DrawMode, Error, Instance, Result, Texture, Vertex, Workload};
 
 use crate::product::{
-    Command, Cull, Depth, Feature, Material, MaterialAlphaMode, MaterialParameters, Mesh, MeshSlotSpan,
-    MeshSpan, Pipeline, ProductPacket, TextureGroup, MATERIAL_TEXTURE_SLOTS, MAX_PACKET_MATERIALS,
-    MAX_PACKET_MESH_SLOTS, RASTER_BAKED_MASK, TERRAIN_LAYER_TEXTURE_SLOTS,
+    Command, Cull, Depth, Feature, Material, MaterialAlphaMode, MaterialParameters, Mesh,
+    MeshSlotSpan, MeshSpan, Pipeline, ProductPacket, TextureGroup, MATERIAL_TEXTURE_SLOTS,
+    MAX_PACKET_MATERIALS, MAX_PACKET_MESH_SLOTS, RASTER_BAKED_MASK, TERRAIN_LAYER_TEXTURE_SLOTS,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -321,7 +321,9 @@ impl Encoder<'_> {
         self.workload
             .indices
             .extend(slot.indices.iter().map(|value| vertices.start + *value));
-        self.workload.indices.resize(indices.end as usize, vertices.start);
+        self.workload
+            .indices
+            .resize(indices.end as usize, vertices.start);
         self.slot_spans.insert(
             index,
             MeshSlotSpan {
@@ -333,12 +335,7 @@ impl Encoder<'_> {
         Ok(())
     }
 
-    fn mesh_slot_draw(
-        &mut self,
-        slot: u32,
-        material: u32,
-        instance: Instance,
-    ) -> Result<()> {
+    fn mesh_slot_draw(&mut self, slot: u32, material: u32, instance: Instance) -> Result<()> {
         if self.overlay || self.pipeline == Pipeline::OVERLAY {
             return Err(Error::Unsupported(
                 "depth-tested meshes must precede overlays",
@@ -565,7 +562,8 @@ impl Encoder<'_> {
             return Ok(*index);
         }
         let index = self.workload.texture_groups.len();
-        let index_u32 = u32::try_from(index).map_err(|_| Error::Invalid("too many texture groups"))?;
+        let index_u32 =
+            u32::try_from(index).map_err(|_| Error::Invalid("too many texture groups"))?;
         self.reserve(std::mem::size_of::<TextureGroup>() as u64)?;
         self.workload.texture_groups.push(TextureGroup { textures });
         self.group_ids.insert(textures, index_u32);

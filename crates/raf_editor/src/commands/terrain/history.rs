@@ -266,6 +266,8 @@ fn apply_record(
     if let Some(manifest) = manifest {
         raf_assets::asset_paths::write_atomic(&record.manifest_path, manifest.as_bytes())
             .map_err(|error| format!("Cannot restore terrain manifest: {error}"))?;
+        // A queued stroke manifest write must not shadow the restored document.
+        super::stroke::note_manifest_saved(&record.manifest_path, manifest.clone());
     }
     let mut restored_pages = 0usize;
     let mut removed_pages = 0usize;

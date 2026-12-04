@@ -18,6 +18,7 @@ pub mod session_loader;
 pub mod storage;
 pub mod terrain;
 mod validation;
+mod wind;
 pub mod wire;
 pub mod world;
 

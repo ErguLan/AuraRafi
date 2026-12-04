@@ -31,8 +31,7 @@ use crate::{Error, Result};
 /// so a bake at another resolution never changes the binding layout.
 pub const BAKED_PAGE_DIMENSION: u32 = 1024;
 /// Bytes of one RGBA8 baked page at [`BAKED_PAGE_DIMENSION`].
-pub const BAKED_PAGE_BYTES: u64 =
-    (BAKED_PAGE_DIMENSION as u64) * (BAKED_PAGE_DIMENSION as u64) * 4;
+pub const BAKED_PAGE_BYTES: u64 = (BAKED_PAGE_DIMENSION as u64) * (BAKED_PAGE_DIMENSION as u64) * 4;
 /// Fixed number of radiance and visibility page slots.
 pub const MAX_BAKED_PAGES: usize = 4;
 /// Fixed number of resident probe volumes.
@@ -45,12 +44,10 @@ pub const MAX_BAKED_SLOTS: usize = 256;
 pub const BAKED_PROBE_VECS: usize = 4;
 /// Bytes of one resident probe volume at the hard record bound. Each record
 /// is four vec4 words, not four scalars.
-pub const BAKED_PROBE_VOLUME_BYTES: u64 = (MAX_BAKED_PROBE_RECORDS
-    * BAKED_PROBE_VECS
-    * std::mem::size_of::<[f32; 4]>()) as u64;
+pub const BAKED_PROBE_VOLUME_BYTES: u64 =
+    (MAX_BAKED_PROBE_RECORDS * BAKED_PROBE_VECS * std::mem::size_of::<[f32; 4]>()) as u64;
 /// Bytes of the fixed slot table.
-pub const BAKED_SLOT_TABLE_BYTES: u64 =
-    (MAX_BAKED_SLOTS * std::mem::size_of::<BakedSlot>()) as u64;
+pub const BAKED_SLOT_TABLE_BYTES: u64 = (MAX_BAKED_SLOTS * std::mem::size_of::<BakedSlot>()) as u64;
 
 /// Slot 0 always means "use dynamic lighting only".
 pub const BAKED_SLOT_NONE: u32 = 0;
@@ -137,7 +134,9 @@ impl BakedProbeVolume {
             .try_fold(1u64, |value, dim| value.checked_mul(u64::from(*dim)))
             .ok_or(Error::Invalid("baked probe volume dimensions overflow"))?;
         if count == 0 || count > MAX_BAKED_PROBE_RECORDS as u64 {
-            return Err(Error::Invalid("baked probe volume exceeds the record bound"));
+            return Err(Error::Invalid(
+                "baked probe volume exceeds the record bound",
+            ));
         }
         if self.records.len() as u64 != count * BAKED_PROBE_VECS as u64 {
             return Err(Error::Invalid(
@@ -209,7 +208,12 @@ impl BakedSlot {
         }
         let [u0, v0, u1, v1] = self.uv_rect;
         if mode == BAKED_MODE_LIGHTMAP
-            && (u0 < 0.0 || v0 < 0.0 || u1 <= 0.0 || v1 <= 0.0 || u0 + u1 > 1.0 + 1.0e-5 || v0 + v1 > 1.0 + 1.0e-5)
+            && (u0 < 0.0
+                || v0 < 0.0
+                || u1 <= 0.0
+                || v1 <= 0.0
+                || u0 + u1 > 1.0 + 1.0e-5
+                || v0 + v1 > 1.0 + 1.0e-5)
         {
             return Err(Error::Invalid("baked slot UV rect is outside the page"));
         }
@@ -264,7 +268,8 @@ impl BakedLighting {
     /// Hard cap for the resident GPU bytes this payload can occupy.
     pub fn resident_bytes(&self) -> u64 {
         let pages = (self.radiance.iter().filter(|page| page.is_some()).count()
-            + self.visibility.iter().filter(|page| page.is_some()).count()) as u64;
+            + self.visibility.iter().filter(|page| page.is_some()).count())
+            as u64;
         let probes = self.probes.iter().filter(|probe| probe.is_some()).count() as u64;
         pages
             .saturating_mul(BAKED_PAGE_BYTES)
@@ -282,9 +287,8 @@ impl BakedLighting {
             probe.validate()?;
         }
         for (index, slot) in self.slots.iter().enumerate() {
-            slot.validate().map_err(|_| {
-                Error::Invalid("baked slot table contains an invalid entry")
-            })?;
+            slot.validate()
+                .map_err(|_| Error::Invalid("baked slot table contains an invalid entry"))?;
             if index == 0 && slot.mode() != BAKED_MODE_NONE {
                 return Err(Error::Invalid("baked slot zero must stay unused"));
             }
@@ -343,7 +347,10 @@ mod tests {
         baked.validate().unwrap();
         assert_eq!(baked.page_count(), 1);
         assert_eq!(baked.probe_volume_count(), 1);
-        assert_eq!(baked.resident_bytes(), 2 * BAKED_PAGE_BYTES + BAKED_PROBE_VOLUME_BYTES);
+        assert_eq!(
+            baked.resident_bytes(),
+            2 * BAKED_PAGE_BYTES + BAKED_PROBE_VOLUME_BYTES
+        );
     }
 
     #[test]

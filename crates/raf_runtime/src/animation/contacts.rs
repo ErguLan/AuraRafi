@@ -108,7 +108,8 @@ impl BoundContact {
         let mut goal = points[2].lerp(target.unwrap_or(points[2]), self.profile.weight);
         let previous = self.previous.unwrap_or(points[2]);
         let delta = goal - previous;
-        if let Some((time, _)) = physics.animation_cast(scene, self.owner, previous, delta, radius) {
+        if let Some((time, _)) = physics.animation_cast(scene, self.owner, previous, delta, radius)
+        {
             goal = previous + delta * (time - 0.0001).max(0.0);
         }
         self.previous = Some(points[2]);

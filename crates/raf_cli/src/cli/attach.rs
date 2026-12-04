@@ -355,24 +355,27 @@ pub(super) fn launch_editor_if_needed(path: &Path) -> CliResult<()> {
     // MCP owns stdin/stdout for JSON-RPC. A launched editor must never inherit
     // those handles: its tracing output uses ANSI colors and corrupts the
     // protocol stream for the whole session.
-    // The editor resolves its startup project from the first positional
-    // argument. A `--project` flag is ignored and the editor would open the
-    // Hub instead, so it must be passed positionally.
+    // The editor resolves its startup project from the explicit `--open`
+    // flag. A bare positional argument is ignored and the editor would open
+    // the Hub instead.
     std::process::Command::new(&editor)
+        .arg("--open")
         .arg(path)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .map_err(|error| format!("Could not launch {}: {error}", editor.display()))?;
-    for _ in 0..60 {
+    // A real project can spend well over fifteen seconds loading before it
+    // publishes its endpoint; keep the launch bounded, not premature.
+    for _ in 0..360 {
         std::thread::sleep(Duration::from_millis(250));
         if editor_is_live(path) {
             return Ok(());
         }
     }
     Err(format!(
-        "The editor started but did not publish a live endpoint for {} within 15 seconds.",
+        "The editor started but did not publish a live endpoint for {} within 90 seconds.",
         path.display()
     ))
 }

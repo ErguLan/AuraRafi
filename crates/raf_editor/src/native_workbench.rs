@@ -42,7 +42,9 @@ use crate::console::ConsolePanel;
 use crate::editor_layout::{EditorFrameLayout, EditorRect};
 use crate::electronics_controller::{ElectronicsTool, NativeElectronicsEditor};
 use crate::electronics_minimap;
+use crate::lighting_bake_panel::LightingBakePanelAction;
 use crate::native_game_runtime::RuntimeNotice;
+use crate::navigation_panel::NavigationPanelAction;
 use crate::panels::ai_chat::{AgentAction, AgentPanel, AgentReadiness, SharedAgentPanel};
 use crate::panels::assets_surface::{
     asset_absolute_path, asset_grid_viewport_width, asset_rows_with_builtins,
@@ -81,15 +83,12 @@ use crate::panels::hierarchy_surface::{
 use crate::panels::inspector_surface::{
     build_inspector_surface_with_assets, InspectorDropdown, InspectorTab, InspectorViewState,
 };
-use crate::lighting_bake_panel::LightingBakePanelAction;
-use crate::navigation_panel::NavigationPanelAction;
 use crate::panels::lighting_bake_section::LightingBakePanelHost;
 use crate::panels::navigation_surface::NavigationPanelHost;
-use crate::panels::terrain_surface::TerrainPanelHost;
-use crate::terrain_panel::TerrainPanelAction;
 use crate::panels::nodes_surface_host::NodesSurfaceHost;
 use crate::panels::search_surface::{SearchResult, SearchResultKind, SearchSurfaceState};
 use crate::panels::search_surface_host::SearchSurfaceHost;
+use crate::panels::terrain_surface::TerrainPanelHost;
 use crate::panels::viewport_compass::{
     ViewportCompassConfig, ViewportCompassHost, ViewportCompassState,
 };
@@ -101,6 +100,7 @@ use crate::panels::viewport_toolbar_surface::{
 use crate::performance_pressure::{self, PerformanceReadout};
 use crate::project_catalog::ProjectCatalog;
 use crate::settings_surface::SettingsSection;
+use crate::terrain_panel::TerrainPanelAction;
 use raf_core::project::BuildingStyle;
 
 mod animations;
@@ -129,7 +129,7 @@ mod lighting;
 mod numeric;
 #[path = "native_workbench_terrain.rs"]
 mod terrain;
-pub(crate) use terrain::project_brush_cursor;
+pub(crate) use terrain::{invalidate_terrain_hover_cache, project_brush_cursor};
 #[path = "native_workbench_settings.rs"]
 mod settings;
 #[path = "native_workbench_surface.rs"]
@@ -215,6 +215,7 @@ pub enum NativeWorkbenchIntent {
     },
     ProjectSettingCommand(String),
     AgentSettingsChanged(EngineSettings),
+    RestartAttachHost,
     OpenProjectFolder,
     ImportAssetFile,
     /// A continuous value gesture owns one undo entry until it ends.
@@ -389,6 +390,10 @@ pub struct NativeGameWorkbench {
     /// Entrance progress of the terrain viewport overlay.
     terrain_motion: UiTween,
     terrain_cursor: Option<crate::terrain_workspace::TerrainBrushCursor>,
+    /// Isolated retained layer that draws only the terrain brush cursor.
+    /// Keeping it out of the workbench surface means a pointer sample never
+    /// rebuilds the shell, the scene packet or the transient overlay packet.
+    terrain_cursor_host: crate::panels::terrain_overlay::TerrainCursorHost,
     /// Camera view-projection sampled from the editor runtime for the terrain
     /// overlay. `None` until the first frame with a canvas.
     terrain_view_projection: Option<glam::Mat4>,
@@ -474,6 +479,10 @@ impl NativeGameWorkbench {
         rect: EditorRect,
     ) -> Self {
         Self::new_workbench(graphics, palette, rect)
+    }
+
+    pub fn palette(&self) -> StudioUiPalette {
+        self.palette
     }
 
     pub fn region(&self) -> InputRegionId {
@@ -943,6 +952,7 @@ impl NativeGameWorkbench {
         project: Option<&Project>,
         ledger: &mut TransactionLedger,
         history: &mut crate::scene_history::SceneHistory,
+        defer_tools: bool,
     ) -> Vec<AgentEditorAction> {
         let Some(project) = project else {
             return Vec::new();
@@ -974,6 +984,7 @@ impl NativeGameWorkbench {
                 self.project_catalog.is_pending(),
                 self.project_catalog.error(),
                 history,
+                defer_tools,
             ));
         });
         self.agent_canvas_changed |= before != scene.document_revision();

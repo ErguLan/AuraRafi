@@ -5,7 +5,12 @@ use crate::agent_workspace_layout::WorkspaceGeometry;
 
 pub(crate) fn workspace_tokens(palette: StudioUiPalette) -> UiTokens {
     let mut tokens = palette.tokens();
-    if palette == StudioUiPalette::IndustrialDark {
+    if matches!(
+        palette,
+        StudioUiPalette::IndustrialDark | StudioUiPalette::StudioGray
+    ) {
+        // Keep the Agent on the neutral gray ramp it used before. The panel
+        // must not pick up a blue tint from the editor palette.
         tokens.background = [9, 9, 10, 255];
         tokens.surface = [14, 14, 15, 255];
         tokens.surface_alt = [20, 20, 21, 255];

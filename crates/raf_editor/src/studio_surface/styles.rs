@@ -518,10 +518,12 @@ pub(crate) fn hub_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
                 UiStylePatch {
                     fill: Some(match palette {
                         StudioUiPalette::IndustrialDark => [24, 28, 34, 220],
+                        StudioUiPalette::StudioGray => [24, 24, 25, 220],
                         StudioUiPalette::PaperLight => [240, 240, 240, 220],
                     }),
                     border: Some(match palette {
                         StudioUiPalette::IndustrialDark => [40, 44, 50, 255],
+                        StudioUiPalette::StudioGray => [40, 40, 42, 255],
                         StudioUiPalette::PaperLight => [220, 222, 226, 255],
                     }),
                     border_width: Some(1.0),

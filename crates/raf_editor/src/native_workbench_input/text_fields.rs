@@ -11,150 +11,152 @@ impl NativeGameWorkbench {
         if self.handle_terrain_panel_text(key, value) {
         } else if self.handle_lighting_bake_panel_text(key, value) {
         } else {
-        match key.as_str() {
-            "navigation.bake.path" => {
-                self.navigation_panel.set_reference(value.clone());
-            }
-            "navigation.traffic.json" => {
-                self.navigation_panel.set_traffic_json(value.clone());
-            }
-            "electronics.footprint.query" => {
-                self.footprint_chooser.set_query(value.clone());
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-            }
-            "electronics.footprint.import_path" => {
-                self.footprint_chooser.set_import_path(value.clone());
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-            }
-            "application-bar.command-search.value" => {
-                // The title-bar field is a live entry point into the
-                // Search everywhere modal, never a silent sink.
-                self.open_search_with_query(value.clone());
-            }
-            "assets.search" => {
-                self.assets_surface.query = value.clone();
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-            }
-            "hierarchy.search" | "hierarchy.search.global" => {
-                self.hierarchy_query = value.clone();
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-            }
-            "electronics.library.search" => {
-                self.electronics_library_query = value.clone();
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-            }
-            key if crate::electronics_controller::ComponentCreatorField::from_value_key(key)
+            match key.as_str() {
+                "navigation.bake.path" => {
+                    self.navigation_panel.set_reference(value.clone());
+                }
+                "navigation.traffic.json" => {
+                    self.navigation_panel.set_traffic_json(value.clone());
+                }
+                "electronics.footprint.query" => {
+                    self.footprint_chooser.set_query(value.clone());
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                "electronics.footprint.import_path" => {
+                    self.footprint_chooser.set_import_path(value.clone());
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                "application-bar.command-search.value" => {
+                    // The title-bar field is a live entry point into the
+                    // Search everywhere modal, never a silent sink.
+                    self.open_search_with_query(value.clone());
+                }
+                "assets.search" => {
+                    self.assets_surface.query = value.clone();
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                "hierarchy.search" | "hierarchy.search.global" => {
+                    self.hierarchy_query = value.clone();
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                "electronics.library.search" => {
+                    self.electronics_library_query = value.clone();
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                key if crate::electronics_controller::ComponentCreatorField::from_value_key(
+                    key,
+                )
                 .is_some() =>
-            {
-                if let Some(field) =
-                    crate::electronics_controller::ComponentCreatorField::from_value_key(key)
                 {
-                    intents.insert(
-                        0,
-                        NativeWorkbenchIntent::Command(format!(
-                            "{}{}:{}",
-                            crate::electronics_controller::COMPONENT_CREATOR_FIELD_PREFIX,
-                            field.slug(),
-                            value
-                        )),
-                    );
-                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-                }
-            }
-            "nodes.search" => {
-                self.nodes_host.set_query(value.clone());
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-            }
-            "nodes.palette-popup.search" => {
-                self.nodes_host.set_palette_query(value.clone());
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-            }
-            key if key.starts_with("nodes.property.") => {
-                self.nodes_host
-                    .set_property_draft(key.to_string(), value.clone());
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-            }
-            key if key.starts_with("electronics.inspector.transform.")
-                || key.starts_with("electronics.pcb.rule.") =>
-            {
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-            }
-            "electronics.inspector.value" => {
-                if let Some(draft) = self.electronics_value_draft.as_mut() {
-                    draft.value = value.clone();
-                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-                }
-            }
-            "inspector.session.new_name" => {
-                self.inspector_session_name = value.clone();
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-            }
-            "assets.file-name" => {
-                self.assets_surface.file_name = value.clone();
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-            }
-            "assets.script-name" => {
-                self.assets_surface.script_name = value.clone();
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-            }
-            "assets.particle-name" => {
-                self.assets_surface.particle_name = value.clone();
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-            }
-            "assets.rename-value" => {
-                self.assets_surface.rename_value = value.clone();
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-            }
-            "console.input" => {
-                self.console.set_input(value.clone());
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-            }
-            "console.search" => {
-                if self.console.set_search_query(value.clone()) {
-                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-                }
-            }
-            "agent.input" => {
-                self.agent_panel.borrow_mut().apply_action(
-                    AgentAction::SetInput(value.clone()),
-                    &mut self.agent_settings,
-                );
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-            }
-            "agent.new-model.id" => {
-                self.agent_panel.borrow_mut().apply_action(
-                    AgentAction::SetNewModelId(value.clone()),
-                    &mut self.agent_settings,
-                );
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-            }
-            "inspector.name" => {
-                if let Some(id) = selected.first().copied() {
-                    self.inspector_name_editing = Some((id, value.clone()));
-                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-                }
-            }
-            key if key.starts_with("hierarchy.rename.") => {
-                if let Some((id, current)) = self.hierarchy_renaming.as_mut() {
-                    let expected = format!("hierarchy.rename.{}", id.0);
-                    if key == &expected {
-                        *current = value.clone();
+                    if let Some(field) =
+                        crate::electronics_controller::ComponentCreatorField::from_value_key(key)
+                    {
+                        intents.insert(
+                            0,
+                            NativeWorkbenchIntent::Command(format!(
+                                "{}{}:{}",
+                                crate::electronics_controller::COMPONENT_CREATOR_FIELD_PREFIX,
+                                field.slug(),
+                                value
+                            )),
+                        );
                         self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                     }
                 }
+                "nodes.search" => {
+                    self.nodes_host.set_query(value.clone());
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                "nodes.palette-popup.search" => {
+                    self.nodes_host.set_palette_query(value.clone());
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                key if key.starts_with("nodes.property.") => {
+                    self.nodes_host
+                        .set_property_draft(key.to_string(), value.clone());
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                key if key.starts_with("electronics.inspector.transform.")
+                    || key.starts_with("electronics.pcb.rule.") =>
+                {
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                "electronics.inspector.value" => {
+                    if let Some(draft) = self.electronics_value_draft.as_mut() {
+                        draft.value = value.clone();
+                        self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                    }
+                }
+                "inspector.session.new_name" => {
+                    self.inspector_session_name = value.clone();
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                "assets.file-name" => {
+                    self.assets_surface.file_name = value.clone();
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                "assets.script-name" => {
+                    self.assets_surface.script_name = value.clone();
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                "assets.particle-name" => {
+                    self.assets_surface.particle_name = value.clone();
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                "assets.rename-value" => {
+                    self.assets_surface.rename_value = value.clone();
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                "console.input" => {
+                    self.console.set_input(value.clone());
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                "console.search" => {
+                    if self.console.set_search_query(value.clone()) {
+                        self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                    }
+                }
+                "agent.input" => {
+                    self.agent_panel.borrow_mut().apply_action(
+                        AgentAction::SetInput(value.clone()),
+                        &mut self.agent_settings,
+                    );
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                "agent.new-model.id" => {
+                    self.agent_panel.borrow_mut().apply_action(
+                        AgentAction::SetNewModelId(value.clone()),
+                        &mut self.agent_settings,
+                    );
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                "inspector.name" => {
+                    if let Some(id) = selected.first().copied() {
+                        self.inspector_name_editing = Some((id, value.clone()));
+                        self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                    }
+                }
+                key if key.starts_with("hierarchy.rename.") => {
+                    if let Some((id, current)) = self.hierarchy_renaming.as_mut() {
+                        let expected = format!("hierarchy.rename.{}", id.0);
+                        if key == &expected {
+                            *current = value.clone();
+                            self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                        }
+                    }
+                }
+                "project-settings.default_scene_name" => {
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                "project-settings.terrain.confirm.text" => {
+                    self.terrain_remove_confirm = value.clone();
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                key if key.starts_with("project-settings.runtime.") => {
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                _ => {}
             }
-            "project-settings.default_scene_name" => {
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-            }
-            "project-settings.terrain.confirm.text" => {
-                self.terrain_remove_confirm = value.clone();
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-            }
-            key if key.starts_with("project-settings.runtime.") => {
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-            }
-            _ => {}
-        }
         }
     }
 }

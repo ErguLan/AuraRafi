@@ -243,46 +243,20 @@ impl NativeEditorCompositor {
             if let (Some(handle), Some(layer)) = (self.handle, canvas_layer.as_ref()) {
                 if let SceneFrameOutput::Scene(frame) = layer.output.as_ref() {
                     let instance_hash = frame.commands.instance_state_hash();
-                    if self.scene_instance_hash != Some(instance_hash) {
-                        match self.builder.dynamic_instance_patches(frame) {
-                            Ok(Some(patches)) if !patches.is_empty() => {
-                                let patches = patches
-                                    .iter()
-                                    .map(|patch| {
-                                        (patch.product_command, patch.instances.as_slice())
-                                    })
-                                    .collect::<Vec<_>>();
-                                if device.patch_frame_instances(handle, &patches).is_ok() {
-                                    self.scene_instance_hash = Some(instance_hash);
-                                } else {
-                                    changed = true;
-                                }
-                            }
-                            Ok(Some(_)) => {
-                                self.scene_instance_hash = Some(instance_hash);
-                            }
-                            _ => changed = true,
-                        }
-                    }
-                    if !changed && device.supports_frame_mesh_patches() {
-                        match self.builder.dynamic_mesh_slot_patches(frame) {
-                            Ok(Some(patches)) if !patches.is_empty() => {
-                                let prepared = patches
-                                    .iter()
-                                    .map(|patch| raf_agb::product::MeshSlotPatch {
-                                        slot: patch.slot,
-                                        vertices: patch.vertices.as_slice(),
-                                        indices: patch.indices.as_slice(),
-                                    })
-                                    .collect::<Vec<_>>();
-                                if device.patch_frame_meshes(handle, &prepared).is_ok() {
-                                    self.builder.note_mesh_slot_patches(frame, &patches);
-                                } else {
-                                    changed = true;
-                                }
-                            }
-                            Ok(Some(_)) => {}
-                            _ => changed = true,
+                    if self.scene_instance_hash != Some(instance_hash)
+                        || device.supports_frame_mesh_patches()
+                    {
+                        if apply_retained_patches(
+                            &mut self.builder,
+                            device,
+                            handle,
+                            frame,
+                            instance_hash,
+                            &mut self.scene_instance_hash,
+                        )
+                        .is_err()
+                        {
+                            changed = true;
                         }
                     }
                 }
@@ -389,7 +363,12 @@ impl NativeEditorCompositor {
             let handle = self.handle.expect("product handle was just prepared");
             let draw = device
                 .draw(handle, &uniforms)
-                .map_err(|error| format!("product draw failed: {error}"))?;
+                .map_err(|error| {
+                format!(
+                    "product draw failed at {}x{}: {error}",
+                    target_size[0], target_size[1]
+                )
+            })?;
             self.metrics.record_draw(draw);
 
             return Ok(EditorComposedFrame {
@@ -403,7 +382,12 @@ impl NativeEditorCompositor {
             .ok_or_else(|| "compositor has no prepared product packet".to_string())?;
         let draw = device
             .draw(handle, &uniforms)
-            .map_err(|error| format!("product draw failed: {error}"))?;
+            .map_err(|error| {
+                format!(
+                    "product draw failed at {}x{}: {error}",
+                    target_size[0], target_size[1]
+                )
+            })?;
         self.metrics.layer_count = 1;
         self.metrics.record_draw(draw);
 
@@ -607,48 +591,22 @@ impl NativeEditorCompositor {
             if let (Some(handle), Some(layer)) = (self.scene_handle, canvas_layer.as_ref()) {
                 if let SceneFrameOutput::Scene(frame) = layer.output.as_ref() {
                     let instance_hash = frame.commands.instance_state_hash();
-                    if self.scene_instance_hash != Some(instance_hash) {
-                        match self.scene_builder.dynamic_instance_patches(frame) {
-                            Ok(Some(patches)) if !patches.is_empty() => {
-                                let patches = patches
-                                    .iter()
-                                    .map(|patch| {
-                                        (patch.product_command, patch.instances.as_slice())
-                                    })
-                                    .collect::<Vec<_>>();
-                                if device.patch_frame_instances(handle, &patches).is_ok() {
-                                    self.scene_instance_hash = Some(instance_hash);
-                                } else {
-                                    // A rejected patch must not leave stale
-                                    // instances visible. Rebuild this frame.
-                                    scene_changed = true;
-                                }
-                            }
-                            Ok(Some(_)) => {
-                                self.scene_instance_hash = Some(instance_hash);
-                            }
-                            _ => scene_changed = true,
-                        }
-                    }
-                    if !scene_changed && device.supports_frame_mesh_patches() {
-                        match self.scene_builder.dynamic_mesh_slot_patches(frame) {
-                            Ok(Some(patches)) if !patches.is_empty() => {
-                                let prepared = patches
-                                    .iter()
-                                    .map(|patch| raf_agb::product::MeshSlotPatch {
-                                        slot: patch.slot,
-                                        vertices: patch.vertices.as_slice(),
-                                        indices: patch.indices.as_slice(),
-                                    })
-                                    .collect::<Vec<_>>();
-                                if device.patch_frame_meshes(handle, &prepared).is_ok() {
-                                    self.scene_builder.note_mesh_slot_patches(frame, &patches);
-                                } else {
-                                    scene_changed = true;
-                                }
-                            }
-                            Ok(Some(_)) => {}
-                            _ => scene_changed = true,
+                    if self.scene_instance_hash != Some(instance_hash)
+                        || device.supports_frame_mesh_patches()
+                    {
+                        if apply_retained_patches(
+                            &mut self.scene_builder,
+                            device,
+                            handle,
+                            frame,
+                            instance_hash,
+                            &mut self.scene_instance_hash,
+                        )
+                        .is_err()
+                        {
+                            // A rejected patch must not leave stale instances
+                            // visible. Rebuild this frame.
+                            scene_changed = true;
                         }
                     }
                 }
@@ -783,7 +741,12 @@ impl NativeEditorCompositor {
         let draw_started = Instant::now();
         let draw = device
             .draw_layers(&handles, &uniforms)
-            .map_err(|error| format!("product draw failed: {error}"))?;
+            .map_err(|error| {
+                format!(
+                    "product draw failed at {}x{}: {error}",
+                    target_size[0], target_size[1]
+                )
+            })?;
         profile_draw_ms += draw_started.elapsed().as_secs_f64() * 1000.0;
         self.metrics.record_draw(draw);
         if profile {
@@ -806,6 +769,72 @@ impl NativeEditorCompositor {
             ui_layers: ui_frames,
             metrics: self.metrics,
         })
+    }
+}
+
+/// Applies the retained instance and slot geometry of one frame in a single
+/// AGB submission.
+///
+/// `Ok(true)` means the retained packet may advance its recorded state.
+/// `Ok(false)` is a budget deferral: nothing was partially written, and the
+/// same request must be repeated on the next frame without rebuilding the
+/// packet. `Err` means the frame topology can no longer be patched and the
+/// caller must rebuild the retained scene.
+fn apply_retained_patches<B: Backend>(
+    builder: &mut ProductFrameBuilder,
+    device: &mut ProductDevice<B>,
+    handle: PacketHandle,
+    frame: &SceneRenderFrame,
+    instance_hash: u64,
+    applied_instance_hash: &mut Option<u64>,
+) -> Result<bool, String> {
+    let instances_changed = *applied_instance_hash != Some(instance_hash);
+    let instance_batches = if instances_changed {
+        match builder.dynamic_instance_patches(frame) {
+            Ok(Some(patches)) => patches,
+            _ => return Err("dynamic instance patches are unavailable".to_string()),
+        }
+    } else {
+        Vec::new()
+    };
+    let instance_patches = instance_batches
+        .iter()
+        .map(|patch| (patch.product_command, patch.instances.as_slice()))
+        .collect::<Vec<_>>();
+    let slot_patches = if device.supports_frame_mesh_patches() {
+        match builder.dynamic_mesh_slot_patches(frame) {
+            Ok(Some(patches)) => patches,
+            _ => return Err("dynamic mesh slot patches are unavailable".to_string()),
+        }
+    } else {
+        Vec::new()
+    };
+    let mesh_patches = slot_patches
+        .iter()
+        .map(|patch| raf_agb::product::MeshSlotPatch {
+            slot: patch.slot,
+            vertices: patch.vertices.as_slice(),
+            indices: patch.indices.as_slice(),
+        })
+        .collect::<Vec<_>>();
+    if instance_patches.is_empty() && mesh_patches.is_empty() {
+        if instances_changed {
+            *applied_instance_hash = Some(instance_hash);
+        }
+        return Ok(true);
+    }
+    match device.apply_frame_patches(handle, &instance_patches, &mesh_patches) {
+        Ok(outcome) if outcome.is_applied() => {
+            if instances_changed {
+                *applied_instance_hash = Some(instance_hash);
+            }
+            builder.note_mesh_slot_patches(frame, &slot_patches);
+            Ok(true)
+        }
+        // A budget denial keeps the resident packet intact: the caller defers
+        // the same request to the next frame instead of rebuilding the world.
+        Ok(_) => Ok(false),
+        Err(_) => Err("retained frame patches were rejected".to_string()),
     }
 }
 
@@ -1186,6 +1215,12 @@ mod tests {
         }
 
         fn supports_frame_instance_patches(&self) -> bool {
+            true
+        }
+
+        // The probe accepts instance and mesh-slot ranges without a GPU, so it
+        // exercises the retained patch path the real backends advertise.
+        fn supports_frame_mesh_patches(&self) -> bool {
             true
         }
 

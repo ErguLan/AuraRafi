@@ -41,12 +41,15 @@ pub mod vehicle_api;
 pub mod view;
 pub mod viewport_api;
 
-pub use backends::{ExecutionResult, LoadedScript, ScriptTier};
+pub use backends::{
+    ExecutionResult, LoadedScript, ScriptLogEntry, ScriptLogLevel, ScriptTier,
+};
 pub use errors::{ScriptError, ScriptResult};
 pub use host_api::{AudioCommand, AudioCommandQueue, InputSnapshot, ScriptContext, TimeInfo};
 pub use node_handle::{NodeHandle, HOST_API_VERSION};
 pub use runtime::{
-    RhaiScriptRuntime, ScriptLoadProgress, ScriptRuntimeOptions, ScriptRuntimeReport,
+    RhaiScriptRuntime, ScriptLoadProgress, ScriptRuntimeLog, ScriptRuntimeOptions,
+    ScriptRuntimeReport,
 };
 pub use value::ScriptValue;
 

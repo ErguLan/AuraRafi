@@ -208,6 +208,50 @@ impl TerrainPageDisk {
         state.refresh_cache_stats();
     }
 
+    /// Drop the cached layer-weight pages of one chunk across all LODs.
+    ///
+    /// Paint edits layer pages only. Height entries stay cached so an authored
+    /// height whose atomic write is still queued is not replaced by the older
+    /// on-disk surface during the reload.
+    pub fn invalidate_layers(&self, chunk: ChunkCoord) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        let layer_keys: Vec<TerrainPageKey> = state
+            .layers
+            .keys()
+            .filter(|key| key.chunk == chunk)
+            .copied()
+            .collect();
+        for key in layer_keys {
+            if let Some(page) = state.layers.remove(&key) {
+                state.layer_bytes = state.layer_bytes.saturating_sub(page.resident_bytes());
+            }
+        }
+        state.missing_layers.retain(|key| key.chunk != chunk);
+        state.refresh_cache_stats();
+    }
+
+    /// Store an already-built height page in the cache without writing disk.
+    ///
+    /// Interactive strokes publish their in-memory page immediately while the
+    /// atomic file write is queued on a worker. Keeping the disk cache coherent
+    /// with that page prevents a later reload from resurrecting the old one.
+    pub fn insert_height(&self, page: &TerrainHeightPage) {
+        let key = TerrainPageKey::new(page.chunk, page.lod);
+        let page = Arc::new(page.clone());
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        state.missing_heights.remove(&key);
+        if let Some(previous) = state.heights.insert(key, Arc::clone(&page)) {
+            state.height_bytes = state.height_bytes.saturating_sub(previous.resident_bytes());
+        }
+        state.height_bytes = state.height_bytes.saturating_add(page.resident_bytes());
+        Self::evict_if_needed(&mut state, self.config);
+        state.refresh_cache_stats();
+    }
+
     /// Load a height page from cache or disk. `Ok(None)` means the file does
     /// not exist; malformed files return an error after checksum validation.
     pub fn try_read_height(

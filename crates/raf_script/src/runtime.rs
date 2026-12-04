@@ -1,7 +1,7 @@
 //! Per-attachment Rhai lifecycle. This module has no window or editor dependency.
 use crate::backends::{
     rhai_backend::{self, CompiledRhai},
-    ExecutionResult,
+    ExecutionResult, ScriptLogLevel,
 };
 use crate::host_api::{
     AudioCommand, AudioCommandQueue, InputSnapshot, ScriptContext, ScriptEventQueue, TimeInfo,
@@ -56,9 +56,25 @@ impl Default for ScriptRuntimeOptions {
         }
     }
 }
+/// Script output with the path and lifecycle hook that produced it.
+///
+/// `script_file` is the authored attachment path, not a resolved absolute
+/// path, so the console can display a stable project-relative source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptRuntimeLog {
+    pub level: ScriptLogLevel,
+    pub script_file: String,
+    pub owner: String,
+    pub hook: String,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ScriptRuntimeReport {
+    /// Legacy formatted lines. New consumers read `log_entries`.
     pub logs: Vec<String>,
+    /// Structured, severity-aware script output.
+    pub log_entries: Vec<ScriptRuntimeLog>,
     pub errors: Vec<String>,
     pub loaded_scripts: usize,
     pub skipped_scripts: usize,
@@ -80,8 +96,17 @@ impl ScriptRuntimeReport {
         };
         for log in result.logs {
             if self.logs.len() < REPORT_LIMIT {
-                self.logs
-                    .push(format!("{path} [{owner_label} / {hook}]: {log}"));
+                self.logs.push(format!(
+                    "{path} [{owner_label} / {hook}]: {}",
+                    log.message
+                ));
+                self.log_entries.push(ScriptRuntimeLog {
+                    level: log.level,
+                    script_file: path.to_string(),
+                    owner: owner_label.clone(),
+                    hook: hook.to_string(),
+                    message: log.message,
+                });
             }
         }
         for error in result.errors {
@@ -103,6 +128,12 @@ impl ScriptRuntimeReport {
                 .logs
                 .into_iter()
                 .take(REPORT_LIMIT.saturating_sub(self.logs.len())),
+        );
+        self.log_entries.extend(
+            other
+                .log_entries
+                .into_iter()
+                .take(REPORT_LIMIT.saturating_sub(self.log_entries.len())),
         );
         self.errors.extend(
             other
@@ -403,6 +434,13 @@ impl RhaiScriptRuntime {
         self.stopped = true;
         self.events.events.clear();
         report.logs.push("Script runtime stopped".into());
+        report.log_entries.push(ScriptRuntimeLog {
+            level: ScriptLogLevel::Info,
+            script_file: "runtime".into(),
+            owner: "scripts".into(),
+            hook: "on_stop".into(),
+            message: "Script runtime stopped".into(),
+        });
         report
     }
     pub fn drain_audio(&mut self) -> Vec<AudioCommand> {
@@ -634,7 +672,18 @@ impl RhaiScriptRuntime {
                     }
                     report.compiled_files += 1;
                     if report.logs.len() < REPORT_LIMIT {
-                        report.logs.push(format!("Reloaded {} (persistent scope preserved; top-level initialization not rerun)", file.display()));
+                        let message = format!(
+                            "Reloaded {} (persistent scope preserved; top-level initialization not rerun)",
+                            file.display()
+                        );
+                        report.logs.push(message.clone());
+                        report.log_entries.push(ScriptRuntimeLog {
+                            level: ScriptLogLevel::Info,
+                            script_file: file.to_string_lossy().into_owned(),
+                            owner: "scripts".into(),
+                            hook: "reload".into(),
+                            message,
+                        });
                     }
                 }
                 Err(error) => report.error(

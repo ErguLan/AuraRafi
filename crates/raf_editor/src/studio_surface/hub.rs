@@ -118,7 +118,9 @@ pub(crate) fn hub_topbar_surface(palette: StudioUiPalette, model: &HubSurfaceMod
             "hub.agents",
             false,
             palette,
-        ))
+        )
+        .with_icon(UiIcon::new(UiIconId::ChevronRight).with_size(UiIconSize::Small))
+        .with_tooltip_key("agent_workspace.go_forward"))
         .with_child(hub_top_nav_button(
             "hub.settings",
             "app.settings_menu",

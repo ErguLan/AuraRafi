@@ -194,9 +194,9 @@ impl PresentationRecovery {
     /// once the surface has stayed healthy for `reset_after_ms` since the last
     /// fault, so rapid fault/success flapping still escalates the backoff.
     pub fn record_success(&mut self, now: Instant) {
-        let stable = self
-            .last_fault_at
-            .map_or(true, |fault_at| elapsed_since(now, fault_at) >= self.policy.reset_after());
+        let stable = self.last_fault_at.map_or(true, |fault_at| {
+            elapsed_since(now, fault_at) >= self.policy.reset_after()
+        });
         if stable {
             self.attempts = 0;
         }
@@ -209,14 +209,10 @@ impl PresentationRecovery {
     /// A fault that arrives after `reset_after_ms` of quiet time starts a new
     /// burst. A non-fatal fault becomes fatal once `max_attempts` retries have
     /// been consumed. A zero base backoff reports `RetryNow`.
-    pub fn record_fault(
-        &mut self,
-        fault: PresentationFault,
-        now: Instant,
-    ) -> PresentationDecision {
-        let stale = self
-            .last_fault_at
-            .map_or(true, |fault_at| elapsed_since(now, fault_at) >= self.policy.reset_after());
+    pub fn record_fault(&mut self, fault: PresentationFault, now: Instant) -> PresentationDecision {
+        let stale = self.last_fault_at.map_or(true, |fault_at| {
+            elapsed_since(now, fault_at) >= self.policy.reset_after()
+        });
         if stale {
             self.attempts = 0;
         }
@@ -412,19 +408,31 @@ mod tests {
             PresentationDecision::RetryAfter(Duration::from_millis(240))
         );
         assert_eq!(
-            recovery.record_fault(PresentationFault::Timeout, start + Duration::from_millis(10)),
+            recovery.record_fault(
+                PresentationFault::Timeout,
+                start + Duration::from_millis(10)
+            ),
             PresentationDecision::RetryAfter(Duration::from_millis(720))
         );
         assert_eq!(
-            recovery.record_fault(PresentationFault::Timeout, start + Duration::from_millis(15)),
+            recovery.record_fault(
+                PresentationFault::Timeout,
+                start + Duration::from_millis(15)
+            ),
             PresentationDecision::RetryAfter(Duration::from_millis(900))
         );
         assert_eq!(
-            recovery.record_fault(PresentationFault::Timeout, start + Duration::from_millis(20)),
+            recovery.record_fault(
+                PresentationFault::Timeout,
+                start + Duration::from_millis(20)
+            ),
             PresentationDecision::RetryAfter(Duration::from_millis(900))
         );
         assert_eq!(
-            recovery.record_fault(PresentationFault::Timeout, start + Duration::from_millis(25)),
+            recovery.record_fault(
+                PresentationFault::Timeout,
+                start + Duration::from_millis(25)
+            ),
             PresentationDecision::Fatal
         );
     }
@@ -474,12 +482,12 @@ mod tests {
         let mut recovery = PresentationRecovery::new(PresentationPolicy::default());
         let start = Instant::now();
         for step in 0..5 {
-            recovery.record_fault(
-                PresentationFault::Lost,
-                start + Duration::from_millis(step),
-            );
+            recovery.record_fault(PresentationFault::Lost, start + Duration::from_millis(step));
         }
-        assert!(matches!(recovery.health(), PresentationHealth::Failed { .. }));
+        assert!(matches!(
+            recovery.health(),
+            PresentationHealth::Failed { .. }
+        ));
         assert_eq!(
             recovery.record_fault(
                 PresentationFault::Lost,

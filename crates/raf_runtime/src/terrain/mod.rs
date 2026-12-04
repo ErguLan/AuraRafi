@@ -104,6 +104,43 @@ impl TerrainPageData for RuntimeTerrainPage {
     }
 }
 
+/// One authored height page pushed by the editor into the live preview.
+///
+/// Interactive sculpt keeps the edited surface in memory so the viewport shows
+/// it before the atomic disk write lands. The runtime installs it in place of
+/// the resident page; layer weights stay untouched because sculpt does not
+/// modify them.
+#[derive(Debug, Clone)]
+pub struct RuntimeTerrainPageEdit {
+    pub chunk: ChunkCoord,
+    pub lod: u8,
+    pub height: TerrainHeightPage,
+    pub layers: Option<Arc<TerrainLayerPage>>,
+}
+
+/// Terrain-local result of an asset-scoped raycast.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerrainAssetRayHit {
+    pub point: Vec3,
+    pub normal: Vec3,
+    pub height_m: f32,
+    pub distance_m: f32,
+    pub chunk: ChunkCoord,
+    pub layer_index: usize,
+}
+
+/// Asset-scoped raycast outcome.
+///
+/// `authoritative == false` means the asset has no warm critical LOD0 ring (or
+/// no collision), so a miss is not proof that the authored surface is absent.
+/// Hosts must fall back to the disk-backed query or to the empty-region base
+/// plane.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerrainAssetRaycast {
+    pub hit: Option<TerrainAssetRayHit>,
+    pub authoritative: bool,
+}
+
 /// Runtime terrain state for one scene. Nodes are keyed by their stable UUID so
 /// adding or removing scene-node indices never reorders terrain updates.
 #[derive(Default)]
@@ -242,6 +279,159 @@ impl RuntimeTerrainSet {
         max_distance_m: f32,
     ) -> Option<TerrainRayHit> {
         self.collision().raycast(origin, direction, max_distance_m)
+    }
+
+    /// Raycast one terrain asset using terrain-local coordinates.
+    ///
+    /// This is the same resident-page traversal the sculpt brush cursor uses,
+    /// scoped to the asset the panel is editing. `authoritative == false` tells
+    /// the caller to fall back to the disk-backed query (headless tools, fresh
+    /// nodes and empty regions before any page exists).
+    pub fn raycast_asset_local(
+        &self,
+        asset: &str,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance_m: f32,
+    ) -> TerrainAssetRaycast {
+        let unavailable = TerrainAssetRaycast {
+            hit: None,
+            authoritative: false,
+        };
+        if !origin.is_finite()
+            || !direction.is_finite()
+            || !max_distance_m.is_finite()
+            || max_distance_m <= 0.0
+        {
+            return unavailable;
+        }
+        let Some(reference) = normalize_asset_reference(asset) else {
+            return unavailable;
+        };
+        let Some(node) = self
+            .nodes
+            .values()
+            .find(|node| node_asset_matches(node, &reference))
+        else {
+            return unavailable;
+        };
+        if !node.collision || !node.has_collision_pages() {
+            return unavailable;
+        }
+        let Some(direction) = direction.try_normalize() else {
+            return unavailable;
+        };
+        let world_origin = node.placement.local_to_world(origin);
+        let world_direction = node.placement.world.transform_vector3(direction);
+        if !world_origin.is_finite() || !world_direction.is_finite() {
+            return unavailable;
+        }
+        let mut budget = TERRAIN_RAYCAST_MAX_CELLS;
+        let hit = node.raycast_lod0(world_origin, world_direction, max_distance_m, &mut budget);
+        let Some(hit) = hit else {
+            return TerrainAssetRaycast {
+                hit: None,
+                authoritative: true,
+            };
+        };
+        let local_point = node.placement.world_to_local(hit.point);
+        let local_normal = node.placement.normal_to_local(hit.normal);
+        if !local_point.is_finite() || !local_normal.is_finite() {
+            return TerrainAssetRaycast {
+                hit: None,
+                authoritative: true,
+            };
+        }
+        TerrainAssetRaycast {
+            hit: Some(TerrainAssetRayHit {
+                point: local_point,
+                normal: local_normal,
+                height_m: local_point.y,
+                distance_m: hit.distance_m,
+                chunk: hit.chunk,
+                layer_index: hit.layer_index,
+            }),
+            authoritative: true,
+        }
+    }
+
+    /// Install authored height pages in the live preview.
+    ///
+    /// Resident layer weights are preserved. The render revision advances so
+    /// the retained terrain frame rebuilds the affected surface, and the disk
+    /// cache adopts the same page so a later reload cannot resurrect the
+    /// pre-edit surface while the queued atomic write lands.
+    pub fn apply_edited_pages(
+        &mut self,
+        asset: &str,
+        edits: &[RuntimeTerrainPageEdit],
+    ) -> usize {
+        if edits.is_empty() {
+            return 0;
+        }
+        let Some(reference) = normalize_asset_reference(asset) else {
+            return 0;
+        };
+        let mut applied = 0usize;
+        for node in self.nodes.values_mut() {
+            if !node_asset_matches(node, &reference) {
+                continue;
+            }
+            for edit in edits {
+                let layers = edit
+                    .layers
+                    .clone()
+                    .or_else(|| node.render.get(&edit.chunk).and_then(|page| page.layers.clone()))
+                    .or_else(|| {
+                        node.critical
+                            .get(&edit.chunk)
+                            .and_then(|page| page.layers.clone())
+                    });
+                let page = Arc::new(RuntimeTerrainPage::new(
+                    Arc::new(edit.height.clone()),
+                    layers,
+                ));
+                node.loader.disk.insert_height(&edit.height);
+                if edit.lod == 0 && node.critical.contains_key(&edit.chunk) {
+                    node.critical.insert(edit.chunk, Arc::clone(&page));
+                }
+                node.render.insert(edit.chunk, page);
+                applied += 1;
+            }
+            node.sync_stats();
+        }
+        if applied > 0 {
+            self.render_revision = self.render_revision.wrapping_add(1);
+        }
+        applied
+    }
+
+    /// Reload specific chunks through the worker-first streaming path.
+    ///
+    /// The previous page stays visible until the replacement arrives; worker
+    /// pools stay alive and no synchronous prepare runs. Used after paint,
+    /// bake-adjacent writes and any authoring step that changed page files.
+    pub fn refresh_chunks(&mut self, asset: &str, chunks: &[ChunkCoord]) -> usize {
+        if chunks.is_empty() {
+            return 0;
+        }
+        let Some(reference) = normalize_asset_reference(asset) else {
+            return 0;
+        };
+        let mut touched = 0usize;
+        for node in self.nodes.values_mut() {
+            if !node_asset_matches(node, &reference) {
+                continue;
+            }
+            for chunk in chunks {
+                // Paint rewrites layer weights. Height entries stay cached so a
+                // queued sculpt write is not undone by a stale disk read.
+                node.loader.disk.invalidate_layers(*chunk);
+            }
+            node.streamer.refresh_chunks(chunks.iter().copied());
+            touched += chunks.len();
+        }
+        touched
     }
 
     /// Anonymous stable identity for a scene node UUID, used by support state.
@@ -782,6 +972,15 @@ impl TerrainPlacement {
             .unwrap_or(Vec3::Y)
     }
 
+    fn normal_to_local(&self, normal: Vec3) -> Vec3 {
+        self.world
+            .inverse()
+            .transpose()
+            .transform_vector3(normal)
+            .try_normalize()
+            .unwrap_or(Vec3::Y)
+    }
+
     fn matrix_close(&self, other: Self) -> bool {
         let a = self.world.to_cols_array();
         let b = other.world.to_cols_array();
@@ -1281,6 +1480,15 @@ impl RuntimeTerrainNode {
         }
     }
 
+    /// True when the critical LOD0 ring is populated.
+    ///
+    /// The ring is the warm, focus-local page set the brush cursor already
+    /// trusts. A miss is only treated as authoritative while it is populated;
+    /// a cold node keeps the disk-backed query as the fallback.
+    fn has_collision_pages(&self) -> bool {
+        !self.critical.is_empty()
+    }
+
     fn collision_page(&self, chunk: ChunkCoord) -> Option<&TerrainHeightPage> {
         if !self.collision {
             return None;
@@ -1360,6 +1568,25 @@ impl RuntimeTerrainNode {
 
 fn chebyshev(a: ChunkCoord, b: ChunkCoord) -> i32 {
     (a.x - b.x).abs().max((a.z - b.z).abs())
+}
+
+/// Normalize a terrain reference for asset-scoped lookups. Fallback keeps the
+/// trimmed string so unusual but valid references still match themselves.
+fn normalize_asset_reference(reference: &str) -> Option<String> {
+    let trimmed = reference.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(
+        raf_assets::asset_paths::normalize_reference(trimmed)
+            .unwrap_or_else(|_| trimmed.replace('\\', "/")),
+    )
+}
+
+fn node_asset_matches(node: &RuntimeTerrainNode, reference: &str) -> bool {
+    let raw = node.component.asset.as_str();
+    raw == reference
+        || normalize_asset_reference(raw).is_some_and(|normalized| normalized == reference)
 }
 
 fn terrain_ancestor(scene: &SceneGraph, start: SceneNodeId) -> Option<SceneNodeId> {
@@ -1530,6 +1757,46 @@ impl RuntimeTerrainPageLoader {
         }
     }
 
+    /// Applies the authored road cut to a page loaded from disk.
+    ///
+    /// Generated pages already pass through [`Self::carve_height`]. Authored
+    /// pages were written before the road existed, so loading them unchanged
+    /// would render and collide against the uncut surface. The carve is done
+    /// on the page copy; the source page on disk is never rewritten.
+    fn carve_loaded_page(&self, page: &TerrainHeightPage) -> TerrainHeightPage {
+        if self.road_bounds.is_none() {
+            return page.clone();
+        }
+        let samples = page.samples as usize;
+        let halo = page.halo as usize;
+        let grid = samples + halo * 2;
+        if grid == 0 || page.heights.len() != grid.saturating_mul(grid) {
+            return page.clone();
+        }
+        let mut heights = page.heights.clone();
+        for iz in 0..grid {
+            let z = page.origin_z + iz as f32 * page.step_m;
+            for ix in 0..grid {
+                let index = iz * grid + ix;
+                let height = dequantize_height_m(
+                    page.heights[index],
+                    page.base_height_m,
+                    page.height_scale_m,
+                );
+                let x = page.origin_x + ix as f32 * page.step_m;
+                heights[index] = quantize_height_m(
+                    self.carve_height(x, z, height),
+                    page.base_height_m,
+                    page.height_scale_m,
+                );
+            }
+        }
+        TerrainHeightPage {
+            heights,
+            ..page.clone()
+        }
+    }
+
     fn build_height_page(&self, key: TerrainPageKey) -> Result<TerrainHeightPage, String> {
         let chunk = key.chunk;
         if key.lod > self.max_lod {
@@ -1666,6 +1933,14 @@ impl RuntimeTerrainPageLoader {
                 (Arc::new(self.build_height_page(key)?), false)
             }
             Ok(None) | Err(_) => (Arc::new(self.build_height_page(key)?), false),
+        };
+        // Authored pages predate the road cut; carve the loaded copy so
+        // rendering and collision see the same road surface as generated
+        // pages.
+        let height = if from_disk && self.road_bounds.is_some() {
+            Arc::new(self.carve_loaded_page(&height))
+        } else {
+            height
         };
         let layers = if self.layers.is_empty() {
             None

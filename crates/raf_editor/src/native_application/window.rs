@@ -23,6 +23,7 @@ use crate::panels::loading_surface::LoadingSurfaceHost;
 use crate::panels::settings_surface_host::SettingsSurfaceHost;
 
 use super::layout::project_layout_request;
+use super::palette_for;
 use super::{
     editor_window_icon, native_environment, native_palette, NativeEditorApplication,
     NATIVE_EDITOR_MIN_SIZE, NATIVE_EDITOR_SIZE, NATIVE_SPLASH_SIZE,
@@ -196,8 +197,11 @@ impl NativeEditorApplication {
         runtime.set_node_graph(initial_node_graph(self.project.as_ref()));
 
         let graphics = host.graphics_context();
-        let compositor = NativeEditorCompositor::new(&graphics, [8, 11, 15, 255]);
-        let palette = native_palette(self.settings_state.theme);
+        let palette = palette_for(
+            self.settings_state.theme,
+            self.project.as_ref().map(|project| project.project_type),
+        );
+        let compositor = NativeEditorCompositor::new(&graphics, palette.tokens().background);
         let mut loading = LoadingSurfaceHost::new(&graphics, runtime.layout().window, palette);
         loading.set_environment(native_environment(
             &self.settings_state,
@@ -240,20 +244,27 @@ impl NativeEditorApplication {
     }
 
     pub(super) fn ensure_workbench(&mut self) {
+        let palette = self.app_palette();
+        if self
+            .workbench
+            .as_ref()
+            .is_some_and(|workbench| workbench.palette() != palette)
+        {
+            self.workbench = None;
+        }
         if self.workbench.is_some() {
             return;
         }
         let rect = self.current_window_rect();
-        let palette = native_palette(self.settings_state.theme);
         let Some(host) = self.window_host.as_ref() else {
             return;
         };
         let mut workbench = NativeGameWorkbench::new(&host.graphics_context(), palette, rect);
         workbench.set_script_relationship_wakeup(self.event_loop_proxy.clone());
-        workbench.set_engine_settings(self.settings_state.clone());
         if let Some(project) = self.project.as_ref() {
             workbench.set_project_info(project.name.clone(), project.project_type);
         }
+        workbench.set_engine_settings(self.settings_state.clone());
         self.workbench = Some(workbench);
     }
 
@@ -285,7 +296,7 @@ impl NativeEditorApplication {
             return;
         }
         let rect = self.current_window_rect();
-        let palette = native_palette(self.settings_state.theme);
+        let palette = self.app_palette();
         let Some(host) = self.window_host.as_ref() else {
             return;
         };
@@ -302,7 +313,7 @@ impl NativeEditorApplication {
             return;
         }
         let rect = self.current_window_rect();
-        let palette = native_palette(self.settings_state.theme);
+        let palette = self.app_palette();
         let Some(host) = self.window_host.as_ref() else {
             return;
         };

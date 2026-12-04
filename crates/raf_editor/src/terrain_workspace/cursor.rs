@@ -8,6 +8,11 @@ use glam::{Mat4, Vec3};
 
 use super::tools::TerrainTool;
 
+/// Number of angular samples used by the projected outer footprint.
+pub const TERRAIN_CURSOR_OUTER_SAMPLES: usize = 24;
+/// Number of angular samples used by the projected falloff footprint.
+pub const TERRAIN_CURSOR_INNER_SAMPLES: usize = 12;
+
 /// Screen-space brush cursor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TerrainBrushCursor {
@@ -25,6 +30,19 @@ pub struct TerrainBrushCursor {
     pub radius_m: f32,
     /// True when the hit point was snapped to the grid.
     pub snapped: bool,
+    /// Projected outer footprint sampled against the authored surface. The
+    /// points follow the real height field instead of a screen-space circle.
+    pub outer_footprint: [[f32; 2]; TERRAIN_CURSOR_OUTER_SAMPLES],
+    /// Number of valid outer footprint points.
+    pub outer_footprint_len: u8,
+    /// Projected falloff footprint sampled against the authored surface.
+    pub inner_footprint: [[f32; 2]; TERRAIN_CURSOR_INNER_SAMPLES],
+    /// Number of valid inner footprint points.
+    pub inner_footprint_len: u8,
+    /// True when the hit falls outside every editable region.
+    pub off_region: bool,
+    /// Relief preset armed for the next stamp, when any.
+    pub stamp_preset: Option<&'static str>,
 }
 
 impl TerrainBrushCursor {
@@ -37,12 +55,33 @@ impl TerrainBrushCursor {
             tool,
             radius_m: 0.0,
             snapped: false,
+            outer_footprint: [[0.0; 2]; TERRAIN_CURSOR_OUTER_SAMPLES],
+            outer_footprint_len: 0,
+            inner_footprint: [[0.0; 2]; TERRAIN_CURSOR_INNER_SAMPLES],
+            inner_footprint_len: 0,
+            off_region: false,
+            stamp_preset: None,
         }
     }
 
     /// True when the cursor has enough geometry to be drawn.
     pub fn is_drawable(&self) -> bool {
         self.outer_radius_px > 1.0 && self.center[0].is_finite() && self.center[1].is_finite()
+    }
+
+    /// Projected outer footprint, when the surface sampler produced one.
+    pub fn outer_footprint(&self) -> &[[f32; 2]] {
+        &self.outer_footprint[..usize::from(self.outer_footprint_len)]
+    }
+
+    /// Projected falloff footprint, when the surface sampler produced one.
+    pub fn inner_footprint(&self) -> &[[f32; 2]] {
+        &self.inner_footprint[..usize::from(self.inner_footprint_len)]
+    }
+
+    /// True when the cursor carries a surface-following outline.
+    pub fn has_surface_footprint(&self) -> bool {
+        self.outer_footprint_len >= 3
     }
 }
 
@@ -150,6 +189,19 @@ mod tests {
     #[test]
     fn points_behind_the_camera_are_rejected() {
         assert!(project_to_viewport(perspective(), Vec3::new(0.0, 10.0, 40.0), [800.0, 600.0]).is_none());
+    }
+
+    #[test]
+    fn footprint_accessors_only_expose_valid_samples() {
+        let mut cursor = TerrainBrushCursor::new([10.0, 10.0], TerrainTool::Raise);
+        assert!(!cursor.has_surface_footprint());
+        cursor.outer_footprint_len = 3;
+        cursor.outer_footprint[0] = [0.0, 0.0];
+        cursor.outer_footprint[1] = [1.0, 0.0];
+        cursor.outer_footprint[2] = [0.0, 1.0];
+        assert!(cursor.has_surface_footprint());
+        assert_eq!(cursor.outer_footprint().len(), 3);
+        assert!(cursor.inner_footprint().is_empty());
     }
 
     #[test]

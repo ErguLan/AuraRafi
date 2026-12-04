@@ -1,6 +1,6 @@
 //! Headless target ownership for windowless AGB presentation.
 
-use raf_agb::backends::native::{NativeBackend, NativeRequest};
+use raf_agb::backends::native::{NativeApi, NativeBackend, NativeRequest};
 use raf_agb::product::ProductDevice;
 use raf_agb::Output;
 
@@ -33,24 +33,49 @@ impl NativeUiWindowHost {
         host_config: NativeUiWindowConfig,
     ) -> Result<Self, String> {
         let size = validate_size(size)?;
-        let backend = NativeBackend::headless(NativeRequest::Auto)
-            .map_err(|error| format!("headless native executor: {error}"))?;
-        let api = backend.api();
-        let mut device = ProductDevice::new(backend, host_config.memory_budget)
-            .map_err(|error| format!("headless product device: {error}"))?;
-        device
-            .configure(size, Output::Capture)
-            .map_err(|error| format!("headless target configure: {error}"))?;
-        Ok(Self {
-            window: None,
-            device,
-            api,
-            extent: size,
-            headless: true,
-            host_config,
-            presentation:
-                super::super::presentation_lifecycle::PresentationRecovery::default(),
-        })
+        // Auto normally picks DX12 on Windows. A backend can open successfully
+        // and still reject the capture target, so retry the other compiled
+        // executors before failing the whole headless run.
+        let mut failures = Vec::new();
+        for api in [NativeApi::Dx12, NativeApi::Vulkan, NativeApi::Metal] {
+            if !api.supports(Output::Capture) {
+                continue;
+            }
+            let backend = match NativeBackend::headless(NativeRequest::Exact(api)) {
+                Ok(backend) => backend,
+                Err(error) => {
+                    tracing::warn!(api = %api, %error, "headless native executor open failed");
+                    failures.push(format!("{api} open: {error}"));
+                    continue;
+                }
+            };
+            let mut device = match ProductDevice::new(backend, host_config.memory_budget) {
+                Ok(device) => device,
+                Err(error) => {
+                    tracing::warn!(api = %api, %error, "headless product device failed");
+                    failures.push(format!("{api} product device: {error}"));
+                    continue;
+                }
+            };
+            if let Err(error) = device.configure(size, Output::Capture) {
+                tracing::warn!(api = %api, %error, "headless capture target configure failed");
+                failures.push(format!("{api} target configure: {error}"));
+                continue;
+            }
+            return Ok(Self {
+                window: None,
+                device,
+                api,
+                extent: size,
+                headless: true,
+                host_config,
+                presentation: super::super::presentation_lifecycle::PresentationRecovery::default(),
+            });
+        }
+        Err(format!(
+            "headless native executors failed: {}",
+            failures.join("; ")
+        ))
     }
 
     /// True when this host renders into an owned target without a swapchain.

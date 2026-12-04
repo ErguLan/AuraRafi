@@ -15,7 +15,10 @@ use super::*;
 /// industrial palette.
 pub(crate) fn hub_tokens(palette: StudioUiPalette) -> UiTokens {
     let mut tokens = palette.tokens();
-    if matches!(palette, StudioUiPalette::IndustrialDark) {
+    if matches!(
+        palette,
+        StudioUiPalette::IndustrialDark | StudioUiPalette::StudioGray
+    ) {
         tokens.background = [9, 9, 10, 255];
         tokens.surface = [14, 14, 15, 255];
         tokens.surface_alt = [20, 20, 21, 255];
@@ -48,6 +51,7 @@ pub(crate) fn hub_sidebar_style(palette: StudioUiPalette) -> UiStyle {
     UiStyle {
         fill: match palette {
             StudioUiPalette::IndustrialDark => [10, 13, 18, 255],
+            StudioUiPalette::StudioGray => [10, 10, 11, 255],
             StudioUiPalette::PaperLight => tokens.surface,
         },
         border: tokens.border,
@@ -111,7 +115,7 @@ pub(crate) fn studio_root() -> UiNode {
 pub(crate) fn studio_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
     let tokens = palette.tokens();
     let control_hover = match palette {
-        StudioUiPalette::IndustrialDark => [44, 44, 46, 255],
+        StudioUiPalette::IndustrialDark | StudioUiPalette::StudioGray => [44, 44, 46, 255],
         StudioUiPalette::PaperLight => [224, 224, 226, 255],
     };
     UiStyleSheet {
@@ -188,7 +192,9 @@ pub(crate) fn studio_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
                     border_width: Some(1.0),
                     radius: Some(3.0),
                     text: Some(match palette {
-                        StudioUiPalette::IndustrialDark => [18, 18, 20, 255],
+                        StudioUiPalette::IndustrialDark | StudioUiPalette::StudioGray => {
+                            [18, 18, 20, 255]
+                        }
                         StudioUiPalette::PaperLight => [255, 255, 255, 255],
                     }),
                     ..UiStylePatch::default()

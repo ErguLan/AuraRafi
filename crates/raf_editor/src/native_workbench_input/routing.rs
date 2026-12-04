@@ -536,11 +536,7 @@ impl NativeGameWorkbench {
                     }
                 }
                 UiAction::SetRange { key, value } if key == "terrain.brush.strength" => {
-                    if self
-                        .terrain_workspace
-                        .brush_mut()
-                        .set_strength(*value)
-                    {
+                    if self.terrain_workspace.brush_mut().set_strength(*value) {
                         self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                     }
                 }
@@ -597,6 +593,22 @@ impl NativeGameWorkbench {
                     }
                 }
                 UiAction::Command { name } => {
+                    if name == "agent.dock.selection" {
+                        let targets: Vec<_> = selected.iter().take(32)
+                            .filter_map(|id| scene.get(*id).map(|node| node.uuid))
+                            .collect();
+                        if !targets.is_empty() {
+                            self.bottom_dock.select("agent");
+                            self.agent_panel.borrow_mut().open_dock_selection(serde_json::json!({
+                                "entity_uuids": targets,
+                                "viewport_tool": self.toolbar_state.tool.key(),
+                                "scene_revision_at_selection": scene.document_revision(),
+                            }));
+                            self.host.session_mut().interaction.focus.request_focus("agent.input");
+                            self.toolbar_revision = self.toolbar_revision.wrapping_add(1);
+                        }
+                        continue;
+                    }
                     if self.handle_electronics_commit_command(name, &mut intents) {
                         continue;
                     }
@@ -834,6 +846,9 @@ impl NativeGameWorkbench {
                 self.agent_settings.clone(),
             ));
         }
+        if self.agent_panel.borrow_mut().take_attach_restart_request() {
+            intents.push(NativeWorkbenchIntent::RestartAttachHost);
+        }
         self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
     }
 }
@@ -841,12 +856,17 @@ impl NativeGameWorkbench {
 pub(crate) fn parse_agent_action(name: &str, language: raf_core::Language) -> Option<AgentAction> {
     let action = match name {
         "agent.sidebar.toggle" => AgentAction::ToggleSidebar,
+        "agent.dock.toggle" => AgentAction::ToggleDockView,
+        "agent.dock.question" => AgentAction::ToggleDockQuestion,
         "agent.sidebar.close" => AgentAction::CloseSidebar,
         "agent.new-chat" => AgentAction::NewChat,
         "agent.model.toggle" => AgentAction::ToggleModelMenu,
         "agent.mode.toggle" => AgentAction::ToggleModeMenu,
         "agent.model.confirm" => AgentAction::AddModel,
         "agent.open-settings" => AgentAction::OpenSettings,
+        "agent.attach.restart" => AgentAction::RestartAttach,
+        "agent.attach.copy" => AgentAction::CopyAttachSetup,
+        "agent.attach.toggle" => AgentAction::ToggleAttach,
         "agent.catalog.refresh" => AgentAction::RefreshModelCatalog,
         "agent.account.usage" => AgentAction::OpenPlanUsage,
         "agent.tool-warning.dismiss" => AgentAction::DismissToolCallWarning,

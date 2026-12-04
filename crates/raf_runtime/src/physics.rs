@@ -4,12 +4,12 @@ pub(super) mod shapes;
 #[path = "physics_spatial.rs"]
 pub(super) mod spatial;
 
-pub use crate::physics_dynamics::PhysicsImpact;
 pub use crate::physics_constraints::VehicleStepReport;
+pub use crate::physics_dynamics::PhysicsImpact;
 pub use crate::physics_joints::JointBreak;
-pub use raf_core::scene::vehicle::{VehicleControls, VehicleState};
 use glam::Vec3;
 pub use raf_core::scene::joint::{VehicleConfig, WheelConfig};
+pub use raf_core::scene::vehicle::{VehicleControls, VehicleState};
 use raf_core::scene::{Aabb, ColliderType, RigidBodyType, SceneGraph, SceneNodeId};
 use shapes::BoxShape;
 pub use spatial::SpatialMetrics;
@@ -67,39 +67,82 @@ pub struct PhysicsWorld {
 }
 impl PhysicsWorld {
     /// Earliest contact of an axis-aligned probe with a solid oriented collider.
-    pub(crate) fn animation_cast(&mut self, scene: &SceneGraph, owner: SceneNodeId, start: Vec3, delta: Vec3, radius: f32) -> Option<(f32, Vec3)> {
-        if !start.is_finite() || !delta.is_finite() || delta.length_squared() < 1e-10 { return None; }
+    pub(crate) fn animation_cast(
+        &mut self,
+        scene: &SceneGraph,
+        owner: SceneNodeId,
+        start: Vec3,
+        delta: Vec3,
+        radius: f32,
+    ) -> Option<(f32, Vec3)> {
+        if !start.is_finite() || !delta.is_finite() || delta.length_squared() < 1e-10 {
+            return None;
+        }
         let end = start + delta;
         let padding = Vec3::splat(radius);
-        self.spatial.query(Aabb { min: start.min(end) - padding, max: start.max(end) + padding }, &mut self.candidates);
-        let probe = BoxShape { center: start, edges: [Vec3::X * radius, Vec3::Y * radius, Vec3::Z * radius] };
-        self.candidates.iter().copied().filter_map(|id| {
-            let node = scene.get(id)?;
-            if node.rigid_body.enabled && node.rigid_body.is_trigger { return None; }
-            let mut cursor = Some(id);
-            for _ in 0..256 {
-                let Some(id) = cursor else { break };
-                if id == owner { return None; }
-                cursor = scene.get(id).and_then(|node| node.parent);
-            }
-            let (time, normal) = shapes::sweep(probe, self.spatial.shape(id)?, delta)?;
-            (normal.dot(delta) < -1e-5).then_some((time, normal))
-        }).min_by(|a,b| a.0.total_cmp(&b.0))
+        self.spatial.query(
+            Aabb {
+                min: start.min(end) - padding,
+                max: start.max(end) + padding,
+            },
+            &mut self.candidates,
+        );
+        let probe = BoxShape {
+            center: start,
+            edges: [Vec3::X * radius, Vec3::Y * radius, Vec3::Z * radius],
+        };
+        self.candidates
+            .iter()
+            .copied()
+            .filter_map(|id| {
+                let node = scene.get(id)?;
+                if node.rigid_body.enabled && node.rigid_body.is_trigger {
+                    return None;
+                }
+                let mut cursor = Some(id);
+                for _ in 0..256 {
+                    let Some(id) = cursor else { break };
+                    if id == owner {
+                        return None;
+                    }
+                    cursor = scene.get(id).and_then(|node| node.parent);
+                }
+                let (time, normal) = shapes::sweep(probe, self.spatial.shape(id)?, delta)?;
+                (normal.dot(delta) < -1e-5).then_some((time, normal))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
     }
 
     pub fn prepare(scene: &SceneGraph) -> Result<Self, Vec<String>> {
-        let mut world = Self::default();
-        world.refresh(scene)?;
-        Ok(world)
+        let (world, errors) = Self::prepare_lenient(scene);
+        if errors.is_empty() {
+            Ok(world)
+        } else {
+            Err(errors)
+        }
     }
-    fn refresh(&mut self, scene: &SceneGraph) -> Result<(), Vec<String>> {
+
+    /// Builds the valid subset of the physics scene and returns recoverable
+    /// authoring errors. Runtime Play uses this path so one unsupported
+    /// collider cannot prevent the rest of the game from starting.
+    pub fn prepare_lenient(scene: &SceneGraph) -> (Self, Vec<String>) {
+        let mut world = Self::default();
+        let errors = world.refresh(scene);
+        (world, errors)
+    }
+
+    fn refresh(&mut self, scene: &SceneGraph) -> Vec<String> {
         self.dynamic.clear();
         self.colliders.clear();
         self.active.clear();
         let mut errors = Vec::new();
         for (id, node) in scene.iter().filter(|(id, _)| scene.is_valid_node(*id)) {
+            let mut valid = true;
+            let mut has_collider = false;
             if node.collider.collider_type != ColliderType::None {
+                has_collider = true;
                 if node.collider.collider_type != ColliderType::Aabb {
+                    valid = false;
                     errors.push(format!(
                         "{}: runtime physics currently supports AABB, not {}",
                         node.name,
@@ -111,47 +154,55 @@ impl PhysicsWorld {
                     || node.collider.aabb.min.cmpgt(node.collider.aabb.max).any()
                     || !node.collider.offset.is_finite()
                 {
+                    valid = false;
                     errors.push(format!("{}: invalid collider bounds", node.name));
                 }
                 if node.collider.collider_type == ColliderType::Aabb
                     && world_bounds(scene, id).is_none()
                 {
+                    valid = false;
                     errors.push(format!(
                         "{}: non-finite collider world transform",
                         node.name
                     ));
                 }
-                self.colliders.push(id);
             }
+            let mut has_body = false;
             if node.rigid_body.enabled {
+                has_body = true;
                 if !node.rigid_body.velocity.is_finite()
                     || !node.rigid_body.damping.is_finite()
                     || node.rigid_body.damping < 0.0
                     || !node.rigid_body.mass.is_finite()
                     || node.rigid_body.mass <= 0.0
                 {
+                    valid = false;
                     errors.push(format!(
                         "{}: invalid rigid-body velocity, mass or damping",
                         node.name
                     ));
                 }
-                if node.rigid_body.body_type != RigidBodyType::Static {
-                    self.dynamic.push(id);
+            }
+            if valid {
+                if has_collider {
+                    self.colliders.push(id);
                 }
-                if node.rigid_body.body_type != RigidBodyType::Static || node.rigid_body.is_trigger
-                {
-                    self.active.push(id);
+                if has_body {
+                    if node.rigid_body.body_type != RigidBodyType::Static {
+                        self.dynamic.push(id);
+                    }
+                    if node.rigid_body.body_type != RigidBodyType::Static
+                        || node.rigid_body.is_trigger
+                    {
+                        self.active.push(id);
+                    }
                 }
             }
             if errors.len() >= 32 {
                 break;
             }
         }
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors)
-        }
+        errors
     }
     pub fn has_dynamic_bodies(&self) -> bool {
         !self.dynamic.is_empty()
@@ -191,8 +242,10 @@ impl PhysicsWorld {
         if !dt.is_finite() || dt <= 0.0 || !gravity.is_finite() {
             return Err("Physics timestep must be finite and positive".into());
         }
-        // Explicit script changes are picked up at the fixed boundary; reuse allocations.
-        self.refresh(scene).map_err(|errors| errors.join("; "))?;
+        // Explicit script changes are picked up at the fixed boundary; reuse
+        // allocations. Invalid authored bodies are skipped and reported during
+        // preparation instead of stopping the whole fixed tick.
+        let _ = self.refresh(scene);
         if !advanced {
             self.dynamic.retain(|id| {
                 scene.get(*id).is_some_and(|node| {
@@ -470,7 +523,7 @@ impl PhysicsWorld {
         if !dt.is_finite() || dt <= 0.0 || !gravity.is_finite() {
             return Err("Vehicle timestep and gravity must be finite".into());
         }
-        self.refresh(scene).map_err(|errors| errors.join("; "))?;
+        let _ = self.refresh(scene);
         self.spatial.rebuild(scene, &self.colliders);
         self.constraints.step_vehicle(
             scene,
@@ -496,7 +549,7 @@ impl PhysicsWorld {
         if !dt.is_finite() || dt <= 0.0 || !gravity.is_finite() {
             return Err("Vehicle timestep and gravity must be finite".into());
         }
-        self.refresh(scene).map_err(|errors| errors.join("; "))?;
+        let _ = self.refresh(scene);
         self.spatial.rebuild(scene, &self.colliders);
         self.constraints.begin_vehicle_tick();
         Ok(())

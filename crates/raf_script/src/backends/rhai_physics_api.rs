@@ -6,6 +6,21 @@ use raf_core::scene::RigidBodyType;
 use rhai::{Array, Engine, ImmutableString};
 
 pub(super) fn register(engine: &mut Engine) {
+    engine.register_fn("get_wind_at", |position: Array| -> RhaiResult<Array> {
+        with_ctx(|ctx| Ok(array(ctx.get_wind_at(vector(position)?)?.to_array())))
+    });
+    engine.register_fn("set_wind_direction", |direction: Array| -> RhaiResult<()> {
+        with_ctx(|ctx| ctx.set_wind_direction(vector(direction)?))
+    });
+    engine.register_fn("set_wind_speed", |speed_mps: f64| -> RhaiResult<()> {
+        with_ctx(|ctx| ctx.set_wind_speed(speed_mps as f32))
+    });
+    engine.register_fn(
+        "set_wind_response",
+        |body: &mut NodeHandle, area_m2: f64| -> RhaiResult<()> {
+            with_ctx(|ctx| body.set_wind_response(ctx, area_m2 as f32))
+        },
+    );
     super::rhai_joint_api::register(engine);
     super::rhai_vehicle_api::register(engine);
     engine.register_fn(

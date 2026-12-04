@@ -4,6 +4,9 @@
 //! used by the native editor. This module owns only transport adaptation and
 //! revision responses; document mutation remains in the domain controllers.
 
+mod runtime_checks;
+
+use self::runtime_checks::RuntimeCaptureChecks;
 use raf_core::agent_context::{self, AgentObservationResult};
 use raf_core::capabilities::{CapabilityCatalog, CapabilityDefinition};
 use raf_core::config::EngineSettings;
@@ -23,8 +26,13 @@ use raf_core::{
 use raf_runtime::manifest::{RuntimeHostSettings, RuntimeManifest};
 use raf_runtime::{RuntimeControl, RuntimeStatus};
 use serde_json::{json, Value};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::agent_artifacts::capture_viewport_artifact;
@@ -70,6 +78,9 @@ pub(crate) struct AttachedPollResult {
     pub document_saved: bool,
     pub project_settings_changed: bool,
     pub open_project: Option<PathBuf>,
+    /// Fingerprint of the final scene when this packet changed it. Computed
+    /// once per packet, not once per command, and reused by the ledger.
+    pub document_fingerprint: Option<u64>,
 }
 
 impl ParsedCommandExecutor for NativeElectronicsUiCommandExecutor<'_> {
@@ -470,11 +481,25 @@ pub(crate) fn poll_attached_commands(
             let node_graph = runtime
                 .as_deref()
                 .map(|runtime| runtime.node_graph().clone());
+            if defer_headless_runtime(
+                &command.request,
+                project.as_deref(),
+                scene,
+                node_graph.as_ref(),
+                settings,
+                attached_ledger.revision(),
+                language,
+                command.responder(),
+            ) {
+                continue;
+            }
             let response = execute_attached_runtime(
                 &command.request,
                 project.as_deref(),
                 scene,
                 node_graph.as_ref(),
+                None,
+                None,
                 settings,
                 game_runtime.as_deref_mut(),
                 attached_ledger.revision(),
@@ -724,8 +749,9 @@ pub(crate) fn poll_attached_commands(
                 &command.request,
                 runtime,
                 scene,
-                attached_ledger.revision(),
+                attached_ledger,
             );
+            any_changed |= response.changed;
             attached_host.respond(command, response);
             continue;
         }
@@ -811,7 +837,6 @@ pub(crate) fn poll_attached_commands(
         }
 
         let mut game_before = None;
-        let mut game_fingerprint_before = None;
         let response = if project.is_none() {
             EngineCommandResponse::error(
                 request_id,
@@ -839,8 +864,10 @@ pub(crate) fn poll_attached_commands(
             *attached_ledger = gateway.ledger;
             response
         } else {
+            // One snapshot per game command feeds the editor history and the
+            // attached undo token. The command gateway already reports whether
+            // the graph changed, so no full-scene fingerprint is needed here.
             game_before = Some(scene.clone());
-            game_fingerprint_before = Some(raf_core::agent_context::scene_fingerprint(scene));
             let current_selection = runtime.game_viewport().selected.clone();
             let mut selection = SceneSelectionState {
                 selected_node: current_selection.first().copied(),
@@ -862,21 +889,18 @@ pub(crate) fn poll_attached_commands(
         };
         let mut response = response;
         if response.changed {
-            if let (Some(before), Some(transaction_id)) =
-                (game_fingerprint_before.as_ref(), response.transaction_id)
+            if let (Some(transaction_id), Some(diff)) =
+                (response.transaction_id, response.diff.clone())
             {
-                let after = raf_core::agent_context::scene_fingerprint(scene);
-                if let Some(diff) = raf_core::agent_context::scene_diff(before, &after) {
-                    if response.diff.is_none() {
-                        response.diff = Some(diff.clone());
-                    }
-                    attached_ledger.attach_diff(transaction_id, diff);
-                }
+                attached_ledger.attach_diff(transaction_id, diff);
             }
             if let (Some(before), Some(transaction_id)) = (game_before, response.transaction_id) {
-                if let Some(token) =
-                    runtime.record_attached_scene_change(before, scene, attached_ledger.revision())
-                {
+                if let Some(token) = runtime.record_attached_scene_change(
+                    before,
+                    scene,
+                    attached_ledger.revision(),
+                    response.changed,
+                ) {
                     if attached_ledger.attach_undo_token(transaction_id, token) {
                         response.undo_token = Some(token);
                         response.undo_available = true;
@@ -899,6 +923,7 @@ pub(crate) fn poll_attached_commands(
         document_saved,
         project_settings_changed,
         open_project,
+        document_fingerprint: any_changed.then(|| crate::scene_history::scene_fingerprint(scene)),
     }
 }
 
@@ -974,8 +999,12 @@ fn parsed_attached_command(request: &EngineCommandRequest, normalized: String) -
             args.insert(key.clone(), attached_param_string(value));
         }
     }
+    let mut structured_args = request.params.clone();
     if request.dry_run {
         args.insert("dry_run".to_string(), "true".to_string());
+        if let Value::Object(params) = &mut structured_args {
+            params.insert("dry_run".to_string(), Value::Bool(true));
+        }
     }
     let positional = ["path", "asset", "terrain", "action"]
         .iter()
@@ -987,7 +1016,7 @@ fn parsed_attached_command(request: &EngineCommandRequest, normalized: String) -
         name: normalized,
         args,
         positional,
-        structured_args: Some(request.params.clone()),
+        structured_args: Some(structured_args),
     }
 }
 
@@ -997,25 +1026,85 @@ fn execute_attached_terrain(
     request: &EngineCommandRequest,
     runtime: &mut NativeEditorRuntime,
     scene: &mut SceneGraph,
-    revision: u64,
+    ledger: &mut TransactionLedger,
 ) -> EngineCommandResponse {
+    if let Err(error) = ledger.check_expected(request.expected_revision) {
+        let mut response = EngineCommandResponse::error(request.id, "Revision conflict", error);
+        response.revision = ledger.revision();
+        return response;
+    }
     let normalized = request.name.trim_start_matches('/').to_ascii_lowercase();
+    if !request.dry_run {
+        if let Some(existing) = ledger.find_idempotency_key(request.idempotency_key.as_deref()) {
+            let data = existing.diff.clone().unwrap_or(Value::Null);
+            let terrain_token = data
+                .get("undo_token")
+                .and_then(Value::as_str)
+                .and_then(|token| uuid::Uuid::parse_str(token.trim()).ok())
+                .map(UndoToken);
+            let mut response = metadata_response(
+                request.id,
+                "Terrain (replayed)",
+                vec!["The terrain command was already applied for this idempotency key.".to_string()],
+                data,
+                ledger.revision(),
+            );
+            response.changed = false;
+            response.transaction_id = Some(existing.id);
+            response.undo_token = terrain_token;
+            response.metrics = serde_json::json!({"attached": true, "terrain": true, "replayed": true});
+            return response;
+        }
+    }
     let parsed = parsed_attached_command(request, normalized);
     let root = runtime.terrain().project_root().map(Path::to_path_buf);
     let before = scene.clone();
     let output = crate::commands::terrain::execute_with_scene(&parsed, root.as_deref(), scene);
-    if output.changed && parsed.name == "terrain.road" {
+    let changed = output.changed;
+    let terrain_token = output
+        .json
+        .get("undo_token")
+        .and_then(Value::as_str)
+        .and_then(|token| uuid::Uuid::parse_str(token.trim()).ok())
+        .map(UndoToken);
+    if changed && parsed.name == "terrain.road" {
         runtime.record_scene_change(before, scene);
         runtime.graphics_mut().request_frame(
             raf_render::api_graphic_basic::FrameInvalidation::DOCUMENT
                 | raf_render::api_graphic_basic::FrameInvalidation::UI,
         );
-    } else if output.changed {
+    } else if changed {
         runtime.game_viewport_mut().invalidate_terrain_preview();
         runtime.request_canvas_frame();
     }
     let mut response = response_from_output(request.id, output);
-    response.revision = revision;
+    // Terrain pages are outside the scene graph, but the same revision clock
+    // guards them so an agent can retry with expected_revision and an
+    // idempotency key without duplicating a stamp or a road batch.
+    let transaction = request.transaction_id.unwrap_or_else(TransactionId::new);
+    let record = if changed && !request.dry_run {
+        Some(ledger.record(
+            transaction,
+            true,
+            Some(response.data.clone()),
+            request.idempotency_key.clone(),
+        ))
+    } else if !request.dry_run && request.idempotency_key.is_some() {
+        Some(ledger.record_without_undo(
+            transaction,
+            false,
+            Some(response.data.clone()),
+            request.idempotency_key.clone(),
+        ))
+    } else {
+        None
+    };
+    if let Some(record) = record {
+        response.transaction_id = Some(record.id);
+    }
+    response.revision = ledger.revision();
+    response.undo_available = changed && !request.dry_run;
+    response.undo_token = terrain_token;
     response.metrics = serde_json::json!({"attached": true, "terrain": true});
     response
 }
@@ -1789,11 +1878,205 @@ fn render_profile_name(settings: &raf_core::project::ProjectSettings) -> &'stati
     }
 }
 
+struct HeadlessRuntimeJob {
+    request: EngineCommandRequest,
+    project: Project,
+    scene: SceneGraph,
+    node_graph: Option<raf_nodes::NodeGraph>,
+    session: Option<ProjectSession>,
+    cancelled: Option<Arc<AtomicBool>>,
+    settings: EngineSettings,
+    revision: u64,
+    language: Language,
+    responder: Sender<EngineCommandResponse>,
+}
+
+struct RuntimeCaptureIdentity<'a> {
+    id: raf_core::CommandId,
+    revision: u64,
+    session: Option<&'a ProjectSession>,
+    cancelled: Option<&'a AtomicBool>,
+}
+
+/// Off-main-thread runner for bounded headless player captures.
+///
+/// A capture spawns a child process and waits up to 120 s. Doing that inside
+/// the attached command turn froze the editor window and starved the agent
+/// provider stream. The worker owns the wait; the UI only snapshots the inputs.
+fn runtime_capture_queue() -> Option<&'static Sender<HeadlessRuntimeJob>> {
+    static QUEUE: OnceLock<Option<Sender<HeadlessRuntimeJob>>> = OnceLock::new();
+    QUEUE
+        .get_or_init(|| {
+            let (sender, receiver) = mpsc::channel::<HeadlessRuntimeJob>();
+            std::thread::Builder::new()
+                .name("raf-runtime-capture".to_string())
+                .spawn(move || {
+                    while let Ok(job) = receiver.recv() {
+                        let response = catch_unwind(AssertUnwindSafe(|| {
+                            execute_attached_runtime(
+                                &job.request,
+                                Some(&job.project),
+                                &job.scene,
+                                job.node_graph.as_ref(),
+                            job.session.as_ref(),
+                                job.cancelled.as_deref(),
+                                &job.settings,
+                                None,
+                                job.revision,
+                                job.language,
+                            )
+                        }))
+                        .unwrap_or_else(|_| {
+                            EngineCommandResponse::error(
+                                job.request.id,
+                                "Runtime control",
+                                "The headless runtime worker stopped unexpectedly.",
+                            )
+                        });
+                        let _ = job.responder.send(response);
+                    }
+                })
+                .ok()
+                .map(|_| sender)
+        })
+        .as_ref()
+}
+
+/// Hands a headless play/capture to the runtime worker when the request can
+/// run without live editor state. Returns false for previews, live play,
+/// invalid domains and missing projects so the synchronous path can answer.
+#[allow(clippy::too_many_arguments)]
+fn defer_headless_runtime(
+    request: &EngineCommandRequest,
+    project: Option<&Project>,
+    scene: &SceneGraph,
+    node_graph: Option<&raf_nodes::NodeGraph>,
+    settings: &EngineSettings,
+    revision: u64,
+    language: Language,
+    responder: Sender<EngineCommandResponse>,
+) -> bool {
+    let normalized = request.name.trim_start_matches('/').to_ascii_lowercase();
+    let headless = match normalized.as_str() {
+        "runtime.capture" => true,
+        "runtime.play" | "runtime.resume" | "runtime.step" => {
+            request
+                .params
+                .get("headless")
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
+                && request.confirm
+                && !request.dry_run
+        }
+        _ => false,
+    };
+    if !headless || request.dry_run {
+        return false;
+    }
+    let Some(project) = project else {
+        return false;
+    };
+    if project.project_type != ProjectType::Game {
+        return false;
+    }
+    let Some(queue) = runtime_capture_queue() else {
+        return false;
+    };
+    queue
+        .send(HeadlessRuntimeJob {
+            request: request.clone(),
+            project: project.clone(),
+            scene: scene.clone(),
+            node_graph: node_graph.cloned(),
+            session: None,
+            cancelled: None,
+            settings: settings.clone(),
+            revision,
+            language,
+            responder,
+        })
+        .is_ok()
+}
+
+pub(crate) struct RuntimeCaptureTicket {
+    pub job_id: String,
+    pub output_dir: String,
+    pub receiver: mpsc::Receiver<EngineCommandResponse>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for RuntimeCaptureTicket {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Queues a headless capture for the internal agent and returns immediately.
+///
+/// The ticket delivers this job's response without consulting the project's
+/// shared latest-report index.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn submit_headless_capture(
+    project: &Project,
+    scene: &SceneGraph,
+    node_graph: Option<&raf_nodes::NodeGraph>,
+    session: Option<&ProjectSession>,
+    settings: &EngineSettings,
+    revision: u64,
+    mut params: Value,
+) -> Result<RuntimeCaptureTicket, String> {
+    if project.project_type != ProjectType::Game {
+        return Err("Headless runtime capture is available only for Game projects.".to_string());
+    }
+    if !params.is_object() {
+        return Err("Runtime capture arguments must be a JSON object.".into());
+    }
+    let mut request = EngineCommandRequest::new("runtime.capture", Value::Null, CommandSource::Agent);
+    let job_id = request.id.0.simple().to_string();
+    let output_root = params
+        .get("out")
+        .or_else(|| params.get("output"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(".aura_rafi/agent_artifacts");
+    let output_dir = format!("{}/runtime-{job_id}", output_root.replace('\\', "/").trim_end_matches('/'));
+    params["out"] = json!(output_dir);
+    request.params = params;
+    let Some(queue) = runtime_capture_queue() else {
+        return Err("The headless runtime worker is unavailable.".to_string());
+    };
+    let (responder, receiver) = mpsc::channel();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    queue
+        .send(HeadlessRuntimeJob {
+            request,
+            project: project.clone(),
+            scene: scene.clone(),
+            node_graph: node_graph.cloned(),
+            session: session.cloned(),
+            cancelled: Some(cancelled.clone()),
+            settings: settings.clone(),
+            revision,
+            language: settings.language,
+            responder,
+        })
+        .map_err(|_| "The headless runtime worker stopped unexpectedly.".to_string())?;
+    Ok(RuntimeCaptureTicket {
+        job_id,
+        output_dir,
+        receiver,
+        cancelled,
+    })
+}
+
 fn execute_attached_runtime(
     request: &EngineCommandRequest,
     project: Option<&Project>,
     scene: &SceneGraph,
     node_graph: Option<&raf_nodes::NodeGraph>,
+    session: Option<&ProjectSession>,
+    cancelled: Option<&AtomicBool>,
     settings: &EngineSettings,
     mut live: Option<&mut NativeRuntimeController>,
     revision: u64,
@@ -1844,7 +2127,8 @@ fn execute_attached_runtime(
                     revision,
                 );
             }
-            match run_headless_capture(project, scene, node_graph, settings, &request.params) {
+            let identity = RuntimeCaptureIdentity { id: request.id, revision, session, cancelled };
+            match run_headless_capture(project, scene, node_graph, identity, settings, &request.params) {
                 Ok(outcome) => {
                     let mut data = outcome.report.clone();
                     if let Some(object) = data.as_object_mut() {
@@ -1858,6 +2142,11 @@ fn execute_attached_runtime(
                         );
                         object.insert("frames".into(), json!(outcome.frames.clone()));
                         object.insert("label".into(), json!(outcome.label.clone()));
+                        object.insert("job_id".into(), json!(request.id.0.simple().to_string()));
+                        object.insert("document_id".into(), json!(outcome.session_id.0));
+                        object.insert("capture_revision".into(), json!(revision));
+                        object.insert("width".into(), json!(outcome.width));
+                        object.insert("height".into(), json!(outcome.height));
                         let hash = object
                             .get("last_frame_hash")
                             .cloned()
@@ -1909,6 +2198,9 @@ fn execute_attached_runtime(
                         "headless": true,
                         "frames": outcome.frame_count,
                     });
+                    if response.data.pointer("/assertions/passed").and_then(Value::as_bool) == Some(false) {
+                        response.warnings.push("Runtime assertions failed. Inspect assertions.checks in the capture report.".into());
+                    }
                     response
                 }
                 Err(error) => EngineCommandResponse::error(request.id, "Runtime capture", error),
@@ -2084,7 +2376,8 @@ fn execute_attached_runtime(
             if params.get("frames").is_none() {
                 params["frames"] = json!(if action == "step" { 1 } else { 30 });
             }
-            match run_headless_capture(project, scene, node_graph, settings, &params) {
+            let identity = RuntimeCaptureIdentity { id: request.id, revision, session, cancelled };
+            match run_headless_capture(project, scene, node_graph, identity, settings, &params) {
                 Ok(outcome) => {
                     let mut data = outcome.report.clone();
                     if let Some(object) = data.as_object_mut() {
@@ -2140,6 +2433,7 @@ fn execute_attached_runtime(
 
 #[derive(Debug, Clone)]
 pub(crate) struct RuntimeCaptureOutcome {
+    pub session_id: SessionId,
     pub report: Value,
     pub report_uri: String,
     pub output_dir_uri: String,
@@ -2158,13 +2452,18 @@ pub(crate) struct RuntimeCaptureOutcome {
 /// Runs the real `aurarafi-player --headless` capture path for one bounded,
 /// deterministic session. The live authoring scene is snapshotted; Play never
 /// writes runtime changes back into the project document.
-pub(crate) fn run_headless_capture(
+fn run_headless_capture(
     project: &Project,
     scene: &SceneGraph,
     node_graph: Option<&raf_nodes::NodeGraph>,
+    identity: RuntimeCaptureIdentity<'_>,
     settings: &EngineSettings,
     params: &Value,
 ) -> Result<RuntimeCaptureOutcome, String> {
+    if capture_cancelled(identity.cancelled) {
+        return Err("Runtime capture cancelled.".into());
+    }
+    let checks = RuntimeCaptureChecks::parse(params)?;
     if project.project_type != ProjectType::Game {
         return Err("Headless runtime capture is available only for Game projects.".to_string());
     }
@@ -2214,7 +2513,10 @@ pub(crate) fn run_headless_capture(
     std::fs::create_dir_all(&output_dir)
         .map_err(|error| format!("runtime capture directory: {error}"))?;
 
-    let session = runtime_capture_session(project)?;
+    let session = match identity.session {
+        Some(session) => session.clone(),
+        None => runtime_capture_session(project)?,
+    };
     let manifest_node_graph = match node_graph {
         Some(graph) => Some(graph.clone()),
         None => read_session_node_graph(project, &session)?,
@@ -2281,7 +2583,11 @@ pub(crate) fn run_headless_capture(
         &stdout_path,
         &stderr_path,
         Duration::from_secs(120),
+        identity.cancelled,
     )?;
+    if capture_cancelled(identity.cancelled) {
+        return Err("Runtime capture cancelled.".into());
+    }
 
     let report_bytes = std::fs::read(&report_path).map_err(|error| {
         format!(
@@ -2289,17 +2595,24 @@ pub(crate) fn run_headless_capture(
             player_log_tail(&stdout_path, &stderr_path)
         )
     })?;
-    let report: Value = serde_json::from_slice(&report_bytes)
+    let mut report: Value = serde_json::from_slice(&report_bytes)
         .map_err(|error| format!("The headless report is not valid JSON: {error}"))?;
+    if !report.is_object() {
+        return Err("The headless report must be a JSON object.".into());
+    }
+    if let Some(verdict) = checks.evaluate(&report) {
+        report["assertions"] = verdict;
+    }
     let mut frame_paths = std::fs::read_dir(&output_dir)
         .map_err(|error| format!("runtime capture output: {error}"))?
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().to_string();
-            (name.starts_with("frame_") && name.ends_with(".png")).then_some(entry.path())
+            let index = name.strip_prefix("frame_")?.strip_suffix(".png")?.parse::<u32>().ok()?;
+            (index < frames).then(|| (index, entry.path()))
         })
         .collect::<Vec<_>>();
-    frame_paths.sort();
+    frame_paths.sort_by_key(|(index, _)| *index);
     if frame_paths.is_empty() {
         return Err(format!(
             "The headless player produced no PNG frames. {}",
@@ -2309,7 +2622,7 @@ pub(crate) fn run_headless_capture(
     let frames_uri = frame_paths
         .iter()
         .take(frames as usize)
-        .map(|path| project_relative_uri(&project.path, path))
+        .map(|(_, path)| project_relative_uri(&project.path, path))
         .collect::<Vec<_>>();
     let report_uri = project_relative_uri(&project.path, &report_path);
     let output_dir_uri = project_relative_uri(&project.path, &output_dir);
@@ -2340,10 +2653,14 @@ pub(crate) fn run_headless_capture(
     let last = json!({
         "protocol": "aurarafi.runtime.last/1",
         "project_id": project.id,
+        "document_id": session.id.0,
+        "capture_revision": identity.revision,
+        "job_id": identity.id.0.simple().to_string(),
         "label": label.clone(),
         "created_at": created_at,
         "output_dir": output_dir_uri.clone(),
         "report_path": report_uri.clone(),
+        "input_path": input_path.as_deref().map(|path| project_relative_uri(&project.path, path)),
         "frames": frames_uri.clone(),
         "report": report,
     });
@@ -2352,9 +2669,11 @@ pub(crate) fn run_headless_capture(
     let last_path = project
         .path
         .join(".aura_rafi/agent_artifacts/runtime-last.json");
+    raf_core::project_store::write_atomic(&output_dir.join("capture-receipt.json"), &last_bytes)?;
     raf_core::project_store::write_atomic(&last_path, &last_bytes)?;
 
     Ok(RuntimeCaptureOutcome {
+        session_id: session.id,
         report: last["report"].clone(),
         report_uri,
         output_dir_uri,
@@ -2442,7 +2761,7 @@ fn write_capture_input(
     params: &Value,
 ) -> Result<Option<PathBuf>, String> {
     if let Some(path) = params.get("input_file").and_then(Value::as_str) {
-        return resolve_capture_input_path(project, path).map(Some);
+        return snapshot_capture_input(project, output_dir, path).map(Some);
     }
     let Some(input) = params.get("input") else {
         return Ok(None);
@@ -2452,7 +2771,7 @@ fn write_capture_input(
             serde_json::from_str::<Value>(text)
                 .map_err(|error| format!("input is not valid JSON: {error}"))?
         }
-        Value::String(path) => return resolve_capture_input_path(project, path).map(Some),
+        Value::String(path) => return snapshot_capture_input(project, output_dir, path).map(Some),
         Value::Array(_) => input.clone(),
         Value::Object(object) if object.get("frames").is_some_and(Value::is_array) => {
             object["frames"].clone()
@@ -2480,6 +2799,21 @@ fn write_capture_input(
     let path = output_dir.join("input.json");
     std::fs::write(&path, bytes).map_err(|error| format!("input frames: {error}"))?;
     Ok(Some(path))
+}
+
+fn snapshot_capture_input(project: &Project, output_dir: &Path, path: &str) -> Result<PathBuf, String> {
+    const MAX_INPUT_BYTES: u64 = 4 * 1024 * 1024;
+    let source = resolve_capture_input_path(project, path)?;
+    let mut bytes = Vec::new();
+    std::fs::File::open(source)
+        .and_then(|file| file.take(MAX_INPUT_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|error| format!("Read capture input: {error}"))?;
+    if bytes.len() as u64 > MAX_INPUT_BYTES {
+        return Err("Input exceeds the 4 MiB headless limit.".into());
+    }
+    let target = output_dir.join("runtime-input-tape.json");
+    raf_core::project_store::write_atomic(&target, &bytes)?;
+    Ok(target)
 }
 
 fn resolve_capture_input_path(project: &Project, raw: &str) -> Result<PathBuf, String> {
@@ -2523,11 +2857,13 @@ fn run_player_with_timeout(
     stdout_path: &Path,
     stderr_path: &Path,
     timeout: Duration,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<(), String> {
     let mut child = command
         .spawn()
         .map_err(|error| format!("start aurarafi-player: {error}"))?;
     let deadline = Instant::now() + timeout;
+    let mut last_log_probe = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(()),
@@ -2537,17 +2873,34 @@ fn run_player_with_timeout(
                     player_log_tail(stdout_path, stderr_path)
                 ))
             }
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(25));
-            }
             Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "aurarafi-player did not finish within {} seconds. {}",
-                    timeout.as_secs(),
-                    player_log_tail(stdout_path, stderr_path)
-                ));
+                if capture_cancelled(cancelled) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("Runtime capture cancelled.".into());
+                }
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "aurarafi-player did not finish within {} seconds. {}",
+                        timeout.as_secs(),
+                        player_log_tail(stdout_path, stderr_path)
+                    ));
+                }
+                // A native player can log a fatal composition error and still
+                // linger in its present/shutdown path. Detect that from the
+                // bounded log tail instead of holding the editor for the full
+                // two-minute timeout.
+                if last_log_probe.elapsed() >= Duration::from_millis(500) {
+                    last_log_probe = Instant::now();
+                    if let Some(tail) = player_log_fatal(stdout_path, stderr_path) {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(format!("aurarafi-player reported a fatal error: {tail}"));
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(25));
             }
             Err(error) => {
                 let _ = child.kill();
@@ -2555,6 +2908,24 @@ fn run_player_with_timeout(
                 return Err(format!("aurarafi-player wait failed: {error}"));
             }
         }
+    }
+}
+
+fn capture_cancelled(cancelled: Option<&AtomicBool>) -> bool {
+    cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
+fn player_log_fatal(stdout_path: &Path, stderr_path: &Path) -> Option<String> {
+    let tail = player_log_tail(stdout_path, stderr_path);
+    let lower = tail.to_ascii_lowercase();
+    if lower.contains("player stopped with an error")
+        || lower.contains("native editor composition failed")
+        || lower.contains("panicked at")
+        || lower.contains("thread 'main' panicked")
+    {
+        Some(tail)
+    } else {
+        None
     }
 }
 
@@ -2637,8 +3008,10 @@ pub(crate) fn runtime_state_value(
     }
     if let Some(diagnostics) = last_report.get("diagnostics").and_then(Value::as_array) {
         for diagnostic in diagnostics.iter().filter_map(Value::as_str) {
-            if diagnostic.to_ascii_lowercase().contains("error")
-                || diagnostic.to_ascii_lowercase().contains("script")
+            let lower = diagnostic.to_ascii_lowercase();
+            if lower.starts_with("error:")
+                || lower.contains(" error:")
+                || lower.starts_with("panic")
             {
                 script_errors.push(diagnostic.to_string());
             }
@@ -2656,6 +3029,7 @@ pub(crate) fn runtime_state_value(
     } else {
         "none"
     };
+    let gameplay = last_report.get("gameplay").cloned().unwrap_or(Value::Null);
     json!({
         "ok": true,
         "source": source,
@@ -2690,6 +3064,7 @@ pub(crate) fn runtime_state_value(
             .map(|_| Value::Null)
             .unwrap_or_else(|| last_report.get("backend").cloned().unwrap_or(Value::Null)),
         "last_report_path": last_report_path,
+        "gameplay": gameplay,
         "last_report": last_report,
     })
 }

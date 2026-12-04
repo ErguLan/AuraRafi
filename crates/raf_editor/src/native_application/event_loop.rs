@@ -13,6 +13,11 @@ use crate::native_workbench::NativeGameWorkbench;
 
 use super::NativeEditorApplication;
 
+/// Attached commands executed before the editor returns to input and
+/// presentation. Each command can clone and snapshot the scene, so a larger
+/// batch risks a visible freeze when an agent sends many mutations at once.
+const ATTACHED_COMMANDS_PER_FRAME: usize = 4;
+
 pub fn run_native() -> Result<(), String> {
     // A user-event proxy lets attached CLI/MCP clients wake an idle editor
     // without any polling: the loop sleeps in the OS pump until wake_up().
@@ -146,7 +151,9 @@ impl NativeEditorApplication {
         // frame. Document serialization is revision-gated and never belongs
         // to the redraw hot path.
         self.sync_attached_document_revision();
-        let pending_attached = self.attached_host.drain();
+        // Execute attached commands in bounded packets. A burst from the
+        // CLI, MCP or an agent must not monopolize the frame thread.
+        let pending_attached = self.attached_host.drain_batch(ATTACHED_COMMANDS_PER_FRAME);
         let attached_result = if pending_attached.is_empty() {
             Default::default()
         } else {
@@ -187,9 +194,18 @@ impl NativeEditorApplication {
             self.request_editor_project(path);
         }
         if attached_result.changed {
-            self.attached_ledger
-                .mark_document(crate::scene_history::scene_fingerprint(&self.scene));
+            let fingerprint = attached_result
+                .document_fingerprint
+                .unwrap_or_else(|| crate::scene_history::scene_fingerprint(&self.scene));
+            self.attached_ledger.mark_document(fingerprint);
             self.persist_attached_ledger();
+            if let Some(window) = self.window.as_ref() {
+                window.request_redraw();
+            }
+        }
+        if self.attached_host.has_pending() {
+            // Continue the queued packet on the next frame instead of
+            // draining an unbounded backlog in this turn.
             if let Some(window) = self.window.as_ref() {
                 window.request_redraw();
             }
@@ -304,6 +320,31 @@ impl NativeEditorApplication {
             } else {
                 event_loop.set_control_flow(ControlFlow::Wait);
             }
+        }
+        // Visible texture decodes run on the ingress worker. Keep the
+        // event-driven loop awake at a display-friendly cadence until the
+        // texture is admitted or rejected, then let it go idle again.
+        let texture_pending = self
+            .runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.game_viewport().bridge().texture_admission_pending());
+        if texture_pending {
+            let now = Instant::now();
+            if now >= self.next_texture_admission_poll {
+                self.next_texture_admission_poll = now + Duration::from_millis(16);
+                if let Some(runtime) = self.runtime.as_mut() {
+                    runtime.request_texture_admission_frame();
+                }
+                if let Some(window) = self.window.as_ref() {
+                    window.request_redraw();
+                }
+            }
+            let wake = self.next_texture_admission_poll;
+            let deadline = match event_loop.control_flow() {
+                ControlFlow::WaitUntil(existing) => existing.min(wake),
+                _ => wake,
+            };
+            event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
         }
         if self.game_runtime.has_instances() {
             let runtime_deadline = Instant::now() + Duration::from_millis(100);

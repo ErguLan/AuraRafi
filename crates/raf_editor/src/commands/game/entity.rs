@@ -1,5 +1,9 @@
 //! Entity creation, hierarchy, metadata and component commands.
 
+use raf_assets::asset_paths;
+use raf_assets::importer::ModelImportMetadata;
+use raf_core::scene::MeshAssetRef;
+
 use super::material::*;
 use super::query::*;
 use super::transform::*;
@@ -227,8 +231,24 @@ fn apply_scene_components(
                 );
             }
         }
-        let mut body: RigidBody = serde_json::from_value(value)
-            .map_err(|error| format!("{label}.rigid_body is invalid: {error}"))?;
+        let wind_area = value.get("wind_area_m2");
+        let mut body: RigidBody = if let Some(area) = wind_area.filter(|_| {
+            value.as_object().is_some_and(|body| body.len() == 1)
+        }) {
+            RigidBody {
+                wind_area_m2: serde_json::from_value(area.clone())
+                    .map_err(|error| format!("{label}.rigid_body.wind_area_m2 is invalid: {error}"))?,
+                ..node.rigid_body.clone()
+            }
+        } else {
+            let preserve_wind = wind_area.is_none();
+            let mut body: RigidBody = serde_json::from_value(value)
+                .map_err(|error| format!("{label}.rigid_body is invalid: {error}"))?;
+            if preserve_wind {
+                body.wind_area_m2 = node.rigid_body.wind_area_m2;
+            }
+            body
+        };
         body.mass = finite_component_f32(
             body.mass,
             &format!("{label}.rigid_body.mass"),
@@ -243,6 +263,12 @@ fn apply_scene_components(
         )?;
         body.velocity =
             finite_component_vec3(body.velocity, &format!("{label}.rigid_body.velocity"))?;
+        body.wind_area_m2 = finite_component_f32(
+            body.wind_area_m2,
+            &format!("{label}.rigid_body.wind_area_m2"),
+            0.0,
+            raf_core::environment::MAX_WIND_AREA_M2,
+        )?;
         node.rigid_body = body;
     }
     if let Some(value) = structured_or_json_value(command, "audio", &format!("{label}.audio"))? {
@@ -286,14 +312,7 @@ fn apply_scene_components(
             node.light = Some(light);
         }
     }
-    if let Some(value) = component_text(command, "mesh_asset") {
-        let reference = raf_core::scene::MeshAssetRef::new(value);
-        reference
-            .validate()
-            .map_err(|error| format!("{label}.mesh_asset is invalid: {error}"))?;
-        node.skin = None;
-        node.mesh_asset = Some(reference);
-    }
+    apply_mesh_asset_component(command, node, label)?;
     let surface_value = if let Some(value) = command.structured_arg("surface") {
         Some(value.clone())
     } else {
@@ -624,10 +643,8 @@ fn parse_physics_joints_component(
         .iter()
         .enumerate()
         .map(|(index, item)| {
-            let joint: raf_core::scene::joint::PhysicsJoint =
-                serde_json::from_value(item.clone()).map_err(|error| {
-                    format!("{label}.physics_joints[{index}] is invalid: {error}")
-                })?;
+            let joint: raf_core::scene::joint::PhysicsJoint = serde_json::from_value(item.clone())
+                .map_err(|error| format!("{label}.physics_joints[{index}] is invalid: {error}"))?;
             if joint.target == owner {
                 return Err(format!(
                     "{label}.physics_joints[{index}] cannot target its own owner."
@@ -640,6 +657,71 @@ fn parse_physics_joints_component(
             })
         })
         .collect()
+}
+
+fn mesh_asset_component(
+    command: &ParsedCommand,
+    label: &str,
+) -> Result<Option<MeshAssetRef>, String> {
+    if let Some(value) = command.structured_arg("mesh_asset") {
+        if value.is_null() {
+            return Ok(None);
+        }
+        let mut reference = match value {
+            Value::String(path) => MeshAssetRef::new(path.clone()),
+            Value::Object(_) => serde_json::from_value::<MeshAssetRef>(value.clone())
+                .map_err(|error| format!("{label}.mesh_asset is invalid: {error}"))?,
+            _ => {
+                return Err(format!(
+                    "{label}.mesh_asset must be a path string or a mesh_asset object."
+                ))
+            }
+        };
+        reference.path = raf_core::scene::normalize_reference(reference.path);
+        reference
+            .validate()
+            .map_err(|error| format!("{label}.mesh_asset is invalid: {error}"))?;
+        return Ok(Some(reference));
+    }
+    Ok(component_text(command, "mesh_asset").map(MeshAssetRef::new))
+}
+
+fn apply_mesh_asset_component(
+    command: &ParsedCommand,
+    node: &mut SceneNode,
+    label: &str,
+) -> Result<(), String> {
+    let Some(mut reference) = mesh_asset_component(command, label)? else {
+        return Ok(());
+    };
+    if let Some(root) = super::world::active_project_root() {
+        if let Ok(file) = asset_paths::resolve_under_project(&root, &reference.path) {
+            if file.is_file() {
+                if let Some(metadata) = ModelImportMetadata::read_for_asset_file(&file) {
+                    reference.bounds = Some([
+                        metadata.bounds.min[0],
+                        metadata.bounds.min[1],
+                        metadata.bounds.min[2],
+                        metadata.bounds.max[0],
+                        metadata.bounds.max[1],
+                        metadata.bounds.max[2],
+                    ]);
+                    reference.content_hash = Some(metadata.content_hash.clone());
+                    reference.import_scale = metadata.import_scale;
+                }
+            }
+        }
+    }
+    reference
+        .validate()
+        .map_err(|error| format!("{label}.mesh_asset is invalid: {error}"))?;
+    // Switching the mesh must invalidate the old skin and editable geometry;
+    // otherwise the renderer keeps resolving the previous asset path.
+    node.skin = None;
+    node.editable_mesh = None;
+    node.mesh_asset = Some(reference.clone());
+    node.source_asset = Some(reference.path);
+    Ok(())
 }
 
 fn component_text(command: &ParsedCommand, name: &str) -> Option<String> {

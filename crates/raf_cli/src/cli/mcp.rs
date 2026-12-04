@@ -1134,6 +1134,10 @@ pub(super) fn mcp_tools(attached: bool) -> Vec<Value> {
                 "label":{"type":"string"},
                 "input":{"description":"Inline frame array, object with frames, or project-relative file."},
                 "input_file":{"type":"string"},
+                "expect":{"type":"array","minItems":1,"maxItems":16,"items":{
+                    "type":"object","required":["path","equals"],"additionalProperties":false,
+                    "properties":{"path":{"type":"string","description":"JSON Pointer into the runtime report."},"equals":{}}
+                }},
                 "out":{"type":"string"}
             }}),
         ),

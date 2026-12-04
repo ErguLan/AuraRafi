@@ -21,12 +21,7 @@ pub struct TexturePatch<'a> {
 }
 
 impl<'a> TexturePatch<'a> {
-    pub const fn new(
-        texture: u32,
-        origin: [u32; 2],
-        size: [u32; 2],
-        rgba: &'a [u8],
-    ) -> Self {
+    pub const fn new(texture: u32, origin: [u32; 2], size: [u32; 2], rgba: &'a [u8]) -> Self {
         Self {
             texture,
             origin,
@@ -54,9 +49,7 @@ impl<'a> TexturePatch<'a> {
             .and_then(|pixels| pixels.checked_mul(4))
             .ok_or(Error::Invalid("texture patch size overflows its budget"))?;
         if self.rgba.len() as u64 != expected {
-            return Err(Error::Invalid(
-                "texture patch rows do not match its size",
-            ));
+            return Err(Error::Invalid("texture patch rows do not match its size"));
         }
         Ok(())
     }

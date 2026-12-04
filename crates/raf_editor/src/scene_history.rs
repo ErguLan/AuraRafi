@@ -7,16 +7,30 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use raf_core::scene::SceneGraph;
 
 const DEFAULT_MAX_HISTORY: usize = 128;
+/// Snapshots are whole graphs. A count-only cap let a large project retain
+/// hundreds of megabytes of undo state and could exhaust memory during a
+/// command burst. The estimate is deliberately conservative and cheap; exact
+/// serialization is already reserved for save/dirty identity.
+const DEFAULT_MAX_HISTORY_BYTES: usize = 96 * 1024 * 1024;
+const NODE_BYTES_ESTIMATE: usize = 4096;
+const SCENE_BYTES_BASE: usize = 16 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct SceneHistory {
-    undo: Vec<SceneGraph>,
-    redo: Vec<SceneGraph>,
+    /// Snapshots are shared so the attached-undo token and the editor history
+    /// can retain the same scene instead of cloning it twice.
+    undo: Vec<Arc<SceneGraph>>,
+    redo: Vec<Arc<SceneGraph>>,
+    undo_bytes: Vec<usize>,
+    redo_bytes: Vec<usize>,
+    resident_bytes: usize,
     max_history: usize,
+    max_bytes: usize,
 }
 
 impl Default for SceneHistory {
@@ -30,13 +44,20 @@ impl SceneHistory {
         Self {
             undo: Vec::new(),
             redo: Vec::new(),
+            undo_bytes: Vec::new(),
+            redo_bytes: Vec::new(),
+            resident_bytes: 0,
             max_history: max_history.max(1),
+            max_bytes: DEFAULT_MAX_HISTORY_BYTES,
         }
     }
 
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();
+        self.undo_bytes.clear();
+        self.redo_bytes.clear();
+        self.resident_bytes = 0;
     }
 
     pub fn can_undo(&self) -> bool {
@@ -49,12 +70,45 @@ impl SceneHistory {
 
     /// Stores the state before a successful mutation and starts a new branch.
     pub fn record_before(&mut self, scene: SceneGraph) {
+        self.record_shared(Arc::new(scene));
+    }
+
+    /// Stores an already shared snapshot without cloning the graph.
+    pub fn record_shared(&mut self, scene: Arc<SceneGraph>) {
+        let bytes = estimated_bytes(&scene);
+        self.drop_redo();
         self.undo.push(scene);
-        self.redo.clear();
-        if self.undo.len() > self.max_history {
-            let overflow = self.undo.len() - self.max_history;
-            self.undo.drain(0..overflow);
+        self.undo_bytes.push(bytes);
+        self.resident_bytes = self.resident_bytes.saturating_add(bytes);
+        self.prune();
+    }
+
+    fn drop_redo(&mut self) {
+        for bytes in self.redo_bytes.drain(..) {
+            self.resident_bytes = self.resident_bytes.saturating_sub(bytes);
         }
+        self.redo.clear();
+    }
+
+    fn prune(&mut self) {
+        while self.undo.len() > self.max_history
+            || (self.undo.len() > 1 && self.resident_bytes > self.max_bytes)
+        {
+            if self.undo.is_empty() {
+                break;
+            }
+            self.undo.remove(0);
+            let bytes = self.undo_bytes.remove(0);
+            self.resident_bytes = self.resident_bytes.saturating_sub(bytes);
+        }
+    }
+
+    /// Stores a snapshot for a caller that already knows the graph changed.
+    ///
+    /// Command executors report the changed flag directly, so re-serializing
+    /// the whole scene here only duplicated main-thread work.
+    pub fn record_known_change(&mut self, before: SceneGraph) {
+        self.record_before(before);
     }
 
     /// Records a snapshot only when the editor-visible graph actually changed.
@@ -83,8 +137,13 @@ impl SceneHistory {
         let Some(previous) = self.undo.pop() else {
             return false;
         };
-        self.redo.push(current.clone());
-        *current = previous;
+        let previous_bytes = self.undo_bytes.pop().unwrap_or(0);
+        self.resident_bytes = self.resident_bytes.saturating_sub(previous_bytes);
+        let current_bytes = estimated_bytes(current);
+        self.redo.push(Arc::new(current.clone()));
+        self.redo_bytes.push(current_bytes);
+        self.resident_bytes = self.resident_bytes.saturating_add(current_bytes);
+        *current = (*previous).clone();
         true
     }
 
@@ -92,13 +151,25 @@ impl SceneHistory {
         let Some(next) = self.redo.pop() else {
             return false;
         };
-        self.undo.push(current.clone());
-        if self.undo.len() > self.max_history {
-            self.undo.remove(0);
-        }
-        *current = next;
+        let next_bytes = self.redo_bytes.pop().unwrap_or(0);
+        self.resident_bytes = self.resident_bytes.saturating_sub(next_bytes);
+        let current_bytes = estimated_bytes(current);
+        self.undo.push(Arc::new(current.clone()));
+        self.undo_bytes.push(current_bytes);
+        self.resident_bytes = self.resident_bytes.saturating_add(current_bytes);
+        self.prune();
+        *current = (*next).clone();
         true
     }
+}
+
+fn estimated_bytes(scene: &SceneGraph) -> usize {
+    SCENE_BYTES_BASE.saturating_add(
+        scene
+            .iter()
+            .count()
+            .saturating_mul(NODE_BYTES_ESTIMATE),
+    )
 }
 
 pub(crate) fn scene_fingerprint(scene: &SceneGraph) -> u64 {

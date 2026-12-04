@@ -4,6 +4,7 @@ use raf_core::project::ProjectType;
 use raf_ui::UiWindowCommand;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
+use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::WindowId;
 
 use crate::native_studio::NativeStudioSurface;
@@ -24,6 +25,29 @@ impl NativeEditorApplication {
         let Some(window) = self.window.clone() else {
             return;
         };
+        if self.input.snapshot().modifiers.alt && !self.settings_open
+            && !self.exit_confirmation_open
+        {
+            if let WindowEvent::KeyboardInput { event, .. } = &event {
+                if event.state == ElementState::Pressed && !event.repeat {
+                    match event.physical_key {
+                        PhysicalKey::Code(KeyCode::ArrowLeft) if self.agents_open => {
+                            self.apply_agent_workspace_intents(vec![
+                                crate::agent_workspace_surface_host::AgentWorkspaceIntent::Back,
+                            ]);
+                            return;
+                        }
+                        PhysicalKey::Code(KeyCode::ArrowRight)
+                            if !self.agents_open && self.agents_forward.is_some() =>
+                        {
+                            self.open_agents(None);
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
 
         match event {
             WindowEvent::CloseRequested => {

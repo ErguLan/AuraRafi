@@ -50,7 +50,29 @@ Press Play manually to run an isolated scene; Stop leaves the authored scene
 unchanged. Runtime input requires focus in the runtime view. Editing source is
 not the same as starting Play, and Play does not rebuild the Rust engine.
 
-## 2. Owner is not parent
+## 2. Console output from scripts
+
+Use the shared script logging functions instead of writing only to an external
+terminal:
+
+```rhai
+log("inventory opened");
+warn("target has no controller");
+error("save request was rejected");
+```
+
+`print` and `log` are informational, `warn` is a warning and `error` is an
+error. Every line reaches the editor Console and the runtime inline console with
+the script path and lifecycle hook that produced it. The runtime console has an
+All / Scripts / Errors filter. Lines are bounded and chronological; a single
+line is capped before it can grow the log without limit.
+
+The log carries the authored script path and hook, not an invented source line.
+If you need to locate a failure, start from the reported path and hook and then
+inspect the script. General editor notices stay in the editor Console; they are
+not mixed into the runtime script view unless the runtime emitted them.
+
+## 3. Owner is not parent
 
 ```rhai
 let me = owner();
@@ -68,7 +90,7 @@ prefer an Inspector reference over embedding a name in the source.
 `self_node()` and `script.parent` still work for old files, but new code should
 use `owner()`. These functions are AuraRafi's API, not native Rhai syntax.
 
-## 3. Assign another object without hardcoded names
+## 4. Assign another object without hardcoded names
 
 Add a parameter called `target` to the attachment and change its type to Entity.
 Choose an object from the reference selector. The selector shows up to 256 scene
@@ -93,7 +115,7 @@ names. Inspector > Components > Variables exposes shared entity values.
 An attachment override wins over a shared value; a missing override can read
 that shared value. Private `let` state belongs to one attachment.
 
-## 4. Configure a runtime camera
+## 5. Configure a runtime camera
 
 For a fixed camera, add the Camera component to an authored entity and use
 **Use as startup camera**. This sets one project reference, not a special class
@@ -122,7 +144,7 @@ radians, camera FOV is degrees. Do not pass Inspector Euler degrees as radians.
 For a black/empty view, first inspect the active camera, position/orientation,
 clip range and authored background; a valid reference alone proves none of those.
 
-## 5. Compose behaviors and reactions
+## 6. Compose behaviors and reactions
 
 Attach multiple sources to one entity. Each has independent private state;
 shared properties and local events are explicit communication channels.
@@ -145,7 +167,7 @@ the emitter's `receiver` Entity parameter to your receiver; neither file searche
 for a mandatory object name. See [Behavior runtime](BEHAVIOR_RUNTIME.md) for
 payload limits, tags, queries and scheduling. Avoid scene-wide scans every tick.
 
-## 6. Reuse a hierarchy as a prefab
+## 7. Reuse a hierarchy as a prefab
 
 Select the root of your authored subtree. In Components > Behaviors > Reusable
 subtree, enter an assets-relative filename ending in `.prefab.ron` and choose
@@ -169,7 +191,7 @@ of this implementation. Instantiation participates in scene Undo; capturing an
 asset file does not. Existing files are never overwritten. Startup-camera project
 selection is not changed by creating a copy.
 
-## 7. Nodes and C++
+## 8. Nodes and C++
 
 Global session Nodes have no implicit owner. Resolve an explicit entity with
 Get Entity. To read its shared Entity variable, connect it to Entity Reference,
@@ -187,7 +209,7 @@ interfaces are prepared without installing any tools. A compiler alone cannot
 enable these languages: a concrete executor, guest ABI and Play loader
 integration are still required. Keep using Rhai and Nodes for authored behavior.
 
-## 8. Input, progress and saved worlds
+## 9. Input, progress and saved worlds
 
 [Runtime Services](RUNTIME_SERVICES.md) covers input axes, relative mouse/cursor,
 filtered AABB queries, progress slots and saved-world transitions. Configure
@@ -195,6 +217,32 @@ policy in Project Settings > Game progress; define game rules in your scripts.
 The optional [progress example](../examples/runtime/progress_checkpoint.rhai)
 explicitly waits for load completion and only writes when requested. A queued
 write is not a completed save; a loaded record does not restore entities itself.
+
+## World wind
+
+In **Hierarchy → Lighting → Wind**, enable wind and set its heading, speed
+and gusts. Zero degrees points toward world +Z and 90° toward +X. Dynamic
+bodies participate in Play with advanced physics, **Affect physics** enabled
+and a positive **Aerodynamic area** in square meters. Wind works in any scene.
+
+Rhai can sample air velocity in world-space meters per second, or override
+the scene's wind for the current run. For a script attached to a dynamic body:
+
+```rhai
+fn on_start() {
+    set_environment("wind.enabled", true);
+    set_wind_direction([1.0, 0.0, 0.0]);
+    set_wind_speed(8.0);
+    let body = owner();
+    body.set_wind_response(0.8);
+    let air = get_wind_at([0.0, 2.0, 0.0]);
+}
+```
+
+Use `set_environment_batch` to configure `wind.gust_mps`, `wind.gust_hz` and
+`wind.affects_physics` together. Authoring clients use `lighting.inspect` and
+`lighting.set` for the same properties. To opt an existing body in, update it
+with `rigid_body: {"wind_area_m2": 0.8}`.
 
 ## Troubleshooting and boundaries
 

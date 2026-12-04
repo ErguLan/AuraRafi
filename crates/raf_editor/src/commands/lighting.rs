@@ -5,6 +5,14 @@ use raf_core::{
     scene::SceneGraph,
 };
 use serde_json::{json, Map, Value};
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WindSampleQuery {
+    position: [f32; 3],
+    #[serde(default)]
+    seconds: f32,
+}
 pub fn execute(command: &ParsedCommand, scene: &mut SceneGraph) -> CommandOutput {
     match execute_inner(command, scene) {
         Ok(output) => output,
@@ -32,8 +40,26 @@ fn execute_inner(command: &ParsedCommand, scene: &mut SceneGraph) -> Result<Comm
                 json!({"property":p.path,"schema":kind})
             })
             .collect();
-        return Ok(CommandOutput::info("Lighting", vec!["World environment; angles in radians, time in seconds. One directional shadow map; GPU 256/512/1024, CPU capped at 256. Hard: one comparison; Soft: four in optimized_current, nine in optimized_improved. Shadow distance/bias use world units. Improved adds an optional budget-admitted five-tap scene filter, not FXAA/MSAA.".into()],
-            json!({"environment":before,"properties":properties,"scope":"world","technologies":["optimized_current","optimized_improved"],"shadows_supported":true,"shadow_resolutions":[256,512,1024],"shadow_cpu_max_resolution":256,"shadow_transparent_casters":false,"shadow_soft_filter_taps":{"optimized_current":4,"optimized_improved":9},"optimized_filter":{"samples":5,"extra_rgba8_targets":1,"max_bytes":67108864,"graphics_budget_fraction":0.0625,"budget_denial":"skip_filter_and_report"}})));
+        let mut data = json!({"environment":before,"properties":properties,"scope":"world","technologies":["optimized_current","optimized_improved"],"shadows_supported":true,"shadow_resolutions":[256,512,1024],"shadow_cpu_max_resolution":256,"shadow_transparent_casters":false,"shadow_soft_filter_taps":{"optimized_current":4,"optimized_improved":9},"optimized_filter":{"samples":5,"extra_rgba8_targets":1,"max_bytes":67108864,"graphics_budget_fraction":0.0625,"budget_denial":"skip_filter_and_report"}});
+        let sample = if let Some(value) = command.structured_arg("wind_sample") {
+            Some(serde_json::from_value::<WindSampleQuery>(value.clone()))
+        } else {
+            command.arg("wind_sample").map(serde_json::from_str::<WindSampleQuery>)
+        };
+        if let Some(query) = sample {
+            let query = query.map_err(|error| format!("Invalid wind_sample: {error}"))?;
+            let position = glam::Vec3::from_array(query.position);
+            if !position.is_finite() || !query.seconds.is_finite() || query.seconds < 0.0 {
+                return Err("Wind sample requires a finite position and non-negative simulation time.".into());
+            }
+            data["wind_sample"] = json!({
+                "source": "authored",
+                "position": query.position,
+                "seconds": query.seconds,
+                "velocity_mps": before.wind.velocity_at(position, f64::from(query.seconds)).to_array(),
+            });
+        }
+        return Ok(CommandOutput::info("Lighting", vec!["World environment. Sun angles use radians; wind uses degrees and meters per second. One directional shadow map; GPU 256/512/1024, CPU capped at 256. Hard: one comparison; Soft: four in optimized_current, nine in optimized_improved. Shadow distance/bias use world units. Improved adds an optional budget-admitted five-tap scene filter, not FXAA/MSAA.".into()], data));
     }
     let next = match command.name.as_str() {
         "lighting.set" => {
@@ -70,7 +96,7 @@ fn execute_inner(command: &ParsedCommand, scene: &mut SceneGraph) -> Result<Comm
                     defaults.get_property(path)?,
                 )]))?
             } else {
-                defaults
+                EnvironmentSettings { wind: before.wind, ..defaults }
             }
         }
         _ => return Err(format!("Unknown lighting command: {}", command.name)),

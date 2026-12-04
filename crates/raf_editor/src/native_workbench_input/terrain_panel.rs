@@ -119,6 +119,14 @@ impl NativeGameWorkbench {
                 self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                 true
             }
+            "terrain.panel.paint.install-starter" => {
+                intents.push(NativeWorkbenchIntent::Terrain(
+                    crate::terrain_panel::TerrainPanelAction::InstallStarterPalette {
+                        reference: self.terrain_reference(),
+                    },
+                ));
+                true
+            }
             "terrain.panel.paint" | "terrain.panel.paint.fill" => {
                 let fill = name == "terrain.panel.paint.fill";
                 let reference = self.terrain_reference();
@@ -490,7 +498,13 @@ impl NativeGameWorkbench {
             noise_frequency: sculpt.noise_frequency(),
             noise_seed: sculpt.noise_seed(),
             terrace_step_m: sculpt.terrace_step_m(),
+            preset: self.terrain_workspace.stamp_preset().map(str::to_string),
         }
+    }
+
+    /// Relief preset armed for the next stamp, when any.
+    pub(crate) fn terrain_stamp_preset(&self) -> Option<&str> {
+        self.terrain_workspace.stamp_preset()
     }
 
     /// Builds a region request from the panel bounds and the captured
@@ -572,10 +586,19 @@ impl NativeGameWorkbench {
     ) -> bool {
         if let Some(slug) = name.strip_prefix("terrain.tool.") {
             if let Some(tool) = TerrainTool::from_slug(slug) {
+                // An explicit tool choice leaves stamp mode. The relief card
+                // re-arms it with the preset the author picked.
+                self.clear_terrain_stamp();
+                if tool == TerrainTool::Select {
+                    if self.terrain_workspace.exit_sculpt() {
+                        self.terrain_motion.set_target(0.0);
+                        self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                    }
+                    return true;
+                }
                 if self.terrain_workspace.set_tool(tool) {
                     self.terrain_workspace.enter_sculpt();
-                    self.terrain_panel
-                        .set_section(workspace_section_for(tool));
+                    self.terrain_panel.set_section(workspace_section_for(tool));
                     self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                 }
                 return true;
@@ -598,11 +621,24 @@ impl NativeGameWorkbench {
             return true;
         }
         if let Some(slug) = name.strip_prefix("terrain.panel.preset.") {
-            self.terrain_workspace
-                .set_selected_preset(Some(slug.to_string()));
-            self.terrain_panel
-                .set_selected_preset(Some(slug.to_string()));
-            self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+            if crate::terrain_workspace::preset_by_id(slug).is_some() {
+                // A preset card arms one relief stamp: the next click applies
+                // `terrain.sculpt preset=<id>` at the hit, with one undo entry.
+                self.terrain_workspace
+                    .set_selected_preset(Some(slug.to_string()));
+                self.terrain_panel
+                    .set_selected_preset(Some(slug.to_string()));
+                self.terrain_workspace.set_tool(TerrainTool::Raise);
+                self.terrain_workspace.enter_sculpt();
+                if self.terrain_panel.reference().trim().is_empty() {
+                    if let Some(root) = self.terrain_root.as_ref() {
+                        self.terrain_panel.set_reference(root.asset.clone());
+                    }
+                }
+                self.terrain_panel.set_section(TerrainPanelSection::Sculpt);
+                self.terrain_motion.set_target(1.0);
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+            }
             return true;
         }
         if let Some(slug) = name.strip_prefix("terrain.panel.region.shape.") {
@@ -653,7 +689,8 @@ impl NativeGameWorkbench {
         }
         match name {
             "terrain.panel.region.points.apply" => {
-                let action = self.region_action(crate::terrain_region::TerrainRegionOperation::Split);
+                let action =
+                    self.region_action(crate::terrain_region::TerrainRegionOperation::Split);
                 intents.push(NativeWorkbenchIntent::Terrain(action));
                 self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                 true
@@ -682,6 +719,30 @@ impl NativeGameWorkbench {
                 }
                 true
             }
+            "terrain.sculpt.exit" => {
+                self.clear_terrain_stamp();
+                if self.terrain_workspace.exit_sculpt() {
+                    self.terrain_motion.set_target(0.0);
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                true
+            }
+            "terrain.stamp.cancel" => {
+                self.clear_terrain_stamp();
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                true
+            }
+            "terrain.brush.undo" | "terrain.brush.redo" => {
+                let reference = self.terrain_reference();
+                intents.push(NativeWorkbenchIntent::Terrain(
+                    crate::terrain_panel::TerrainPanelAction::Undo {
+                        reference,
+                        forward: name == "terrain.brush.redo",
+                    },
+                ));
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                true
+            }
             "terrain.sculpt.toggle" => {
                 if let Some(reference) = self.toggle_terrain_sculpt() {
                     intents.push(NativeWorkbenchIntent::Terrain(
@@ -691,6 +752,14 @@ impl NativeGameWorkbench {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// Drops the armed relief stamp and keeps the current brush tool.
+    pub(crate) fn clear_terrain_stamp(&mut self) {
+        if self.terrain_workspace.clear_selected_preset() {
+            self.terrain_panel.set_selected_preset(None);
+            self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
         }
     }
 
@@ -726,9 +795,7 @@ impl NativeGameWorkbench {
 }
 
 /// Resolves the region operation requested by a Region section command.
-fn region_operation_for(
-    name: &str,
-) -> Option<crate::terrain_region::TerrainRegionOperation> {
+fn region_operation_for(name: &str) -> Option<crate::terrain_region::TerrainRegionOperation> {
     use crate::terrain_region::TerrainRegionOperation;
     match name {
         "terrain.panel.region.apply" => Some(TerrainRegionOperation::Create),
@@ -789,4 +856,3 @@ fn falloff_from_slug(slug: &str) -> Option<TerrainBrushFalloff> {
         _ => None,
     }
 }
-

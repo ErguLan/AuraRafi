@@ -241,10 +241,20 @@ fn prefixed_dependencies(dependencies: &[ModelDependency], package: &str) -> Vec
 }
 
 fn prefix_reference(package: &str, reference: &str) -> String {
-    if package.is_empty() || reference.starts_with("embedded:") {
-        reference.to_string()
+    // Imported materials sometimes already carry the package directory (or a
+    // project-relative "models/..." path). Prefixing those again produced
+    // models/x/models/x/... references that the renderer could not resolve.
+    let normalized = raf_core::scene::normalize_reference(reference.to_string());
+    if package.is_empty()
+        || normalized.is_empty()
+        || normalized.starts_with("embedded:")
+        || normalized == package
+        || normalized.starts_with(&format!("{package}/"))
+        || normalized.starts_with("models/")
+    {
+        normalized
     } else {
-        format!("{package}/{reference}")
+        format!("{package}/{normalized}")
     }
 }
 

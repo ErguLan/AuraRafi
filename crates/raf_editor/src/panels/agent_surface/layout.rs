@@ -20,10 +20,12 @@ pub(super) const MESSAGE_TEXT_CHUNK_CHARS: usize = 768;
 pub(super) const MESSAGE_TEXT_CHUNK_LINES: usize = 32;
 pub(super) const MESSAGE_TEXT_TILE_GAP: f32 = 2.0;
 pub(super) const MESSAGE_TEXT_TILE_OVERSCAN: f32 = 180.0;
-pub(super) const MESSAGE_CARD_CHROME_HEIGHT: f32 = 76.0;
+pub(super) const MESSAGE_CARD_CHROME_HEIGHT: f32 = 60.0;
 pub(super) const HISTORY_OVERSCAN: usize = 3;
 pub(super) const HISTORY_VIEWPORT_ESTIMATE: f32 = 460.0;
 pub(super) const MESSAGE_WIDTH_RATIO: f32 = 0.78;
+pub(super) const MESSAGE_COLUMN_MAX_WIDTH: f32 = 680.0;
+pub(super) const USER_MESSAGE_MAX_WIDTH: f32 = 560.0;
 pub(super) const PLAN_REVIEW_HEIGHT: f32 = 388.0;
 pub(super) const PLAN_REVIEW_TREE_ROWS: usize = 8;
 
@@ -33,13 +35,18 @@ pub(super) enum AgentSurfaceVariant {
     Dock,
 }
 
-pub(super) const DOCK_TOOL_ROW_HEIGHT: f32 = 34.0;
-pub(super) const DOCK_TOOL_ROW_GAP: f32 = 4.0;
+pub(super) const DOCK_TOOL_ROW_HEIGHT: f32 = 22.0;
+pub(super) const DOCK_TOOL_ROW_GAP: f32 = 2.0;
+pub(super) const ACTIVITY_GROUP_HEIGHT: f32 = 28.0;
 pub(super) const DOCK_MESSAGE_CHROME_HEIGHT: f32 = 50.0;
-pub(super) const DOCK_COMPOSER_HEIGHT: f32 = 132.0;
+pub(super) const DOCK_COMPOSER_HEIGHT: f32 = 120.0;
 pub(super) const APPROVAL_COMPOSER_HEIGHT: f32 = 208.0;
 pub(super) const REVIEW_CHIP_WIDTH: f32 = 148.0;
-pub(super) const SESSION_DOT_SIZE: f32 = 7.0;
+pub(super) const SESSION_DOT_SIZE: f32 = 6.0;
+pub(super) const SESSION_ROW_HEIGHT: f32 = 30.0;
+pub(super) const SIDEBAR_HEADER_HEIGHT: f32 = 40.0;
+pub(super) const SIDEBAR_CTA_HEIGHT: f32 = 30.0;
+pub(super) const HEADER_HEIGHT: f32 = 44.0;
 
 pub(super) fn message_chrome_height(variant: AgentSurfaceVariant) -> f32 {
     match variant {
@@ -86,11 +93,22 @@ pub(super) fn build_header(
         .with_layout(UiLayout {
             flow: UiFlow::Row,
             align_items: UiAlign::Center,
-            gap: 8.0,
-            padding: UiSpacing::xy(12.0, 7.0),
-            ..UiLayout::fixed(0.0, 52.0).with_width_mode(UiSizeMode::Fill)
-        })
-        .with_child(icon_button(
+            gap: 6.0,
+            padding: UiSpacing::xy(12.0, 5.0),
+            ..UiLayout::fixed(0.0, HEADER_HEIGHT).with_width_mode(UiSizeMode::Fill)
+        });
+    let compact = variant == AgentSurfaceVariant::Dock && !panel.dock_classic;
+    if variant == AgentSurfaceVariant::Dock {
+        let label = if compact { "agent.dock.open_chat" } else { "agent.dock.open_quick" };
+        header = header.with_child(icon_button(
+            "agent.dock.toggle",
+            if compact { UiIconId::Menu } else { UiIconId::Agent },
+            label,
+            "agent.dock.toggle",
+        ));
+    }
+    if !compact {
+        header = header.with_child(icon_button(
             "agent.sidebar.toggle",
             if panel.sidebar_open {
                 UiIconId::ChevronLeft
@@ -100,7 +118,8 @@ pub(super) fn build_header(
             "app.agent_sessions",
             "agent.sidebar.toggle",
         ));
-    if width >= 420.0 {
+    }
+    if !compact && width >= 520.0 {
         header = header.with_child(
             UiNode::new("agent.header.icon", UiNodeKind::Image)
                 .with_icon(UiIcon::new(UiIconId::Agent).with_size(UiIconSize::Small))
@@ -110,7 +129,11 @@ pub(super) fn build_header(
     if width >= 360.0 {
         header = header.with_child(
             UiNode::new("agent.header.title", UiNodeKind::Label)
-                .with_text_value(title)
+                .with_text_value(if compact {
+                    t("agent.dock.quick_title", settings.language)
+                } else {
+                    title
+                })
                 .with_text_overflow(UiTextOverflow::Ellipsis)
                 .with_text_style(UiTextStyle::panel_title(tokens.text))
                 .with_layout(UiLayout {
@@ -120,21 +143,22 @@ pub(super) fn build_header(
                 }),
         );
     }
-    header = header
-        .with_child(model_selector_button(
-            "agent.model.trigger",
-            &model_label,
-            &provider_label,
-            panel.model_menu_open,
-            model_width,
-        ))
-        .with_child(mode_selector_button(
+    header = header.with_child(model_selector_button(
+        "agent.model.trigger",
+        &model_label,
+        &provider_label,
+        panel.model_menu_open,
+        model_width,
+    ));
+    if width >= 440.0 {
+        header = header.with_child(mode_selector_button(
             "agent.mode.trigger",
             settings,
             mode_key,
             panel.mode_menu_open,
             mode_width,
         ));
+    }
     if variant == AgentSurfaceVariant::Dock
         && width >= 560.0
         && settings.agent_mode != AgentMode::Active
@@ -221,31 +245,29 @@ pub(super) fn status_label(
     UiNode::new(id, UiNodeKind::Label)
         .with_class("agent-status")
         .with_text_key(key)
-        .with_text_style(UiTextStyle::body(tokens.text_muted))
-        .with_text_overflow(UiTextOverflow::Wrap)
+        .with_text_style(UiTextStyle::button(tokens.text_muted))
+        .with_text_overflow(UiTextOverflow::Ellipsis)
         .with_icon(UiIcon::new(icon).with_size(UiIconSize::Small))
+        .with_tooltip_key(key)
+        .with_accessibility_label_key(key)
         .with_layout(UiLayout {
-            padding: UiSpacing::xy(8.0, 5.0),
-            ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+            gap: 6.0,
+            padding: UiSpacing::xy(8.0, 4.0),
+            min_size: [0.0, 26.0],
+            max_size: [420.0, 34.0],
+            ..UiLayout::fit_content()
         })
 }
 
-pub(super) fn selector_widths_with_variant(width: f32, variant: AgentSurfaceVariant) -> (f32, f32) {
-    if variant == AgentSurfaceVariant::Dock {
-        if width < 360.0 {
-            (108.0, 112.0)
-        } else if width < 560.0 {
-            (116.0, 104.0)
-        } else {
-            (118.0, 102.0)
-        }
-    } else if width < 360.0 {
-        (108.0, 112.0)
-    } else if width < 560.0 {
-        (132.0, 116.0)
-    } else {
-        (168.0, 124.0)
-    }
+pub(super) fn selector_widths_with_variant(
+    width: f32,
+    _variant: AgentSurfaceVariant,
+) -> (f32, f32) {
+    // Fixed selectors keep the header rhythm stable while the title absorbs
+    // the remaining width. The trigger itself ellipsizes long model ids. When
+    // the mode selector is hidden, the popup math reserves no space for it, so
+    // the model menu stays anchored to its trigger.
+    (112.0, if width < 440.0 { 0.0 } else { 128.0 })
 }
 
 pub(super) fn icon_button(id: &str, icon: UiIconId, tooltip_key: &str, command: &str) -> UiNode {
@@ -277,14 +299,16 @@ pub(super) fn action_button(id: &str, text_key: &str, command: &str, primary: bo
         .with_event(UiEventBinding::command(UiEventKind::Click, command))
 }
 
-pub(super) fn copy_message_button(id: String, text: &str) -> UiNode {
+pub(super) fn copy_message_button(palette: StudioUiPalette, id: String, text: &str) -> UiNode {
+    let tokens = crate::agent_workspace_surface::workspace_tokens(palette);
     UiNode::new(id, UiNodeKind::Button)
         .with_class("agent-copy-button")
-        .with_layout(UiLayout {
-            padding: UiSpacing::xy(8.0, 4.0),
-            ..UiLayout::fit_content()
-        })
-        .with_text_key("app.agent_copy")
+        .with_layout(UiLayout::fixed(24.0, 24.0))
+        .with_icon(
+            UiIcon::new(UiIconId::Copy)
+                .with_size(UiIconSize::Small)
+                .with_tint(tokens.text_muted),
+        )
         .with_tooltip_key("app.agent_copy")
         .with_accessibility_label_key("app.agent_copy")
         .with_accessibility_role(UiAccessibilityRole::Button)
@@ -357,31 +381,24 @@ pub(super) fn agent_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
                 tokens.border,
                 tokens.text,
                 1.0,
-                0.0,
+                10.0,
             ),
-            style(
-                "agent-input",
-                tokens.surface_alt,
-                tokens.border,
-                tokens.text,
-                1.0,
-                4.0,
-            ),
+            style("agent-input", [0; 4], [0; 4], tokens.text, 0.0, 8.0),
             style(
                 "agent-status",
                 tokens.surface_alt,
-                tokens.border,
+                [0; 4],
                 tokens.text_muted,
-                1.0,
-                4.0,
+                0.0,
+                6.0,
             ),
             style(
                 "agent-live-activity",
                 tokens.surface_alt,
-                tokens.accent,
+                [0; 4],
                 tokens.text,
-                1.0,
-                5.0,
+                0.0,
+                6.0,
             ),
             style(
                 "agent-tool-call-warning",
@@ -434,10 +451,10 @@ pub(super) fn agent_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
             style(
                 "agent-message-user",
                 tokens.surface_raised,
-                tokens.accent,
+                tokens.border,
                 tokens.text,
-                0.0,
-                6.0,
+                1.0,
+                8.0,
             ),
             style(
                 "agent-message-tool",
@@ -505,11 +522,43 @@ pub(super) fn agent_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
             ),
             style(
                 "agent-copy-button",
-                tokens.surface_alt,
-                tokens.border,
+                [0; 4],
+                [0; 4],
                 tokens.text_muted,
-                1.0,
+                0.0,
                 4.0,
+            ),
+            style(
+                "agent-new-chat",
+                tokens.surface_raised,
+                tokens.border,
+                tokens.text,
+                1.0,
+                7.0,
+            ),
+            style(
+                "agent-session-delete",
+                [0; 4],
+                [0; 4],
+                tokens.text_muted,
+                0.0,
+                4.0,
+            ),
+            style(
+                "agent-activity-group",
+                [0; 4],
+                [0; 4],
+                tokens.text_muted,
+                0.0,
+                0.0,
+            ),
+            style(
+                "agent-send-button",
+                tokens.accent,
+                tokens.accent_hot,
+                tokens.background,
+                0.0,
+                15.0,
             ),
             style(
                 "agent-selector",
@@ -519,21 +568,14 @@ pub(super) fn agent_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
                 1.0,
                 4.0,
             ),
-            style(
-                "agent-session",
-                tokens.surface,
-                tokens.border,
-                tokens.text_muted,
-                0.0,
-                4.0,
-            ),
+            style("agent-session", [0; 4], [0; 4], tokens.text_muted, 0.0, 6.0),
             style(
                 "agent-session-active",
                 tokens.surface_raised,
-                tokens.accent,
+                [0; 4],
                 tokens.text,
                 0.0,
-                4.0,
+                6.0,
             ),
             style(
                 "agent-menu-item",
@@ -567,21 +609,14 @@ pub(super) fn agent_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
                 0.0,
                 0.0,
             ),
-            style(
-                "agent-tool-row",
-                tokens.surface_alt,
-                tokens.border,
-                tokens.text,
-                0.0,
-                6.0,
-            ),
+            style("agent-tool-row", [0; 4], [0; 4], tokens.text, 0.0, 0.0),
             style(
                 "agent-tool-chip",
                 tokens.surface_raised,
-                tokens.border,
+                [0; 4],
                 tokens.text_muted,
                 0.0,
-                8.0,
+                4.0,
             ),
             style(
                 "agent-review-on",
@@ -708,6 +743,36 @@ pub(super) fn agent_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
                 tokens.focus,
             ),
             state_patch(
+                "agent-new-chat",
+                UiStyleRuleState::Hovered,
+                tokens.surface_raised,
+                tokens.accent_hot,
+            ),
+            state_patch(
+                "agent-new-chat",
+                UiStyleRuleState::Focused,
+                tokens.surface_raised,
+                tokens.focus,
+            ),
+            state_patch(
+                "agent-send-button",
+                UiStyleRuleState::Hovered,
+                tokens.accent_hot,
+                tokens.accent_hot,
+            ),
+            state_patch(
+                "agent-send-button",
+                UiStyleRuleState::Focused,
+                tokens.accent_hot,
+                tokens.focus,
+            ),
+            state_patch(
+                "agent-session-delete",
+                UiStyleRuleState::Hovered,
+                tokens.surface_raised,
+                tokens.accent_hot,
+            ),
+            state_patch(
                 "agent-menu-item",
                 UiStyleRuleState::Selected,
                 tokens.surface_alt,
@@ -717,6 +782,16 @@ pub(super) fn agent_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
                 UiStyleSelector::Class("agent-button-primary".to_string()),
                 UiStylePatch {
                     text: Some(tokens.background),
+                    ..UiStylePatch::default()
+                },
+            )
+            .when(UiStyleRuleState::Disabled),
+            UiStyleRule::new(
+                UiStyleSelector::Class("agent-send-button".to_string()),
+                UiStylePatch {
+                    fill: Some(tokens.surface_raised),
+                    border: Some(tokens.border),
+                    border_width: Some(1.0),
                     ..UiStylePatch::default()
                 },
             )

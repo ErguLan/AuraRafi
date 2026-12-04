@@ -171,7 +171,15 @@ impl NativeGameWorkbench {
                 return true;
             }
             "console.filter.all" => {
-                if self.console.set_filter_level(None) {
+                let level_changed = self.console.set_filter_level(None);
+                let scripts_changed = self.console.set_script_filter(false);
+                if level_changed || scripts_changed {
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                return true;
+            }
+            "console.filter.scripts" => {
+                if self.console.toggle_script_filter() {
                     self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                 }
                 return true;

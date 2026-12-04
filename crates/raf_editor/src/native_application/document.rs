@@ -21,7 +21,7 @@ use crate::native_studio::{remember_project, NativeStudioSurface};
 use crate::panels::exit_confirmation_surface_host::ExitConfirmationAction;
 
 use super::layout::project_layout_request;
-use super::{native_environment, native_palette, NativeEditorApplication};
+use super::{native_environment, NativeEditorApplication};
 
 pub(super) fn switch_session_documents(
     project: &Project,
@@ -185,12 +185,13 @@ impl NativeEditorApplication {
         if !self.exit_confirmation_surface.is_some() {
             return None;
         }
+        let palette = self.app_palette();
         let Some(runtime) = self.runtime.as_mut() else {
             return None;
         };
         let rect = runtime.layout().window;
         let surface = self.exit_confirmation_surface.as_mut()?;
-        surface.sync(native_palette(self.settings_state.theme), rect);
+        surface.sync(palette, rect);
         surface.set_environment(native_environment(
             &self.settings_state,
             [rect.width, rect.height],
@@ -347,8 +348,8 @@ impl NativeEditorApplication {
             workbench.set_runtime_notice(None);
             workbench.bind_agent_workspace(panel, asset_tools, save);
             workbench.set_agent_sessions(&project, sessions);
-            workbench.set_engine_settings(self.settings_state.clone());
             workbench.set_project_info(project.name.clone(), project.project_type);
+            workbench.set_engine_settings(self.settings_state.clone());
         }
         self.project = Some(project);
         if project_type == ProjectType::Electronics {

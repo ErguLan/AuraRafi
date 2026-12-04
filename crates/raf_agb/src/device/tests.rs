@@ -169,7 +169,10 @@ fn raster_uniform_bytes_match_the_shader_frame() {
     assert_eq!(size_of::<RasterUniforms>(), 64 + 6 * 16 + 64 * 16 + 16 + 32);
     assert_eq!(size_of::<RasterUniforms>(), 1232);
     // Direct3D 12 rounds the constant-buffer view to 256-byte alignment.
-    assert_eq!(((size_of::<RasterUniforms>() as u64 + 255) / 256) * 256, 1280);
+    assert_eq!(
+        ((size_of::<RasterUniforms>() as u64 + 255) / 256) * 256,
+        1280
+    );
     assert_eq!(offset_of!(RasterUniforms, lighting), 144);
     assert_eq!(offset_of!(RasterUniforms, lights), 160);
     assert_eq!(offset_of!(RasterUniforms, light_counts), 1184);

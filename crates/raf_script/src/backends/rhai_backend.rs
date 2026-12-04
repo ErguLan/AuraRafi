@@ -1,5 +1,5 @@
 //! Sandboxed Rhai execution with persistent per-attachment scopes.
-use super::{ExecutionResult, LoadedScript, ScriptTier};
+use super::{ExecutionResult, LoadedScript, ScriptLogEntry, ScriptLogLevel, ScriptTier};
 use crate::host_api::ScriptContext;
 use crate::node_handle::NodeHandle;
 use crate::value::ScriptValue;
@@ -12,7 +12,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 pub(super) type RhaiResult<T> = Result<T, Box<EvalAltResult>>;
 thread_local! {
     static CTX_PTR: Cell<*mut ()> = const { Cell::new(std::ptr::null_mut()) };
-    static LOGS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static LOGS: RefCell<Vec<ScriptLogEntry>> = const { RefCell::new(Vec::new()) };
 }
 
 struct ContextGuard;
@@ -59,7 +59,7 @@ pub(super) fn with_ctx<R>(
 fn as_rhai(error: ScriptError) -> Box<EvalAltResult> {
     error.to_string().into()
 }
-fn capture_log(message: &str) {
+fn capture(level: ScriptLogLevel, message: &str) {
     LOGS.with(|logs| {
         let mut logs = logs.borrow_mut();
         if logs.len() < 128 {
@@ -67,9 +67,16 @@ fn capture_log(message: &str) {
             while !message.is_char_boundary(end) {
                 end -= 1;
             }
-            logs.push(message[..end].to_owned());
+            logs.push(ScriptLogEntry {
+                level,
+                message: message[..end].to_owned(),
+            });
         }
     });
+}
+
+fn capture_log(message: &str) {
+    capture(ScriptLogLevel::Info, message);
 }
 fn channel(value: INT) -> ScriptResult<u8> {
     u8::try_from(value)
@@ -187,6 +194,15 @@ pub fn create_engine(max_operations: u64) -> Engine {
     });
     engine.on_print(capture_log);
     engine.on_debug(|message, _, _| capture_log(message));
+    engine.register_fn("log", |message: ImmutableString| {
+        capture(ScriptLogLevel::Info, message.as_str());
+    });
+    engine.register_fn("warn", |message: ImmutableString| {
+        capture(ScriptLogLevel::Warning, message.as_str());
+    });
+    engine.register_fn("error", |message: ImmutableString| {
+        capture(ScriptLogLevel::Error, message.as_str());
+    });
     engine.register_type_with_name::<NodeHandle>("Handle");
     // Rhai exposes the two-argument arc-tangent only as `atan(y, x)`. Authored
     // gameplay conventionally uses `atan2(y, x)`; register the alias so scripts

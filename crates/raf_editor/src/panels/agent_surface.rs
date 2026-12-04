@@ -34,7 +34,7 @@ use self::history::{build_history, build_sidebar, build_suggestions};
 use self::layout::{agent_style_sheet, build_header, short_text, AgentSurfaceVariant};
 use self::models::build_model_menu;
 use self::settings::build_mode_menu;
-use self::tools::build_status_strip;
+use self::tools::{build_attach_strip, build_status_strip};
 
 #[cfg(test)]
 pub(crate) fn build_agent_surface(
@@ -100,8 +100,13 @@ fn build_agent_surface_with_variant(
     let width = size[0].max(1.0);
     let height = size[1].max(1.0);
     let requested_sidebar_width =
-        sidebar_override.unwrap_or_else(|| (width * 0.30).clamp(184.0, 236.0).min(width * 0.52));
-    let sidebar_width = requested_sidebar_width * sidebar_progress.clamp(0.0, 1.0);
+        sidebar_override.unwrap_or_else(|| (width * 0.30).clamp(184.0, 232.0).min(width * 0.52));
+    let compact = variant == AgentSurfaceVariant::Dock && !panel.dock_classic;
+    let sidebar_width = if compact {
+        0.0
+    } else {
+        requested_sidebar_width * sidebar_progress.clamp(0.0, 1.0)
+    };
     let main_width = (width - sidebar_width).max(1.0);
     let tokens = crate::agent_workspace_surface::workspace_tokens(palette);
 
@@ -219,6 +224,7 @@ fn build_main(
     let mut main_layout = UiLayout::absolute(UiRect::new(x, 0.0, width, height));
     main_layout.flow = UiFlow::Column;
     main_layout.overflow = UiOverflow::Clip;
+    let compact = variant == AgentSurfaceVariant::Dock && !panel.dock_classic;
     let mut main = UiNode::new("agent.main", UiNodeKind::Panel)
         .with_class("agent-main")
         .with_layout(main_layout)
@@ -232,6 +238,9 @@ fn build_main(
             width,
             variant,
         ));
+    if !compact {
+        main = main.with_child(build_attach_strip(palette, panel, settings, width));
+    }
 
     let mut content_layout = UiLayout::default();
     content_layout.flow = UiFlow::Column;
@@ -272,7 +281,7 @@ fn build_main(
         variant,
         tool_expansion,
     ));
-    if visible_messages.is_empty() && matches!(readiness, AgentReadiness::Ready) {
+    if !compact && visible_messages.is_empty() && matches!(readiness, AgentReadiness::Ready) {
         content = content.with_child(build_suggestions(palette, project_type));
     }
     content = content.with_child(build_composer(
@@ -289,7 +298,9 @@ fn build_main(
     if panel.model_menu_open {
         main = main.with_child(build_model_menu(palette, panel, settings, width, variant));
     }
-    if panel.mode_menu_open {
+    // The mode trigger is hidden below 440px; keeping a zero-width popup
+    // alive would leave an invisible menu anchored to nothing.
+    if panel.mode_menu_open && width >= 440.0 {
         main = main.with_child(build_mode_menu(palette, settings, width, variant));
     }
     main

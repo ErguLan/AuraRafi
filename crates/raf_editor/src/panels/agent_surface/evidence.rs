@@ -13,7 +13,7 @@ use raf_ui::UiTokens;
 
 use crate::panels::ai_chat::AgentPanel;
 
-use super::layout::{short_text, PLAN_REVIEW_HEIGHT, PLAN_REVIEW_TREE_ROWS};
+use super::layout::{PLAN_REVIEW_HEIGHT, PLAN_REVIEW_TREE_ROWS};
 
 #[derive(Debug, Clone)]
 pub(super) struct PlanReview {
@@ -255,11 +255,14 @@ pub(super) fn plan_review_card(
             .with_text_style(UiTextStyle::button(tokens.text_muted))
             .with_layout(UiLayout::fit_content());
         let tooltip = [
-            review.hash.as_ref().map(|hash| format!("Hash: {hash}")),
+            review
+                .hash
+                .as_ref()
+                .map(|hash| format!("{}: {hash}", t("agent_workspace.hash", panel.language))),
             review
                 .persisted_path
                 .as_ref()
-                .map(|path| format!("Journal: {path}")),
+                .map(|path| format!("{}: {path}", t("agent_workspace.journal", panel.language))),
         ]
         .into_iter()
         .flatten()
@@ -284,7 +287,10 @@ pub(super) fn plan_review_card(
                 UiNodeKind::Label,
             )
             .with_class("agent-tool-chip")
-            .with_text_value(format!("Rev {revision}"))
+            .with_text_value(
+                t("agent_workspace.revision_short", panel.language)
+                    .replace("{revision}", &revision.to_string()),
+            )
             .with_text_style(UiTextStyle::button(tokens.text_muted))
             .with_layout(UiLayout::fit_content()),
         );
@@ -412,7 +418,9 @@ pub(super) fn plan_review_card(
                 format!("agent.plan.review.{index}.group.{row}"),
                 UiNodeKind::Label,
             )
-            .with_text_value(format!("Group · {name}"))
+            .with_text_value(
+                t("agent_workspace.plan_group", panel.language).replace("{name}", name),
+            )
             .with_text_style(UiTextStyle::button(tokens.text))
             .with_text_overflow(UiTextOverflow::Ellipsis)
             .with_layout(UiLayout {

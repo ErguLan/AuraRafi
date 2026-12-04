@@ -21,11 +21,11 @@ mod image_layout;
 mod images;
 mod inspection;
 pub mod loading;
-#[cfg(feature = "agb-probe-fixtures")]
-pub mod native_workload;
 mod native_input;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_window;
+#[cfg(feature = "agb-probe-fixtures")]
+pub mod native_workload;
 mod paint_motion;
 mod presentation;
 mod presentation_lifecycle;
@@ -54,11 +54,11 @@ pub use inspection::{
     UiSurfaceInspection,
 };
 pub use native_input::NativeUiInputBridge;
-pub use product_paint::UiPaintMetrics;
 pub use presentation::{
     UiSurfaceDrawList, UiSurfaceImageQuad, UiSurfacePaintCommand, UiSurfaceQuad, UiSurfaceStroke,
     UiSurfaceTextQuad,
 };
+pub use product_paint::UiPaintMetrics;
 pub use quality::{cpu_quality_matrix, craftsmanship_gallery, UiSurfaceQualitySample};
 
 // Native presentation, application menus and surface recovery name the native
@@ -115,10 +115,18 @@ fn default_retained_tooltips() -> bool {
 
 impl UiSurface {
     pub fn new(id: impl Into<String>, palette: StudioUiPalette, root: UiNode) -> Self {
+        // The graphite palette is a dark family of its own. Give its surfaces a
+        // matching theme so implicit/default styles do not fall back to the
+        // blue-tinted IndustrialDark tokens.
+        let theme = if matches!(palette, StudioUiPalette::StudioGray) {
+            UiTheme::raf_ui().with_dark_tokens(palette.tokens())
+        } else {
+            UiTheme::raf_ui()
+        };
         Self {
             id: id.into(),
             palette,
-            theme: UiTheme::raf_ui(),
+            theme,
             root,
             style_sheet: UiStyleSheet::default(),
             retained_tooltips: true,
@@ -147,7 +155,10 @@ impl UiSurface {
     }
 
     pub fn theme_tokens(&self, environment: UiEnvironment) -> UiTokens {
-        let system_dark = matches!(self.palette, StudioUiPalette::IndustrialDark);
+        let system_dark = matches!(
+            self.palette,
+            StudioUiPalette::IndustrialDark | StudioUiPalette::StudioGray
+        );
         self.theme.tokens_for(environment.color_mode, system_dark)
     }
 
@@ -254,10 +265,13 @@ impl UiSurface {
         );
         frame.tokens = self.theme.tokens_for(
             match self.palette {
-                StudioUiPalette::IndustrialDark => UiColorMode::Dark,
+                StudioUiPalette::IndustrialDark | StudioUiPalette::StudioGray => UiColorMode::Dark,
                 StudioUiPalette::PaperLight => UiColorMode::Light,
             },
-            matches!(self.palette, StudioUiPalette::IndustrialDark),
+            matches!(
+                self.palette,
+                StudioUiPalette::IndustrialDark | StudioUiPalette::StudioGray
+            ),
         );
         if self.retained_tooltips {
             append_hover_tooltip(
@@ -320,10 +334,13 @@ impl UiSurface {
         );
         frame.tokens = self.theme.tokens_for(
             match self.palette {
-                StudioUiPalette::IndustrialDark => UiColorMode::Dark,
+                StudioUiPalette::IndustrialDark | StudioUiPalette::StudioGray => UiColorMode::Dark,
                 StudioUiPalette::PaperLight => UiColorMode::Light,
             },
-            matches!(self.palette, StudioUiPalette::IndustrialDark),
+            matches!(
+                self.palette,
+                StudioUiPalette::IndustrialDark | StudioUiPalette::StudioGray
+            ),
         );
         if self.retained_tooltips {
             append_hover_tooltip(
@@ -513,7 +530,7 @@ fn append_hover_tooltip(
 
 fn apply_high_contrast(frame: &mut UiSurfaceFrame, palette: StudioUiPalette) {
     let foreground = match palette {
-        StudioUiPalette::IndustrialDark => [255, 255, 255, 255],
+        StudioUiPalette::IndustrialDark | StudioUiPalette::StudioGray => [255, 255, 255, 255],
         StudioUiPalette::PaperLight => [0, 0, 0, 255],
     };
     for layout in &mut frame.layout_boxes {
@@ -573,7 +590,7 @@ fn apply_surface_materials(
                 224
             } else {
                 match palette {
-                    StudioUiPalette::IndustrialDark => 176,
+                    StudioUiPalette::IndustrialDark | StudioUiPalette::StudioGray => 176,
                     StudioUiPalette::PaperLight => 128,
                 }
             };
@@ -585,9 +602,18 @@ fn apply_surface_materials(
             255
         } else {
             match (palette, material) {
-                (StudioUiPalette::IndustrialDark, UiSurfaceMaterial::TranslucentChrome) => 220,
-                (StudioUiPalette::IndustrialDark, UiSurfaceMaterial::TranslucentRaised) => 236,
-                (StudioUiPalette::IndustrialDark, UiSurfaceMaterial::ModalSurface) => 246,
+                (
+                    StudioUiPalette::IndustrialDark | StudioUiPalette::StudioGray,
+                    UiSurfaceMaterial::TranslucentChrome,
+                ) => 220,
+                (
+                    StudioUiPalette::IndustrialDark | StudioUiPalette::StudioGray,
+                    UiSurfaceMaterial::TranslucentRaised,
+                ) => 236,
+                (
+                    StudioUiPalette::IndustrialDark | StudioUiPalette::StudioGray,
+                    UiSurfaceMaterial::ModalSurface,
+                ) => 246,
                 (StudioUiPalette::PaperLight, UiSurfaceMaterial::TranslucentChrome) => 244,
                 (StudioUiPalette::PaperLight, UiSurfaceMaterial::TranslucentRaised) => 249,
                 (StudioUiPalette::PaperLight, UiSurfaceMaterial::ModalSurface) => 252,
@@ -607,7 +633,7 @@ fn apply_surface_materials(
                 255
             } else {
                 match palette {
-                    StudioUiPalette::IndustrialDark => 72,
+                    StudioUiPalette::IndustrialDark | StudioUiPalette::StudioGray => 72,
                     StudioUiPalette::PaperLight => 88,
                 }
             };
@@ -645,7 +671,7 @@ fn apply_experimental_tint(
         tokens.text_muted,
     ];
     let tint = match palette {
-        StudioUiPalette::IndustrialDark => [118, 84, 49, 255],
+        StudioUiPalette::IndustrialDark | StudioUiPalette::StudioGray => [118, 84, 49, 255],
         StudioUiPalette::PaperLight => [255, 238, 211, 255],
     };
     for layout in &mut frame.layout_boxes {

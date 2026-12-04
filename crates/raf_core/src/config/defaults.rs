@@ -83,6 +83,7 @@ impl Default for EngineSettings {
             external_asset_studio: crate::ai::ExternalAssetStudio::default(),
             default_ai_provider: AiProvider::OpenRouter,
             agent_mode: AgentMode::Plan,
+            allow_external_agents: true,
             agent_message_page_size: AGENT_MESSAGE_PAGE_SIZE_DEFAULT,
             agent_streaming_enabled: true,
             agent_max_response_tokens: AGENT_MAX_RESPONSE_TOKENS_DEFAULT,

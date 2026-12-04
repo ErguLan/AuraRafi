@@ -1,9 +1,6 @@
 //! Top brush bar for the Terrain workspace.
 //!
-//! The bar is the single source of brush configuration. It shows the brush
-//! size in meters, the strength, the falloff as a curve instead of a number,
-//! the stroke spacing, the symmetry axes, the grid snap, the brush presets,
-//! the stroke history and the page-saving status.
+//! In-canvas brush controls and the detailed stroke controls for the Terrain dock.
 
 use raf_core::i18n::t;
 use raf_core::terrain::TerrainBrushFalloff;
@@ -14,7 +11,7 @@ use raf_render::api_graphic_basic::ui_surface::{
 };
 use raf_ui::UiRect;
 
-use crate::terrain_workspace::{BrushPreset, TerrainSaveState, TerrainTool};
+use crate::terrain_workspace::{BrushPreset, TerrainBrushSettings, TerrainSaveState};
 
 /// The falloff curves the editor offers, in UI order.
 pub const TERRAIN_FALLOFFS: [(&TerrainBrushFalloff, &str); 3] = [
@@ -26,13 +23,20 @@ pub const TERRAIN_FALLOFFS: [(&TerrainBrushFalloff, &str); 3] = [
 use super::{TerrainOverlayState, TERRAIN_BRUSH_BAR_OFFSET_Y};
 
 /// Height of the brush bar, in logical pixels.
-pub const TERRAIN_BRUSH_BAR_HEIGHT: f32 = 42.0;
+pub const TERRAIN_BRUSH_BAR_HEIGHT: f32 = 46.0;
 
 /// Largest width of the brush bar, in logical pixels.
-pub const TERRAIN_BRUSH_BAR_MAX_WIDTH: f32 = 1_120.0;
+pub const TERRAIN_BRUSH_BAR_MAX_WIDTH: f32 = 590.0;
 
-/// Minimum width of the brush bar, in logical pixels.
-pub const TERRAIN_BRUSH_BAR_MIN_WIDTH: f32 = 560.0;
+pub fn brush_bar_rect(viewport_width: f32) -> UiRect {
+    let width = (viewport_width - 16.0).clamp(0.0, TERRAIN_BRUSH_BAR_MAX_WIDTH);
+    UiRect::new(
+        (viewport_width - width) * 0.5,
+        TERRAIN_BRUSH_BAR_OFFSET_Y,
+        width,
+        TERRAIN_BRUSH_BAR_HEIGHT,
+    )
+}
 
 /// Locale keys used by the brush bar.
 pub const TERRAIN_BRUSH_BAR_LOCALE_KEYS: &[&str] = &[
@@ -63,23 +67,16 @@ pub const TERRAIN_BRUSH_BAR_LOCALE_KEYS: &[&str] = &[
 /// Builds the brush bar.
 pub fn build_brush_bar(palette: StudioUiPalette, state: &TerrainOverlayState) -> UiNode {
     let tokens = palette.tokens();
-    let width = TERRAIN_BRUSH_BAR_MAX_WIDTH
-        .min((state.viewport[0] - 120.0).max(TERRAIN_BRUSH_BAR_MIN_WIDTH))
-        .max(TERRAIN_BRUSH_BAR_MIN_WIDTH);
+    let rect = brush_bar_rect(state.viewport[0]);
     let mut bar = UiNode::new("terrain.brush.bar", UiNodeKind::Toolbar)
         .with_class("terrain-brush-bar")
         .with_layout(UiLayout {
             flow: UiFlow::Row,
             align_items: UiAlign::Center,
-            gap: 8.0,
-            padding: UiSpacing::xy(10.0, 5.0),
-            overflow: raf_ui::UiOverflow::Visible,
-            ..UiLayout::absolute(UiRect::new(
-                ((state.viewport[0] - width) * 0.5).max(8.0),
-                TERRAIN_BRUSH_BAR_OFFSET_Y,
-                width,
-                TERRAIN_BRUSH_BAR_HEIGHT,
-            ))
+            gap: 6.0,
+            padding: UiSpacing::xy(8.0, 4.0),
+            overflow: raf_ui::UiOverflow::Clip,
+            ..UiLayout::absolute(rect)
         })
         .with_style(UiStyle {
             fill: tokens.surface_raised,
@@ -90,17 +87,20 @@ pub fn build_brush_bar(palette: StudioUiPalette, state: &TerrainOverlayState) ->
             opacity: 1.0,
         });
 
-    bar = bar.with_child(shape_island(palette, state));
-    if let Some(mode) = mode_island(palette, state) {
-        bar = bar.with_child(divider(palette));
-        bar = bar.with_child(mode);
+    if rect.width >= 435.0 {
+        bar = bar.with_child(
+            UiNode::new("terrain.brush.bar.tool", UiNodeKind::Label)
+                .with_text_key(state.tool.label_key())
+                .with_text_style(UiTextStyle::button(tokens.text))
+                .with_text_overflow(UiTextOverflow::Ellipsis)
+                .with_layout(UiLayout::fixed(76.0, 24.0)),
+        );
     }
-    bar = bar.with_child(divider(palette));
-    bar = bar.with_child(stroke_island(palette, state));
-    bar = bar.with_child(divider(palette));
-    bar = bar.with_child(preset_island(palette, state));
-    bar = bar.with_child(divider(palette));
-    bar = bar.with_child(history_island(palette, state));
+    bar = bar.with_child(shape_island(palette, state, rect.width >= 350.0));
+    if rect.width >= 260.0 {
+        bar = bar.with_child(divider(palette));
+        bar = bar.with_child(history_island(palette, state, rect.width >= 548.0));
+    }
     bar
 }
 
@@ -126,11 +126,27 @@ fn island(id: &str) -> UiNode {
     })
 }
 
-fn shape_island(palette: StudioUiPalette, state: &TerrainOverlayState) -> UiNode {
+pub fn build_brush_details(palette: StudioUiPalette, brush: &TerrainBrushSettings) -> UiNode {
+    UiNode::new("terrain.brush.details", UiNodeKind::Panel)
+        .with_layout(UiLayout {
+            flow: UiFlow::Column,
+            gap: 5.0,
+            ..UiLayout::fit_content().fill_width()
+        })
+        .with_child(stroke_island(palette, brush))
+        .with_child(
+            island("terrain.brush.details.shape")
+                .with_child(falloff_selector(palette, brush, ".dock"))
+                .with_child(preset_island(palette, brush)),
+        )
+}
+
+fn shape_island(palette: StudioUiPalette, state: &TerrainOverlayState, show_falloff: bool) -> UiNode {
     let tokens = palette.tokens();
     let brush = &state.brush;
     let mut group = island("terrain.brush.bar.shape");
-    group = group.with_child(
+    group = group.with_child(labeled_control(
+        palette, "terrain.brush.size", 62.0,
         UiNode::text_input(
             "terrain.brush.size",
             UiTextInput {
@@ -148,100 +164,43 @@ fn shape_island(palette: StudioUiPalette, state: &TerrainOverlayState) -> UiNode
         .with_tooltip_key("terrain.brush.size_hint")
         .with_accessibility_label_key("terrain.brush.size")
         .focusable(),
-    );
-    group = group.with_child(
+    ));
+    group = group.with_child(labeled_control(
+        palette, "terrain.brush.strength", 96.0,
         UiNode::range(
-            "terrain.brush.strength",
+            "terrain.brush.bar.strength",
             UiRange::new("terrain.brush.strength", brush.strength(), 0.0, 1.0, 0.05),
         )
         .with_layout(UiLayout::fixed(96.0, 24.0))
         .with_tooltip_key("terrain.brush.strength")
         .with_accessibility_label_key("terrain.brush.strength"),
-    );
-    group = group.with_child(falloff_selector(palette, state));
+    ));
+    if show_falloff {
+        group = group.with_child(falloff_selector(palette, brush, ""));
+    }
     group
 }
 
-/// Mode-specific numeric controls shown beside the shared brush controls.
-///
-/// Noise, erosion and terrace read real `terrain.sculpt` parameters. Erosion
-/// only needs the normalized strength already shown by the shared slider, so
-/// it produces no extra island.
-fn mode_island(palette: StudioUiPalette, state: &TerrainOverlayState) -> Option<UiNode> {
-    let settings = &state.sculpt;
-    let mut group = island("terrain.brush.bar.mode");
-    match state.tool {
-        TerrainTool::Noise => {
-            group = group.with_child(numeric_control(
-                palette,
-                "terrain.brush.amplitude",
-                "terrain.brush.amplitude",
-                &format!("{:.2}", settings.noise_amplitude_m()),
-                66.0,
-            ));
-            group = group.with_child(numeric_control(
-                palette,
-                "terrain.brush.frequency",
-                "terrain.brush.frequency",
-                &format!("{:.3}", settings.noise_frequency()),
-                66.0,
-            ));
-            group = group.with_child(numeric_control(
-                palette,
-                "terrain.brush.noise_seed",
-                "terrain.brush.noise_seed",
-                &settings.noise_seed().to_string(),
-                70.0,
-            ));
-        }
-        TerrainTool::Terrace => {
-            group = group.with_child(numeric_control(
-                palette,
-                "terrain.brush.terrace_step",
-                "terrain.brush.terrace_step",
-                &format!("{:.2}", settings.terrace_step_m()),
-                66.0,
-            ));
-        }
-        _ => return None,
-    }
-    Some(group)
+fn labeled_control(palette: StudioUiPalette, key: &str, width: f32, control: UiNode) -> UiNode {
+    UiNode::new(format!("{key}.bar.field"), UiNodeKind::Panel)
+        .with_layout(UiLayout { flow: UiFlow::Column, ..UiLayout::fit_content() })
+        .with_child(
+            UiNode::new(format!("{key}.bar.label"), UiNodeKind::Label)
+                .with_text_key(key)
+                .with_text_style(UiTextStyle::body(palette.tokens().text_muted).with_size(10.0))
+                .with_text_overflow(UiTextOverflow::Ellipsis)
+                .with_layout(UiLayout::fixed(width, 12.0)),
+        )
+        .with_child(control)
 }
 
-fn numeric_control(
+fn falloff_selector(
     palette: StudioUiPalette,
-    id: &str,
-    label_key: &str,
-    value: &str,
-    width: f32,
+    brush: &TerrainBrushSettings,
+    id_suffix: &str,
 ) -> UiNode {
     let tokens = palette.tokens();
-    UiNode::text_input(
-        id,
-        UiTextInput {
-            value_key: id.to_string(),
-            placeholder_key: Some(label_key.to_string()),
-            max_length: if id == "terrain.brush.noise_seed" {
-                20
-            } else {
-                16
-            },
-            multiline: false,
-            password: false,
-            submit_command: None,
-        },
-    )
-    .with_text_value(value.to_string())
-    .with_text_style(UiTextStyle::body(tokens.text))
-    .with_layout(UiLayout::fixed(width, 24.0).with_text_safe_area(true))
-    .with_tooltip_key(label_key)
-    .with_accessibility_label_key(label_key)
-    .focusable()
-}
-
-fn falloff_selector(palette: StudioUiPalette, state: &TerrainOverlayState) -> UiNode {
-    let tokens = palette.tokens();
-    let mut row = UiNode::new("terrain.brush.bar.falloff", UiNodeKind::Panel)
+    let mut row = UiNode::new(format!("terrain.brush.bar.falloff{id_suffix}"), UiNodeKind::Panel)
         .with_class("terrain-falloff-group")
         .with_layout(UiLayout {
             flow: UiFlow::Row,
@@ -250,10 +209,10 @@ fn falloff_selector(palette: StudioUiPalette, state: &TerrainOverlayState) -> Ui
             ..UiLayout::fit_content()
         });
     for (falloff, label_key) in TERRAIN_FALLOFFS {
-        let active = state.brush.falloff() == falloff;
+        let active = brush.falloff() == falloff;
         row = row.with_child(
             UiNode::new(
-                format!("terrain.brush.falloff.{}", falloff_slug(falloff)),
+                format!("terrain.brush.falloff.{}{id_suffix}", falloff_slug(falloff)),
                 UiNodeKind::Button,
             )
             .with_class(if active {
@@ -358,9 +317,8 @@ fn falloff_curve(
     row
 }
 
-fn stroke_island(palette: StudioUiPalette, state: &TerrainOverlayState) -> UiNode {
+fn stroke_island(palette: StudioUiPalette, brush: &TerrainBrushSettings) -> UiNode {
     let tokens = palette.tokens();
-    let brush = &state.brush;
     let mut group = island("terrain.brush.bar.stroke");
     group = group.with_child(
         UiNode::text_input(
@@ -417,12 +375,12 @@ fn toggle(
         .with_accessibility_checked(value)
 }
 
-fn preset_island(palette: StudioUiPalette, state: &TerrainOverlayState) -> UiNode {
+fn preset_island(palette: StudioUiPalette, brush: &TerrainBrushSettings) -> UiNode {
     let tokens = palette.tokens();
     let mut group = island("terrain.brush.bar.presets");
     for preset in BrushPreset::ALL {
-        let active = state.brush.falloff() == &preset.falloff()
-            && (state.brush.strength() - preset.strength()).abs() <= f32::EPSILON;
+        let active = brush.falloff() == &preset.falloff()
+            && (brush.strength() - preset.strength()).abs() <= f32::EPSILON;
         group = group.with_child(
             UiNode::new(
                 format!("terrain.brush.preset.{}", preset.slug()),
@@ -469,7 +427,7 @@ fn preset_island(palette: StudioUiPalette, state: &TerrainOverlayState) -> UiNod
     group
 }
 
-fn history_island(palette: StudioUiPalette, state: &TerrainOverlayState) -> UiNode {
+fn history_island(palette: StudioUiPalette, state: &TerrainOverlayState, show_status: bool) -> UiNode {
     let tokens = palette.tokens();
     let mut group = island("terrain.brush.bar.history");
     group = group.with_child(icon_button(
@@ -486,7 +444,8 @@ fn history_island(palette: StudioUiPalette, state: &TerrainOverlayState) -> UiNo
         "terrain.brush.redo",
         state.can_redo_stroke,
     ));
-    group = group.with_child(
+    if show_status {
+        group = group.with_child(
         UiNode::new("terrain.brush.save", UiNodeKind::Label)
             .with_text_value(save_status(state))
             .with_text_style(UiTextStyle::body(save_color(state.save_state, tokens)))
@@ -494,7 +453,8 @@ fn history_island(palette: StudioUiPalette, state: &TerrainOverlayState) -> UiNo
             .with_layout(UiLayout::fixed(96.0, 22.0).with_text_safe_area(true))
             .with_tooltip_key("terrain.brush.save_status")
             .with_accessibility_label_key("terrain.brush.save_status"),
-    );
+        );
+    }
     group
 }
 

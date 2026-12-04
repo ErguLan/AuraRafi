@@ -14,7 +14,7 @@ use raf_core::{Project, Revision};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -22,8 +22,29 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 use winit::event_loop::EventLoopProxy;
 
+use crate::attach_status::{self, AttachLastCommand, AttachStatus};
+
 const ACCEPT_POLL: Duration = Duration::from_millis(20);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Connection activity shared with the listener and client threads. The Agent
+/// surface only consumes the published snapshot; no scene state is involved.
+#[derive(Default)]
+struct AttachActivity {
+    generation: u64,
+    clients: AtomicUsize,
+    last: Mutex<Option<AttachLastCommand>>,
+    listening: AtomicBool,
+}
+
+impl AttachActivity {
+    fn new(generation: u64) -> Self {
+        Self {
+            generation,
+            ..Self::default()
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct PendingAttachedCommand {
@@ -36,6 +57,9 @@ pub struct PendingAttachedCommand {
 struct AttachedState {
     descriptor: EndpointDescriptor,
     discovery_project: Option<PathBuf>,
+    /// External agents may attach. Disabling removes the descriptor and
+    /// rejects new clients without dropping the warm listener.
+    enabled: bool,
     /// Main-thread wakeup for queued commands. The editor only pays attention
     /// when a client actually sends something; idle editors never poll.
     wakeup: Option<EventLoopProxy<()>>,
@@ -44,13 +68,32 @@ struct AttachedState {
 pub struct AttachedCommandHost {
     state: Arc<Mutex<AttachedState>>,
     requests: Receiver<PendingAttachedCommand>,
+    activity: Arc<AttachActivity>,
+    /// Number of queued commands. The UI thread drains a bounded batch per
+    /// wakeup and asks for another frame while this is non-zero, instead of
+    /// executing an unbounded backlog in one turn.
+    pending: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     listener_thread: Option<JoinHandle<()>>,
 }
 
+impl PendingAttachedCommand {
+    /// Cloneable response channel used by deferred workers that outlive the
+    /// main-thread command turn.
+    pub(crate) fn responder(&self) -> Sender<EngineCommandResponse> {
+        self.responder.clone()
+    }
+}
+
 impl AttachedCommandHost {
     pub fn start() -> Self {
-        match Self::try_start() {
+        Self::start_with_enabled(true)
+    }
+
+    /// Binds the listener even when external agents are disabled so a later
+    /// enable is immediate; no descriptor is published until enabled.
+    pub fn start_with_enabled(enabled: bool) -> Self {
+        match Self::try_start(enabled) {
             Ok(host) => host,
             Err(error) => {
                 tracing::warn!(%error, "attached editor endpoint unavailable");
@@ -59,7 +102,7 @@ impl AttachedCommandHost {
         }
     }
 
-    fn try_start() -> Result<Self, String> {
+    fn try_start(enabled: bool) -> Result<Self, String> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .map_err(|error| format!("bind local attach endpoint: {error}"))?;
         listener
@@ -72,22 +115,41 @@ impl AttachedCommandHost {
         let state = Arc::new(Mutex::new(AttachedState {
             descriptor,
             discovery_project: None,
+            enabled,
             wakeup: None,
         }));
+        let activity = Arc::new(AttachActivity::new(attach_status::next_generation()));
+        activity.listening.store(true, Ordering::Release);
         let (request_sender, requests) = mpsc::channel();
+        let pending = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let thread_state = Arc::clone(&state);
+        let thread_activity = Arc::clone(&activity);
         let thread_stop = Arc::clone(&stop);
+        let thread_pending = Arc::clone(&pending);
         let listener_thread = thread::Builder::new()
             .name("raf-editor-attach-listener".to_string())
-            .spawn(move || listener_loop(listener, thread_state, request_sender, thread_stop))
+            .spawn(move || {
+                listener_loop(
+                    listener,
+                    thread_state,
+                    thread_activity,
+                    request_sender,
+                    thread_pending,
+                    thread_stop,
+                )
+            })
             .map_err(|error| format!("start attach endpoint: {error}"))?;
-        Ok(Self {
+        let host = Self {
             state,
             requests,
+            activity,
+            pending,
             stop,
             listener_thread: Some(listener_thread),
-        })
+        };
+        host.publish_status();
+        Ok(host)
     }
 
     fn disabled() -> Self {
@@ -96,21 +158,111 @@ impl AttachedCommandHost {
             String::new(),
         );
         let (_sender, requests) = mpsc::channel();
-        Self {
+        let host = Self {
             state: Arc::new(Mutex::new(AttachedState {
                 descriptor,
                 discovery_project: None,
+                enabled: false,
                 wakeup: None,
             })),
             requests,
+            activity: Arc::new(AttachActivity::new(attach_status::next_generation())),
+            pending: Arc::new(AtomicUsize::new(0)),
             stop: Arc::new(AtomicBool::new(true)),
             listener_thread: None,
-        }
+        };
+        host.publish_status();
+        host
     }
 
     pub fn is_available(&self) -> bool {
         let state = self.state.lock().expect("attach state lock poisoned");
-        state.descriptor.address != "127.0.0.1:0" && !state.descriptor.token.is_empty()
+        state.enabled
+            && state.descriptor.address != "127.0.0.1:0"
+            && !state.descriptor.token.is_empty()
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.state
+            .lock()
+            .map(|state| state.enabled)
+            .unwrap_or(false)
+    }
+
+    /// Enables or disables external attachment without dropping the listener.
+    /// Disabling removes the published descriptor and rejects new clients.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        if self.is_enabled() == enabled {
+            return;
+        }
+        if enabled && self.listener_thread.is_none() {
+            let old = std::mem::replace(self, Self::start_with_enabled(true));
+            drop(old);
+            return;
+        }
+        let (discovery, descriptor) = {
+            let mut state = self.state.lock().expect("attach state lock poisoned");
+            state.enabled = enabled;
+            (state.discovery_project.clone(), state.descriptor.clone())
+        };
+        if let Some(path) = discovery.as_deref() {
+            if enabled {
+                if let Err(error) = descriptor.write_for_project(path) {
+                    tracing::warn!(%error, "could not publish editor attach descriptor");
+                }
+            } else {
+                EndpointDescriptor::remove_for_project(path);
+            }
+        }
+        self.publish_status();
+    }
+
+    /// Rebinds the loopback listener with a fresh port and token. The live
+    /// project, session, revision and capabilities are retained so attached
+    /// clients re-authenticate through their reconnect path.
+    pub fn restart(&mut self) -> Result<(), String> {
+        let (descriptor, discovery, wakeup, enabled) = {
+            let mut state = self.state.lock().expect("attach state lock poisoned");
+            (
+                state.descriptor.clone(),
+                state.discovery_project.clone(),
+                state.wakeup.take(),
+                state.enabled,
+            )
+        };
+        let mut replacement = Self::try_start(enabled)?;
+        {
+            let mut state = replacement
+                .state
+                .lock()
+                .expect("attach state lock poisoned");
+            state.descriptor.project_id = descriptor.project_id;
+            state.descriptor.project_path = descriptor.project_path.clone();
+            state.descriptor.session_id = descriptor.session_id;
+            state.descriptor.session_name = descriptor.session_name.clone();
+            state.descriptor.project_type = descriptor.project_type.clone();
+            state.descriptor.editor_state = descriptor.editor_state.clone();
+            state.descriptor.revision = descriptor.revision;
+            state.descriptor.capabilities = descriptor.capabilities.clone();
+            state.discovery_project = discovery.clone();
+            state.wakeup = wakeup;
+        }
+        let old = std::mem::replace(self, replacement);
+        drop(old);
+        if enabled {
+            if let Some(path) = discovery.as_deref() {
+                let descriptor = self.descriptor();
+                if let Err(error) = descriptor.write_for_project(path) {
+                    tracing::warn!(%error, "could not publish restarted attach descriptor");
+                }
+            }
+        }
+        self.publish_status();
+        Ok(())
+    }
+
+    fn publish_status(&self) {
+        publish_attach_status(&self.state, &self.activity);
     }
 
     pub fn descriptor(&self) -> EndpointDescriptor {
@@ -136,7 +288,7 @@ impl AttachedCommandHost {
         session_name: Option<String>,
         capabilities: Vec<String>,
     ) {
-        let (previous_discovery, discovery_project, descriptor) = {
+        let (previous_discovery, discovery_project, descriptor, enabled) = {
             let mut state = self.state.lock().expect("attach state lock poisoned");
             let previous_discovery = state.discovery_project.clone();
             state.descriptor.project_id = project.map(|project| project.id);
@@ -156,6 +308,7 @@ impl AttachedCommandHost {
                 previous_discovery,
                 state.discovery_project.clone(),
                 state.descriptor.clone(),
+                state.enabled,
             )
         };
 
@@ -166,49 +319,83 @@ impl AttachedCommandHost {
                 EndpointDescriptor::remove_for_project(&previous);
             }
         }
-        if let Some(project_path) = discovery_project.as_deref() {
-            if let Err(error) = descriptor.write_for_project(project_path) {
-                tracing::warn!(%error, "could not publish editor attach descriptor");
+        if enabled {
+            if let Some(project_path) = discovery_project.as_deref() {
+                if let Err(error) = descriptor.write_for_project(project_path) {
+                    tracing::warn!(%error, "could not publish editor attach descriptor");
+                }
             }
         }
+        self.publish_status();
     }
 
     pub fn update_revision(&self, revision: Revision) {
-        let (discovery_project, descriptor) = {
+        let (discovery_project, descriptor, enabled) = {
             let mut state = self.state.lock().expect("attach state lock poisoned");
             if state.descriptor.revision == revision {
                 return;
             }
             state.descriptor.revision = revision;
-            (state.discovery_project.clone(), state.descriptor.clone())
+            (
+                state.discovery_project.clone(),
+                state.descriptor.clone(),
+                state.enabled,
+            )
         };
-        if let Some(project_path) = discovery_project.as_deref() {
-            if let Err(error) = descriptor.write_for_project(project_path) {
-                tracing::debug!(%error, "could not refresh editor attach descriptor");
+        if enabled {
+            if let Some(project_path) = discovery_project.as_deref() {
+                if let Err(error) = descriptor.write_for_project(project_path) {
+                    tracing::debug!(%error, "could not refresh editor attach descriptor");
+                }
             }
         }
+        self.publish_status();
     }
 
     pub fn update_session(&self, session_id: Option<Uuid>, session_name: Option<String>) {
-        let (discovery_project, descriptor) = {
+        let (discovery_project, descriptor, enabled) = {
             let mut state = self.state.lock().expect("attach state lock poisoned");
             state.descriptor.session_id = session_id;
             state.descriptor.session_name = session_name;
-            (state.discovery_project.clone(), state.descriptor.clone())
+            (
+                state.discovery_project.clone(),
+                state.descriptor.clone(),
+                state.enabled,
+            )
         };
-        if let Some(project_path) = discovery_project.as_deref() {
-            if let Err(error) = descriptor.write_for_project(project_path) {
-                tracing::debug!(%error, "could not refresh editor session descriptor");
+        if enabled {
+            if let Some(project_path) = discovery_project.as_deref() {
+                if let Err(error) = descriptor.write_for_project(project_path) {
+                    tracing::debug!(%error, "could not refresh editor session descriptor");
+                }
             }
         }
+        self.publish_status();
     }
 
     pub fn drain(&self) -> Vec<PendingAttachedCommand> {
+        self.drain_batch(usize::MAX)
+    }
+
+    /// Drains at most `max` commands. The rest stay queued so the main thread
+    /// can return to input, rendering and the event loop between packets.
+    pub fn drain_batch(&self, max: usize) -> Vec<PendingAttachedCommand> {
         let mut pending = Vec::new();
-        while let Ok(command) = self.requests.try_recv() {
-            pending.push(command);
+        while pending.len() < max {
+            match self.requests.try_recv() {
+                Ok(command) => {
+                    self.pending.fetch_sub(1, Ordering::Relaxed);
+                    pending.push(command);
+                }
+                Err(_) => break,
+            }
         }
         pending
+    }
+
+    /// True while commands are waiting for the main thread.
+    pub fn has_pending(&self) -> bool {
+        self.pending.load(Ordering::Relaxed) > 0
     }
 
     pub fn respond(&self, command: PendingAttachedCommand, response: EngineCommandResponse) {
@@ -227,20 +414,26 @@ impl Drop for AttachedCommandHost {
                 EndpointDescriptor::remove_for_project(project_path);
             }
         }
+        self.activity.listening.store(false, Ordering::Release);
+        self.publish_status();
     }
 }
 
 fn listener_loop(
     listener: TcpListener,
     state: Arc<Mutex<AttachedState>>,
+    activity: Arc<AttachActivity>,
     request_sender: Sender<PendingAttachedCommand>,
+    pending: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
 ) {
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _address)) => {
                 let connection_state = Arc::clone(&state);
+                let connection_activity = Arc::clone(&activity);
                 let connection_sender = request_sender.clone();
+                let connection_pending = Arc::clone(&pending);
                 let connection_stop = Arc::clone(&stop);
                 let _ = thread::Builder::new()
                     .name("raf-editor-attach-client".to_string())
@@ -248,7 +441,9 @@ fn listener_loop(
                         if let Err(error) = handle_connection(
                             stream,
                             connection_state,
+                            connection_activity,
                             connection_sender,
+                            connection_pending,
                             connection_stop,
                         ) {
                             tracing::debug!(%error, "attached client disconnected");
@@ -269,7 +464,9 @@ fn listener_loop(
 fn handle_connection(
     stream: TcpStream,
     state: Arc<Mutex<AttachedState>>,
+    activity: Arc<AttachActivity>,
     request_sender: Sender<PendingAttachedCommand>,
+    pending_count: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
 ) -> Result<(), String> {
     // Accepted sockets inherit the listener's nonblocking flag on Windows.
@@ -325,13 +522,40 @@ fn handle_connection(
         )?;
         return Ok(());
     }
+    let enabled = state.lock().map(|state| state.enabled).unwrap_or(false);
+    if !enabled {
+        write_frame(
+            &mut writer,
+            IpcFrame::Welcome(AttachWelcome::rejected(
+                &descriptor,
+                "External agents are disabled in the editor.",
+            )),
+        )?;
+        return Ok(());
+    }
     write_frame(
         &mut writer,
         IpcFrame::Welcome(AttachWelcome::accepted(&descriptor)),
     )?;
+    activity.clients.fetch_add(1, Ordering::AcqRel);
+    let _client_guard = AttachClientGuard {
+        state: Arc::clone(&state),
+        activity: Arc::clone(&activity),
+    };
+    publish_attach_status(&state, &activity);
+    let client_label = hello.client.clone();
 
     line.clear();
     while !stop.load(Ordering::Acquire) {
+        if !state.lock().map(|state| state.enabled).unwrap_or(false) {
+            let _ = write_frame(
+                &mut writer,
+                IpcFrame::Error {
+                    message: "External agents are disabled in the editor.".to_string(),
+                },
+            );
+            break;
+        }
         line.clear();
         let bytes = reader
             .read_line(&mut line)
@@ -359,6 +583,7 @@ fn handle_connection(
             }
         };
         let id = request.id;
+        let request_name = request.name.clone();
         if let Err(error) = request.validate() {
             write_frame(
                 &mut writer,
@@ -371,14 +596,17 @@ fn handle_connection(
             continue;
         }
         let (response_sender, response_receiver) = mpsc::channel();
-        request_sender
-            .send(PendingAttachedCommand {
-                project_id: hello.project_id,
-                project_path: hello.project_path.clone(),
-                request,
-                responder: response_sender,
-            })
-            .map_err(|_| "editor command queue is unavailable".to_string())?;
+        pending_count.fetch_add(1, Ordering::Relaxed);
+        let queued = request_sender.send(PendingAttachedCommand {
+            project_id: hello.project_id,
+            project_path: hello.project_path.clone(),
+            request,
+            responder: response_sender,
+        });
+        if queued.is_err() {
+            pending_count.fetch_sub(1, Ordering::Relaxed);
+            return Err("editor command queue is unavailable".to_string());
+        }
         // Wake the winit event loop so the main thread drains and answers
         // even when the editor is idle and rendering nothing.
         if let Ok(state) = state.lock() {
@@ -420,9 +648,67 @@ fn handle_connection(
                 }
             }
         };
+        if let Ok(mut last) = activity.last.lock() {
+            *last = Some(AttachLastCommand {
+                name: request_name,
+                client: client_label.clone(),
+                ok: response.ok,
+                at: Instant::now(),
+            });
+        }
+        publish_attach_status(&state, &activity);
         write_frame(&mut writer, IpcFrame::Response(response))?;
     }
     Ok(())
+}
+
+struct AttachClientGuard {
+    state: Arc<Mutex<AttachedState>>,
+    activity: Arc<AttachActivity>,
+}
+
+impl Drop for AttachClientGuard {
+    fn drop(&mut self) {
+        let _ = self.activity.clients.fetch_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |count| count.checked_sub(1),
+        );
+        publish_attach_status(&self.state, &self.activity);
+    }
+}
+
+fn publish_attach_status(state: &Arc<Mutex<AttachedState>>, activity: &Arc<AttachActivity>) {
+    let Ok(state) = state.lock() else {
+        return;
+    };
+    let last = activity
+        .last
+        .lock()
+        .ok()
+        .and_then(|last| last.clone());
+    let descriptor = &state.descriptor;
+    let endpoint = if descriptor.address != "127.0.0.1:0" && !descriptor.token.is_empty() {
+        Some(descriptor.address.clone())
+    } else {
+        None
+    };
+    attach_status::publish(AttachStatus {
+        generation: activity.generation,
+        enabled: state.enabled,
+        listening: activity.listening.load(Ordering::Acquire),
+        clients: activity.clients.load(Ordering::Acquire),
+        project_path: state
+            .discovery_project
+            .clone()
+            .or_else(|| descriptor.project_path.clone()),
+        endpoint,
+        revision: descriptor.revision,
+        last,
+    });
+    if let Some(wakeup) = state.wakeup.as_ref() {
+        let _ = wakeup.send_event(());
+    }
 }
 
 fn write_frame(writer: &mut impl Write, frame: IpcFrame) -> Result<(), String> {
@@ -453,7 +739,7 @@ mod tests {
     fn loopback_handshake_queues_a_project_scoped_command() {
         let root = std::env::temp_dir().join(format!("raf-attached-test-{}", uuid::Uuid::new_v4()));
         let project = Project::create("Harness", ProjectType::Game, &root).unwrap();
-        let host = AttachedCommandHost::try_start().unwrap();
+        let host = AttachedCommandHost::try_start(true).unwrap();
         host.update_project(Some(&project), 7, None, None, vec!["game.add".to_string()]);
         let descriptor = host.descriptor();
         let stream =

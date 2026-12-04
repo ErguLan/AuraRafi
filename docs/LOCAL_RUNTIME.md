@@ -3,6 +3,64 @@
 Status: local implementation present; native acceptance and measured
 performance remain separate gates.
 
+## Runtime shell and inline console pass (2026-12-03)
+
+The separate runtime window now uses one graphite shell instead of a fixed
+toolbar. The full shell reserves 40 logical pixels, shows project, phase, camera
+mode, transport, live metrics and console access, and owns drag, minimize,
+maximize and close because the window is borderless and resizable from loading.
+A compact pill can replace the full shell; expanding returns to the same state.
+
+Transport has one primary control in one slot: Play, Pause, Resume, Cancel while
+preparing, or Retry after failure. Step is available only while paused and Stop
+is separate. The editor application bar renders the same transport contract.
+
+The inline console is a view over the existing bounded runtime diagnostics, not a
+new logging pipeline. It opens as a bottom drawer or a one-line strip, filters by
+All / Scripts / Errors, and shares the same `RuntimeDiagnostic` stream with the
+editor Console (which gains a Scripts filter). Script output now supports
+`print`, `log`, `warn` and `error`; entries carry the authored script path and
+lifecycle hook. The console opens on the first error and shows an error banner
+when the user closes it. The log is capped at 256 entries with a per-message byte
+limit.
+
+Loading keeps the project, stage, active path, progress, recent stages, elapsed
+time, slow notice, failure, retry and cancel. It uses a responsive centered card
+and a minimal window strip, with no fixed 620x500 card or fixed status widths.
+
+No runtime write to the authored scene, second renderer, second log model or
+camera fallback is introduced by this pass. Compilation and native visual
+acceptance are reported separately; the presence of source code is not evidence
+that the window was observed.
+
+Verification for this pass:
+
+- `cargo check -p raf_player --tests` passed. Warnings reported by dependency
+  crates were pre-existing and were not modified here.
+- `cargo test -p raf_player --lib` passed 18/18. The run covers the shell
+  transport matrix, compact pill actions, inline console filters, bounded log
+  behavior, loading state and EN/ES runtime key presence.
+- `cargo test -p raf_runtime --lib` passed 121 tests with one ignored
+  project-dependent physics test. The structured diagnostic path is covered by
+  the existing world and node tests.
+- `cargo test -p raf_script --lib` passed 39/39, covering the Rhai host,
+  lifecycle, references and bounded execution. A pre-existing duplicated
+  `#[test]` attribute warning remains in the test module and was not touched.
+- Locale JSON parses with 4217 keys in EN and ES and no missing key on either
+  side. Focused tests cover the shell transport, compact pill, console filters,
+  bounded log behavior and runtime key presence. The menu, loading window and theme-aware
+  chrome compile through the same surface builders but have no native visual
+  test. No test opens a native window.
+- Native visual check covered the Running shell after rebuilding the separate
+  player: the borderless window, project/status/3D label, transport, FPS/frame
+  time/elapsed, console/compact/menu and window controls were observed. Loading,
+  paused, failed, compact and console-open states remain unverified visually.
+- The editor library check passed for the console and game-runtime surfaces
+  touched here. A later full editor check was blocked by unrelated concurrent
+  errors in `agent_executor/tool_pack.rs`, `native_attached_executor.rs` and
+  `native_workbench_input/routing.rs`; those files were not modified or
+  repaired by this pass.
+
 ## Runtime services source pass (2026-10-18)
 
 Input axes/raw motion/cursor leasing, filtered AABB queries, configurable typed

@@ -6,12 +6,14 @@
 //! presentation path, never inside the fixed simulation tick or a UI event.
 
 use std::collections::hash_map::DefaultHasher;
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
 
 use glam::Mat4;
 use raf_core::terrain::TerrainLayerDef;
 use raf_render::terrain::{
-    resolve_layer_materials, TerrainAsset, TerrainRenderFrame, TerrainRoad,
+    resolve_layer_materials, TerrainAsset, TerrainLayerMaterial, TerrainRenderFrame, TerrainRoad,
 };
 use raf_runtime::terrain::RuntimeTerrainSet;
 use uuid::Uuid;
@@ -68,13 +70,29 @@ fn layer_set_hash(layers: &[TerrainLayerDef]) -> u64 {
 /// carry layer weights and road ribbons. Material documents are read once per
 /// frame rebuild, which the retained key only triggers when the runtime render
 /// revision, a placement or the layer set changes.
-pub(crate) fn build_terrain_frame(terrain: &RuntimeTerrainSet) -> TerrainRenderFrame {
+pub(crate) fn build_terrain_frame(
+    terrain: &RuntimeTerrainSet,
+    material_cache: &mut BTreeMap<(PathBuf, u64), Vec<TerrainLayerMaterial>>,
+) -> TerrainRenderFrame {
     let mut frame = TerrainRenderFrame::new();
     let project_root = terrain.project_root();
     for node in terrain.render_nodes() {
-        let layer_materials = project_root
-            .map(|root| resolve_layer_materials(root, node.layers))
-            .unwrap_or_default();
+        // Material documents are read from disk once per layer set, not once
+        // per rebuild. Interactive sculpt rebuilds the affected surface per
+        // dab, so a per-rebuild disk read would move I/O into the stroke.
+        let layer_materials = match project_root {
+            Some(root) => {
+                let key = (root.to_path_buf(), layer_set_hash(node.layers));
+                if let Some(cached) = material_cache.get(&key) {
+                    cached.clone()
+                } else {
+                    let resolved = resolve_layer_materials(root, node.layers);
+                    material_cache.insert(key, resolved.clone());
+                    resolved
+                }
+            }
+            None => Vec::new(),
+        };
         let roads = node
             .roads()
             .iter()
@@ -105,6 +123,9 @@ pub(crate) fn build_terrain_frame(terrain: &RuntimeTerrainSet) -> TerrainRenderF
     for warning in frame.warnings() {
         tracing::warn!(target: "terrain", "{warning}");
     }
+    if material_cache.len() > 64 {
+        material_cache.clear();
+    }
     frame
 }
 
@@ -116,6 +137,8 @@ pub(crate) fn build_terrain_frame(terrain: &RuntimeTerrainSet) -> TerrainRenderF
 pub struct TerrainFrameCache {
     key: Option<TerrainFrameKey>,
     frame: Option<TerrainRenderFrame>,
+    /// Resolved layer materials per (project root, layer-set hash).
+    materials: BTreeMap<(PathBuf, u64), Vec<TerrainLayerMaterial>>,
 }
 
 impl TerrainFrameCache {
@@ -133,9 +156,15 @@ impl TerrainFrameCache {
             self.clear();
             return None;
         };
-        Some(self.resolve(key, || build_terrain_frame(terrain)))
+        if self.key.as_ref() != Some(&key) {
+            let frame = build_terrain_frame(terrain, &mut self.materials);
+            self.frame = Some(frame);
+            self.key = Some(key);
+        }
+        self.frame.as_ref()
     }
 
+    #[cfg(test)]
     fn resolve(
         &mut self,
         key: TerrainFrameKey,

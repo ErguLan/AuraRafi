@@ -96,8 +96,10 @@ struct CachedGameCanvas {
 struct AttachedSceneUndo {
     token: UndoToken,
     revision_after: Revision,
-    before: SceneGraph,
-    after_fingerprint: u64,
+    before: std::sync::Arc<SceneGraph>,
+    /// Cheap document token captured after the command. It replaces a full
+    /// scene serialization on every undo validation.
+    after_document_revision: u64,
 }
 
 /// Last authoring validation report shown by the Nodes surface.
@@ -477,19 +479,22 @@ impl NativeEditorRuntime {
         before: SceneGraph,
         scene: &SceneGraph,
         revision_after: Revision,
+        changed: bool,
     ) -> Option<UndoToken> {
-        if crate::scene_history::scene_fingerprint(&before)
-            == crate::scene_history::scene_fingerprint(scene)
-        {
+        if !changed {
             return None;
         }
-        self.history.record_if_changed(before.clone(), scene);
+        // The gateway already confirmed the mutation. Share one snapshot
+        // between the editor history and the attached undo token instead of
+        // cloning the whole graph a second time and re-serializing it twice.
+        let snapshot = std::sync::Arc::new(before);
+        self.history.record_shared(std::sync::Arc::clone(&snapshot));
         let token = UndoToken::new();
         self.attached_undo = Some(AttachedSceneUndo {
             token,
             revision_after,
-            before,
-            after_fingerprint: crate::scene_history::scene_fingerprint(scene),
+            before: snapshot,
+            after_document_revision: scene.document_revision(),
         });
         Some(token)
     }
@@ -503,7 +508,7 @@ impl NativeEditorRuntime {
         self.attached_undo.as_ref().is_some_and(|undo| {
             undo.token == token
                 && undo.revision_after == current_revision
-                && undo.after_fingerprint == crate::scene_history::scene_fingerprint(scene)
+                && undo.after_document_revision == scene.document_revision()
         })
     }
 
@@ -518,12 +523,12 @@ impl NativeEditorRuntime {
         };
         let valid = undo.token == token
             && undo.revision_after == current_revision
-            && undo.after_fingerprint == crate::scene_history::scene_fingerprint(scene);
+            && undo.after_document_revision == scene.document_revision();
         if !valid {
             self.attached_undo = Some(undo);
             return false;
         }
-        *scene = undo.before;
+        *scene = (*undo.before).clone();
         self.retain_valid_selection(scene);
         self.request_document_frame();
         true
@@ -1397,6 +1402,15 @@ impl NativeEditorRuntime {
     pub fn request_animation_frame(&mut self) {
         self.graphics
             .request_frame(FrameInvalidation::ANIMATION | FrameInvalidation::UI);
+    }
+
+    /// Requests one render to pump the texture ingress while a visible decode
+    /// is pending. The editor is event-driven, so the frame loop polls the
+    /// admission state instead of waiting for unrelated input to reveal the
+    /// texture that lands on the worker thread.
+    pub fn request_texture_admission_frame(&mut self) {
+        self.graphics
+            .request_frame(FrameInvalidation::ASSET_UPLOAD | FrameInvalidation::UI);
     }
 
     pub fn set_window_focused(&mut self, focused: bool) {

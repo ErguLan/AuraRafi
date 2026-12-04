@@ -1,18 +1,31 @@
 //! Editor-session terrain authoring state.
 //!
-//! Owns the cached manifest/page summary, debug flags and the bounded bake job.
-//! Commands and the retained panel remain the only mutation entry points.
+//! Owns the cached manifest/page summary, the interactive stroke lifecycle,
+//! the bounded bake/summary/write workers and the debug flags. Commands and the
+//! retained panel remain the only mutation entry points.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use raf_assets::terrain::TerrainManifest;
 use raf_core::terrain::{TerrainAutoRule, TerrainLayerDef, TerrainRegionBounds, TerrainRegionShape};
 
 use crate::commands::terrain::{
-    describe_asset, TerrainAssetSummary, TerrainBakeApplyReport, TerrainBakePlan,
-    TerrainBrushReport, TerrainPaintReport, TerrainRoadReport,
+    TerrainAssetSummary, TerrainBakeApplyReport, TerrainBakePlan, TerrainBrushReport,
+    TerrainPaintReport, TerrainRoadReport,
 };
-use crate::terrain_job::{TerrainJobFinished, TerrainJobState, TerrainJobStatus};
+use crate::terrain_job::{
+    TerrainJobFinished, TerrainJobState, TerrainJobStatus, TerrainStrokeCommitFinished,
+    TerrainStrokeCommitState, TerrainSummaryFinished, TerrainSummaryPayload, TerrainSummaryState,
+};
+
+/// Dabs closer together than this belong to the same interactive stroke.
+const TERRAIN_STROKE_CONTINUE_WINDOW: Duration = Duration::from_millis(650);
+/// Commit an idle interactive stroke after this gap.
+const TERRAIN_STROKE_IDLE_COMMIT: Duration = Duration::from_millis(320);
+/// References whose cached summary is retained in memory.
+const TERRAIN_SUMMARY_CACHE_LIMIT: usize = 8;
 
 /// One material layer projected for the paint stack.
 #[derive(Debug, Clone, PartialEq)]
@@ -202,6 +215,55 @@ pub struct TerrainRuntimeView {
     pub regions: Vec<TerrainRegionView>,
 }
 
+/// Panel projection derived from one manifest parse.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TerrainManifestProjection {
+    pub layers: Vec<TerrainLayerView>,
+    pub auto_rules: Vec<TerrainAutoRuleView>,
+    pub regions: Vec<TerrainRegionView>,
+}
+
+/// Project the paint stack and logical regions from a loaded manifest.
+pub fn project_manifest(manifest: &TerrainManifest) -> TerrainManifestProjection {
+    TerrainManifestProjection {
+        layers: manifest
+            .layers
+            .iter()
+            .enumerate()
+            .map(|(index, layer)| layer_view(index, layer))
+            .collect(),
+        auto_rules: manifest
+            .auto_rules
+            .iter()
+            .enumerate()
+            .map(|(index, rule)| auto_rule_view(index, rule))
+            .collect(),
+        regions: manifest
+            .regions
+            .iter()
+            .map(region_view)
+            .collect(),
+    }
+}
+
+fn region_view(region: &raf_core::terrain::TerrainRegionRecord) -> TerrainRegionView {
+    TerrainRegionView {
+        id: region.uuid.to_string(),
+        name: region.name.clone(),
+        bounds: region.bounds,
+        shape: region.shape.clone(),
+        visible: region.visible,
+        locked: region.locked,
+        is_default: region.is_default,
+        layer_count: region.layers.len(),
+    }
+}
+
+struct ActiveStroke {
+    id: String,
+    last_dab: Instant,
+}
+
 /// Session-local terrain authoring state stored beside the editor runtime.
 #[derive(Default)]
 pub struct EditorTerrainAuthoring {
@@ -211,6 +273,12 @@ pub struct EditorTerrainAuthoring {
     last_operation: Option<TerrainOperationSummary>,
     roads: Vec<crate::commands::terrain::TerrainRoadRow>,
     jobs: TerrainJobState,
+    summary_jobs: TerrainSummaryState,
+    stroke_commits: TerrainStrokeCommitState,
+    /// Last published summary per normalized reference, so entering sculpt mode
+    /// shows the panel immediately instead of waiting for disk.
+    summary_cache: BTreeMap<String, TerrainSummaryPayload>,
+    stroke: Option<ActiveStroke>,
     debug: TerrainDebugFlags,
     last_error: Option<String>,
     warnings: Vec<String>,
@@ -225,6 +293,9 @@ impl EditorTerrainAuthoring {
         if self.project_root == next {
             return;
         }
+        // Persist any in-flight stroke against the project that owns it before
+        // the root changes underneath it.
+        self.flush_all_strokes();
         self.project_root = next;
         self.reference.clear();
         self.roads.clear();
@@ -251,6 +322,7 @@ impl EditorTerrainAuthoring {
         if self.reference == reference {
             return;
         }
+        self.flush_all_strokes();
         self.reference = reference;
         self.summary = None;
         self.last_operation = None;
@@ -260,10 +332,18 @@ impl EditorTerrainAuthoring {
         self.layers.clear();
         self.auto_rules.clear();
         self.regions.clear();
+        // A cached projection for this reference is adopted by refresh without
+        // touching disk, so Ctrl+T and the shelf still paint immediately.
+        if let Some(payload) = self.summary_cache.get(&self.cache_key()).cloned() {
+            self.adopt_summary(&payload);
+        }
     }
 
-    /// Reloads the cached manifest/page counts. A missing asset is reported but
-    /// leaves the path draft intact.
+    /// Requests the manifest summary from the bounded worker.
+    ///
+    /// The redraw never parses the manifest or stats pages: a cached projection
+    /// is adopted immediately and the fresh census is published on a later
+    /// poll. Repeating the call while the worker is busy is a no-op.
     pub fn refresh(&mut self) -> Result<(), String> {
         let Some(root) = self.project_root.clone() else {
             self.summary = None;
@@ -273,59 +353,173 @@ impl EditorTerrainAuthoring {
             self.summary = None;
             return Err("Choose a .rterrain asset first.".to_string());
         }
-        match describe_asset(&root, &self.reference) {
-            Ok(summary) => {
-                self.warnings = warnings_for(&summary);
-                self.summary = Some(summary);
-                self.last_error = None;
-                self.reload_manifest_projection(&root);
-                Ok(())
-            }
+        if let Some(payload) = self.summary_cache.get(&self.cache_key()).cloned() {
+            self.adopt_summary(&payload);
+        }
+        match self.summary_jobs.submit(root, self.reference.clone()) {
+            Ok(_) => Ok(()),
             Err(error) => {
-                self.summary = None;
                 self.last_error = Some(error.clone());
                 Err(error)
             }
         }
     }
 
-    /// Reloads the layer, auto-rule and region projections from the manifest.
-    ///
-    /// The manifest is the authored source of truth for the paint stack and
-    /// the logical regions, so the panel never keeps its own copy.
-    fn reload_manifest_projection(&mut self, root: &Path) {
-        self.layers.clear();
-        self.auto_rules.clear();
-        self.regions.clear();
-        let Ok(manifest) = crate::terrain_authoring::load_manifest(root, &self.reference) else {
+    fn cache_key(&self) -> String {
+        raf_assets::asset_paths::normalize_reference(self.reference.trim())
+            .unwrap_or_else(|_| self.reference.trim().replace('\\', "/"))
+    }
+
+    fn adopt_summary(&mut self, payload: &TerrainSummaryPayload) {
+        self.warnings = warnings_for(&payload.summary);
+        self.summary = Some(payload.summary.clone());
+        self.layers = payload.projection.layers.clone();
+        self.auto_rules = payload.projection.auto_rules.clone();
+        self.regions = payload.projection.regions.clone();
+    }
+
+    fn adopt_summary_result(&mut self, finished: TerrainSummaryFinished) {
+        let current = self.cache_key();
+        if finished.reference.trim().is_empty() {
+            if let Err(error) = finished.payload {
+                self.last_error = Some(error);
+            }
             return;
+        }
+        if raf_assets::asset_paths::normalize_reference(finished.reference.trim())
+            .unwrap_or_else(|_| finished.reference.trim().replace('\\', "/"))
+            != current
+        {
+            return;
+        }
+        tracing::debug!(
+            target: "terrain",
+            reference = %finished.reference,
+            elapsed_ms = finished.elapsed_ms,
+            "terrain summary finished"
+        );
+        match finished.payload {
+            Ok(payload) => {
+                let key = payload.summary.reference.clone();
+                let unchanged = self
+                    .summary_cache
+                    .get(&key)
+                    .is_some_and(|cached| cached.key.is_same_file(&payload.key));
+                self.summary_cache.insert(key, payload.clone());
+                while self.summary_cache.len() > TERRAIN_SUMMARY_CACHE_LIMIT {
+                    let Some(oldest) = self.summary_cache.keys().next().cloned() else {
+                        break;
+                    };
+                    self.summary_cache.remove(&oldest);
+                }
+                if !unchanged {
+                    self.adopt_summary(&payload);
+                }
+                self.last_error = None;
+            }
+            Err(error) => {
+                self.last_error = Some(error);
+            }
+        }
+    }
+
+    /// Starts (or continues) the interactive sculpt stroke id used for dab
+    /// coalescing. A gap longer than the continue window starts a new stroke.
+    ///
+    /// The new deadline is handed to the commit worker, so persistence never
+    /// depends on the editor receiving another frame.
+    pub fn interactive_sculpt_stroke_id(&mut self) -> String {
+        let now = Instant::now();
+        let continuing = self.stroke.as_ref().is_some_and(|active| {
+            now.saturating_duration_since(active.last_dab) <= TERRAIN_STROKE_CONTINUE_WINDOW
+        });
+        let id = if continuing {
+            let Some(active) = self.stroke.as_mut() else {
+                return String::new();
+            };
+            active.last_dab = now;
+            active.id.clone()
+        } else {
+            let id = uuid::Uuid::new_v4().to_string();
+            self.stroke = Some(ActiveStroke {
+                id: id.clone(),
+                last_dab: now,
+            });
+            id
         };
-        self.layers = manifest
-            .layers
-            .iter()
-            .enumerate()
-            .map(|(index, layer)| layer_view(index, layer))
-            .collect();
-        self.auto_rules = manifest
-            .auto_rules
-            .iter()
-            .enumerate()
-            .map(|(index, rule)| auto_rule_view(index, rule))
-            .collect();
-        self.regions = manifest
-            .regions
-            .iter()
-            .map(|region| TerrainRegionView {
-                id: region.uuid.to_string(),
-                name: region.name.clone(),
-                bounds: region.bounds,
-                shape: region.shape.clone(),
-                visible: region.visible,
-                locked: region.locked,
-                is_default: region.is_default,
-                layer_count: region.layers.len(),
-            })
-            .collect();
+        self.stroke_commits
+            .schedule(&id, now + TERRAIN_STROKE_IDLE_COMMIT);
+        id
+    }
+
+    /// Commits the open stroke and waits for its atomic writes.
+    ///
+    /// Called when another terrain action starts, so that action always reads
+    /// the heights the stroke just authored. The wait is a user-action
+    /// transition, never a dab or a frame.
+    pub fn flush_stroke(&mut self) {
+        if self.stroke.take().is_none() {
+            return;
+        }
+        if let Err(error) = self.stroke_commits.commit_all_blocking() {
+            self.last_error = Some(error);
+        }
+    }
+
+    /// Commits every open stroke (project switch, asset switch, shutdown).
+    pub fn flush_all_strokes(&mut self) {
+        self.stroke = None;
+        self.stroke_commits.commit_now(None);
+    }
+
+    pub fn has_open_stroke(&self) -> bool {
+        self.stroke.is_some()
+    }
+
+    fn poll_summary(&mut self) {
+        for finished in self.summary_jobs.poll() {
+            self.adopt_summary_result(finished);
+        }
+    }
+
+    fn poll_stroke_commits(&mut self) {
+        for finished in self.stroke_commits.poll() {
+            self.adopt_stroke_commit(finished);
+        }
+    }
+
+    fn adopt_stroke_commit(&mut self, finished: TerrainStrokeCommitFinished) {
+        if let Some(error) = finished.error {
+            self.last_error = Some(error);
+            return;
+        }
+        tracing::debug!(
+            target: "terrain",
+            reference = %finished.reference,
+            label = %finished.label,
+            pages = finished.pages,
+            bytes = finished.bytes,
+            token = finished.undo_token.as_deref().unwrap_or(""),
+            elapsed_ms = finished.elapsed_ms,
+            "terrain stroke committed"
+        );
+        if finished.pages == 0 {
+            return;
+        }
+        self.last_operation = Some(TerrainOperationSummary {
+            kind: "sculpt".to_string(),
+            chunks: finished.chunks.len(),
+            samples: 0,
+            changed_samples: 0,
+            pages: finished.pages,
+            bytes: finished.bytes,
+            min_height_m: Some(finished.min_height_m),
+            max_height_m: Some(finished.max_height_m),
+            message: finished.mode,
+        });
+        self.last_error = None;
+        // The page census changed on disk; publish it from the worker.
+        let _ = self.refresh();
     }
 
     /// Adopts a reference discovered from the selected node or asset list and
@@ -391,11 +585,25 @@ impl EditorTerrainAuthoring {
         manifest_path: PathBuf,
         plan: TerrainBakePlan,
     ) -> Result<(), String> {
+        // A bake rewrites pages; the open stroke must be on disk first so the
+        // bake cannot overwrite heights it never saw. This explicit action is
+        // the one place that waits for the commit worker.
+        self.stroke = None;
+        if let Err(error) = self.stroke_commits.commit_all_blocking() {
+            self.last_error = Some(error.clone());
+            return Err(error);
+        }
         self.jobs.submit(reference, manifest_path, plan)
     }
 
-    /// Polls the worker once. A successful bake refreshes the page counters.
+    /// Polls the workers once and commits an idle stroke.
+    ///
+    /// Returns a finished bake so the host can invalidate the preview; queued
+    /// stroke writes and summary refreshes are applied here without forcing a
+    /// full preview reset.
     pub fn poll_job(&mut self) -> Option<TerrainJobFinished> {
+        self.poll_summary();
+        self.poll_stroke_commits();
         let finished = self.jobs.poll()?;
         if let Ok(report) = &finished.outcome {
             self.set_last_operation(TerrainOperationSummary::from_bake(report));
@@ -448,6 +656,14 @@ impl EditorTerrainAuthoring {
             auto_rules: self.auto_rules.clone(),
             regions: self.regions.clone(),
         }
+    }
+}
+
+impl Drop for EditorTerrainAuthoring {
+    fn drop(&mut self) {
+        // Commit before the writer field drops so no authored height is lost
+        // when the editor closes the project or exits.
+        self.flush_all_strokes();
     }
 }
 
@@ -545,6 +761,18 @@ mod tests {
         assert!(view.summary.is_none());
     }
 
+    fn wait_for_summary(authoring: &mut EditorTerrainAuthoring) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while authoring.summary().is_none() {
+            authoring.poll_job();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "terrain summary did not publish"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn terrain_authoring_refreshes_summary_and_debug_flags() {
         let root = project();
@@ -562,6 +790,7 @@ mod tests {
         let mut authoring = EditorTerrainAuthoring::default();
         authoring.set_project_root(Some(root.as_path()));
         authoring.adopt_reference("terrain/a.rterrain");
+        wait_for_summary(&mut authoring);
         let view = authoring.panel_view();
         assert!(view.project_open);
         assert_eq!(view.summary.as_ref().unwrap().chunks_per_side, 2);
@@ -569,6 +798,32 @@ mod tests {
         assert!(authoring.set_debug("terrain.debug.pages", false));
         assert!(!authoring.debug_flags().pages);
         assert!(!authoring.set_debug("terrain.debug.unknown", true));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn terrain_authoring_reference_switch_reuses_the_cached_summary() {
+        let root = project();
+        let mut manifest = TerrainManifest::default();
+        manifest.name = "Cache".into();
+        manifest.size_m = 32.0;
+        manifest.chunk_size_m = 16.0;
+        manifest.height_resolution_m = 4.0;
+        manifest.height_scale_m = 4.0;
+        std::fs::write(
+            root.join("assets/terrain/b.rterrain"),
+            manifest.to_json_string_pretty().unwrap(),
+        )
+        .unwrap();
+        let mut authoring = EditorTerrainAuthoring::default();
+        authoring.set_project_root(Some(root.as_path()));
+        authoring.adopt_reference("terrain/b.rterrain");
+        wait_for_summary(&mut authoring);
+        authoring.set_reference("terrain/other.rterrain");
+        assert!(authoring.summary().is_none());
+        // Switching back adopts the published projection without disk work.
+        authoring.set_reference("terrain/b.rterrain");
+        assert!(authoring.summary().is_some());
         let _ = std::fs::remove_dir_all(root);
     }
 }

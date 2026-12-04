@@ -18,5 +18,9 @@ client -> MCP stdio -> raf mcp -> local attached handshake -> open editor
 
 If no editor is open, use the headless CLI for supported inspection only. The
 MCP adapter must report an explicit attachment error instead of pretending that
-game mutations ran. Play, Stop, Runtime, public network listeners, and arbitrary
-host shell access remain unavailable.
+game mutations ran. `runtime.capture` and `runtime.state` are read-only evidence.
+`runtime.play`, `runtime.pause`, `runtime.step`, and `runtime.stop` require
+`confirm=true` and default to a bounded headless run; a headless run is not a
+persistent process. The adapter never writes runtime changes back into the
+scene document. Public network listeners and arbitrary host shell access remain
+unavailable.

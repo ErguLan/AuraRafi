@@ -374,7 +374,9 @@ pub(crate) fn hierarchy_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
             UiStyleSelector::Class("hierarchy-row".to_string()),
             UiStylePatch {
                 fill: Some(match palette {
-                    StudioUiPalette::IndustrialDark => [255, 255, 255, 12],
+                    StudioUiPalette::IndustrialDark | StudioUiPalette::StudioGray => {
+                        [255, 255, 255, 12]
+                    }
                     StudioUiPalette::PaperLight => [0, 0, 0, 10],
                 }),
                 radius: Some(radius),
@@ -386,7 +388,9 @@ pub(crate) fn hierarchy_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
             UiStyleSelector::Class("hierarchy-row-hidden".to_string()),
             UiStylePatch {
                 fill: Some(match palette {
-                    StudioUiPalette::IndustrialDark => [255, 255, 255, 8],
+                    StudioUiPalette::IndustrialDark | StudioUiPalette::StudioGray => {
+                        [255, 255, 255, 8]
+                    }
                     StudioUiPalette::PaperLight => [0, 0, 0, 6],
                 }),
                 radius: Some(radius),
@@ -398,7 +402,9 @@ pub(crate) fn hierarchy_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
             UiStyleSelector::Class("hierarchy-row-locked".to_string()),
             UiStylePatch {
                 fill: Some(match palette {
-                    StudioUiPalette::IndustrialDark => [255, 255, 255, 8],
+                    StudioUiPalette::IndustrialDark | StudioUiPalette::StudioGray => {
+                        [255, 255, 255, 8]
+                    }
                     StudioUiPalette::PaperLight => [0, 0, 0, 6],
                 }),
                 radius: Some(radius),
@@ -452,7 +458,9 @@ pub(crate) fn hierarchy_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
             UiStyleSelector::Class("hierarchy-tab".to_string()),
             UiStylePatch {
                 fill: Some(match palette {
-                    StudioUiPalette::IndustrialDark => [255, 255, 255, 12],
+                    StudioUiPalette::IndustrialDark | StudioUiPalette::StudioGray => {
+                        [255, 255, 255, 12]
+                    }
                     StudioUiPalette::PaperLight => [0, 0, 0, 8],
                 }),
                 border: Some([0, 0, 0, 0]),

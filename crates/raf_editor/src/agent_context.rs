@@ -696,6 +696,262 @@ fn observation_to_tool_result(observation: AgentObservationResult) -> AgentToolR
     result
 }
 
+const AGENTS_CONTRACT_FILE: &str = "AGENTS.md";
+const MAX_CONTRACT_CHARS: usize = 24_000;
+const ENGINE_AGENTS_MD: &str = include_str!("../../raf_ai/agent_contract/AGENTS.md");
+const ENGINE_SKILLS_INDEX: &str = include_str!("../../raf_ai/agent_contract/skills/index.json");
+
+#[derive(Debug, Clone)]
+struct SkillIndexEntry {
+    id: String,
+    description: String,
+    path: String,
+    project_types: Vec<String>,
+    intents: Vec<String>,
+    triggers: Vec<String>,
+    priority: i64,
+}
+
+fn project_relative(root: &Path, relative: &str) -> Option<std::path::PathBuf> {
+    let normalized = relative.trim().replace('\\', "/");
+    if normalized.is_empty()
+        || normalized.starts_with('/')
+        || normalized.contains(':')
+        || normalized
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return None;
+    }
+    Some(root.join(normalized))
+}
+
+fn strip_frontmatter(source: &str) -> &str {
+    let trimmed = source.trim_start();
+    let Some(rest) = trimmed.strip_prefix("---") else {
+        return source;
+    };
+    let Some(end) = rest.find("\n---") else {
+        return source;
+    };
+    rest[end + 4..].trim_start_matches('\n')
+}
+
+fn string_list(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|item| item.trim().to_string())
+                .filter(|item| !item.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_skill_index(source: &str) -> Vec<SkillIndexEntry> {
+    let Ok(value) = serde_json::from_str::<Value>(source) else {
+        return Vec::new();
+    };
+    let Some(skills) = value.get("skills").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    skills
+        .iter()
+        .filter_map(|skill| {
+            let id = skill.get("id")?.as_str()?.trim();
+            if id.is_empty() {
+                return None;
+            }
+            Some(SkillIndexEntry {
+                id: id.to_string(),
+                description: skill
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
+                path: skill
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
+                project_types: string_list(skill.get("project_types")),
+                intents: string_list(skill.get("intents")),
+                triggers: string_list(skill.get("triggers")),
+                priority: skill.get("priority").and_then(Value::as_i64).unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+fn builtin_skill_body(id: &str) -> Option<&'static str> {
+    match id {
+        "raf-game-authoring" => Some(include_str!(
+            "../../raf_ai/agent_contract/skills/raf-game-authoring.md"
+        )),
+        "raf-runtime-verify" => Some(include_str!(
+            "../../raf_ai/agent_contract/skills/raf-runtime-verify.md"
+        )),
+        "raf-creative-ui-craftsmanship" => Some(include_str!(
+            "../../raf_ai/agent_contract/skills/raf-creative-ui-craftsmanship.md"
+        )),
+        _ => None,
+    }
+}
+
+fn skill_match_score(
+    entry: &SkillIndexEntry,
+    project_type: Option<ProjectType>,
+    prompt_lower: &str,
+) -> Option<i32> {
+    let mut score = 0i32;
+    let mut matched = false;
+    for trigger in &entry.triggers {
+        if prompt_lower.contains(&trigger.to_lowercase()) {
+            score += 3;
+            matched = true;
+        }
+    }
+    for intent in &entry.intents {
+        if prompt_lower.contains(&intent.to_lowercase()) {
+            score += 1;
+            matched = true;
+        }
+    }
+    if let Some(kind) = project_type {
+        let kind = match kind {
+            ProjectType::Game => "game",
+            ProjectType::Electronics => "electronics",
+        };
+        if entry
+            .project_types
+            .iter()
+            .any(|value| value == kind || value == "any")
+        {
+            score += 1;
+        }
+    }
+    if project_type == Some(ProjectType::Game) && entry.id == "raf-game-authoring" {
+        score += 2;
+        matched = true;
+    }
+    matched.then_some(score)
+}
+
+fn append_contract_section(buffer: &mut String, title: &str, body: &str) {
+    if body.trim().is_empty() {
+        return;
+    }
+    let remaining = MAX_CONTRACT_CHARS.saturating_sub(buffer.chars().count());
+    if remaining < 64 {
+        return;
+    }
+    buffer.push_str("\n\n");
+    buffer.push_str(title);
+    buffer.push('\n');
+    let body_limit = remaining.saturating_sub(title.chars().count() + 2);
+    let body: String = body.trim().chars().take(body_limit).collect();
+    buffer.push_str(&body);
+}
+
+fn append_project_contract_file(buffer: &mut String, root: &Path, title: &str) {
+    let Some(path) = project_relative(root, AGENTS_CONTRACT_FILE) else {
+        return;
+    };
+    let source = bounded_source(&path, 24 * 1024);
+    if !source.is_empty() {
+        append_contract_section(buffer, title, &source);
+    }
+}
+
+/// Builds the contract injected before every native Agent run.
+///
+/// The built-in engine contract and skills are compiled into the binary; the
+/// `.ai` workspace is intentionally not read. A project may add its own
+/// `AGENTS.md` and `agent/skills/index.json` with bodies under
+/// `agent/skills/`. At most two matching skill bodies are loaded.
+pub fn build_agent_contract(
+    root: Option<&Path>,
+    project_type: Option<ProjectType>,
+    prompt: &str,
+) -> String {
+    let mut contract = String::new();
+    append_contract_section(
+        &mut contract,
+        "## Engine contract (built in)",
+        ENGINE_AGENTS_MD,
+    );
+    if let Some(root) = root {
+        append_project_contract_file(&mut contract, root, "## Project contract (AGENTS.md)");
+    }
+    let project_index = root.and_then(|root| {
+        let agent_root = root.join("agent");
+        let path = agent_root.join("skills").join("index.json");
+        let source = bounded_source(&path, 64 * 1024);
+        if source.is_empty() {
+            None
+        } else {
+            Some((agent_root, parse_skill_index(&source)))
+        }
+    });
+    let (skills, project_base) = match project_index {
+        Some((base, skills)) if !skills.is_empty() => (skills, Some(base)),
+        _ => (parse_skill_index(ENGINE_SKILLS_INDEX), None),
+    };
+    if skills.is_empty() {
+        return contract;
+    }
+    let mut index = String::new();
+    for skill in &skills {
+        let description: String = skill.description.chars().take(180).collect();
+        index.push_str(&format!("- {}: {}\n", skill.id, description));
+    }
+    append_contract_section(
+        &mut contract,
+        "## Skill index (load only what the task needs)",
+        &index,
+    );
+    let prompt_lower = prompt.to_lowercase();
+    let mut ranked: Vec<(i32, i64, &SkillIndexEntry)> = skills
+        .iter()
+        .filter_map(|entry| {
+            skill_match_score(entry, project_type, &prompt_lower)
+                .map(|score| (score, entry.priority, entry))
+        })
+        .collect();
+    ranked.sort_by(|left, right| right.0.cmp(&left.0).then(right.1.cmp(&left.1)));
+    for (_, _, entry) in ranked.into_iter().take(2) {
+        let title = format!("### Skill: {}", entry.id);
+        if let Some(base) = project_base.as_deref() {
+            let Some(path) = project_relative(base, &entry.path) else {
+                continue;
+            };
+            let skills_root = base.join("skills");
+            if !path.starts_with(&skills_root) {
+                continue;
+            }
+            let source = bounded_source(&path, 32 * 1024);
+            if source.is_empty() {
+                continue;
+            }
+            append_contract_section(&mut contract, &title, strip_frontmatter(&source));
+        } else if let Some(body) = builtin_skill_body(&entry.id) {
+            append_contract_section(&mut contract, &title, body);
+        }
+    }
+    if contract.is_empty() {
+        return contract;
+    }
+    format!(
+        "Read the project contract before acting. Use the listed skills only when they match the task.{}",
+        contract
+    )
+}
+
 pub fn build_agent_system_prompt(
     _snapshot: &AgentProjectSnapshot,
     mode: &str,
@@ -1198,5 +1454,72 @@ mod tests {
 
         let snapshot = context.snapshot();
         assert_eq!(snapshot.scene.entities, 1);
+    }
+
+    #[test]
+    fn engine_contract_is_embedded_and_matches_gameplay_skills() {
+        let contract = build_agent_contract(
+            None,
+            Some(ProjectType::Game),
+            "probar el gameplay con un input tape",
+        );
+        assert!(contract.contains("## Engine contract (built in)"));
+        assert!(contract.contains("### Skill: raf-game-authoring"));
+        assert!(contract.contains("### Skill: raf-runtime-verify"));
+        assert!(contract.contains("Keys are held only on the frames that list them"));
+        assert!(contract.contains("gameplay"));
+        assert!(
+            !contract.contains(".ai/"),
+            "engine contract must not read .ai"
+        );
+    }
+
+    #[test]
+    fn project_contract_replaces_the_skill_index_and_rejects_escapes() {
+        let root =
+            std::env::temp_dir().join(format!("raf-agent-contract-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("agent/skills")).unwrap();
+        std::fs::write(root.join("AGENTS.md"), "Project rule: never invent.").unwrap();
+        std::fs::write(
+            root.join("agent/skills/index.json"),
+            r#"{
+                "skills": [
+                    {
+                        "id": "studio-check",
+                        "description": "Project-specific check.",
+                        "path": "skills/check.md",
+                        "project_types": ["game"],
+                        "intents": ["build"],
+                        "triggers": ["level"],
+                        "priority": 10
+                    },
+                    {
+                        "id": "escape-check",
+                        "description": "Must never load.",
+                        "path": "../outside.md",
+                        "project_types": ["game"],
+                        "intents": ["build"],
+                        "triggers": ["level"],
+                        "priority": 20
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("agent/skills/check.md"),
+            "---\nname: studio-check\n---\n\nProject check body.",
+        )
+        .unwrap();
+        std::fs::write(root.join("outside.md"), "Outside secret body.").unwrap();
+
+        let contract = build_agent_contract(Some(&root), Some(ProjectType::Game), "build a level");
+
+        assert!(contract.contains("Project rule: never invent."));
+        assert!(contract.contains("### Skill: studio-check"));
+        assert!(contract.contains("Project check body."));
+        assert!(!contract.contains("### Skill: raf-game-authoring"));
+        assert!(!contract.contains("Outside secret body."));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -1,9 +1,14 @@
 ---
 name: raf-game-authoring
-description: Use when an AI must inspect, create, modify, or validate an AuraRafi game scene or project script through the Raf CLI, attached editor endpoint, MCP adapter, or direct project files. Keep authoring reversible, project-scoped, evidence-backed, and limited to editing; never enable Play, Stop, or Runtime.
+description: Use when an AI must inspect, create, modify, or validate an AuraRafi game scene or project script through the Raf CLI, attached editor endpoint, MCP adapter, or direct project files. Keep authoring reversible, project-scoped, and evidence-backed. runtime.capture and runtime.state are read-only; runtime.play, pause, step, and stop require explicit confirmation; gameplay work must attach runtime evidence.
 ---
 
 # Raf game authoring
+
+The native Agent inside the editor calls the typed tools (`scene_*`,
+`script_*`, `runtime_*`, `*_manage`) directly. The `raf` commands below are
+the CLI/MCP spelling of the same kernel; use them only when you work outside the
+editor.
 
 Use this skill to turn a natural-language game-building request into small,
 verifiable AuraRafi edits. Prefer the attached editor while a project is open:
@@ -28,8 +33,9 @@ headless core host is implemented.
    structured diff, verification checks, and `undo_token`.
 6. Inspect the result again. If the exact revision is still active, consume an
    attached undo token with `transaction.undo` when rollback is requested.
-7. Save an explicit checkpoint with `project.save` and report real remaining
-   blockers. Never hide an unsupported runtime feature behind a placeholder.
+7. Save an explicit checkpoint with `project.save`. For gameplay, attach runtime
+   evidence (see below) and report real remaining blockers. Never hide an
+   unsupported runtime feature behind a placeholder.
 
 ## Choose the connection
 
@@ -56,6 +62,26 @@ For a request such as a horse-riding simulator with procedural terrain, first
 produce a bounded editable foundation: seeded groups, terrain markers,
 paths/spawn points, available assets, and scripts. Report what still requires
 future renderer or Runtime systems instead of pretending to generate them.
+
+## Runtime evidence
+
+Authoring and runtime are separate contracts. `runtime.capture` and
+`runtime.state` are read-only: they snapshot the live scene, run the real
+headless player for a bounded session, and return frames plus a report. They
+never write runtime changes back into the project document.
+
+`runtime.play`, `runtime.pause`, `runtime.step`, and `runtime.stop` start or
+control execution. They require `confirm=true` and an explicit user request.
+Headless is the default; a bounded headless run has no persistent process to
+pause or stop. Use `headless=false` only when a live editor runtime already
+exists.
+
+Any gameplay task must attach runtime evidence before it is called playable:
+at least one `runtime.capture` with an input tape for the gameplay action, a
+readable `report.json`, and a `runtime.state` or `engine.status` read showing
+the entity count did not change; `engine.status` also confirms the revision is
+unchanged. Follow [raf-runtime-verify](../raf-runtime-verify/SKILL.md) for the
+full recipe.
 
 ## Safety and evidence
 

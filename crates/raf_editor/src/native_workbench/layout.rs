@@ -125,6 +125,9 @@ impl NativeGameWorkbench {
             terrain_workspace: crate::terrain_workspace::TerrainWorkspaceState::default(),
             terrain_motion: UiTween::new(0.0, UiMotionSpec::dock()),
             terrain_cursor: None,
+            terrain_cursor_host: crate::panels::terrain_overlay::TerrainCursorHost::new(
+                graphics, palette,
+            ),
             terrain_view_projection: None,
             terrain_local_to_world: glam::Mat4::IDENTITY,
             terrain_project_root: None,
@@ -219,9 +222,13 @@ impl NativeGameWorkbench {
 
     pub fn set_engine_settings(&mut self, mut settings: EngineSettings) {
         settings.viewport_render_mode = settings.viewport_render_mode.normalized();
+        let dark_palette = match self.project_type {
+            ProjectType::Electronics => StudioUiPalette::IndustrialDark,
+            ProjectType::Game => StudioUiPalette::StudioGray,
+        };
         let next_palette = match settings.theme {
             Theme::Light => StudioUiPalette::PaperLight,
-            Theme::Dark | Theme::System => StudioUiPalette::IndustrialDark,
+            Theme::Dark | Theme::System => dark_palette,
         };
         if self.agent_settings == settings && self.palette == next_palette {
             return;
@@ -265,6 +272,7 @@ impl NativeGameWorkbench {
         self.electronics_overlay_host.set_environment(environment);
         self.search_surface.set_environment(environment);
         self.viewport_compass.set_environment(environment);
+        self.terrain_cursor_host.set_environment(environment);
         self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
     }
 
@@ -300,6 +308,7 @@ impl NativeGameWorkbench {
         self.electronics_overlay_host.set_environment(environment);
         self.search_surface.set_environment(environment);
         self.viewport_compass.set_environment(environment);
+        self.terrain_cursor_host.set_environment(environment);
     }
 
     pub fn set_project_info(&mut self, name: impl Into<String>, project_type: ProjectType) {
@@ -364,7 +373,7 @@ impl NativeGameWorkbench {
             .collect()
     }
 
-    fn assets_modal_open(&self) -> bool {
+    pub(crate) fn assets_modal_open(&self) -> bool {
         self.assets_import.is_some()
             || self.assets_surface.open_asset.is_some()
             || self.assets_surface.rename_asset.is_some()
@@ -387,6 +396,15 @@ impl NativeGameWorkbench {
             raster_scale,
         };
         let mut layers = vec![main];
+        // The brush cursor is its own retained layer: it follows the pointer on
+        // every sample and must never resubmit the workbench surface or the
+        // scene/overlay packets. Compass, menus and modals still paint above it.
+        if !assets_modal_open && self.terrain_cursor_host.active() {
+            layers.push(
+                self.terrain_cursor_host
+                    .compositor_layer(scale_factor, target_size),
+            );
+        }
         if !assets_modal_open
             && self.viewport_compass.active()
             && !self.interface.workspace.active()

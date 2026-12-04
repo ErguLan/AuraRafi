@@ -9,6 +9,34 @@ fn invalid(message: &str) -> ScriptError {
 }
 
 impl ScriptContext<'_> {
+    pub fn get_wind_at(&self, position: Vec3) -> ScriptResult<Vec3> {
+        if !position.is_finite() {
+            return Err(invalid("Wind sample position must be finite"));
+        }
+        Ok(self.scene.environment().wind.velocity_at(position, f64::from(self.time.elapsed)))
+    }
+
+    pub fn set_wind_direction(&mut self, direction: Vec3) -> ScriptResult<()> {
+        let unit = direction
+            .try_normalize()
+            .filter(|unit| unit.is_finite())
+            .ok_or_else(|| invalid("Wind direction must be a finite nonzero vector"))?;
+        let azimuth = unit.x.atan2(unit.z).to_degrees().rem_euclid(360.0);
+        let elevation = unit.y.clamp(-1.0, 1.0).asin().to_degrees();
+        self.set_environment_batch(crate::ScriptValue::Record(
+            [
+                ("wind.direction_deg".into(), crate::ScriptValue::Float(azimuth)),
+                ("wind.elevation_deg".into(), crate::ScriptValue::Float(elevation)),
+            ]
+            .into_iter()
+            .collect(),
+        ))
+    }
+
+    pub fn set_wind_speed(&mut self, speed_mps: f32) -> ScriptResult<()> {
+        self.set_environment("wind.speed_mps", crate::ScriptValue::Float(speed_mps))
+    }
+
     pub fn set_world_gravity(&mut self, gravity: Vec3) -> ScriptResult<()> {
         if !self.view.advanced_physics {
             return Err(invalid("World gravity requires advanced physics"));
@@ -64,6 +92,20 @@ pub struct PhysicsEvent {
 }
 
 impl NodeHandle {
+    pub fn set_wind_response(&self, ctx: &mut ScriptContext<'_>, area_m2: f32) -> ScriptResult<()> {
+        ctx.check_budget()?;
+        if ctx.view.role == crate::view::ScriptRole::Client {
+            return Err(invalid("Client scripts cannot change body wind response"));
+        }
+        if !(0.0..=raf_core::environment::MAX_WIND_AREA_M2).contains(&area_m2) {
+            return Err(invalid("Wind response must be between 0 and 1000 square meters"));
+        }
+        let id = self.resolve(ctx)?;
+        let node = ctx.scene.get_mut(id).ok_or_else(|| invalid("Body was deleted"))?;
+        node.rigid_body.wind_area_m2 = area_m2;
+        Ok(())
+    }
+
     pub fn apply_force(&self, ctx: &mut ScriptContext<'_>, force: Vec3) -> ScriptResult<()> {
         let body = self.dynamic_body(ctx)?;
         accumulate(&mut body.force, force)

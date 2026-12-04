@@ -22,8 +22,8 @@ use raf_core::i18n::t;
 use raf_core::project::{Project, ProjectType};
 use raf_core::Language;
 
-use crate::agent_context::{build_agent_system_prompt, AgentProjectSnapshot};
-use crate::agent_executor::{AgentToolExecutor, AgentToolRoute};
+use crate::agent_context::{build_agent_contract, build_agent_system_prompt, AgentProjectSnapshot};
+use crate::agent_executor::{AgentRuntimeCaptures, AgentToolExecutor, AgentToolRoute};
 use crate::commands::catalog::CommandCatalog;
 
 const MIN_AGENT_STREAM_PRESENTATION: Duration = Duration::from_millis(33);
@@ -36,11 +36,14 @@ pub(crate) type SharedAgentPanel = Rc<RefCell<AgentPanel>>;
 
 struct ConversationRun {
     runtime: AgentRuntime,
+    runtime_captures: AgentRuntimeCaptures,
     tools: Vec<OpenAiTool>,
     routes: HashMap<String, AgentToolRoute>,
     prompt: String,
     draft: String,
     submission: Option<String>,
+    dock_context: Option<serde_json::Value>,
+    dock_question: bool,
     runtime_key: Option<RuntimeKey>,
     selected_model: String,
     decision: Option<AgentDecision>,
@@ -90,6 +93,7 @@ pub struct AgentPanel {
     media_job: Option<(String, crate::agent_media::MediaReceiver)>,
     pub(crate) media_error: Option<String>,
     pub runtime: AgentRuntime,
+    pub(crate) runtime_captures: AgentRuntimeCaptures,
     pub history: AgentHistory,
     pub tools: Vec<OpenAiTool>,
     pub tool_routes: std::collections::HashMap<String, AgentToolRoute>,
@@ -97,10 +101,15 @@ pub struct AgentPanel {
     pub(crate) authoring_parent: Option<String>,
     pub selected_model: String,
     pub sidebar_open: bool,
+    pub(crate) dock_classic: bool,
+    pub(crate) dock_question: bool,
+    pub(crate) dock_context: Option<serde_json::Value>,
     pub new_model_id: String,
     pub new_model_error: Option<String>,
     pub open_settings_requested: bool,
     pub settings_changed: bool,
+    pub(crate) attach_restart_requested: bool,
+    pub(crate) attach_copy_feedback_at: Option<Instant>,
     pub(crate) model_menu_open: bool,
     pub(crate) mode_menu_open: bool,
     pub(crate) add_model_open: bool,
@@ -155,10 +164,16 @@ impl Default for AgentPanel {
             authoring_parent: None,
             selected_model: MODEL_SENTINEL.to_string(),
             sidebar_open: true,
+            dock_classic: false,
+            dock_question: false,
+            dock_context: None,
+            runtime_captures: AgentRuntimeCaptures::default(),
             new_model_id: String::new(),
             new_model_error: None,
             open_settings_requested: false,
             settings_changed: false,
+            attach_restart_requested: false,
+            attach_copy_feedback_at: None,
             model_menu_open: false,
             mode_menu_open: false,
             add_model_open: false,
@@ -385,11 +400,13 @@ impl AgentPanel {
             || self.opening
             || self.pending_submission.is_some()
             || self.decision.is_some()
+            || self.runtime.status == AgentStatus::Thinking
             || (self.save_error.is_none() && self.runtime.status.needs_continuous_frame())
             || self.parked_runs.values().any(|run| {
                 run.opening
                     || run.submission.is_some()
                     || run.decision.is_some()
+                    || run.runtime.status == AgentStatus::Thinking
                     || (run.save_error.is_none() && run.runtime.status.needs_continuous_frame())
             })
     }
@@ -403,6 +420,7 @@ impl AgentPanel {
             || self.opening
             || self.pending_submission.is_some()
             || self.decision.is_some()
+            || self.runtime.status == AgentStatus::Thinking
             || (self.save_error.is_none() && self.runtime.status.needs_continuous_frame())
     }
 
@@ -542,6 +560,17 @@ impl AgentPanel {
             }
             AgentAction::SetInput(value) => self.input_text = value,
             AgentAction::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
+            AgentAction::ToggleDockView => {
+                self.dock_classic = !self.dock_classic;
+                self.close_menus();
+                self.visual_revision = self.visual_revision.wrapping_add(1);
+            }
+            AgentAction::ToggleDockQuestion => {
+                if !self.runtime.status.blocks_input() && self.pending_submission.is_none() {
+                    self.dock_question = !self.dock_question;
+                    self.visual_revision = self.visual_revision.wrapping_add(1);
+                }
+            }
             AgentAction::CloseSidebar => self.sidebar_open = false,
             AgentAction::NewChat => self.start_new_chat(),
             AgentAction::SelectSession(index) => self.select_session(index),
@@ -716,6 +745,18 @@ impl AgentPanel {
                 self.visual_revision = self.visual_revision.wrapping_add(1);
             }
             AgentAction::OpenSettings => self.open_settings_requested = true,
+            AgentAction::RestartAttach => self.attach_restart_requested = true,
+            AgentAction::CopyAttachSetup => {
+                if crate::attach_status::copy_setup_to_clipboard().is_ok() {
+                    self.attach_copy_feedback_at = Some(Instant::now());
+                }
+                self.visual_revision = self.visual_revision.wrapping_add(1);
+            }
+            AgentAction::ToggleAttach => {
+                settings.allow_external_agents = !settings.allow_external_agents;
+                self.settings_changed = true;
+                self.visual_revision = self.visual_revision.wrapping_add(1);
+            }
             AgentAction::DismissToolCallWarning => self.dismiss_tool_call_warning(),
             AgentAction::Submit => {
                 self.queue_submission(settings);
@@ -726,6 +767,7 @@ impl AgentPanel {
             }
             AgentAction::Stop => {
                 self.runtime.cancel();
+                self.runtime_captures = AgentRuntimeCaptures::default();
                 self.last_status = AgentStatus::Done;
                 self.persist_history();
             }
@@ -806,6 +848,10 @@ impl AgentPanel {
 
     pub fn take_open_settings_request(&mut self) -> bool {
         std::mem::take(&mut self.open_settings_requested)
+    }
+
+    pub(crate) fn take_attach_restart_request(&mut self) -> bool {
+        std::mem::take(&mut self.attach_restart_requested)
     }
 
     pub(crate) fn take_settings_changed(&mut self) -> bool {
@@ -929,6 +975,15 @@ impl AgentPanel {
         self.visual_revision = self.visual_revision.wrapping_add(1);
     }
 
+    pub(crate) fn open_dock_selection(&mut self, context: serde_json::Value) {
+        self.dock_classic = false;
+        if !self.runtime.status.blocks_input() && self.pending_submission.is_none() {
+            self.dock_context = Some(context);
+        }
+        self.close_menus();
+        self.visual_revision = self.visual_revision.wrapping_add(1);
+    }
+
     pub(crate) fn start_pending_run(
         &mut self,
         snapshot: &AgentProjectSnapshot,
@@ -939,6 +994,11 @@ impl AgentPanel {
     ) {
         let Some(content) = self.pending_submission.take() else {
             return;
+        };
+        let mode = if std::mem::take(&mut self.dock_question) {
+            AgentMode::Inspect
+        } else {
+            mode
         };
         let continuation = ["continue", "continua", "continúa", "sigue", "termina"]
             .iter()
@@ -966,9 +1026,28 @@ impl AgentPanel {
             pack.routes
                 .retain(|name, _| !name.starts_with("external_studio_"));
         }
+        let dropped_tools_note = pack.dropped_tools_note();
         self.tools = pack.tools;
         self.tool_routes = pack.routes;
         self.system_prompt = build_agent_system_prompt(snapshot, mode.label(), self.language);
+        if let Some(context) = self.dock_context.take() {
+            self.system_prompt.push_str(&format!(
+                "\nViewport selection at composer open: {context}. Resolve these UUIDs in the active document before using them. If a target disappeared, report it explicitly."
+            ));
+        }
+        let contract = build_agent_contract(
+            self.loaded_project_path.as_deref(),
+            project_type,
+            &content,
+        );
+        if !contract.is_empty() {
+            self.system_prompt.push_str("\n\n");
+            self.system_prompt.push_str(&contract);
+        }
+        if let Some(note) = dropped_tools_note {
+            self.system_prompt.push_str("\n\n");
+            self.system_prompt.push_str(&note);
+        }
         if let Some(parent) = &self.authoring_parent {
             self.system_prompt.push_str(&format!("\nAuthoring insertion scope: {}. Use this parent for new objects unless the user specifies another parent.", serde_json::json!({ "path": parent })));
         }
@@ -1121,6 +1200,7 @@ impl AgentPanel {
             streaming: key.streaming,
         });
         self.runtime.messages = messages;
+        self.runtime_captures = AgentRuntimeCaptures::default();
         self.runtime.set_run_limits(
             128,
             key.tool_call_limit_enabled
@@ -1164,6 +1244,14 @@ impl AgentPanel {
         self.enqueue_history_snapshot();
     }
 
+    pub(crate) fn select_session_by_id(&mut self, id: &str) {
+        if let Some(index) = self.history.sessions.iter().position(|session| session.id == id) {
+            if self.history.active_index != Some(index) {
+                self.select_session(index);
+            }
+        }
+    }
+
     fn load_session_into_runtime(&mut self, index: usize) {
         let Some(id) = self
             .history
@@ -1175,11 +1263,14 @@ impl AgentPanel {
         };
         if let Some(run) = self.parked_runs.remove(&id) {
             self.runtime = run.runtime;
+            self.runtime_captures = run.runtime_captures;
             self.tools = run.tools;
             self.tool_routes = run.routes;
             self.system_prompt = run.prompt;
             self.input_text = run.draft;
             self.pending_submission = run.submission;
+            self.dock_context = run.dock_context;
+            self.dock_question = run.dock_question;
             self.runtime_key = run.runtime_key;
             self.selected_model = run.selected_model;
             self.decision = run.decision;
@@ -1204,6 +1295,9 @@ impl AgentPanel {
         self.runtime = AgentRuntime::new(self.runtime.client.config.clone());
         self.tool_call_warning_dismissed = false;
         self.runtime.messages = messages;
+        self.runtime_captures = AgentRuntimeCaptures::default();
+        self.dock_context = None;
+        self.dock_question = false;
         self.runtime.set_system_prompt(self.system_prompt.clone());
         self.input_text = self.history.sessions[index].draft.clone();
         self.last_status = AgentStatus::Done;
@@ -1333,11 +1427,14 @@ impl AgentPanel {
         let config = self.runtime.client.config.clone();
         let run = ConversationRun {
             runtime: std::mem::replace(&mut self.runtime, AgentRuntime::new(config)),
+            runtime_captures: std::mem::take(&mut self.runtime_captures),
             tools: std::mem::take(&mut self.tools),
             routes: std::mem::take(&mut self.tool_routes),
             prompt: self.system_prompt.clone(),
             draft: std::mem::take(&mut self.input_text),
             submission: self.pending_submission.take(),
+            dock_context: self.dock_context.take(),
+            dock_question: std::mem::take(&mut self.dock_question),
             runtime_key: self.runtime_key.take(),
             selected_model: self.selected_model.clone(),
             decision: self.decision.take(),
@@ -1401,6 +1498,18 @@ impl AgentPanel {
             )
             .cloned()
             .collect()
+    }
+
+    pub(crate) fn owns_pending_call(&self, conversation: &str, task: Option<raf_core::AgentTaskId>, call_id: &str) -> bool {
+        let runtime = if self.loaded_conversation.as_deref() == Some(conversation) {
+            &self.runtime
+        } else if let Some(run) = self.parked_runs.get(conversation) {
+            &run.runtime
+        } else {
+            return false;
+        };
+        runtime.task_id() == task
+            && runtime.pending_calls.iter().any(|call| call.id == call_id && call.result.is_none())
     }
 
     pub(crate) fn session_is_running(&self, index: usize) -> bool {
@@ -1480,6 +1589,7 @@ impl AgentPanel {
             panel.decision = None;
             panel.opening = false;
             panel.runtime.cancel();
+            panel.runtime_captures = AgentRuntimeCaptures::default();
             panel.persist_history();
         });
     }
@@ -1531,6 +1641,8 @@ pub(crate) enum AgentAction {
     RemoveImage(String),
     SetInput(String),
     ToggleSidebar,
+    ToggleDockView,
+    ToggleDockQuestion,
     CloseSidebar,
     NewChat,
     SelectSession(usize),
@@ -1544,6 +1656,9 @@ pub(crate) enum AgentAction {
     SetNewModelId(String),
     AddModel,
     OpenSettings,
+    RestartAttach,
+    CopyAttachSetup,
+    ToggleAttach,
     DismissToolCallWarning,
     Submit,
     Resume,

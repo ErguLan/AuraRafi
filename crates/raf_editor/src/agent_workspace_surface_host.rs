@@ -6,9 +6,9 @@ use crate::agent_workspace_layout::{
     WorkspaceDivider, WorkspaceGeometry, WorkspaceLayout, WorkspaceResize,
 };
 use crate::agent_workspace_surface::{
-    attachment_image_key, build_workspace_surface, build_workspace_surface_with_laboratory,
+    attachment_image_key, build_workspace_surface, build_workspace_surface_with_navigation,
     collect_evidence_artifacts, evidence_image_key, with_confirmation, workspace_tokens,
-    EvidenceTab, WorkspaceConfirmation,
+    EditorOpenFeedback, EvidenceTab, WorkspaceConfirmation,
 };
 use crate::editor_layout::EditorRect;
 use crate::panels::ai_chat::AgentAction;
@@ -35,6 +35,8 @@ struct LabFieldKey {
 
 pub(crate) enum AgentWorkspaceIntent {
     Back,
+    Projects,
+    RetryEditor,
     OpenEditor(PathBuf),
     Settings,
     Window(raf_ui::UiWindowCommand),
@@ -309,6 +311,7 @@ impl AgentWorkspaceSurfaceHost {
         projects: &[HubSurfaceProject],
         settings: &EngineSettings,
         laboratory: Option<&crate::electronics_controller::NativeElectronicsEditor>,
+        editor_open: &EditorOpenFeedback,
     ) {
         self.rect = rect;
         self.sync_preview(service, Instant::now());
@@ -349,7 +352,7 @@ impl AgentWorkspaceSurfaceHost {
             )
         });
         let key = format!(
-            "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
+            "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
             rect,
             palette,
             settings.language,
@@ -362,6 +365,7 @@ impl AgentWorkspaceSurfaceHost {
             self.review_open,
             self.confirmation,
             self.layout,
+            editor_open,
             laboratory.map(|editor| (
                 editor.lab.version,
                 editor.lab_fingerprint(),
@@ -385,7 +389,7 @@ impl AgentWorkspaceSurfaceHost {
                 rect.logical_size().map(|value| value as f32),
             ));
         self.host.set_surface(with_confirmation(
-            build_workspace_surface_with_laboratory(
+            build_workspace_surface_with_navigation(
                 palette,
                 service,
                 projects,
@@ -397,6 +401,7 @@ impl AgentWorkspaceSurfaceHost {
                 self.review_open,
                 &self.layout,
                 laboratory,
+                editor_open,
             ),
             rect.logical_size().map(|v| v as f32),
             self.confirmation.as_ref(),
@@ -603,6 +608,8 @@ impl AgentWorkspaceSurfaceHost {
                         intents.push(AgentWorkspaceIntent::Window(raf_ui::UiWindowCommand::Close))
                     }
                     "agent.workspace.back" => intents.push(AgentWorkspaceIntent::Back),
+                    "agent.workspace.projects" => intents.push(AgentWorkspaceIntent::Projects),
+                    "agent.workspace.editor.retry" => intents.push(AgentWorkspaceIntent::RetryEditor),
                     "agent.workspace.settings" => intents.push(AgentWorkspaceIntent::Settings),
                     "agent.workspace.editor" => {
                         if let Some(path) = service.selected.clone() {

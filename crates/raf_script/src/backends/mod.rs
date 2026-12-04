@@ -55,10 +55,52 @@ pub struct LoadedScript {
     pub has_on_destroy: bool,
 }
 
+/// Severity attached to one line of script output.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ScriptLogLevel {
+    #[default]
+    Info,
+    Warning,
+    Error,
+}
+
+/// One structured script log line.
+///
+/// The backend records severity without knowing which console will render it.
+/// The runtime attaches the script path and hook before publishing it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScriptLogEntry {
+    pub level: ScriptLogLevel,
+    pub message: String,
+}
+
+impl ScriptLogEntry {
+    pub fn info(message: impl Into<String>) -> Self {
+        Self {
+            level: ScriptLogLevel::Info,
+            message: message.into(),
+        }
+    }
+
+    pub fn warning(message: impl Into<String>) -> Self {
+        Self {
+            level: ScriptLogLevel::Warning,
+            message: message.into(),
+        }
+    }
+
+    pub fn error(message: impl Into<String>) -> Self {
+        Self {
+            level: ScriptLogLevel::Error,
+            message: message.into(),
+        }
+    }
+}
+
 /// Result of executing a script for one frame.
 #[derive(Debug, Clone, Default)]
 pub struct ExecutionResult {
-    pub logs: Vec<String>,
+    pub logs: Vec<ScriptLogEntry>,
     pub errors: Vec<String>,
     pub success: bool,
 }

@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const REPORT_PROTOCOL: &str = "aurarafi.stream.report/1";
-const CLEAR_COLOR: [u8; 4] = [8, 11, 15, 255];
+const CLEAR_COLOR: [u8; 4] = [9, 9, 10, 255];
 const MIN_SIZE: [u32; 2] = [64, 64];
 const MAX_SIZE: [u32; 2] = [3840, 2160];
 const MIN_FPS: u16 = 1;
@@ -120,11 +120,13 @@ pub fn run(launch: PlayerLaunch, options: StreamHostOptions) -> Result<(), Strin
 
     let mut host = NativeUiWindowHost::create_headless(options.size, config)?;
     let mut compositor = NativeEditorCompositor::new(&host.graphics_context(), CLEAR_COLOR);
+    let project_name = manifest.project_name.clone();
     let mut session = PlayerSession::new(
         &host,
         PlayerSource::Snapshot(Box::new(manifest)),
         settings,
         launch.instance,
+        project_name,
     );
     session.finish_preparation(&host)?;
 
@@ -261,6 +263,15 @@ pub fn run(launch: PlayerLaunch, options: StreamHostOptions) -> Result<(), Strin
         video_seq = video_seq.wrapping_add(1);
         frames_rendered = frames_rendered.saturating_add(1);
 
+        for diagnostic in session.drain_diagnostic_events() {
+            push_diagnostic(
+                &mut diagnostics,
+                format!(
+                    "{:?}: {}: {}",
+                    diagnostic.severity, diagnostic.source, diagnostic.message
+                ),
+            );
+        }
         for message in session.drain_diagnostics() {
             push_diagnostic(&mut diagnostics, message);
         }

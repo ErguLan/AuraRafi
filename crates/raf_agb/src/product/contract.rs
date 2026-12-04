@@ -74,7 +74,8 @@ impl ClusterGridUniform {
         {
             return Err(Error::Invalid("invalid cluster grid"));
         }
-        if self.max_per_cluster == 0 || self.max_per_cluster as usize > MAX_CLUSTER_LIGHTS_PER_CELL {
+        if self.max_per_cluster == 0 || self.max_per_cluster as usize > MAX_CLUSTER_LIGHTS_PER_CELL
+        {
             return Err(Error::Invalid("invalid cluster light bound"));
         }
         if !self.near.is_finite()
@@ -114,7 +115,8 @@ impl ClusterLights {
     /// Uniform rows `[tiles_x, tiles_y, slices, near]` and
     /// `[far, inv_log_ratio, max_per_cluster, cluster_count]`.
     pub fn grid_rows(&self) -> ([f32; 4], [f32; 4]) {
-        self.grid.map_or(([0.; 4], [0.; 4]), ClusterGridUniform::rows)
+        self.grid
+            .map_or(([0.; 4], [0.; 4]), ClusterGridUniform::rows)
     }
 
     pub fn cluster_count(&self) -> u32 {
@@ -470,7 +472,11 @@ impl Material {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if !self.tint.into_iter().all(|value| (0. ..=1.).contains(&value)) {
+        if !self
+            .tint
+            .into_iter()
+            .all(|value| (0. ..=1.).contains(&value))
+        {
             return Err(Error::Invalid("material tint must be normalized"));
         }
         if self
@@ -996,10 +1002,7 @@ fn validate_local_shadow_records(
         return Err(Error::Invalid("non-finite local shadow header"));
     }
     let count = header[0];
-    if count < 0.
-        || count > crate::device::LOCAL_SHADOW_MAX_LIGHTS as f32
-        || count.fract() != 0.
-    {
+    if count < 0. || count > crate::device::LOCAL_SHADOW_MAX_LIGHTS as f32 || count.fract() != 0. {
         return Err(Error::Invalid("invalid local shadow count"));
     }
     let count = count as u32;
@@ -1018,9 +1021,7 @@ fn validate_local_shadow_records(
         if record.iter().flatten().any(|value| !value.is_finite()) {
             return Err(Error::Invalid("non-finite local shadow record"));
         }
-        let matrix = Mat4::from_cols_array_2d(&[
-            record[0], record[1], record[2], record[3],
-        ]);
+        let matrix = Mat4::from_cols_array_2d(&[record[0], record[1], record[2], record[3]]);
         if !matrix.is_finite() {
             return Err(Error::Invalid("non-finite local shadow matrix"));
         }
@@ -1145,8 +1146,7 @@ mod tests {
     }
 
     fn local_shadow_records(count: u32) -> [[f32; 4]; crate::device::LOCAL_SHADOW_RECORD_VECS] {
-        let mut records =
-            [[0.0f32; 4]; crate::device::LOCAL_SHADOW_RECORD_VECS];
+        let mut records = [[0.0f32; 4]; crate::device::LOCAL_SHADOW_RECORD_VECS];
         records[0] = [
             count as f32,
             crate::device::LOCAL_SHADOW_ATLAS_SIDE as f32,
@@ -1209,7 +1209,10 @@ mod tests {
     fn inactive_local_shadow_header_keeps_the_dynamic_path() {
         let frame = FrameUniforms::default().raster([0.; 4]).unwrap();
         assert!(frame.local_shadows.is_none());
-        assert_eq!(frame.local_shadow_records, [[0.; 4]; crate::device::LOCAL_SHADOW_RECORD_VECS]);
+        assert_eq!(
+            frame.local_shadow_records,
+            [[0.; 4]; crate::device::LOCAL_SHADOW_RECORD_VECS]
+        );
     }
 
     #[test]
@@ -1249,10 +1252,7 @@ mod tests {
     fn rejects_seventeen_local_lights() {
         let mut uniforms = with_lights(&[POINT; MAX_LOCAL_LIGHTS], 16.);
         uniforms.entity_light_counts[0] = 17.;
-        assert!(matches!(
-            uniforms.raster([0.; 4]),
-            Err(Error::Invalid(_))
-        ));
+        assert!(matches!(uniforms.raster([0.; 4]), Err(Error::Invalid(_))));
     }
 
     #[test]
@@ -1266,10 +1266,7 @@ mod tests {
         }
         let mut uniforms = with_lights(&[POINT], 1.);
         uniforms.entity_light_counts[2] = f32::NAN;
-        assert!(matches!(
-            uniforms.raster([0.; 4]),
-            Err(Error::Invalid(_))
-        ));
+        assert!(matches!(uniforms.raster([0.; 4]), Err(Error::Invalid(_))));
     }
 
     #[test]

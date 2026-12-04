@@ -9,9 +9,12 @@ mod paint_style;
 mod paint_updates;
 pub mod startup;
 
+/// The frame-patch batch is an internal wiring detail; only its outcome is
+/// public so callers can tell a deferral from a fatal or unsupported patch.
+use crate::device::PatchItem;
 /// One resident in a layered composition. Re-exported here because `device` is
 /// an implementation module; backends and hosts compose through `product`.
-pub use crate::device::Layer;
+pub use crate::device::{Layer, PatchOutcome, PatchReport};
 pub use baked::*;
 pub use contract::*;
 pub use coverage::{Coverage, Feature, CAD_COVERAGE, COVERAGE};
@@ -71,6 +74,8 @@ struct Entry {
     slots: HashMap<u32, MeshSlotSpan>,
     instances: HashMap<usize, Range<u32>>,
     instance_styles: HashMap<usize, InstanceStyle>,
+    /// Compact packet shape used in first-draw failure diagnostics.
+    summary: String,
 }
 
 /// Device-scoped cache. Callers retain the source of truth and can replay it
@@ -80,6 +85,18 @@ pub struct ProductDevice<B: Backend> {
     owner: u64,
     entries: HashMap<PacketKey, Entry>,
     budget: GraphicsMemoryBudget,
+}
+
+/// Adds backend and packet context to a drawing failure. Recovery-relevant
+/// variants are returned unchanged so hosts can still reconfigure the surface
+/// or report device loss.
+fn draw_error(backend: &str, operation: &str, summary: &str, error: Error) -> Error {
+    match error {
+        Error::Backend(message) => Error::Backend(format!(
+            "{backend} {operation} failed ({summary}): {message}"
+        )),
+        other => other,
+    }
 }
 
 impl<B: Backend> ProductDevice<B> {
@@ -178,125 +195,139 @@ impl<B: Backend> ProductDevice<B> {
                 slots: encoded.slots,
                 instances: encoded.instances,
                 instance_styles: encoded.instance_styles,
+                summary: format!(
+                    "{} batches, {} textures, {} vertices, {} instances",
+                    encoded.workload.batches.len(),
+                    encoded.workload.textures.len(),
+                    encoded.workload.vertices.len(),
+                    encoded.workload.instances.len(),
+                ),
             },
         );
         Ok(self.handle(key, native))
     }
 
-    /// Updates only per-frame instance transforms and tints on a retained
-    /// packet. Packet topology, meshes, textures and the device revision stay
-    /// untouched, so a moving object never re-uploads the static world.
+    /// Re-applies the frame instances and the streamed slot geometry of one
+    /// retained packet in a single executor submission.
     ///
-    /// `patches` pairs the packet command ordinal with the new instance list.
-    /// The list length must match the encoded instance range. The executor
-    /// reapplies the stored pipeline/shadow flags and material tint.
-    pub fn patch_frame_instances(
+    /// Both lists are optional: a frame that only moved objects passes `&[]`
+    /// for `slots`, and a frame that only streamed terrain passes `&[]` for
+    /// `instances`. Sending both through one call is what keeps the interactive
+    /// path at one begin/submit/fence per frame instead of one fence per range
+    /// or per slot.
+    ///
+    /// `instances` pairs the packet command ordinal with the new instance list;
+    /// the list length must match the encoded range. The executor reapplies the
+    /// stored pipeline/shadow flags and material tint. `slots` replaces the
+    /// geometry of retained mesh slots without rebuilding the packet: slot-local
+    /// indices are offset into the prepared stream and the index capacity is
+    /// padded with degenerate triangles, so a smaller LOD never leaves stale
+    /// triangles addressable by the fixed draw.
+    ///
+    /// Packet topology, meshes, textures and the device revision stay untouched.
+    /// A budget denial is reported as [`PatchOutcome::Deferred`]: the resident
+    /// keeps its previous contents, no range is partially written, and the
+    /// caller repeats the same request on the next frame instead of rebuilding.
+    pub fn apply_frame_patches(
         &mut self,
         handle: PacketHandle,
-        patches: &[(usize, &[Instance])],
-    ) -> Result<()> {
-        let mut prepared = Vec::with_capacity(patches.len());
-        {
-            let entry = self.entry(handle)?;
-            for (command, instances) in patches {
-                let range = entry
-                    .instances
-                    .get(command)
-                    .cloned()
-                    .ok_or(Error::Invalid("instance patch on an unknown command"))?;
-                if range.len() != instances.len() {
-                    return Err(Error::Invalid(
-                        "instance patch length does not match the retained command",
-                    ));
-                }
-                let style = entry
-                    .instance_styles
-                    .get(command)
-                    .copied()
-                    .ok_or(Error::Invalid("instance patch has no retained style"))?;
-                let mut data = Vec::with_capacity(instances.len());
-                for instance in instances.iter().copied() {
-                    let mut instance = instance;
-                    if !instance
-                        .transform
-                        .as_flattened()
-                        .iter()
-                        .chain(instance.tint.iter())
-                        .all(|value| value.is_finite())
-                    {
-                        return Err(Error::Invalid("instance patch contains a non-finite value"));
-                    }
-                    // The packet owns the material and pipeline bits, while
-                    // the high byte is a per-frame baked-slot selection that
-                    // must survive an instance patch.
-                    instance.raster_kind = (style.raster_kind & !baked::RASTER_BAKED_MASK)
-                        | (instance.raster_kind & baked::RASTER_BAKED_MASK);
-                    encode::multiply(&mut instance.tint, style.tint);
-                    data.push(instance);
-                }
-                prepared.push((range.start, data));
-            }
-        }
-        // Commands usually append their instances in packet order, so several
-        // moving objects sit in one contiguous range. Coalescing avoids one
-        // staging upload and one executor wait per object on backends whose
-        // patch path fences the previous submission.
-        prepared.sort_unstable_by_key(|(first, _)| *first);
-        let mut merged: Vec<(u32, Vec<Instance>)> = Vec::with_capacity(prepared.len());
-        for (first, data) in prepared {
-            if let Some((last_first, last_data)) = merged.last_mut() {
-                let contiguous =
-                    (*last_first as usize).saturating_add(last_data.len()) == first as usize;
-                if contiguous {
-                    last_data.extend_from_slice(&data);
-                    continue;
-                }
-            }
-            merged.push((first, data));
-        }
-        for (first, data) in &merged {
-            self.device.patch(
-                handle.native,
-                ResourcePatch::Instances {
-                    first: *first,
-                    data: data.as_slice(),
-                },
-            )?;
-        }
-        Ok(())
-    }
-
-    /// Replaces the geometry of retained mesh slots without rebuilding the
-    /// packet. `vertices` and `indices` are slot-local; this method offsets the
-    /// indices into the prepared stream and pads the index capacity with
-    /// degenerate triangles, so a smaller LOD never leaves stale triangles
-    /// addressable by the fixed draw.
-    pub fn patch_frame_meshes(
-        &mut self,
-        handle: PacketHandle,
-        patches: &[MeshSlotPatch<'_>],
-    ) -> Result<()> {
-        if !self.device.supports_frame_mesh_patches() {
+        instances: &[(usize, &[Instance])],
+        slots: &[MeshSlotPatch<'_>],
+    ) -> Result<PatchOutcome> {
+        if !slots.is_empty() && !self.device.supports_frame_mesh_patches() {
             return Err(Error::Unsupported("mesh slot patches on this executor"));
         }
-        let mut prepared: Vec<(u32, &[Vertex], u32, Vec<u32>)> =
-            Vec::with_capacity(patches.len());
+        if instances.is_empty() && slots.is_empty() {
+            return Ok(PatchOutcome::Applied(PatchReport::default()));
+        }
+        let mut merged: Vec<(u32, Vec<Instance>)> = Vec::with_capacity(instances.len());
+        // (vertex_first, vertices, index_first, slice into the index scratch)
+        let mut prepared: Vec<(u32, &[Vertex], u32, Range<usize>)> =
+            Vec::with_capacity(slots.len());
+        let mut index_scratch: Vec<u32> = Vec::new();
         {
             let entry = self.entry(handle)?;
-            for patch in patches {
-                let span = entry
-                    .slots
-                    .get(&patch.slot)
-                    .ok_or(Error::Invalid("mesh slot patch on an unknown slot"))?;
-                let capacity_vertices = span.vertices.len();
-                let capacity_indices = span.indices.len();
-                if patch.vertices.len() > capacity_vertices
-                    || patch.indices.len() > capacity_indices
-                    || patch.indices.len() % 3 != 0
-                    || patch
-                        .vertices
-                        .iter()
-                        .any(|vertex| {
+            if !instances.is_empty() {
+                let mut sorted = Vec::with_capacity(instances.len());
+                for (command, list) in instances {
+                    let range = entry
+                        .instances
+                        .get(command)
+                        .cloned()
+                        .ok_or(Error::Invalid("instance patch on an unknown command"))?;
+                    if range.len() != list.len() {
+                        return Err(Error::Invalid(
+                            "instance patch length does not match the retained command",
+                        ));
+                    }
+                    let style = entry
+                        .instance_styles
+                        .get(command)
+                        .copied()
+                        .ok_or(Error::Invalid("instance patch has no retained style"))?;
+                    let mut data = Vec::with_capacity(list.len());
+                    for instance in list.iter().copied() {
+                        let mut instance = instance;
+                        if !instance
+                            .transform
+                            .as_flattened()
+                            .iter()
+                            .chain(instance.tint.iter())
+                            .all(|value| value.is_finite())
+                        {
+                            return Err(Error::Invalid(
+                                "instance patch contains a non-finite value",
+                            ));
+                        }
+                        // The packet owns the material and pipeline bits, while
+                        // the high byte is a per-frame baked-slot selection that
+                        // must survive an instance patch.
+                        instance.raster_kind = (style.raster_kind & !baked::RASTER_BAKED_MASK)
+                            | (instance.raster_kind & baked::RASTER_BAKED_MASK);
+                        encode::multiply(&mut instance.tint, style.tint);
+                        data.push(instance);
+                    }
+                    sorted.push((range.start, data));
+                }
+                // Commands usually append their instances in packet order, so
+                // several moving objects sit in one contiguous range. Merging
+                // them removes redundant staging copies and ranges.
+                sorted.sort_unstable_by_key(|(first, _)| *first);
+                for (first, data) in sorted {
+                    if let Some((last_first, last_data)) = merged.last_mut() {
+                        let contiguous = (*last_first as usize).saturating_add(last_data.len())
+                            == first as usize;
+                        if contiguous {
+                            last_data.extend_from_slice(&data);
+                            continue;
+                        }
+                    }
+                    merged.push((first, data));
+                }
+            }
+            if !slots.is_empty() {
+                // One scratch stream sized from the declared slot capacities,
+                // so the batch never allocates one padded vector per slot.
+                let mut capacity = 0_usize;
+                for patch in slots {
+                    let span = entry
+                        .slots
+                        .get(&patch.slot)
+                        .ok_or(Error::Invalid("mesh slot patch on an unknown slot"))?;
+                    capacity = capacity.saturating_add(span.indices.len());
+                }
+                index_scratch.reserve(capacity);
+                for patch in slots {
+                    let span = entry
+                        .slots
+                        .get(&patch.slot)
+                        .ok_or(Error::Invalid("mesh slot patch on an unknown slot"))?;
+                    let capacity_vertices = span.vertices.len();
+                    let capacity_indices = span.indices.len();
+                    if patch.vertices.len() > capacity_vertices
+                        || patch.indices.len() > capacity_indices
+                        || patch.indices.len() % 3 != 0
+                        || patch.vertices.iter().any(|vertex| {
                             !vertex
                                 .position
                                 .iter()
@@ -306,41 +337,76 @@ impl<B: Backend> ProductDevice<B> {
                                 .chain(&vertex.uv1)
                                 .all(|value| value.is_finite())
                         })
-                    || patch
-                        .indices
-                        .iter()
-                        .any(|index| *index as usize >= patch.vertices.len().max(1))
-                {
-                    return Err(Error::Invalid("mesh slot patch exceeds its capacity"));
+                        || patch
+                            .indices
+                            .iter()
+                            .any(|index| *index as usize >= patch.vertices.len().max(1))
+                    {
+                        return Err(Error::Invalid("mesh slot patch exceeds its capacity"));
+                    }
+                    let start = index_scratch.len();
+                    index_scratch.extend(
+                        patch
+                            .indices
+                            .iter()
+                            .map(|index| span.vertices.start + *index),
+                    );
+                    index_scratch.resize(start + capacity_indices, span.vertices.start);
+                    prepared.push((
+                        span.vertices.start,
+                        patch.vertices,
+                        span.indices.start,
+                        start..index_scratch.len(),
+                    ));
                 }
-                let mut indices = Vec::with_capacity(capacity_indices);
-                indices.extend(
-                    patch
-                        .indices
-                        .iter()
-                        .map(|index| span.vertices.start + *index),
-                );
-                indices.resize(capacity_indices, span.vertices.start);
-                prepared.push((span.vertices.start, patch.vertices, span.indices.start, indices));
             }
         }
-        for (vertex_first, vertices, index_first, indices) in prepared {
-            self.device.patch(
-                handle.native,
-                ResourcePatch::Mesh {
-                    vertex_first,
-                    vertices,
-                    index_first,
-                    indices: &indices,
+        let mut items: Vec<PatchItem<'_>> = Vec::with_capacity(merged.len() + prepared.len());
+        for (first, data) in &merged {
+            items.push(PatchItem {
+                resident: handle.native,
+                patch: ResourcePatch::Instances {
+                    first: *first,
+                    data: data.as_slice(),
                 },
-            )?;
+            });
         }
-        Ok(())
+        for (vertex_first, vertices, index_first, range) in &prepared {
+            items.push(PatchItem {
+                resident: handle.native,
+                patch: ResourcePatch::Mesh {
+                    vertex_first: *vertex_first,
+                    vertices: *vertices,
+                    index_first: *index_first,
+                    indices: &index_scratch[range.clone()],
+                },
+            });
+        }
+        self.device.patch_many(&items)
+    }
+
+    /// Instance-only wrapper around [`ProductDevice::apply_frame_patches`].
+    pub fn patch_frame_instances(
+        &mut self,
+        handle: PacketHandle,
+        patches: &[(usize, &[Instance])],
+    ) -> Result<PatchOutcome> {
+        self.apply_frame_patches(handle, patches, &[])
+    }
+
+    /// Slot-only wrapper around [`ProductDevice::apply_frame_patches`].
+    pub fn patch_frame_meshes(
+        &mut self,
+        handle: PacketHandle,
+        patches: &[MeshSlotPatch<'_>],
+    ) -> Result<PatchOutcome> {
+        self.apply_frame_patches(handle, &[], patches)
     }
 
     /// Locates a source mesh in the prepared native streams. A mesh used by
     /// both pipelines has a separate unlit and lit span.
-    pub fn mesh_span(        &self,
+    pub fn mesh_span(
+        &self,
         handle: PacketHandle,
         mesh: u32,
         lit: bool,
@@ -378,8 +444,18 @@ impl<B: Backend> ProductDevice<B> {
 
     pub fn draw(&mut self, handle: PacketHandle, uniforms: &FrameUniforms) -> Result<FrameMetrics> {
         let clear = self.entry(handle)?.clear;
+        let backend = self.info().backend.to_string();
+        let summary = self
+            .entries
+            .get(&handle.key)
+            .map(|entry| entry.summary.clone())
+            .unwrap_or_else(|| "unknown packet".to_string());
+        let raster = uniforms
+            .raster(clear)
+            .map_err(|error| draw_error(&backend, "uniforms", &summary, error))?;
         self.device
-            .draw_product(handle.native, uniforms.raster(clear)?)
+            .draw_product(handle.native, raster)
+            .map_err(|error| draw_error(&backend, "draw", &summary, error))
     }
 
     /// Draws ordered packets in one target acquisition and one submit.
@@ -397,12 +473,23 @@ impl<B: Backend> ProductDevice<B> {
             .first()
             .ok_or(Error::Invalid("layered draw needs at least one packet"))?;
         let clear = self.entry(*first)?.clear;
+        let backend = self.info().backend.to_string();
+        let summary = handles
+            .iter()
+            .filter_map(|handle| self.entries.get(&handle.key))
+            .map(|entry| entry.summary.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
         let mut natives = Vec::with_capacity(handles.len());
         for handle in handles {
             natives.push(self.entry(*handle)?.native);
         }
+        let raster = uniforms
+            .raster(clear)
+            .map_err(|error| draw_error(&backend, "uniforms", &summary, error))?;
         self.device
-            .draw_product_layers(&natives, uniforms.raster(clear)?)
+            .draw_product_layers(&natives, raster)
+            .map_err(|error| draw_error(&backend, "layered draw", &summary, error))
     }
 
     pub fn release(&mut self, handle: PacketHandle) -> Result<()> {

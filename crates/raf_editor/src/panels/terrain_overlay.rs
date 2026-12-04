@@ -6,6 +6,8 @@
 
 mod brush_bar;
 mod brush_cursor;
+mod cursor_host;
+mod cursor_surface;
 pub(crate) mod icons;
 mod measure;
 mod region;
@@ -20,10 +22,13 @@ use raf_ui::{UiFlow, UiLayout, UiNode, UiNodeKind, UiOverflow, UiSpacing};
 
 use crate::terrain_workspace::{
     TerrainBrushCursor, TerrainBrushSettings, TerrainMeasureReport, TerrainPanelSection,
-    TerrainRegionShapeKind, TerrainSaveState, TerrainSculptSettings, TerrainTool,
+    TerrainRegionShapeKind, TerrainSaveState, TerrainTool,
 };
 
 pub use brush_bar::TERRAIN_BRUSH_BAR_LOCALE_KEYS;
+pub(crate) use brush_bar::build_brush_details;
+pub use cursor_host::TerrainCursorHost;
+pub use cursor_surface::build_terrain_cursor_surface;
 pub use tool_shelf::TERRAIN_TOOL_SHELF_LOCALE_KEYS;
 
 /// Horizontal offset of the tool shelf, in logical pixels.
@@ -37,6 +42,45 @@ pub const TERRAIN_TOOL_SHELF_OFFSET_Y: f32 = 56.0;
 
 /// Vertical offset of the brush bar, in logical pixels.
 pub const TERRAIN_BRUSH_BAR_OFFSET_Y: f32 = 10.0;
+
+/// True when a viewport-local pointer is over the terrain tool shelf or the
+/// brush bar. The sculpt input uses this guard so a click on the overlay never
+/// sculpts the terrain behind it, even before the retained UI host reports the
+/// hover.
+pub fn overlay_ui_contains(
+    section: TerrainPanelSection,
+    sculpt_active: bool,
+    tool: TerrainTool,
+    viewport: [f32; 2],
+    pointer: [f32; 2],
+) -> bool {
+    let point_in = |x: f32, y: f32, width: f32, height: f32| {
+        pointer[0] >= x && pointer[0] <= x + width && pointer[1] >= y && pointer[1] <= y + height
+    };
+    if sculpt_active || section.is_sculpting() {
+        let height = (viewport[1] - TERRAIN_TOOL_SHELF_OFFSET_Y).max(0.0);
+        if point_in(
+            TERRAIN_TOOL_SHELF_OFFSET_X,
+            TERRAIN_TOOL_SHELF_OFFSET_Y,
+            tool_shelf::TERRAIN_TOOL_SHELF_WIDTH,
+            height,
+        ) {
+            return true;
+        }
+    }
+    if section.is_sculpting() && tool.uses_brush_cursor() {
+        let rect = brush_bar::brush_bar_rect(viewport[0]);
+        if point_in(
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+        ) {
+            return true;
+        }
+    }
+    false
+}
 
 /// Screen-space region capture polyline.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -74,7 +118,6 @@ pub struct TerrainOverlayState {
     pub tool: TerrainTool,
     pub section: TerrainPanelSection,
     pub brush: TerrainBrushSettings,
-    pub sculpt: TerrainSculptSettings,
     /// True while the workspace sculpt session is open.
     pub sculpt_active: bool,
     pub cursor: Option<TerrainBrushCursor>,
@@ -98,7 +141,6 @@ impl Default for TerrainOverlayState {
             tool: TerrainTool::Select,
             section: TerrainPanelSection::Asset,
             brush: TerrainBrushSettings::default(),
-            sculpt: TerrainSculptSettings::default(),
             sculpt_active: false,
             cursor: None,
             region: TerrainRegionOverlay::default(),
@@ -161,7 +203,10 @@ pub fn build_terrain_overlay_surface(
     }
     root = root.with_child(region::build_region_overlay(palette, state));
     root = root.with_child(measure::build_measure_overlay(palette, state));
-    root = root.with_child(brush_cursor::build_brush_cursor(palette, state));
+    // The brush cursor is deliberately absent from the workbench document:
+    // it moves on every pointer sample and would force a full structural
+    // workbench rebuild per move. It is presented by the dedicated retained
+    // layer in `cursor_host`, which shares the same node builder.
     let mut surface = UiSurface::new("editor.viewport.terrain", palette, root);
     surface.style_sheet = styles::terrain_overlay_style_sheet(palette);
     surface

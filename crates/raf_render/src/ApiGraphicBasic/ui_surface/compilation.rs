@@ -180,7 +180,9 @@ impl UiSurfaceCompilationCache {
     }
 
     pub fn cached_frame(&self) -> Option<Arc<UiSurfaceFrame>> {
-        self.paint.as_ref().map(|cache| Arc::clone(&cache.frame))
+        self.paint
+            .as_ref()
+            .map(|cache| Arc::clone(&cache.frame))
             .or_else(|| self.layout.as_ref().map(|cache| Arc::clone(&cache.frame)))
     }
 
@@ -215,7 +217,8 @@ impl UiSurfaceCompilationCache {
         self.metrics.layout_cache_hit =
             self.layout.as_ref().is_some_and(|cached| cached.key == key);
         self.metrics.paint_cache_hit = false;
-        if self.layout.as_ref().is_some_and(|cached| cached.key == key) {            let paint_state_key = UiSurfacePaintStateKey::new(surface, session);
+        if self.layout.as_ref().is_some_and(|cached| cached.key == key) {
+            let paint_state_key = UiSurfacePaintStateKey::new(surface, session);
             let needs_paint_refresh = self.paint_snapshot_invalidated
                 || self
                     .layout

@@ -360,6 +360,10 @@ pub struct EngineSettings {
     #[serde(default)]
     pub agent_mode: AgentMode,
 
+    /// Allows local CLI and MCP clients to attach to this editor.
+    #[serde(default = "default_true")]
+    pub allow_external_agents: bool,
+
     /// Retained compatibility preference from the former manual page control.
     /// Native Agent rendering is now automatic and scroll-driven.
     #[serde(default = "default_agent_message_page_size")]

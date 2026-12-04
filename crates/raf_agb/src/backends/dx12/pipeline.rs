@@ -761,7 +761,9 @@ mod tests {
             ("scene", c"vs_5_0"),
             ("paint", c"ps_5_0"),
         ] {
-            let blob = source.blob(entry, profile).expect("HLSL entry must compile");
+            let blob = source
+                .blob(entry, profile)
+                .expect("HLSL entry must compile");
             assert!(!bytes(&blob).is_empty(), "{entry} produced no bytecode");
         }
     }
@@ -783,7 +785,9 @@ mod tests {
             ("local_shadow_depth_3", c"vs_5_1"),
             ("shadow_caster", c"ps_5_1"),
         ] {
-            let blob = source.blob(entry, profile).expect("HLSL entry must compile");
+            let blob = source
+                .blob(entry, profile)
+                .expect("HLSL entry must compile");
             assert!(!bytes(&blob).is_empty(), "{entry} produced no bytecode");
         }
     }

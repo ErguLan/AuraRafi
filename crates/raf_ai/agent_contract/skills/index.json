@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "budget": {
+    "index_tokens": 300,
+    "max_loaded": 2,
+    "max_body_tokens": 3000
+  },
+  "skills": [
+    {
+      "id": "raf-game-authoring",
+      "description": "Inspect, build and validate Game scenes, entities, lights and Rhai gameplay with the native tools.",
+      "path": "skills/raf-game-authoring.md",
+      "project_types": [
+        "game"
+      ],
+      "intents": [
+        "author",
+        "inspect",
+        "script",
+        "validate",
+        "save"
+      ],
+      "priority": 100,
+      "budget_tokens": 1200,
+      "triggers": [
+        "juego",
+        "juegos",
+        "nivel",
+        "escena",
+        "entidad",
+        "gameplay",
+        "script",
+        "prefab",
+        "camara",
+        "luz",
+        "game"
+      ]
+    },
+    {
+      "id": "raf-runtime-verify",
+      "description": "Prove gameplay with runtime state, a deterministic input tape, captured frames and a pass/fail verdict.",
+      "path": "skills/raf-runtime-verify.md",
+      "project_types": [
+        "game"
+      ],
+      "intents": [
+        "verify",
+        "playtest",
+        "capture",
+        "debug",
+        "regression"
+      ],
+      "priority": 95,
+      "budget_tokens": 1400,
+      "triggers": [
+        "runtime",
+        "probar",
+        "prueba",
+        "jugar",
+        "jugabilidad",
+        "testear",
+        "captura",
+        "depurar",
+        "bug",
+        "playtest"
+      ]
+    },
+    {
+      "id": "raf-creative-ui-craftsmanship",
+      "description": "Design and implement clean, legible AuraRafi HUDs, menus and retained surfaces with i18n and accessibility.",
+      "path": "skills/raf-creative-ui-craftsmanship.md",
+      "project_types": [
+        "game",
+        "electronics"
+      ],
+      "intents": [
+        "design",
+        "ui",
+        "hud",
+        "menu",
+        "panel"
+      ],
+      "priority": 80,
+      "budget_tokens": 1800,
+      "triggers": [
+        "interfaz",
+        "hud",
+        "menu",
+        "menú",
+        "panel",
+        "ui",
+        "uiux",
+        "accesibilidad"
+      ]
+    }
+  ]
+}

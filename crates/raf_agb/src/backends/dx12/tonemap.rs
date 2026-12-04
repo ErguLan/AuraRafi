@@ -8,9 +8,7 @@
 use std::mem::size_of;
 
 use windows::Win32::Graphics::{
-    Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
-    Direct3D12::*,
-    Dxgi::Common::*,
+    Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, Direct3D12::*, Dxgi::Common::*,
 };
 
 use super::{
@@ -18,7 +16,7 @@ use super::{
     pipeline::{self, RasterFormats, RasterState, ShaderSource},
     COLOR, DEPTH,
 };
-use crate::Result;
+use crate::{Error, Result};
 
 pub(super) const HDR_SOURCE_STATE: D3D12_RESOURCE_STATES =
     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -31,13 +29,20 @@ pub(super) struct TonemapPass {
 
 impl TonemapPass {
     pub fn new(device: &ID3D12Device) -> Result<Self> {
-        let root = root_signature(device)?;
-        let shader = ShaderSource::new(crate::TONEMAP_SHADER, naga::back::hlsl::ShaderModel::V5_0)?;
+        let root = root_signature(device).map_err(|error| step("root signature", error))?;
+        let shader = ShaderSource::new(crate::TONEMAP_SHADER, naga::back::hlsl::ShaderModel::V5_0)
+            .map_err(|error| step("shader source", error))?;
+        let vertex = shader
+            .blob("vs_main", c"vs_5_0")
+            .map_err(|error| step("vertex shader", error))?;
+        let pixel = shader
+            .blob("fs_main", c"ps_5_0")
+            .map_err(|error| step("pixel shader", error))?;
         let pipeline = pipeline::raster_pipeline(
             device,
             &root,
-            &shader.blob("vs_main", c"vs_5_0")?,
-            &shader.blob("fs_main", c"ps_5_0")?,
+            &vertex,
+            &pixel,
             RasterFormats {
                 color: COLOR,
                 depth: DEPTH,
@@ -50,13 +55,15 @@ impl TonemapPass {
                 blend: false,
                 cull: D3D12_CULL_MODE_NONE,
             },
-        )?;
+        )
+        .map_err(|error| step("pipeline state", error))?;
         let srv_heap = heap(
             device,
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
             1,
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
-        )?;
+        )
+        .map_err(|error| step("source heap", error))?;
         let srv = unsafe { srv_heap.GetGPUDescriptorHandleForHeapStart() };
         Ok(Self {
             root,
@@ -133,6 +140,14 @@ fn source_view() -> D3D12_SHADER_RESOURCE_VIEW_DESC {
     }
 }
 
+/// Labels a tonemap-construction failure with the Direct3D step that failed.
+fn step(name: &str, error: Error) -> Error {
+    match error {
+        Error::Backend(message) => Error::Backend(format!("tonemap {name}: {message}")),
+        other => Error::Backend(format!("tonemap {name}: {other}")),
+    }
+}
+
 fn descriptor_range(register: u32) -> D3D12_DESCRIPTOR_RANGE {
     D3D12_DESCRIPTOR_RANGE {
         RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
@@ -144,7 +159,10 @@ fn descriptor_range(register: u32) -> D3D12_DESCRIPTOR_RANGE {
 }
 
 fn root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
-    let range = descriptor_range(0);
+    // Naga maps the WGSL uniform at @binding(0) to b0 and the source texture at
+    // @binding(1) to t1. The table must match the compiled shader exactly or
+    // pipeline creation fails with E_INVALIDARG.
+    let range = descriptor_range(1);
     let parameters = [
         D3D12_ROOT_PARAMETER {
             ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,

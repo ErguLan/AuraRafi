@@ -99,10 +99,7 @@ impl TargetMap {
                 "RafUI paint layer rect {target_rect:?} is not a finite positive rectangle"
             ));
         }
-        let logical = [
-            logical_size[0].max(1) as f32,
-            logical_size[1].max(1) as f32,
-        ];
+        let logical = [logical_size[0].max(1) as f32, logical_size[1].max(1) as f32];
         Ok(Self {
             target: [target_size[0] as f32, target_size[1] as f32],
             target_extent: target_size,
@@ -153,7 +150,12 @@ pub(super) fn build_paint_style(
 ) -> Result<Option<PaintStyle>, String> {
     let empty = UiPaintEffects::default();
     let effects = request.effects.unwrap_or(&empty);
-    let (declared, corners) = split_clips(effects, request.rect, request.reference.kind, request.fallback_radius);
+    let (declared, corners) = split_clips(
+        effects,
+        request.rect,
+        request.reference.kind,
+        request.fallback_radius,
+    );
     if declared.len() > MAX_DECLARED_CLIPS {
         return Err(request.reference.error(format!(
             "declares {} nested rounded clips; ApiGraphicBasic accepts {MAX_DECLARED_CLIPS} declared clips plus the painted edge",
@@ -168,14 +170,16 @@ pub(super) fn build_paint_style(
         ));
     }
     if request.reference.kind != PaintKind::Image && effects.image.is_some() {
-        return Err(request.reference.error(
-            "carries an image layout on a non-image paint",
-        ));
+        return Err(request
+            .reference
+            .error("carries an image layout on a non-image paint"));
     }
     let gradient = match effects.gradient {
         Some(gradient) => {
             if !gradient.direction.iter().all(|value| value.is_finite()) {
-                return Err(request.reference.error("has a non-finite gradient direction"));
+                return Err(request
+                    .reference
+                    .error("has a non-finite gradient direction"));
             }
             Some(LinearGradient {
                 direction: gradient.direction,
@@ -287,7 +291,9 @@ fn border_geometry(map: &TargetMap, effects: &UiPaintEffects) -> Option<PaintBor
     if effects.border[3] == 0 || !effects.border_widths.iter().any(|width| *width > 0.0) {
         return None;
     }
-    let [top, right, bottom, left] = effects.border_widths.map(|width| finite(width, 0.0).max(0.0));
+    let [top, right, bottom, left] = effects
+        .border_widths
+        .map(|width| finite(width, 0.0).max(0.0));
     Some(PaintBorder {
         widths: [map.ny(top), map.nx(right), map.ny(bottom), map.nx(left)],
         color: rgba(effects.border),
