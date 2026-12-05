@@ -126,7 +126,17 @@ fn load_model(root: &Path, reference: &MeshAssetRef) -> Result<Arc<MeshData>, St
 }
 
 fn confined_model_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    // Model references are portable project-relative paths. Reject Windows
+    // prefixes, device namespaces, UNC roots and any other absolute form on
+    // every host: outside Windows, `Path` treats `C:` as an ordinary
+    // component and would otherwise accept it.
+    if relative.contains(':') {
+        return Err("Model path is outside the project assets directory.".to_string());
+    }
     let normalized = relative.replace('\\', "/");
+    if normalized.starts_with('/') {
+        return Err("Model path is outside the project assets directory.".to_string());
+    }
     let mut path = PathBuf::new();
     for component in Path::new(&normalized).components() {
         if !matches!(component, Component::Normal(_)) {
@@ -147,8 +157,23 @@ mod tests {
     #[test]
     fn rejects_traversal_paths() {
         let root = Path::new("D:/project/assets");
-        assert!(confined_model_path(root, "../secret.glb").is_err());
-        assert!(confined_model_path(root, "C:/secret.glb").is_err());
+        for rejected in [
+            "../secret.glb",
+            "models/../secret.glb",
+            "models/..",
+            "C:/secret.glb",
+            "C:\\secret.glb",
+            "C:secret.glb",
+            "\\\\server\\share\\secret.glb",
+            "/etc/passwd",
+            "\\secret.glb",
+        ] {
+            assert!(
+                confined_model_path(root, rejected).is_err(),
+                "{rejected:?} must stay inside the project assets directory"
+            );
+        }
         assert!(confined_model_path(root, "models/a.glb").is_ok());
+        assert!(confined_model_path(root, "models\\a.glb").is_ok());
     }
 }

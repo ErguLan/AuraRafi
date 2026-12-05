@@ -1351,6 +1351,8 @@ mod tests {
             request.node_id = format!("current.{index}");
             current.push((request, format!("Current Agent message {index}")));
         }
+        let size_before = atlas.size();
+        let slots_before = atlas.slot_count();
         let stats = atlas.sync_resolved(
             current
                 .iter()
@@ -1358,7 +1360,12 @@ mod tests {
         );
 
         assert!(stats.evicted > 0);
-        assert!(!atlas.free_rects.is_empty());
+        // Replacing the twelve-message window with four messages must reuse
+        // the reclaimed shelves instead of growing or accumulating slots. The
+        // free list itself is transient: platform font metrics may make the
+        // replacement text fit each freed shelf exactly and drain it.
+        assert_eq!(atlas.size(), size_before);
+        assert!(atlas.slot_count() <= slots_before);
         assert!(current
             .iter()
             .all(|(request, text)| atlas.slot_for(request, text).is_some()));

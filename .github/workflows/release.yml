@@ -93,9 +93,9 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           name="aura-rafi-${GITHUB_REF_NAME}-${{ matrix.name }}"
-          strip "target_gnu/${TARGET}/release/aura_rafi_editor" "target_gnu/${TARGET}/release/aurarafi-player"
+          strip "target_gnu/release/aura_rafi_editor" "target_gnu/release/aurarafi-player"
           tar -czf "dist/${name}.tar.gz" \
-            -C "target_gnu/${TARGET}/release" aura_rafi_editor aurarafi-player \
+            -C "target_gnu/release" aura_rafi_editor aurarafi-player \
             -C "$GITHUB_WORKSPACE" README.md LICENSE LICENSE-APACHE LICENSE-MIT NOTICE
 
       - name: Package Windows
@@ -124,7 +124,7 @@ jobs:
 
   build-macos:
     name: Build macOS arm64 (optional)
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 120
     continue-on-error: true
     env:
@@ -153,9 +153,9 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           name="aura-rafi-${GITHUB_REF_NAME}-macos-arm64"
-          strip "target_gnu/${TARGET}/release/aura_rafi_editor" "target_gnu/${TARGET}/release/aurarafi-player"
+          strip "target_gnu/release/aura_rafi_editor" "target_gnu/release/aurarafi-player"
           tar -czf "dist/${name}.tar.gz" \
-            -C "target_gnu/${TARGET}/release" aura_rafi_editor aurarafi-player \
+            -C "target_gnu/release" aura_rafi_editor aurarafi-player \
             -C "$GITHUB_WORKSPACE" README.md LICENSE LICENSE-APACHE LICENSE-MIT NOTICE
 
       - name: Upload macOS artifact

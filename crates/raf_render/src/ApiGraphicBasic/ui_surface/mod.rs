@@ -2205,6 +2205,48 @@ mod tests {
             })
             .with_child(
                 UiNode::new("first", UiNodeKind::Panel).with_layout(UiLayout {
+                    basis: [120.0, 20.0],
+                    min_size: [60.0, 20.0],
+                    ..UiLayout::default()
+                }),
+            )
+            .with_child(
+                UiNode::new("second", UiNodeKind::Panel).with_layout(UiLayout {
+                    basis: [120.0, 20.0],
+                    min_size: [60.0, 20.0],
+                    ..UiLayout::default()
+                }),
+            );
+        let surface = UiSurface::new("crowded", palette, root);
+        let frame = surface.build_frame(188, 80, [0, 0, 0, 255]);
+        let first = frame
+            .layout_boxes
+            .iter()
+            .find(|entry| entry.id == "first")
+            .unwrap();
+        let second = frame
+            .layout_boxes
+            .iter()
+            .find(|entry| entry.id == "second")
+            .unwrap();
+
+        assert!(first.rect.right() <= second.rect.x);
+        assert!(second.rect.right() <= 188.0);
+        assert!(first.rect.width >= 60.0);
+        assert!(second.rect.width >= 60.0);
+    }
+
+    #[test]
+    fn impossible_flow_minimums_overflow_without_sibling_overlap() {
+        let palette = StudioUiPalette::IndustrialDark;
+        let root = UiNode::new("root", UiNodeKind::Root)
+            .with_layout(UiLayout {
+                flow: UiFlow::Row,
+                gap: 8.0,
+                ..UiLayout::fill(UiFlow::Row)
+            })
+            .with_child(
+                UiNode::new("first", UiNodeKind::Panel).with_layout(UiLayout {
                     min_size: [120.0, 20.0],
                     ..UiLayout::default()
                 }),
@@ -2215,7 +2257,7 @@ mod tests {
                     ..UiLayout::default()
                 }),
             );
-        let surface = UiSurface::new("crowded", palette, root);
+        let surface = UiSurface::new("crowded-minimums", palette, root);
         let frame = surface.build_frame(180, 80, [0, 0, 0, 255]);
         let first = frame
             .layout_boxes
@@ -2229,7 +2271,11 @@ mod tests {
             .unwrap();
 
         assert!(first.rect.right() <= second.rect.x);
-        assert!(second.rect.right() <= 180.0);
+        assert!(first.rect.width >= 120.0);
+        assert!(second.rect.width >= 120.0);
+        // Authored minima are hit targets: an impossible row overflows the
+        // host instead of shrinking below them (docs/RAF_UI.md).
+        assert!(second.rect.right() > 180.0);
     }
 
     #[test]

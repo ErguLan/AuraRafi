@@ -89,8 +89,7 @@ pub(super) fn record(
                 write_buffer(&staging, y * pitch, source)?;
             }
             if backend.patch_batch.command.is_none() {
-                backend.patch_batch.command =
-                    Some(backend.queue.new_command_buffer().to_owned());
+                backend.patch_batch.command = Some(backend.queue.new_command_buffer().to_owned());
             }
             {
                 let command = backend

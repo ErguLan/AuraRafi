@@ -18,21 +18,17 @@ pub(super) struct Pipelines {
 impl Pipelines {
     pub fn new(device: &DeviceRef, format: MTLPixelFormat) -> Result<Self> {
         let (module, info) = super::super::shaders::source()?;
+        let texture = |slot: u8| msl::BindTarget {
+            texture: Some(slot),
+            ..Default::default()
+        };
+        let buffer = |slot: u8| msl::BindTarget {
+            buffer: Some(slot),
+            ..Default::default()
+        };
         let bindings = [
-            (
-                0,
-                msl::BindTarget {
-                    buffer: Some(CAMERA_SLOT),
-                    ..Default::default()
-                },
-            ),
-            (
-                1,
-                msl::BindTarget {
-                    texture: Some(0),
-                    ..Default::default()
-                },
-            ),
+            (0, buffer(CAMERA_SLOT)),
+            (1, texture(0)),
             (
                 2,
                 msl::BindTarget {
@@ -40,115 +36,37 @@ impl Pipelines {
                     ..Default::default()
                 },
             ),
-            (
-                3,
-                msl::BindTarget {
-                    texture: Some(1),
-                    ..Default::default()
-                },
-            ),
-            (
-                4,
-                msl::BindTarget {
-                    texture: Some(2),
-                    ..Default::default()
-                },
-            ),
-            (
-                5,
-                msl::BindTarget {
-                    texture: Some(3),
-                    ..Default::default()
-                },
-            ),
-            (
-                6,
-                msl::BindTarget {
-                    texture: Some(4),
-                    ..Default::default()
-                },
-            ),
-            (
-                7,
-                msl::BindTarget {
-                    buffer: Some(1),
-                    ..Default::default()
-                },
-            ),
+            (3, texture(1)),
+            (4, texture(2)),
+            (5, texture(3)),
+            (6, texture(4)),
+            (7, buffer(1)),
             // Clustered light tables: lights, counts and indices.
-            (
-                8,
-                msl::BindTarget {
-                    buffer: Some(u32::from(CLUSTER_SLOT)),
-                    ..Default::default()
-                },
-            ),
-            (
-                9,
-                msl::BindTarget {
-                    buffer: Some(u32::from(CLUSTER_SLOT) + 1),
-                    ..Default::default()
-                },
-            ),
-            (
-                10,
-                msl::BindTarget {
-                    buffer: Some(u32::from(CLUSTER_SLOT) + 2),
-                    ..Default::default()
-                },
-            ),
+            (8, buffer(CLUSTER_SLOT)),
+            (9, buffer(CLUSTER_SLOT + 1)),
+            (10, buffer(CLUSTER_SLOT + 2)),
             // Baked-lightmap page slots: radiance/visibility at textures 5..12,
             // slot table and probe records at buffers 6 and 7.
-            ...(11..=18).map(|binding| {
-                (
-                    binding,
-                    msl::BindTarget {
-                        texture: Some(5 + (binding - 11)),
-                        ..Default::default()
-                    },
-                )
-            }),
-            (
-                19,
-                msl::BindTarget {
-                    buffer: Some(6),
-                    ..Default::default()
-                },
-            ),
-            (
-                20,
-                msl::BindTarget {
-                    buffer: Some(7),
-                    ..Default::default()
-                },
-            ),
+            (11, texture(5)),
+            (12, texture(6)),
+            (13, texture(7)),
+            (14, texture(8)),
+            (15, texture(9)),
+            (16, texture(10)),
+            (17, texture(11)),
+            (18, texture(12)),
+            (19, buffer(6)),
+            (20, buffer(7)),
             // Bounded terrain layer albedo: textures 13..16.
-            ...(21..=24).map(|binding| {
-                (
-                    binding,
-                    msl::BindTarget {
-                        texture: Some(13 + (binding - 21)),
-                        ..Default::default()
-                    },
-                )
-            }),
+            (21, texture(13)),
+            (22, texture(14)),
+            (23, texture(15)),
+            (24, texture(16)),
             // Bounded local spot-shadow atlas (texture 17) and record table
             // (buffer 8). The Metal executor has no shadow pass, so these are
             // the documented one-texel/zero dummies.
-            (
-                25,
-                msl::BindTarget {
-                    texture: Some(17),
-                    ..Default::default()
-                },
-            ),
-            (
-                26,
-                msl::BindTarget {
-                    buffer: Some(8),
-                    ..Default::default()
-                },
-            ),
+            (25, texture(17)),
+            (26, buffer(8)),
         ];
         let resources = |range: &[usize]| msl::EntryPointResources {
             resources: range
@@ -180,11 +98,17 @@ impl Pipelines {
                 ("overlay".into(), resources(&[0])),
                 (
                     "paint".into(),
-                    resources(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]),
+                    resources(&[
+                        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+                        21, 22, 23, 24, 25, 26,
+                    ]),
                 ),
                 (
                     "paint_linear".into(),
-                    resources(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]),
+                    resources(&[
+                        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+                        21, 22, 23, 24, 25, 26,
+                    ]),
                 ),
             ]
             .into(),
@@ -248,10 +172,7 @@ fn tonemap_pipeline(device: &DeviceRef, format: MTLPixelFormat) -> Result<Render
         lang_version: (2, 0),
         fake_missing_bindings: false,
         per_entry_point_map: [
-            (
-                "vs_main".into(),
-                msl::EntryPointResources::default(),
-            ),
+            ("vs_main".into(), msl::EntryPointResources::default()),
             (
                 "fs_main".into(),
                 msl::EntryPointResources {
@@ -304,8 +225,10 @@ fn tonemap_pipeline(device: &DeviceRef, format: MTLPixelFormat) -> Result<Render
         library.get_function(name, None).map_err(Error::Backend)
     };
     let desc = RenderPipelineDescriptor::new();
-    desc.set_vertex_function(Some(&function("vs_main")?));
-    desc.set_fragment_function(Some(&function("fs_main")?));
+    let vertex = function("vs_main")?;
+    let fragment = function("fs_main")?;
+    desc.set_vertex_function(Some(&vertex));
+    desc.set_fragment_function(Some(&fragment));
     let color = desc.color_attachments().object_at(0).unwrap();
     color.set_pixel_format(format);
     color.set_blending_enabled(false);

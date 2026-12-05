@@ -167,11 +167,7 @@ pub struct SignalingServer {
 
 impl SignalingServer {
     /// Bind a non-blocking listener. Nil identity values are rejected.
-    pub fn bind(
-        addr: impl ToSocketAddrs,
-        token: Uuid,
-        session: Uuid,
-    ) -> io::Result<Self> {
+    pub fn bind(addr: impl ToSocketAddrs, token: Uuid, session: Uuid) -> io::Result<Self> {
         if token.is_nil() {
             return Err(invalid_input("signaling token must not be nil"));
         }
@@ -316,9 +312,7 @@ impl SignalPeer {
                 self.drain_eof(&mut messages)?;
                 return Ok(messages);
             }
-            if self.state == PeerState::AwaitingHello
-                && Instant::now() >= self.handshake_deadline
-            {
+            if self.state == PeerState::AwaitingHello && Instant::now() >= self.handshake_deadline {
                 return Err(self.fail(
                     signal_code::HANDSHAKE_TIMEOUT,
                     io::ErrorKind::TimedOut,
@@ -382,9 +376,12 @@ impl SignalPeer {
             }
             _ => {}
         }
-        message
-            .validate()
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, format!("signaling message rejected: {error}")))?;
+        message.validate().map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("signaling message rejected: {error}"),
+            )
+        })?;
         self.enqueue_message(&message)?;
         self.flush_writes()
     }
@@ -666,10 +663,7 @@ impl SignalPeer {
     }
 
     fn flush_writes(&mut self) -> io::Result<()> {
-        loop {
-            let Some(line) = self.write_queue.front_mut() else {
-                break;
-            };
+        while let Some(line) = self.write_queue.front_mut() {
             match self.stream.write(&line.bytes[line.offset..]) {
                 Ok(0) => {
                     self.write_queue.clear();
@@ -704,12 +698,7 @@ impl SignalPeer {
         Ok(())
     }
 
-    fn fail(
-        &mut self,
-        code: u16,
-        kind: io::ErrorKind,
-        message: impl Into<String>,
-    ) -> io::Error {
+    fn fail(&mut self, code: u16, kind: io::ErrorKind, message: impl Into<String>) -> io::Error {
         let message: String = message.into();
         let wire_message = truncate_text(&message, MAX_SIGNALING_ERROR_LEN);
         self.enqueue_terminal(&SignalingMessage::Error {
@@ -750,10 +739,7 @@ fn invalid_input(message: impl Into<String>) -> io::Error {
 }
 
 fn closed_error() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::NotConnected,
-        "signaling peer is closed",
-    )
+    io::Error::new(io::ErrorKind::NotConnected, "signaling peer is closed")
 }
 
 #[cfg(test)]
@@ -828,11 +814,7 @@ mod tests {
         }
     }
 
-    fn poll_until<F>(
-        peer: &mut SignalPeer,
-        deadline: Instant,
-        mut done: F,
-    ) -> Vec<SignalingMessage>
+    fn poll_until<F>(peer: &mut SignalPeer, deadline: Instant, mut done: F) -> Vec<SignalingMessage>
     where
         F: FnMut(&[SignalingMessage]) -> bool,
     {
@@ -915,14 +897,10 @@ mod tests {
             .iter()
             .any(|message| matches!(message, SignalingMessage::Offer(_))));
 
-        peer.send(SignalingMessage::Answer(answer.clone()))
-            .unwrap();
+        peer.send(SignalingMessage::Answer(answer.clone())).unwrap();
         assert_eq!(read_message(&mut client), SignalingMessage::Answer(answer));
 
-        write_message(
-            &mut client,
-            &SignalingMessage::Candidate(candidate.clone()),
-        );
+        write_message(&mut client, &SignalingMessage::Candidate(candidate.clone()));
         let received = poll_until(
             &mut peer,
             Instant::now() + Duration::from_secs(3),

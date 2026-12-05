@@ -2,6 +2,7 @@ use crate::animation::AnimationPlayback;
 use crate::navigation::{RuntimeNavigation, RuntimeNavigationHost};
 use crate::physics::PhysicsWorld;
 use crate::terrain::{RuntimeTerrainSet, TerrainRayHit, TerrainSample, TerrainSetSnapshot};
+use crate::wire::{RuntimeDiagnostic, RuntimeDiagnosticSeverity};
 use glam::Vec3;
 use raf_core::runtime_config::{
     two_d_camera_issue, GameCamera, RuntimeCameraPose, RuntimeErrorPolicy, RuntimePreferences,
@@ -12,7 +13,6 @@ use raf_core::{
     project::ProjectSettings,
     SceneGraph,
 };
-use crate::wire::{RuntimeDiagnostic, RuntimeDiagnosticSeverity};
 use raf_script::{
     navigation_api::NavigationHost, view::RuntimeQuality, AudioCommand, InputSnapshot,
     RhaiScriptRuntime, ScriptLoadProgress, ScriptLogLevel, ScriptRuntimeOptions,
@@ -1103,9 +1103,7 @@ impl RuntimeWorld {
         } else {
             for log in report.log_entries {
                 let (code, severity) = match log.level {
-                    ScriptLogLevel::Info => {
-                        ("runtime.script.log", RuntimeDiagnosticSeverity::Info)
-                    }
+                    ScriptLogLevel::Info => ("runtime.script.log", RuntimeDiagnosticSeverity::Info),
                     ScriptLogLevel::Warning => {
                         ("runtime.script.warning", RuntimeDiagnosticSeverity::Warning)
                     }
@@ -2048,14 +2046,18 @@ fn on_fixed_update(dt) { let me = self_node(); me.set_property("should_not_run",
         world.start();
         let logs = world.drain_diagnostic_events();
         assert_eq!(
-            logs.iter().filter(|event| event.message.ends_with("body")).count(),
+            logs.iter()
+                .filter(|event| event.message.ends_with("body"))
+                .count(),
             3,
             "{logs:?}"
         );
         world.advance(0.04, &InputSnapshot::default());
         let logs = world.drain_diagnostic_events();
         assert_eq!(
-            logs.iter().filter(|event| event.message.ends_with("after")).count(),
+            logs.iter()
+                .filter(|event| event.message.ends_with("after"))
+                .count(),
             1,
             "{logs:?}"
         );
@@ -2164,6 +2166,24 @@ fn on_late_update(dt) { let me=self_node(); me.set_property("enters",enters); me
         assert!(original.is_valid_node(zone));
     }
 
+    /// Terrain page workers finish on wall-clock time, so streaming counters
+    /// are observably different between two identical runs. The fixed-tick
+    /// contract covers the authored terrain and chunk projection, not worker
+    /// scheduling; normalize the transient counters before comparing.
+    fn deterministic_terrain_snapshot(mut snapshot: TerrainSetSnapshot) -> TerrainSetSnapshot {
+        for node in &mut snapshot.nodes {
+            node.resident_pages = 0;
+            node.in_flight = 0;
+            node.builds_last_update = 0;
+            node.bytes = 0;
+            node.disk_hits = 0;
+            node.disk_misses = 0;
+            node.worker_queue = 0;
+            node.stats = Default::default();
+        }
+        snapshot
+    }
+
     #[test]
     fn terrain_fixed_ticks_update_once_and_are_deterministic() {
         use raf_core::terrain::{TerrainAssetRef, TerrainComponent};
@@ -2203,7 +2223,10 @@ fn on_late_update(dt) { let me=self_node(); me.set_property("enters",enters); me
         };
         let first = run();
         let second = run();
-        assert_eq!(first, second);
+        assert_eq!(
+            deterministic_terrain_snapshot(first.clone()),
+            deterministic_terrain_snapshot(second)
+        );
         assert_eq!(first.update, 6);
         assert_eq!(first.nodes.len(), 1);
         assert!(
