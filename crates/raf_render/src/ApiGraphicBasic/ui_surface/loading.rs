@@ -500,27 +500,28 @@ pub fn build_runtime_loading_surface_with_options(view: RuntimeLoadingView<'_>) 
         );
     }
     details = details.with_child(
-        UiNode::new("loading.details.elapsed", UiNodeKind::Panel).with_layout(UiLayout {
-            flow: UiFlow::Row,
-            align_items: UiAlign::Center,
-            gap: 8.0,
-            width_mode: UiSizeMode::Fill,
-            height_mode: UiSizeMode::Fixed,
-            basis: [0.0, 16.0],
-            ..UiLayout::default()
-        })
-        .with_child(
-            UiNode::new("loading.details.elapsed.label", UiNodeKind::Label)
-                .with_text_key("runtime.loading.elapsed")
-                .with_layout(UiLayout::fit_content())
-                .with_text_style(UiTextStyle::label(tokens.text_muted)),
-        )
-        .with_child(
-            UiNode::new("loading.details.elapsed.value", UiNodeKind::Label)
-                .with_text_value(format!("{elapsed_secs} s"))
-                .with_layout(UiLayout::fit_content())
-                .with_text_style(UiTextStyle::label(tokens.text)),
-        ),
+        UiNode::new("loading.details.elapsed", UiNodeKind::Panel)
+            .with_layout(UiLayout {
+                flow: UiFlow::Row,
+                align_items: UiAlign::Center,
+                gap: 8.0,
+                width_mode: UiSizeMode::Fill,
+                height_mode: UiSizeMode::Fixed,
+                basis: [0.0, 16.0],
+                ..UiLayout::default()
+            })
+            .with_child(
+                UiNode::new("loading.details.elapsed.label", UiNodeKind::Label)
+                    .with_text_key("runtime.loading.elapsed")
+                    .with_layout(UiLayout::fit_content())
+                    .with_text_style(UiTextStyle::label(tokens.text_muted)),
+            )
+            .with_child(
+                UiNode::new("loading.details.elapsed.value", UiNodeKind::Label)
+                    .with_text_value(format!("{elapsed_secs} s"))
+                    .with_layout(UiLayout::fit_content())
+                    .with_text_style(UiTextStyle::label(tokens.text)),
+            ),
     );
 
     let mut card = UiNode::new("loading.card", UiNodeKind::Panel)
@@ -588,8 +589,8 @@ pub fn build_runtime_loading_surface_with_options(view: RuntimeLoadingView<'_>) 
                     ),
             )
             .with_child({
-                let mut actions = UiNode::new("loading.actions", UiNodeKind::Toolbar).with_layout(
-                    UiLayout {
+                let mut actions =
+                    UiNode::new("loading.actions", UiNodeKind::Toolbar).with_layout(UiLayout {
                         flow: UiFlow::Row,
                         justify_content: UiJustify::End,
                         align_items: UiAlign::Center,
@@ -598,8 +599,7 @@ pub fn build_runtime_loading_surface_with_options(view: RuntimeLoadingView<'_>) 
                         height_mode: UiSizeMode::Fixed,
                         basis: [0.0, 32.0],
                         ..UiLayout::default()
-                    },
-                );
+                    });
                 if can_retry {
                     actions = actions.with_child(runtime_loading_button(
                         "loading.action.retry",
@@ -696,8 +696,8 @@ pub fn build_runtime_loading_surface_with_options(view: RuntimeLoadingView<'_>) 
         );
     }
 
-    let mut window_strip = UiNode::new("loading.window", UiNodeKind::Toolbar).with_layout(
-        UiLayout {
+    let mut window_strip =
+        UiNode::new("loading.window", UiNodeKind::Toolbar).with_layout(UiLayout {
             flow: UiFlow::Row,
             align_items: UiAlign::Center,
             gap: 4.0,
@@ -706,8 +706,7 @@ pub fn build_runtime_loading_surface_with_options(view: RuntimeLoadingView<'_>) 
             height_mode: UiSizeMode::Fixed,
             basis: [0.0, 32.0],
             ..UiLayout::default()
-        },
-    );
+        });
     window_strip = window_strip
         .with_child(
             UiNode::new("loading.window.drag", UiNodeKind::Panel)

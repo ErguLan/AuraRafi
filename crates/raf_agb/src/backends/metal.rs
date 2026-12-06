@@ -10,12 +10,12 @@ use objc::rc::autoreleasepool;
 use crate::{
     device::ViewportRect,
     product::{
-        ClusterLights, CLUSTER_LIGHT_VECS, MAX_CLUSTER_CELLS, MAX_CLUSTER_LIGHTS,
-        MAX_CLUSTER_LIGHTS_PER_CELL,
-    },
-    product::{
         BakedLighting, BAKED_PAGE_DIMENSION, BAKED_PROBE_VECS, BAKED_SLOT_TABLE_BYTES,
         MAX_BAKED_PAGES, MAX_BAKED_PROBE_RECORDS, MAX_BAKED_PROBE_VOLUMES,
+    },
+    product::{
+        ClusterLights, CLUSTER_LIGHT_VECS, MAX_CLUSTER_CELLS, MAX_CLUSTER_LIGHTS,
+        MAX_CLUSTER_LIGHTS_PER_CELL,
     },
     AdapterInfo, Backend, Batch, DrawMode, Error, Frame, FrameMetrics, FramePlan, Output,
     ResourcePatch, Result, Workload, LOCAL_SHADOW_RECORD_VECS,
@@ -57,8 +57,7 @@ pub struct Metal {
 
 const BAKED_PROBE_STRIDE: usize =
     MAX_BAKED_PROBE_RECORDS * BAKED_PROBE_VECS * std::mem::size_of::<[f32; 4]>();
-const BAKED_PROBE_BYTES: u64 =
-    (MAX_BAKED_PROBE_VOLUMES * BAKED_PROBE_STRIDE) as u64;
+const BAKED_PROBE_BYTES: u64 = (MAX_BAKED_PROBE_VOLUMES * BAKED_PROBE_STRIDE) as u64;
 
 struct BakedPageSlot {
     texture: Texture,
@@ -86,16 +85,8 @@ impl BakedState {
             BAKED_PROBE_BYTES.max(16),
             MTLResourceOptions::StorageModeShared,
         );
-        let _ = write_buffer(
-            &slots,
-            0,
-            &vec![0u8; BAKED_SLOT_TABLE_BYTES as usize],
-        );
-        let _ = write_buffer(
-            &probes,
-            0,
-            &vec![0u8; BAKED_PROBE_BYTES.max(16) as usize],
-        );
+        let _ = write_buffer(&slots, 0, &vec![0u8; BAKED_SLOT_TABLE_BYTES as usize]);
+        let _ = write_buffer(&probes, 0, &vec![0u8; BAKED_PROBE_BYTES.max(16) as usize]);
         Self {
             dummy,
             radiance: (0..MAX_BAKED_PAGES).map(|_| None).collect(),
@@ -203,26 +194,15 @@ impl Metal {
             desc.set_mag_filter(MTLSamplerMinMagFilter::Linear);
             let sampler = device.new_sampler(&desc);
             let clusters = ClusterBuffers {
-                lights: device.new_buffer(
-                    CLUSTER_LIGHT_BYTES,
-                    MTLResourceOptions::StorageModeShared,
-                ),
-                counts: device.new_buffer(
-                    CLUSTER_COUNT_BYTES,
-                    MTLResourceOptions::StorageModeShared,
-                ),
-                indices: device.new_buffer(
-                    CLUSTER_INDEX_BYTES,
-                    MTLResourceOptions::StorageModeShared,
-                ),
+                lights: device
+                    .new_buffer(CLUSTER_LIGHT_BYTES, MTLResourceOptions::StorageModeShared),
+                counts: device
+                    .new_buffer(CLUSTER_COUNT_BYTES, MTLResourceOptions::StorageModeShared),
+                indices: device
+                    .new_buffer(CLUSTER_INDEX_BYTES, MTLResourceOptions::StorageModeShared),
             };
             let baked = BakedState::new(&device);
-            let local_shadow_atlas = texture(
-                &device,
-                [1, 1],
-                DEPTH,
-                MTLTextureUsage::ShaderRead,
-            );
+            let local_shadow_atlas = texture(&device, [1, 1], DEPTH, MTLTextureUsage::ShaderRead);
             let local_shadow_records = device.new_buffer(
                 (LOCAL_SHADOW_RECORD_VECS * std::mem::size_of::<[f32; 4]>()) as u64,
                 MTLResourceOptions::StorageModeShared,
@@ -282,11 +262,7 @@ impl Backend for Metal {
             return Ok(());
         }
         self.wait()?;
-        write_buffer(
-            &self.baked.slots,
-            0,
-            bytemuck::cast_slice(&payload.slots),
-        )?;
+        write_buffer(&self.baked.slots, 0, bytemuck::cast_slice(&payload.slots))?;
         let queue = &self.queue;
         let device = &self.device;
         let baked = &mut self.baked;
@@ -352,17 +328,16 @@ impl Backend for Metal {
         blit.end_encoding();
         command.commit();
         finish(command)?;
-        let page_count = baked.radiance.iter().flatten().count()
-            + baked.visibility.iter().flatten().count();
-        baked.bytes = page_count as u64 * BAKED_PAGE_DIMENSION as u64
-            * BAKED_PAGE_DIMENSION as u64
-            * 4
-            + payload
-                .probes
-                .iter()
-                .flatten()
-                .count()
-                .saturating_mul(BAKED_PROBE_STRIDE) as u64;
+        let page_count =
+            baked.radiance.iter().flatten().count() + baked.visibility.iter().flatten().count();
+        baked.bytes =
+            page_count as u64 * BAKED_PAGE_DIMENSION as u64 * BAKED_PAGE_DIMENSION as u64 * 4
+                + payload
+                    .probes
+                    .iter()
+                    .flatten()
+                    .count()
+                    .saturating_mul(BAKED_PROBE_STRIDE) as u64;
         baked.revision = payload.revision;
         Ok(())
     }
@@ -455,7 +430,7 @@ impl Backend for Metal {
                 textures,
                 material_buffer,
                 texture_groups: workload.texture_group_table(),
-            terrain_layers: workload.terrain_layers,
+                terrain_layers: workload.terrain_layers,
                 batches: workload.batches.clone(),
             })
         })
@@ -561,7 +536,11 @@ impl Backend for Metal {
                 render.set_render_pipeline_state(&self.pipelines.tonemap);
                 let params = [
                     frame.environment[3],
-                    if frame.lighting_style[1] > 0.5 { 1.0 } else { 0.0 },
+                    if frame.lighting_style[1] > 0.5 {
+                        1.0
+                    } else {
+                        0.0
+                    },
                     0.0,
                     0.0,
                 ];

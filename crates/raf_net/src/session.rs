@@ -883,14 +883,15 @@ impl StreamPeer {
                     ));
                 }
             }
-            State::Open => {
-                if now.saturating_duration_since(self.last_activity) >= self.config.idle_timeout {
-                    return Err(self.fail(
-                        bye_reason::IDLE_TIMEOUT,
-                        io::ErrorKind::TimedOut,
-                        "stream idle timeout",
-                    ));
-                }
+            State::Open
+                if now.saturating_duration_since(self.last_activity)
+                    >= self.config.idle_timeout =>
+            {
+                return Err(self.fail(
+                    bye_reason::IDLE_TIMEOUT,
+                    io::ErrorKind::TimedOut,
+                    "stream idle timeout",
+                ));
             }
             _ => {}
         }
