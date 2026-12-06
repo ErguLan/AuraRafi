@@ -915,21 +915,100 @@ this section complete until the media path is measured end to end.
 - [ ] Reinforcement learning environment interface
 - [ ] 3D projection for robot visualization
 
+## Release policy: 0.12.x is internal stabilization
+
+The current stabilization line does **not** produce a public tag, GitHub
+Release, release notes or downloadable package. `v0.12.1` and any following
+`0.12.x` numbers are internal milestones used to keep `main` buildable and
+tested while the 1.0 scope is implemented.
+
+- CI on Linux, Windows, macOS and the headless smoke is the merge gate and must
+  stay green.
+- The workspace version is bumped once, with the 1.0 release commit; an internal
+  milestone does not require a `Cargo.toml` bump.
+- `0.12.2`...`0.12.9` is not a committed sequence. A patch milestone is opened
+  only while a concrete stability criterion remains open; once the 1.0 gates
+  below are met, the line closes and the release candidate moves to `1.0.0`.
+
 ## v1.0.0 - Release
 
-- [ ] Stability and performance optimization
-- [ ] Complete documentation
-- [ ] Example projects (game + electronics)
-- [ ] Installer/packaging for Windows, macOS, Linux
-- [ ] Website and community resources
-- [ ] Contribution guidelines finalized
+**Product priority:** basic AAA visual quality in both 2D and 3D. The target is
+not photorealistic or Unreal-class rendering; it is a coherent, well-lit, stable
+presentation: correct color, good materials, readable shadows, clean
+post-processing and consistent 2D lighting.
+
+Current baseline: Material v2 (albedo, metallic/roughness, normal, emissive, AO
+and tiling), one directional Sun with an optional single shadow map,
+ambient/gradient sky and up to 16 local point/spot lights without shadows.
+GGX/IBL, HDR post-processing, cascades, SSAO, bloom, anti-aliasing and a
+dedicated 2D lighting workflow are not part of the active path yet.
+
+Suggested order: HDR/tonemapping and GGX/IBL first, then shadows, then
+post-processing, then the 2D gate; material parity and reference fixtures land
+with each step instead of at the end.
+
+### Visual quality gate (2D and 3D)
+
+- [ ] HDR scene pipeline: linear lighting, exposure, tonemapping, color grading
+  and consistent sRGB output on every GPU backend and on CPU recovery.
+- [ ] Physically based GGX shading for Sun, ambient and local lights, with
+  image-based lighting sampled from the authored sky.
+- [ ] Sun shadows with cascades and stable filtering, plus local point/spot
+  shadows; preserve the authored cast/receive controls.
+- [ ] Ambient occlusion (SSAO/GTAO), bloom for emissive surfaces,
+  anti-aliasing and basic atmospheric fog/volumetrics.
+- [ ] 2D presentation gate: the orthographic path uses the same HDR pipeline
+  plus 2D point/spot lights, normal maps, emissive/bloom, sorting layers and a
+  pixel-perfect camera.
+- [ ] glTF/GLB material import validates and renders every authored map through
+  editor and runtime; no authored map is silently dropped.
+- [ ] Visual fixtures for 2D and 3D with reference captures per backend, plus a
+  documented neutral fallback. Reject black frames, NaNs, broken shadow bias,
+  lost maps and inconsistent exposure.
+
+### Native acceptance and performance evidence
+
+- [ ] Define fixtures before optimizing: 2D scene, 3D scene, terrain/particles
+  and a UI-heavy scene, each with fixed camera, input tape and deterministic
+  frames.
+- [ ] Add a benchmark/capture mode to the player that writes frame time
+  P50/P95/P99, CPU/GPU time, draw calls, triangles, uploads, resident GPU
+  memory, shader compiles, load time and first-frame time as JSON.
+- [ ] Run release builds on real windows, not only offscreen tests, on a
+  representative mid-range machine and on the integrated/CPU fallback; record
+  Windows and Linux results, and macOS where the editor runs.
+- [ ] Sustained five-minute sessions per fixture, device-loss recovery and
+  project/session switching, with captures and before/after screenshots.
+- [ ] Set pass/fail budgets before the optimization pass: 1080p P95 frame time,
+  memory ceiling and draw-call/upload budgets for each fixture.
+- [ ] Keep the fixtures and measured evidence in the repository; do not publish
+  performance numbers without a reproducible measurement.
+
+### Product surface and release
+
+- [ ] Complete documentation: user guide, scripting guide, renderer contracts
+  and the current command catalog, with no broken examples.
+- [ ] Example projects: one game, one electronics project and the committed
+  headless fixture used by CI.
+- [ ] Installer/packaging for Windows, Linux and macOS; the current zip/tar
+  artifacts are not the final installer.
+- [ ] Website and community resources; contribution guidelines, security policy
+  and issue templates finalized.
+- [ ] The TEMP post-0.12 ledger at the top of this file remains the debt record.
+  Items required by this gate (packaging, community files, performance
+  evidence) move here; the rest can land after 1.0.
+
+Release actions happen only after every gate above is checked: bump `1.0.0`,
+update `CHANGELOG.md`, create the tag, run the release workflow and publish the
+notes plus the Windows/Linux/macOS packages.
 
 ## Future (Post-1.0)
 
 - Networking / multiplayer support
 - Plugin system
 - Marketplace for assets and components
-- Ray tracing (RTX) rendering path
+- Fine optimization and new graphics once 1.0 is stable: advanced global
+  illumination, volumetrics, ray tracing (RTX) and additional post-processing
 - VR/AR support
 - Mobile target platforms (Android/iOS apps)
 - Built-in code editor
