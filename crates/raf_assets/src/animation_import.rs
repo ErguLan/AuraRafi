@@ -3,6 +3,7 @@
 use glam::{Quat, Vec3, Vec4};
 use gltf::animation::{util::ReadOutputs, Interpolation};
 use raf_core::scene::animation::{degrees, AnimationChannel, AnimationKey, AnimationLayer};
+use raf_core::scene::mesh_asset::MAX_MORPH_TARGETS;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -22,7 +23,7 @@ pub fn import_clip(
         .animations()
         .nth(clip)
         .ok_or("glTF clip index does not exist")?;
-    read_layer(animation, bindings, |buffer| {
+    read_layer(animation, bindings, None, |buffer| {
         buffers.get(buffer.index()).map(Vec::as_slice)
     })
 }
@@ -30,14 +31,22 @@ pub fn import_clip(
 pub(crate) fn read_layer<'a, 's>(
     animation: gltf::Animation<'a>,
     bindings: &BTreeMap<usize, Vec<String>>,
+    morph_bindings: Option<&BTreeMap<usize, Vec<String>>>,
     data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
 ) -> Result<AnimationLayer, String> {
     let mut tracks = Vec::new();
     let mut duration: f32 = 0.0;
     let mut remaining = MAX_KEYS;
     for channel in animation.channels() {
-        let source = channel.target().node().index();
-        let Some(path) = bindings.get(&source) else {
+        let target = channel.target();
+        let source = target.node();
+        let is_morph = target.property() == gltf::animation::Property::MorphTargetWeights;
+        let path = if is_morph {
+            morph_bindings.and_then(|bindings| bindings.get(&source.index()))
+        } else {
+            bindings.get(&source.index())
+        };
+        let Some(path) = path else {
             continue;
         };
         let sampler = channel.sampler();
@@ -60,7 +69,43 @@ pub(crate) fn read_layer<'a, 's>(
             return Err("Invalid glTF key times".into());
         }
         let outputs = reader.read_outputs().ok_or("Missing glTF key values")?;
-        if matches!(outputs, ReadOutputs::MorphTargetWeights(_)) {
+        if let ReadOutputs::MorphTargetWeights(values) = outputs {
+            let slots = source
+                .mesh()
+                .and_then(|mesh| mesh.primitives().next())
+                .map_or(0, |primitive| primitive.morph_targets().len());
+            let samples = count * if cubic { 3 } else { 1 };
+            if slots == 0
+                || slots > MAX_MORPH_TARGETS
+                || tracks.len() + slots > MAX_TRACKS
+                || samples.saturating_mul(slots) != sampler.output().count()
+                || count.saturating_mul(slots) > remaining
+            {
+                return Err(
+                    "glTF morph animation exceeds the key budget or has invalid output counts"
+                        .into(),
+                );
+            }
+            let weights: Vec<_> = values.into_f32().collect();
+            if weights.len() != samples * slots || weights.iter().any(|value| !value.is_finite()) {
+                return Err("Invalid glTF morph key values".into());
+            }
+            for slot in 0..slots {
+                let channel = AnimationChannel::MorphWeight(slot as u16);
+                let values: Vec<_> = weights
+                    .chunks_exact(slots)
+                    .map(|row| Vec4::new(row[slot], 0.0, 0.0, 0.0))
+                    .collect();
+                let keys = bake_keys(&times, &values, channel, cubic, remaining)?;
+                duration = duration.max(keys.last().ok_or("Empty morph track")?.time);
+                remaining -= keys.len();
+                tracks.push(raf_core::scene::animation::AnimationTrack {
+                    path: path.clone(),
+                    channel,
+                    stepped,
+                    keys,
+                });
+            }
             continue;
         }
         if sampler.output().count() != count * if cubic { 3 } else { 1 } {
@@ -101,7 +146,7 @@ pub(crate) fn read_layer<'a, 's>(
         });
     }
     if tracks.is_empty() {
-        return Err("No transform tracks matched the GLB node bindings".into());
+        return Err("No animation tracks matched the glTF node bindings".into());
     }
     let layer = AnimationLayer {
         name: animation
@@ -117,6 +162,9 @@ pub(crate) fn read_layer<'a, 's>(
         motion_speed: None,
         motion_heading_degrees: 0.0,
         action: None,
+        pose_inputs: Vec::new(),
+        mask: Vec::new(),
+        impact_pose: None,
         additive: false,
         tracks,
     };

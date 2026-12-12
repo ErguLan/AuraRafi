@@ -19,7 +19,7 @@ pub use number_field::{number_field, number_field_rules, UiNumberFieldSpec};
 
 use crate::controls::{UiImageFit, UiSelect, UiTextInput};
 use crate::events::{UiAction, UiEventBinding, UiEventKind};
-use crate::geometry::UiSpacing;
+use crate::geometry::{UiRect, UiSpacing};
 use crate::icons::{UiIcon, UiIconId, UiIconSize};
 use crate::layout::{UiAlign, UiFlow, UiJustify, UiLayout, UiSizeMode};
 use crate::node::{UiAccessibilityRole, UiNode, UiNodeKind};
@@ -186,6 +186,49 @@ pub fn segmented_group(
 
 /// Thumbnail image recipe that keeps the crop and visible rounded clip on the
 /// same retained node.
+/// Draws a four-point Agent sparkle as two crossing gradient bars.
+///
+/// The shape stays vector-crisp at any size and the hue follows `phase`, so
+/// hosts get a rainbow identity accent without a tinted raster asset. Callers
+/// own placement; the node itself has a fixed square layout.
+pub fn rainbow_sparkle(id: impl Into<String>, size: f32, phase: f32) -> UiNode {
+    let id: String = id.into();
+    let size = size.max(1.0);
+    let thickness = (size * 0.24).max(1.0);
+    let center = (size - thickness) * 0.5;
+    let mut sparkle = UiNode::new(id.clone(), UiNodeKind::Panel)
+        .with_layout(UiLayout::fixed(size, size))
+        .with_style(UiStyle::transparent());
+    for (suffix, rect, direction, hue_offset) in [
+        (
+            "h",
+            UiRect::new(0.0, center, size, thickness),
+            [1.0, 0.0],
+            0.0,
+        ),
+        (
+            "v",
+            UiRect::new(center, 0.0, thickness, size),
+            [0.0, 1.0],
+            0.18,
+        ),
+    ] {
+        let mut gradient = crate::visual::rainbow_gradient(phase + hue_offset);
+        gradient.direction = direction;
+        sparkle = sparkle.with_child(
+            UiNode::new(format!("{id}.{suffix}"), UiNodeKind::Panel)
+                .with_layout(UiLayout::absolute(rect))
+                .with_visual(UiVisual {
+                    gradient: Some(gradient),
+                    corners: Some([thickness * 0.5; 4]),
+                    ..UiVisual::default()
+                })
+                .with_style(UiStyle::transparent()),
+        );
+    }
+    sparkle
+}
+
 pub fn thumbnail_image(
     id: impl Into<String>,
     source_key: impl Into<String>,

@@ -145,7 +145,10 @@ impl AttachedClient {
     /// Sends one command and reads its response. `Err` always means the
     /// transport failed; editor-sent protocol errors are returned as normal
     /// command responses.
-    fn exchange(&mut self, request: &EngineCommandRequest) -> Result<EngineCommandResponse, String> {
+    fn exchange(
+        &mut self,
+        request: &EngineCommandRequest,
+    ) -> Result<EngineCommandResponse, String> {
         {
             let mut writer: &TcpStream = &self.stream;
             write_frame(&mut writer, IpcFrame::Command(request.clone()))?;
@@ -196,9 +199,7 @@ impl AttachedClient {
                 "capabilities": self.welcome.capabilities,
             })),
             "raf://brief" => {
-                let path = self
-                    .project_path
-                    .join(".aura_rafi/world/brief.json");
+                let path = self.project_path.join(".aura_rafi/world/brief.json");
                 let content = std::fs::read(&path).ok();
                 let brief = content
                     .as_deref()
@@ -216,7 +217,8 @@ impl AttachedClient {
                 if let Ok(entries) = std::fs::read_dir(&directory) {
                     for entry in entries.flatten() {
                         let path = entry.path();
-                        if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+                        if path.extension().and_then(|extension| extension.to_str()) != Some("json")
+                        {
                             continue;
                         }
                         let Ok(bytes) = std::fs::read(&path) else {

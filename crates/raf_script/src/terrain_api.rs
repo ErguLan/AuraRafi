@@ -107,7 +107,12 @@ pub(crate) fn register(engine: &mut Engine) {
     );
     engine.register_fn(
         "terrain_region_create",
-        |path: ImmutableString, name: ImmutableString, min_x: f64, min_z: f64, max_x: f64, max_z: f64| {
+        |path: ImmutableString,
+         name: ImmutableString,
+         min_x: f64,
+         min_z: f64,
+         max_x: f64,
+         max_z: f64| {
             queue(
                 "terrain.region.create",
                 object(vec![
@@ -120,7 +125,11 @@ pub(crate) fn register(engine: &mut Engine) {
     );
     engine.register_fn(
         "terrain_region_split",
-        |path: ImmutableString, region: ImmutableString, axis: ImmutableString, at: f64, new_name: ImmutableString| {
+        |path: ImmutableString,
+         region: ImmutableString,
+         axis: ImmutableString,
+         at: f64,
+         new_name: ImmutableString| {
             queue(
                 "terrain.region.split",
                 object(vec![
@@ -135,7 +144,12 @@ pub(crate) fn register(engine: &mut Engine) {
     );
     engine.register_fn(
         "terrain_region_resize",
-        |path: ImmutableString, region: ImmutableString, min_x: f64, min_z: f64, max_x: f64, max_z: f64| {
+        |path: ImmutableString,
+         region: ImmutableString,
+         min_x: f64,
+         min_z: f64,
+         max_x: f64,
+         max_z: f64| {
             queue(
                 "terrain.region.resize",
                 object(vec![

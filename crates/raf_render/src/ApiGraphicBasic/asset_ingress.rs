@@ -21,7 +21,7 @@
 //! and the same residency/frame budgets. Only the origin of the request and
 //! the queue that carries it differ.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -97,14 +97,39 @@ pub enum TextureLookup {
 #[cfg(not(target_arch = "wasm32"))]
 struct PrefetchRequest {
     key: TextureIngressKey,
-    path: Arc<Path>,
+    serial: u64,
+    asset_root: PathBuf,
+    residency_budget: u64,
+    frame_budget: Option<u64>,
     limits: TextureDecodeLimits,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PrefetchRequest {
+    fn decode(&self) -> Result<(PathBuf, DecodedTexture), String> {
+        let root = self.asset_root.canonicalize().map_err(|e| e.to_string())?;
+        let path = self.key.path.canonicalize().map_err(|e| e.to_string())?;
+        if !path.starts_with(root) {
+            return Err("texture path escapes the project asset root".into());
+        }
+        let (width, height) = image_output_dimensions(&path, self.limits.max_dimension)?;
+        let bytes = u64::from(width) * u64::from(height) * 4;
+        if bytes > self.residency_budget {
+            return Err(RESIDENCY_BUDGET_REJECTION.into());
+        }
+        if self.frame_budget.is_some_and(|budget| bytes > budget) {
+            return Err(FRAME_BUDGET_REJECTION.into());
+        }
+        let decoded = decode_texture(&path, &self.limits).map_err(|e| e.to_string())?;
+        Ok((path, decoded))
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 struct PrefetchCompletion {
     key: TextureIngressKey,
-    result: Result<raf_assets::ingress::DecodedTexture, String>,
+    serial: u64,
+    result: Result<(PathBuf, DecodedTexture), String>,
 }
 
 /// One named worker that decodes textures for both the visible frame and the
@@ -163,14 +188,13 @@ impl PrefetchWorker {
                     }
                     let decode_started = std::time::Instant::now();
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        decode_texture(request.path.as_ref(), &request.limits)
-                            .map_err(|error| error.to_string())
+                        request.decode()
                     }))
                     .unwrap_or_else(|_| Err("texture decode panicked".to_string()));
                     let decode_ms = decode_started.elapsed().as_secs_f64() * 1000.0;
                     if decode_ms >= 100.0 {
                         tracing::info!(
-                            path = %request.path.display(),
+                            path = %request.key.path.display(),
                             decode_ms,
                             "slow renderer texture decode"
                         );
@@ -181,6 +205,7 @@ impl PrefetchWorker {
                     if completion_sender
                         .send(PrefetchCompletion {
                             key: request.key,
+                            serial: request.serial,
                             result,
                         })
                         .is_err()
@@ -354,9 +379,13 @@ pub struct TextureIngress {
     frame_admitted_bytes: u64,
     admitted_frame: u64,
     /// Speculative decode identities already requested or resident.
-    pending_prefetch: HashSet<TextureIngressKey>,
+    pending_prefetch: HashMap<TextureIngressKey, u64>,
     /// Visible decode identities already requested or resident.
-    pending_visible: HashSet<TextureIngressKey>,
+    pending_visible: HashMap<TextureIngressKey, u64>,
+    #[cfg(not(target_arch = "wasm32"))]
+    next_request_serial: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    deferred_visible: Option<PrefetchCompletion>,
     /// Paths whose speculative decode failed, with their retry frame.
     prefetch_failed: HashMap<PathBuf, u64>,
     /// Shared 8x8 placeholder kept while a visible decode is pending.
@@ -385,8 +414,12 @@ impl TextureIngress {
             frame_budget_bytes: u64::MAX,
             frame_admitted_bytes: 0,
             admitted_frame: 0,
-            pending_prefetch: HashSet::new(),
-            pending_visible: HashSet::new(),
+            pending_prefetch: HashMap::new(),
+            pending_visible: HashMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            next_request_serial: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            deferred_visible: None,
             prefetch_failed: HashMap::new(),
             placeholder: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -562,79 +595,13 @@ impl TextureIngress {
             return TextureLookup::Rejected(self.reject(path, frame, &error.to_string()));
         }
 
-        let cached_canonical = self.resolutions.get(path).map(Arc::clone);
-        if let Some(canonical) = cached_canonical.as_ref() {
+        if let Some(canonical) = self.resolutions.get(path).map(Arc::clone) {
             if let ResidentLookup::Hit(texture) =
                 self.lookup_resident(canonical.as_ref(), limits.max_dimension, frame)
             {
                 self.rejected_paths.remove(path);
                 return TextureLookup::Resident(texture);
             }
-        }
-
-        let canonical = match cached_canonical {
-            Some(canonical) => canonical,
-            None => match self.canonicalize_texture_path(path, asset_root) {
-                Ok(canonical) => canonical,
-                Err(message) => return TextureLookup::Rejected(self.reject(path, frame, &message)),
-            },
-        };
-        if let ResidentLookup::Hit(texture) =
-            self.lookup_resident(canonical.as_ref(), limits.max_dimension, frame)
-        {
-            self.rejected_paths.remove(path);
-            return TextureLookup::Resident(texture);
-        }
-        // Worker-side failures are recorded under the canonical key, while
-        // synchronous path errors keep the authored key. Honor both so a
-        // corrupt texture is not decoded again on every redraw.
-        if self.was_recently_rejected(canonical.as_ref(), frame) {
-            return TextureLookup::Rejected(
-                "texture is waiting for its rejection retry window".to_string(),
-            );
-        }
-
-        // A queued or in-flight decode already owns this variant. Report the
-        // pending state without repeating the header probe or queueing the same
-        // request again on later frames.
-        if self
-            .pending_visible
-            .iter()
-            .chain(self.pending_prefetch.iter())
-            .any(|key| {
-                key.max_dimension == limits.max_dimension
-                    && key.path.as_path() == canonical.as_ref()
-            })
-        {
-            return TextureLookup::Pending;
-        }
-
-        // A saturated visible lane keeps its fallback and retries on a later
-        // frame without touching the source header again.
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.pending_visible.len() >= MAX_VISIBLE_IN_FLIGHT {
-            return TextureLookup::Pending;
-        }
-
-        // Reject before queueing work. These checks mirror the synchronous
-        // path: a variant larger than the residency budget can never be
-        // admitted, and one larger than the frame cap is deferred to its retry
-        // window instead of decoding and immediately discarding the pixels.
-        let estimated_bytes = image_output_dimensions(canonical.as_ref(), limits.max_dimension)
-            .ok()
-            .and_then(|(width, height)| {
-                u64::from(width)
-                    .checked_mul(u64::from(height))
-                    .and_then(|pixels| pixels.checked_mul(4))
-            })
-            .unwrap_or(0);
-        if estimated_bytes > self.budget_bytes {
-            return TextureLookup::Rejected(self.reject(path, frame, RESIDENCY_BUDGET_REJECTION));
-        }
-        if estimated_bytes > 0
-            && self.frame_admitted_bytes.saturating_add(estimated_bytes) > self.frame_budget_bytes
-        {
-            return TextureLookup::Rejected(self.reject(path, frame, FRAME_BUDGET_REJECTION));
         }
 
         // Single-threaded host: no worker exists, so admission stays on the
@@ -647,7 +614,8 @@ impl TextureIngress {
         #[cfg(not(target_arch = "wasm32"))]
         {
             match self.request_admission(
-                canonical,
+                path,
+                asset_root,
                 limits,
                 TextureRequestPriority::Visible,
                 frame,
@@ -832,30 +800,15 @@ impl TextureIngress {
             {
                 return false;
             }
-            let cached_canonical = self.resolutions.get(path).map(Arc::clone);
-            let canonical = match cached_canonical {
-                Some(canonical) => canonical,
-                None => match self.canonicalize_texture_path(path, asset_root) {
-                    Ok(canonical) => canonical,
-                    Err(_) => {
-                        self.remember_prefetch_failure(path.to_path_buf(), frame);
-                        return false;
-                    }
-                },
-            };
-            if self.has_resident(canonical.as_ref(), limits.max_dimension) {
-                return false;
-            }
-            if self
-                .prefetch_failed
-                .get(canonical.as_ref())
-                .is_some_and(|retry_at| *retry_at >= frame)
-            {
+            if self.resolutions.get(path).is_some_and(|canonical| {
+                self.has_resident(canonical.as_ref(), limits.max_dimension)
+            }) {
                 return false;
             }
             matches!(
                 self.request_admission(
-                    canonical,
+                    path,
+                    asset_root,
                     limits,
                     TextureRequestPriority::Speculative,
                     frame,
@@ -869,22 +822,21 @@ impl TextureIngress {
     #[cfg(not(target_arch = "wasm32"))]
     fn request_admission(
         &mut self,
-        canonical: Arc<Path>,
+        path: &Path,
+        asset_root: &Path,
         limits: TextureDecodeLimits,
         priority: TextureRequestPriority,
         frame: u64,
     ) -> RequestAdmission {
         let key = TextureIngressKey {
-            path: canonical.to_path_buf(),
+            path: path.to_path_buf(),
             max_dimension: limits.max_dimension,
         };
-        if self.pending_visible.contains(&key) || self.pending_prefetch.contains(&key) {
+        if self.pending_visible.contains_key(&key) || self.pending_prefetch.contains_key(&key) {
             return RequestAdmission::InFlight;
         }
         let (in_flight, max_in_flight) = match priority {
-            TextureRequestPriority::Visible => {
-                (self.pending_visible.len(), MAX_VISIBLE_IN_FLIGHT)
-            }
+            TextureRequestPriority::Visible => (self.pending_visible.len(), MAX_VISIBLE_IN_FLIGHT),
             TextureRequestPriority::Speculative => {
                 (self.pending_prefetch.len(), MAX_PREFETCH_IN_FLIGHT)
             }
@@ -904,7 +856,7 @@ impl TextureIngress {
                     match priority {
                         TextureRequestPriority::Visible => return RequestAdmission::Unavailable,
                         TextureRequestPriority::Speculative => {
-                            self.remember_prefetch_failure(canonical.to_path_buf(), frame);
+                            self.remember_prefetch_failure(path.to_path_buf(), frame);
                             return RequestAdmission::Full;
                         }
                     }
@@ -912,10 +864,16 @@ impl TextureIngress {
             }
         }
         let worker = self.prefetch.as_ref().expect("decode worker was created");
+        let serial = self.next_request_serial;
+        self.next_request_serial = serial.wrapping_add(1);
         match worker.try_queue(
             PrefetchRequest {
                 key: key.clone(),
-                path: Arc::clone(&canonical),
+                serial,
+                asset_root: asset_root.to_path_buf(),
+                residency_budget: self.budget_bytes,
+                frame_budget: (priority == TextureRequestPriority::Visible)
+                    .then_some(self.frame_budget_bytes),
                 limits,
             },
             priority,
@@ -923,12 +881,12 @@ impl TextureIngress {
             PrefetchQueue::Queued => {
                 match priority {
                     TextureRequestPriority::Visible => {
-                        self.pending_visible.insert(key);
+                        self.pending_visible.insert(key, serial);
                         self.metrics.visible_requests =
                             self.metrics.visible_requests.saturating_add(1);
                     }
                     TextureRequestPriority::Speculative => {
-                        self.pending_prefetch.insert(key);
+                        self.pending_prefetch.insert(key, serial);
                     }
                 }
                 RequestAdmission::Scheduled
@@ -952,7 +910,13 @@ impl TextureIngress {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            if let Some(completion) = self.deferred_visible.take() {
+                self.admit_decode(completion, frame);
+            }
             for _ in 0..PREFETCH_COMPLETION_QUEUE {
+                if self.deferred_visible.is_some() {
+                    break;
+                }
                 let poll = match self.prefetch.as_ref() {
                     Some(worker) => worker.try_completion(),
                     None => return,
@@ -976,14 +940,24 @@ impl TextureIngress {
     #[cfg(not(target_arch = "wasm32"))]
     fn admit_decode(&mut self, completion: PrefetchCompletion, frame: u64) {
         self.begin_frame(frame);
-        let key = completion.key;
-        let visible = self.pending_visible.remove(&key);
-        let speculative = self.pending_prefetch.remove(&key);
+        let visible = self.pending_visible.get(&completion.key) == Some(&completion.serial);
+        let speculative = self.pending_prefetch.get(&completion.key) == Some(&completion.serial);
         if !visible && !speculative {
-            // Released, cleared or re-keyed while the worker was decoding.
             return;
         }
-        let decoded = match completion.result {
+        if visible && completion.result.as_ref().is_ok_and(|(_, decoded)| {
+            let bytes = decoded.rgba8.len() as u64;
+            bytes <= self.frame_budget_bytes
+                && bytes <= self.budget_bytes
+                && bytes > self.frame_budget_bytes.saturating_sub(self.frame_admitted_bytes)
+        }) {
+            self.deferred_visible = Some(completion);
+            return;
+        }
+        let key = completion.key;
+        self.pending_visible.remove(&key);
+        self.pending_prefetch.remove(&key);
+        let (canonical, decoded) = match completion.result {
             Ok(decoded) => decoded,
             Err(error) => {
                 self.record_decode_failure(&key.path, frame, visible, &error);
@@ -1004,7 +978,13 @@ impl TextureIngress {
             self.record_decode_failure(&key.path, frame, visible, RESIDENCY_BUDGET_REJECTION);
             return;
         }
-        if self.has_resident(&key.path, key.max_dimension) {
+        if visible && bytes > self.frame_budget_bytes {
+            self.record_decode_failure(&key.path, frame, true, FRAME_BUDGET_REJECTION);
+            return;
+        }
+        let canonical: Arc<Path> = Arc::from(canonical.into_boxed_path());
+        self.resolutions.insert(key.path.clone(), Arc::clone(&canonical));
+        if self.has_resident(&canonical, key.max_dimension) {
             return;
         }
         if !visible {
@@ -1021,15 +1001,11 @@ impl TextureIngress {
             data: decoded.rgba8,
             width: decoded.width,
             height: decoded.height,
-            source: key.path.clone(),
+            source: canonical.to_path_buf(),
         });
-        let canonical: Arc<Path> = Arc::from(key.path.clone().into_boxed_path());
         self.prefetch_failed.remove(&key.path);
         self.rejected_paths.remove(&key.path);
         if visible {
-            // The pixels were decoded and are about to be registered for the
-            // visible frame; charge the per-frame cap instead of discarding
-            // work that already happened.
             self.frame_admitted_bytes = self.frame_admitted_bytes.saturating_add(bytes);
             self.metrics.misses = self.metrics.misses.saturating_add(1);
         } else {
@@ -1040,13 +1016,7 @@ impl TextureIngress {
 
     /// Record a failed decode on the lane that requested it.
     #[cfg(not(target_arch = "wasm32"))]
-    fn record_decode_failure(
-        &mut self,
-        path: &Path,
-        frame: u64,
-        visible: bool,
-        message: &str,
-    ) {
+    fn record_decode_failure(&mut self, path: &Path, frame: u64, visible: bool, message: &str) {
         if visible {
             self.reject(path, frame, message);
         } else {
@@ -1082,13 +1052,13 @@ impl TextureIngress {
         self.resolutions.remove(path);
         self.rejected_paths.remove(path);
         self.prefetch_failed.remove(path);
-        self.pending_prefetch.retain(|key| {
+        self.pending_prefetch.retain(|key, _| {
             key.path.as_path() != path
                 && canonical
                     .as_ref()
                     .is_none_or(|canonical| key.path.as_path() != canonical.as_ref())
         });
-        self.pending_visible.retain(|key| {
+        self.pending_visible.retain(|key, _| {
             key.path.as_path() != path
                 && canonical
                     .as_ref()
@@ -1118,6 +1088,7 @@ impl TextureIngress {
         {
             self.prefetch = None;
             self.decode_worker_unavailable = false;
+            self.deferred_visible = None;
         }
         self.canonical_root = None;
         self.resident_bytes = 0;
@@ -1128,7 +1099,10 @@ impl TextureIngress {
     /// Snapshot of live residency and cumulative ingress counters.
     pub fn metrics(&self) -> TextureIngressMetrics {
         #[cfg(not(target_arch = "wasm32"))]
-        let pending_requests = self.pending_visible.len().saturating_add(self.pending_prefetch.len());
+        let pending_requests = self
+            .pending_visible
+            .len()
+            .saturating_add(self.pending_prefetch.len());
         #[cfg(target_arch = "wasm32")]
         let pending_requests = 0;
         TextureIngressMetrics {
@@ -1694,15 +1668,20 @@ mod tests {
     }
 
     #[test]
-    fn visible_lookup_rejects_oversized_textures_without_queueing() {
+    fn visible_worker_rejects_oversized_textures_before_admission() {
         let root = temporary_root("visible-oversized");
         let path = write_texture(&root, "texture.png", 16, 16, [10, 20, 30, 255]);
         let mut ingress = TextureIngress::new(16);
 
         assert!(matches!(
             ingress.lookup_or_request(&path, &root, TextureDecodeLimits::default(), 1),
-            TextureLookup::Rejected(_)
+            TextureLookup::Pending
         ));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while ingress.visible_pending() > 0 && std::time::Instant::now() < deadline {
+            ingress.poll_prefetch(2);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let metrics = ingress.metrics();
         assert_eq!(metrics.rejected, 1);
         assert_eq!(metrics.pending_requests, 0);
@@ -1740,7 +1719,9 @@ mod tests {
 
         // A path that was never resolved reports no resident texture without a
         // decode, a rejection or a filesystem read.
-        assert!(ingress.resident_texture(&path, limits.max_dimension, 1).is_none());
+        assert!(ingress
+            .resident_texture(&path, limits.max_dimension, 1)
+            .is_none());
         assert_eq!(ingress.metrics().misses, 0);
         assert_eq!(ingress.metrics().rejected, 0);
 

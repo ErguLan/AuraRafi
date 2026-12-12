@@ -20,7 +20,7 @@ pub fn execute(command: &ParsedCommand, scene: &mut SceneGraph) -> CommandOutput
     }
 }
 fn execute_inner(command: &ParsedCommand, scene: &mut SceneGraph) -> Result<CommandOutput, String> {
-    let before = *scene.environment();
+    let before = scene.environment().clone();
     if command.name == "lighting.inspect" {
         let properties: Vec<_> = ENVIRONMENT_PROPERTIES
             .iter()
@@ -44,13 +44,18 @@ fn execute_inner(command: &ParsedCommand, scene: &mut SceneGraph) -> Result<Comm
         let sample = if let Some(value) = command.structured_arg("wind_sample") {
             Some(serde_json::from_value::<WindSampleQuery>(value.clone()))
         } else {
-            command.arg("wind_sample").map(serde_json::from_str::<WindSampleQuery>)
+            command
+                .arg("wind_sample")
+                .map(serde_json::from_str::<WindSampleQuery>)
         };
         if let Some(query) = sample {
             let query = query.map_err(|error| format!("Invalid wind_sample: {error}"))?;
             let position = glam::Vec3::from_array(query.position);
             if !position.is_finite() || !query.seconds.is_finite() || query.seconds < 0.0 {
-                return Err("Wind sample requires a finite position and non-negative simulation time.".into());
+                return Err(
+                    "Wind sample requires a finite position and non-negative simulation time."
+                        .into(),
+                );
             }
             data["wind_sample"] = json!({
                 "source": "authored",
@@ -96,12 +101,15 @@ fn execute_inner(command: &ParsedCommand, scene: &mut SceneGraph) -> Result<Comm
                     defaults.get_property(path)?,
                 )]))?
             } else {
-                EnvironmentSettings { wind: before.wind, ..defaults }
+                EnvironmentSettings {
+                    wind: before.wind,
+                    ..defaults
+                }
             }
         }
         _ => return Err(format!("Unknown lighting command: {}", command.name)),
     };
-    let changed = scene.set_environment(next);
+    let changed = scene.set_environment(next.clone());
     let mut output = CommandOutput::info(
         &command.name,
         vec![if changed {
@@ -133,7 +141,7 @@ mod tests {
         assert_eq!(scene.geometry_revision(), geometry);
         let roundtrip: SceneGraph = ron::from_str(&ron::to_string(&scene).unwrap()).unwrap();
         assert_eq!(scene.environment(), roundtrip.environment());
-        let before = *scene.environment();
+        let before = scene.environment().clone();
         let ParsedInput::Command(cmd) = parse_console_input(
             "/lighting.set patch='{\"sun.enabled\":false,\"sun.intensity\":-1}'",
         )

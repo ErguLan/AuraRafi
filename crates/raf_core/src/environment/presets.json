@@ -130,6 +130,86 @@
         "shadows.bias": 0.035,
         "shadows.strength": 0.7
       }
+    },
+    {
+      "id": "day_cycle",
+      "name_key": "lighting.cycle_preset_day",
+      "description_key": "lighting.cycle_preset_day_desc",
+      "patch": {
+        "mode": "scene",
+        "technology": "optimized_improved",
+        "exposure": 1.0,
+        "ambient_color": [255, 255, 255],
+        "ambient_intensity": 0.3,
+        "sun.control": "clock",
+        "sun.disk_visible": true,
+        "sun.halo": 0.35,
+        "sky.mode": "gradient",
+        "sky.intensity": 1.0,
+        "sky.stars_enabled": true,
+        "sky.stars_link_night": true,
+        "clock.running": true,
+        "clock.time_seconds": 43200,
+        "clock.day_duration": 1200,
+        "cycle.enabled": true,
+        "cycle.moon_enabled": true,
+        "cycle.moon_color": [203, 216, 255],
+        "cycle.moon_intensity": 0.35,
+        "cycle.moon_size_deg": 0.53,
+        "cycle.moon_tilt_deg": 12.0,
+        "cycle.phases": [
+        {"name_key":"lighting.cycle_phase_dawn","at_hour":6.0,"sun_color":[255,190,120],"sun_intensity":0.6,"sky_top_color":[70,110,180],"sky_horizon_color":[255,180,110],"sky_ground_color":[80,70,70],"ambient_color":[255,210,170],"ambient_intensity":0.35,"exposure":1.0,"haze":0.5,"stars_density":0.0,"stars_intensity":0.0},
+        {"name_key":"lighting.cycle_phase_day","at_hour":12.0,"sun_color":[255,246,230],"sun_intensity":1.1,"sky_top_color":[70,130,205],"sky_horizon_color":[200,221,240],"sky_ground_color":[90,100,115],"ambient_color":[255,255,255],"ambient_intensity":0.3,"exposure":1.0,"haze":0.35,"stars_density":0.0,"stars_intensity":0.0},
+        {"name_key":"lighting.cycle_phase_dusk","at_hour":18.0,"sun_color":[255,140,80],"sun_intensity":0.9,"sky_top_color":[40,60,120],"sky_horizon_color":[255,126,84],"sky_ground_color":[74,48,54],"ambient_color":[255,190,150],"ambient_intensity":0.25,"exposure":1.05,"haze":0.58,"stars_density":0.15,"stars_intensity":0.6},
+        {"name_key":"lighting.cycle_phase_night","at_hour":0.0,"sun_color":[160,185,255],"sun_intensity":0.0,"sky_top_color":[4,8,24],"sky_horizon_color":[18,28,54],"sky_ground_color":[6,8,14],"ambient_color":[60,80,120],"ambient_intensity":0.18,"exposure":1.15,"haze":0.25,"stars_density":0.5,"stars_intensity":2.0}
+      ],
+        "shadows.enabled": true,
+        "shadows.resolution": 512,
+        "shadows.distance": 32,
+        "shadows.soft_filter": true,
+        "shadows.bias": 0.025,
+        "shadows.strength": 0.9
+      }
+    },
+    {
+      "id": "night_cycle",
+      "name_key": "lighting.cycle_preset_night",
+      "description_key": "lighting.cycle_preset_night_desc",
+      "patch": {
+        "mode": "scene",
+        "technology": "optimized_improved",
+        "exposure": 1.2,
+        "ambient_color": [52, 68, 108],
+        "ambient_intensity": 0.2,
+        "sun.control": "clock",
+        "sun.disk_visible": true,
+        "sun.halo": 0.15,
+        "sky.mode": "gradient",
+        "sky.intensity": 0.8,
+        "sky.stars_enabled": true,
+        "sky.stars_link_night": true,
+        "clock.running": true,
+        "clock.time_seconds": 0,
+        "clock.day_duration": 1800,
+        "cycle.enabled": true,
+        "cycle.moon_enabled": true,
+        "cycle.moon_color": [190, 208, 255],
+        "cycle.moon_intensity": 0.5,
+        "cycle.moon_size_deg": 0.6,
+        "cycle.moon_tilt_deg": 18.0,
+        "cycle.phases": [
+        {"name_key":"lighting.cycle_phase_dusk","at_hour":19.0,"sun_color":[255,150,90],"sun_intensity":0.25,"sky_top_color":[16,26,64],"sky_horizon_color":[70,64,84],"sky_ground_color":[20,22,36],"ambient_color":[70,84,120],"ambient_intensity":0.16,"exposure":1.1,"haze":0.4,"stars_density":0.4,"stars_intensity":1.4},
+        {"name_key":"lighting.cycle_phase_night","at_hour":21.0,"sun_color":[160,185,255],"sun_intensity":0.0,"sky_top_color":[4,8,24],"sky_horizon_color":[16,26,52],"sky_ground_color":[6,8,14],"ambient_color":[52,68,108],"ambient_intensity":0.2,"exposure":1.2,"haze":0.25,"stars_density":0.7,"stars_intensity":2.6},
+        {"name_key":"lighting.cycle_phase_night","at_hour":0.0,"sun_color":[160,185,255],"sun_intensity":0.0,"sky_top_color":[3,6,20],"sky_horizon_color":[14,24,48],"sky_ground_color":[5,7,12],"ambient_color":[48,64,102],"ambient_intensity":0.18,"exposure":1.25,"haze":0.22,"stars_density":0.8,"stars_intensity":2.8},
+        {"name_key":"lighting.cycle_phase_dawn","at_hour":3.0,"sun_color":[170,195,255],"sun_intensity":0.0,"sky_top_color":[6,10,28],"sky_horizon_color":[22,34,62],"sky_ground_color":[8,10,18],"ambient_color":[56,72,112],"ambient_intensity":0.2,"exposure":1.15,"haze":0.3,"stars_density":0.6,"stars_intensity":2.2}
+      ],
+        "shadows.enabled": true,
+        "shadows.resolution": 512,
+        "shadows.distance": 28,
+        "shadows.soft_filter": true,
+        "shadows.bias": 0.035,
+        "shadows.strength": 0.7
+      }
     }
   ]
 }

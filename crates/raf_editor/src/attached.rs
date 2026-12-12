@@ -669,11 +669,12 @@ struct AttachClientGuard {
 
 impl Drop for AttachClientGuard {
     fn drop(&mut self) {
-        let _ = self.activity.clients.fetch_update(
-            Ordering::AcqRel,
-            Ordering::Acquire,
-            |count| count.checked_sub(1),
-        );
+        let _ = self
+            .activity
+            .clients
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                count.checked_sub(1)
+            });
         publish_attach_status(&self.state, &self.activity);
     }
 }
@@ -682,11 +683,7 @@ fn publish_attach_status(state: &Arc<Mutex<AttachedState>>, activity: &Arc<Attac
     let Ok(state) = state.lock() else {
         return;
     };
-    let last = activity
-        .last
-        .lock()
-        .ok()
-        .and_then(|last| last.clone());
+    let last = activity.last.lock().ok().and_then(|last| last.clone());
     let descriptor = &state.descriptor;
     let endpoint = if descriptor.address != "127.0.0.1:0" && !descriptor.token.is_empty() {
         Some(descriptor.address.clone())

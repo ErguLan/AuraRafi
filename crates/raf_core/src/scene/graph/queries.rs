@@ -240,6 +240,23 @@ impl SceneGraph {
 fn mix_node_render_fingerprint(hash: &mut u64, index: usize, node: &SceneNode) {
     mix_render_fingerprint(hash, index as u64);
     mix_render_fingerprint(hash, (!node.name.is_empty()) as u64);
+    if let Some(skin) = &node.skin {
+        mix_render_fingerprint(hash, 1);
+        mix_render_fingerprint(hash, skin.joints.len() as u64);
+        for path in &skin.joints {
+            mix_render_fingerprint(hash, path.len() as u64);
+            for name in path {
+                mix_string_fingerprint(hash, name);
+            }
+        }
+        mix_render_fingerprint(hash, skin.morphs.len() as u64);
+        for morph in &skin.morphs {
+            mix_string_fingerprint(hash, &morph.name);
+            mix_render_fingerprint(hash, u64::from(morph.weight.to_bits()));
+        }
+    } else {
+        mix_render_fingerprint(hash, 0);
+    }
     mix_render_fingerprint(hash, node.visible as u64);
     mix_render_fingerprint(hash, node.casts_shadows as u64);
     mix_render_fingerprint(hash, node.receives_shadows as u64);
@@ -311,6 +328,7 @@ fn mix_node_render_fingerprint(hash: &mut u64, index: usize, node: &SceneNode) {
             mix_render_fingerprint(hash, mesh.revision);
             mix_render_fingerprint(hash, mesh.vertices.len() as u64);
             mix_render_fingerprint(hash, mesh.indices.len() as u64);
+            for material in &mesh.material_slots { mix_material_fingerprint(hash, Some(material)); }
             if let Some((min, max)) = mesh.bounds() {
                 for value in [min.x, min.y, min.z, max.x, max.y, max.z] {
                     mix_render_fingerprint(hash, value.to_bits() as u64);

@@ -36,10 +36,7 @@ impl TerrainMeasureReport {
             second.local[2] - first.local[2],
         ];
         Self {
-            distance_m: (delta[0] * delta[0]
-                + delta[1] * delta[1]
-                + delta[2] * delta[2])
-                .sqrt(),
+            distance_m: (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt(),
             delta_m: delta,
         }
     }

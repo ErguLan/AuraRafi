@@ -139,10 +139,7 @@ pub fn split_region_at(
     let move_pages = manifest
         .region(created.uuid)
         .map_or(0, |region| region.pages.len());
-    let created = manifest
-        .region(created.uuid)
-        .cloned()
-        .unwrap_or(created);
+    let created = manifest.region(created.uuid).cloned().unwrap_or(created);
     Ok(TerrainRegionSplit {
         remainder: region_uuid,
         created,
@@ -205,8 +202,7 @@ pub fn split_region_by_points(
         } else {
             (source_bounds.min_z, source_bounds.max_z)
         };
-        at > min + TERRAIN_REGION_BOUNDS_EPSILON
-            && at < max - TERRAIN_REGION_BOUNDS_EPSILON
+        at > min + TERRAIN_REGION_BOUNDS_EPSILON && at < max - TERRAIN_REGION_BOUNDS_EPSILON
     };
     // The created side owns the polygon and the remainder keeps the
     // opposite slab, so both regions cover the original area without overlap.
@@ -400,12 +396,9 @@ pub fn duplicate_region(
             raf_core::terrain::TERRAIN_MAX_REGIONS
         )));
     }
-    let source = manifest
-        .region(region_uuid)
-        .cloned()
-        .ok_or_else(|| {
-            TerrainManifestError::Invalid(format!("Region {region_uuid} does not exist."))
-        })?;
+    let source = manifest.region(region_uuid).cloned().ok_or_else(|| {
+        TerrainManifestError::Invalid(format!("Region {region_uuid} does not exist."))
+    })?;
     let [dx, dz] = offset.unwrap_or([source.bounds.width() + 1.0, 0.0]);
     if !dx.is_finite() || !dz.is_finite() {
         return Err(TerrainManifestError::Invalid(
@@ -420,7 +413,9 @@ pub fn duplicate_region(
     {
         // Fall back to the opposite X side when the requested offset is out of
         // bounds. If both are impossible the duplicate is rejected.
-        bounds = source.bounds.translated(-(source.bounds.width() + 1.0), 0.0);
+        bounds = source
+            .bounds
+            .translated(-(source.bounds.width() + 1.0), 0.0);
     }
     if bounds.min_x < 0.0
         || bounds.min_z < 0.0
@@ -432,7 +427,10 @@ pub fn duplicate_region(
         ));
     }
     for region in &manifest.regions {
-        if region.bounds.overlaps_area(&bounds, TERRAIN_REGION_BOUNDS_EPSILON) {
+        if region
+            .bounds
+            .overlaps_area(&bounds, TERRAIN_REGION_BOUNDS_EPSILON)
+        {
             return Err(TerrainManifestError::Invalid(format!(
                 "Duplicated region overlaps '{}'; pass a free offset.",
                 region.name

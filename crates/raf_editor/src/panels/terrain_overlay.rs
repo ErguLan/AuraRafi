@@ -25,8 +25,8 @@ use crate::terrain_workspace::{
     TerrainRegionShapeKind, TerrainSaveState, TerrainTool,
 };
 
-pub use brush_bar::TERRAIN_BRUSH_BAR_LOCALE_KEYS;
 pub(crate) use brush_bar::build_brush_details;
+pub use brush_bar::TERRAIN_BRUSH_BAR_LOCALE_KEYS;
 pub use cursor_host::TerrainCursorHost;
 pub use cursor_surface::build_terrain_cursor_surface;
 pub use tool_shelf::TERRAIN_TOOL_SHELF_LOCALE_KEYS;
@@ -70,12 +70,7 @@ pub fn overlay_ui_contains(
     }
     if section.is_sculpting() && tool.uses_brush_cursor() {
         let rect = brush_bar::brush_bar_rect(viewport[0]);
-        if point_in(
-            rect.x,
-            rect.y,
-            rect.width,
-            rect.height,
-        ) {
+        if point_in(rect.x, rect.y, rect.width, rect.height) {
             return true;
         }
     }

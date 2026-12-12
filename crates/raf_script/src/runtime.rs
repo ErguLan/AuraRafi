@@ -96,10 +96,8 @@ impl ScriptRuntimeReport {
         };
         for log in result.logs {
             if self.logs.len() < REPORT_LIMIT {
-                self.logs.push(format!(
-                    "{path} [{owner_label} / {hook}]: {}",
-                    log.message
-                ));
+                self.logs
+                    .push(format!("{path} [{owner_label} / {hook}]: {}", log.message));
                 self.log_entries.push(ScriptRuntimeLog {
                     level: log.level,
                     script_file: path.to_string(),

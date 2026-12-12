@@ -395,6 +395,27 @@ and `script.compile_nodes` through the existing script handler. These queries
 never start Play or execute user gameplay hooks. `behavior.attach` remains
 the canonical attachment write; script files are confined to project assets.
 
+## Day cycle and moon
+
+In Hierarchy → Lighting, Sky owns the cycle and phase editor, Sun owns the
+moon controls, and Time owns the clock. Selecting a phase edits that key
+without moving the clock. The sky swatches edit the selected key while
+the cycle is enabled and the base colors otherwise.
+
+`cycle.enabled` defaults to off. Clock mode blends the two surrounding
+`SkyPhase` keys by hour with smoothstep interpolation across midnight.
+Dawn and dusk can have different colors at the same elevation. Manual
+Sun mode uses elevation because there is no advancing time reference.
+Phases carry sun/sky/ambient colors, intensities,
+exposure, haze and star fields; per-phase Inspector paths are
+`cycle.phases.{index}.{field}` and whole lists patch through `cycle.phases`.
+The moon (`cycle.moon_*`) draws a disk at the inclined antipode of the Sun;
+shared light uniforms carry one directional term, so moonlight is composed
+into ambient scaled by the night factor instead of a second directional.
+`sky.stars_link_night` scales linked stars by that same night factor.
+`environment_phase()` returns the current phase for scripts; emitting
+`sky.phase_changed` from the runtime tick is not wired yet. Starter presets:
+`day_cycle` and `night_cycle`.
 ## Delivery 2 verification (2026-10-13)
 
 - `cargo check --workspace --target-dir target_gnu_codex_hierarchy`: passed

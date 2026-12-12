@@ -4,13 +4,34 @@ use serde_json::{json, Value};
 use std::path::{Component, Path};
 
 pub const MAX_IMAGES: usize = 4;
-pub const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageDeliveryState {
+    Sent,
+    TextOnly,
+    Rejected,
+    Unreadable,
+    Limited,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageDelivery {
+    pub image: ChatImage,
+    pub state: ImageDeliveryState,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatImage {
     pub file: String,
     pub width: u32,
     pub height: u32,
+}
+
+pub fn reference_token(path: &str) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, path.as_bytes());
+    let token: String = digest.as_ref()[..5].iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("@img-{token}")
 }
 
 /// A text-only follow-up must not implicitly resend older private images.
@@ -68,10 +89,20 @@ fn resolve_project_image(root: &Path, file: &str) -> Result<std::path::PathBuf, 
             _ => None,
         })
         .collect::<Vec<_>>();
-    let directory = match components.as_slice() {
-        [_] => ".ai/agent_media".to_string(),
-        [".aura_rafi", "agent_artifacts", _] => ".aura_rafi/agent_artifacts".to_string(),
-        [".ai", "agent_media", _] => ".ai/agent_media".to_string(),
+    let (directory, suffix) = match components.as_slice() {
+        [_] => (".ai/agent_media", relative),
+        [".aura_rafi", "agent_artifacts", _, ..] => (
+            ".aura_rafi/agent_artifacts",
+            relative.strip_prefix(".aura_rafi/agent_artifacts").map_err(|_| "Invalid capture reference.")?,
+        ),
+        [".ai", "agent_media", _, ..] => (
+            ".ai/agent_media",
+            relative.strip_prefix(".ai/agent_media").map_err(|_| "Invalid media reference.")?,
+        ),
+        ["assets", _, ..] => (
+            "assets",
+            relative.strip_prefix("assets").map_err(|_| "Invalid asset reference.")?,
+        ),
         _ => return Err("Invalid project image reference.".into()),
     };
     let project = root.canonicalize().map_err(|e| e.to_string())?;
@@ -83,13 +114,17 @@ fn resolve_project_image(root: &Path, file: &str) -> Result<std::path::PathBuf, 
         return Err("Image reference escapes the active project.".into());
     }
     let resolved = directory
-        .join(components.last().copied().unwrap_or_default())
+        .join(suffix)
         .canonicalize()
         .map_err(|e| e.to_string())?;
     if !resolved.starts_with(&directory) {
         return Err("Image reference escapes the active project.".into());
     }
     Ok(resolved)
+}
+
+pub fn project_image_path(root: &Path, reference: &str) -> Result<std::path::PathBuf, String> {
+    resolve_project_image(root, reference)
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -164,6 +199,13 @@ mod tests {
             height: 1,
         };
         assert!(image_part(&root, &image).is_ok());
+        let nested = ChatImage {
+            file: ".aura_rafi/agent_artifacts/runtime-42/frame_0001.png".into(),
+            ..image
+        };
+        std::fs::create_dir(artifacts.join("runtime-42")).unwrap();
+        std::fs::write(artifacts.join("runtime-42/frame_0001.png"), png).unwrap();
+        assert!(image_part(&root, &nested).is_ok());
         let escape = ChatImage {
             file: ".aura_rafi/agent_artifacts/../escape.png".into(),
             width: 1,

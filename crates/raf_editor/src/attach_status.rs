@@ -33,7 +33,9 @@ pub struct AttachStatus {
 
 impl AttachStatus {
     pub fn last_age_seconds(&self) -> Option<f64> {
-        self.last.as_ref().map(|last| last.at.elapsed().as_secs_f64())
+        self.last
+            .as_ref()
+            .map(|last| last.at.elapsed().as_secs_f64())
     }
 
     pub fn client_label(&self) -> Option<&'static str> {
@@ -72,7 +74,10 @@ pub fn publish(status: AttachStatus) {
 }
 
 pub fn snapshot() -> AttachStatus {
-    cell().lock().map(|status| status.clone()).unwrap_or_default()
+    cell()
+        .lock()
+        .map(|status| status.clone())
+        .unwrap_or_default()
 }
 
 /// Copies a client-agnostic MCP setup block for the current project. The
@@ -92,13 +97,8 @@ pub fn setup_text(project_path: Option<&Path>) -> String {
     let binary = std::env::current_exe()
         .ok()
         .and_then(|exe| {
-            exe.parent().map(|parent| {
-                parent.join(if cfg!(windows) {
-                    "raf.exe"
-                } else {
-                    "raf"
-                })
-            })
+            exe.parent()
+                .map(|parent| parent.join(if cfg!(windows) { "raf.exe" } else { "raf" }))
         })
         .filter(|path| path.is_file())
         .map(|path| path.display().to_string())

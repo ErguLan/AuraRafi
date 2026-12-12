@@ -17,10 +17,8 @@ fn align_up(value: u64) -> u64 {
 
 /// Host-visible staging and command recording reused by every patch batch.
 ///
-/// A batch opens one command buffer, records every admitted range and submits
-/// it exactly once. [`flush`] waits for that submission before the staging
-/// cursor is reset, so the allocation is only replaced when the declared slot
-/// capacities outgrow it.
+/// The draw continues recording in this command buffer and submits the copies
+/// with the frame. The next batch waits for that frame before writing staging.
 pub(super) struct Batch {
     staging: Option<Buffer>,
     capacity: u64,
@@ -38,6 +36,16 @@ impl Batch {
             cmd: vk::CommandBuffer::null(),
             open: false,
         }
+    }
+
+    /// Leave the batch open until the caller has acquired a render target.
+    pub(super) fn take_command(&mut self) -> Option<vk::CommandBuffer> {
+        if !self.open {
+            return None;
+        }
+        self.open = false;
+        self.used = 0;
+        Some(self.cmd)
     }
 }
 
@@ -100,12 +108,11 @@ pub(super) fn record(
         }
     }
     let layout = Layout::of(patch)?;
-    if backend
-        .patch_batch
-        .used
-        .saturating_add(layout.staged())
-        > backend.patch_batch.capacity
-    {
+    if !backend.patch_batch.open {
+        // The last draw can still be reading this staging allocation.
+        backend.wait_render()?;
+    }
+    if backend.patch_batch.used.saturating_add(layout.staged()) > backend.patch_batch.capacity {
         // A recorded command references the old handle, so the batch must
         // complete before the staging allocation can be replaced.
         flush(backend)?;
@@ -135,9 +142,7 @@ pub(super) fn record(
         }
     }
     if !backend.patch_batch.open {
-        // begin flushes a stale batch and waits for the previous draw before
-        // the command pool is reset. Here the batch is already closed.
-        let cmd = backend.begin()?;
+        let cmd = backend.submit.begin()?;
         backend.patch_batch.cmd = cmd;
         backend.patch_batch.open = true;
     }
@@ -185,7 +190,9 @@ pub(super) fn record(
                     staging,
                     base + layout.index_offset,
                     resident.geometry.raw,
-                    resident.index_offset.ok_or(crate::Error::Invalid("no index stream"))?
+                    resident
+                        .index_offset
+                        .ok_or(crate::Error::Invalid("no index stream"))?
                         + u64::from(index_first) * size_of::<u32>() as u64,
                     std::mem::size_of_val(indices) as u64,
                 );
@@ -223,12 +230,9 @@ pub(super) fn record(
 /// [`Vulkan::wait`]. A closed batch is a no-op, so every caller can invoke it
 /// unconditionally.
 pub(super) fn flush(backend: &mut Vulkan) -> Result<()> {
-    if !backend.patch_batch.open {
+    if backend.patch_batch.take_command().is_none() {
         return Ok(());
     }
-    // Close first so an error path can never submit the same batch twice.
-    backend.patch_batch.open = false;
-    backend.patch_batch.used = 0;
     backend.submit.submit(None)?;
     backend.wait_render()
 }
@@ -270,7 +274,11 @@ unsafe fn copy_geometry(
         );
         let barrier = vk::BufferMemoryBarrier::default()
             .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-            .dst_access_mask(vk::AccessFlags::VERTEX_ATTRIBUTE_READ)
+            .dst_access_mask(
+                vk::AccessFlags::VERTEX_ATTRIBUTE_READ
+                    | vk::AccessFlags::INDEX_READ
+                    | vk::AccessFlags::TRANSFER_WRITE,
+            )
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .buffer(geometry)
@@ -279,7 +287,7 @@ unsafe fn copy_geometry(
         device.cmd_pipeline_barrier(
             cmd,
             vk::PipelineStageFlags::TRANSFER,
-            vk::PipelineStageFlags::VERTEX_INPUT,
+            vk::PipelineStageFlags::VERTEX_INPUT | vk::PipelineStageFlags::TRANSFER,
             vk::DependencyFlags::empty(),
             &[],
             &[barrier],

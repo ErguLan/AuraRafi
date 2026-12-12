@@ -554,6 +554,7 @@ pub fn create_engine(max_operations: u64) -> Engine {
     super::rhai_navigation_api::register(&mut engine);
     super::rhai_particle_api::register(&mut engine);
     super::rhai_physics_api::register(&mut engine);
+    super::rhai_inventory_api::register(&mut engine);
     super::rhai_services_api::register(&mut engine);
     super::rhai_ui_api::register(&mut engine);
     crate::terrain_api::register(&mut engine);

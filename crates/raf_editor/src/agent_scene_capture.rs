@@ -300,7 +300,7 @@ fn render_capture(
     let mut renderer = SceneRenderer::new(width, height);
     renderer.set_asset_root(Some(project.path.join("assets")));
     let options = RenderOptions {
-        environment_override: Some(*scene.environment()),
+        environment_override: Some(scene.environment().clone()),
         show_grid_3d: false,
         selection_outline: highlight,
         primary_selected: selected.first().map(|id| id.0 as u64),
@@ -318,7 +318,7 @@ fn render_capture(
         selected,
         background,
         light_direction,
-        options,
+        options.clone(),
         None,
     );
     if let Some(graphics) = graphics {

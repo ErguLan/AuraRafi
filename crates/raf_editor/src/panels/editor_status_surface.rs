@@ -12,6 +12,14 @@ fn is_performance_status_item(item: &str) -> bool {
 }
 
 pub fn build_status_surface(palette: StudioUiPalette, status: &[String]) -> UiSurface {
+    build_status_surface_with_clock(palette, status, None)
+}
+
+pub fn build_status_surface_with_clock(
+    palette: StudioUiPalette,
+    status: &[String],
+    clock_chip: Option<UiNode>,
+) -> UiSurface {
     let tokens = palette.tokens();
     let mut root = UiNode::new("editor.status.root", UiNodeKind::Toolbar)
         .with_class("editor-status-bar")
@@ -73,6 +81,9 @@ pub fn build_status_surface(palette: StudioUiPalette, status: &[String]) -> UiSu
                 })
                 .with_text_style(UiTextStyle::body(tokens.text_muted)),
         );
+    }
+    if let Some(chip) = clock_chip {
+        root = root.with_child(chip);
     }
     root = root.with_child(
         UiNode::new("editor.status.menu", UiNodeKind::Button)

@@ -543,7 +543,7 @@ Follow-up work after 0.8.0:
   and unreachable-target handling in `raf_core::scene::ik`.
 
 > Skeletal keyframe animation and animation-driven collision moved to v0.11.
-> Foot/hand IK placement remains an integration task after skeletal playback.
+> Foot/hand IK placement is integrated in the 0.12 animation dock and runtime.
 
 ## v0.8.5 - Viewport & Renderer Restructure (Done)
 
@@ -785,8 +785,16 @@ target remains v0.12 and is specified in
 - [x] Development overlays in Play for transform rig links, collision geometry,
   velocity, gravitational weight, applied loads and contact impulses. Optional
   world-space impact offsets drive a bounded visual reaction on a rig child.
-- [ ] Morph curves and facial deformation, preserving stable bone bindings
-  across reimport, full skinned material slots and GPU-side deformation.
+- [x] Optional facial deformation with imported morph targets and weights,
+  facial joint tracks, named variable-driven pose layers and additive corrective
+  layers. Curves can be keyed, baked, retargeted by morph name, and previewed in
+  the animation dock. Physical impulses can trigger authored reaction clips.
+- [x] Animation dock controls for weighted and additive layers, joint masks and
+  two-bone contact chains with an isolated viewport preview. Independent
+  script goals per chain, editable bend hints and offsets, contact mapping on
+  retarget and post-IK sampling and baking are supported.
+- [ ] Stable bone bindings across reimport, full skinned material slots and
+  GPU-side deformation. Character libraries and facial capture tooling.
 - [ ] Connect animation collision to playback: evaluate the configured
   `AnimCollider` set each animation step and dispatch the selected response.
 - [ ] Stable planted contacts on moving supports and physical grab constraints.

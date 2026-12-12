@@ -59,6 +59,12 @@ pub(crate) fn run_cli(arguments: Vec<String>) -> CliResult<()> {    let options 
     if command == "project" && options.positionals.get(1).map(String::as_str) == Some("path") {
         return print_project_path(&options, format);
     }
+    if command=="mcp" && options.positionals.get(1).is_some_and(|s|s=="config") {
+        return crate::cli::integration::print_configuration(&options).map_err(|e|crate::cli::args::cli_text(&e));
+    }
+    if command=="mcp" && options.positionals.get(1).is_some_and(|s|s=="http") {
+        return crate::cli::integration::run_http_bridge(&options).map_err(|e|crate::cli::args::cli_text(&e));
+    }
     if command == "mcp" && options.has("attach") {
         let attach_path = match options.path("attach").or_else(|| options.path("project")) {
             Some(path) => path,

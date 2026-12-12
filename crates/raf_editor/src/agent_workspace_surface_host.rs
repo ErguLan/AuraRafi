@@ -6,20 +6,21 @@ use crate::agent_workspace_layout::{
     WorkspaceDivider, WorkspaceGeometry, WorkspaceLayout, WorkspaceResize,
 };
 use crate::agent_workspace_surface::{
-    attachment_image_key, build_workspace_surface, build_workspace_surface_with_navigation,
-    collect_evidence_artifacts, evidence_image_key, with_confirmation, workspace_tokens,
+    build_workspace_surface, build_workspace_surface_with_navigation,
+    with_confirmation, workspace_tokens,
     EditorOpenFeedback, EvidenceTab, WorkspaceConfirmation,
 };
 use crate::editor_layout::EditorRect;
+use crate::panels::agent_surface::{AgentPaintScope, AgentSurfaceTransition, AGENT_ACCENT_LAYER_Z};
 use crate::panels::ai_chat::AgentAction;
 use crate::studio_surface::HubSurfaceProject;
+use raf_core::config::AgentTransitionStyle;
 use raf_core::{EngineSettings, InputKey, InputOwner, InputRegionId, InputRouter};
 use raf_render::api_graphic_basic::ui_surface::{
     DirectUiSurfaceHost, NativeGraphicsContext, NativeUiInputBridge, StudioUiPalette, UiAction,
 };
 use raf_render::api_graphic_basic::EditorUiLayer;
 use raf_ui::UiRect;
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -61,8 +62,13 @@ pub(crate) struct AgentWorkspaceSurfaceHost {
     release_canvas: bool,
     frame_requested: bool,
     lab_field_key: Option<LabFieldKey>,
-    evidence_fingerprint: String,
-    evidence_keys: HashSet<String>,
+    thumbnails: crate::agent_media::AgentThumbnails,
+    /// One-shot entrance state for the Agent workspace.
+    entrance: AgentSurfaceTransition,
+    /// Base snapshot used to fade the retained workspace surface in place.
+    entrance_paint: AgentPaintScope,
+    /// Host clock used to derive a frame delta without adding a timer.
+    entrance_tick: Instant,
 }
 
 impl AgentWorkspaceSurfaceHost {
@@ -100,8 +106,10 @@ impl AgentWorkspaceSurfaceHost {
             release_canvas: false,
             frame_requested: false,
             lab_field_key: None,
-            evidence_fingerprint: String::new(),
-            evidence_keys: HashSet::new(),
+            thumbnails: Default::default(),
+            entrance: AgentSurfaceTransition::default(),
+            entrance_paint: AgentPaintScope::default(),
+            entrance_tick: Instant::now(),
         }
     }
 
@@ -119,6 +127,19 @@ impl AgentWorkspaceSurfaceHost {
         self.scroll = 0.0;
         self.last_key.clear();
         self.confirmation = None;
+        self.entrance_paint.clear();
+        self.entrance_tick = Instant::now();
+        self.frame_requested = true;
+    }
+
+    /// Starts the one-shot entrance for a newly opened Agent workspace. Split
+    /// from `reset` because confirmation dialogs also reset input without
+    /// replaying the opening motion.
+    pub fn begin_entrance(&mut self, style: AgentTransitionStyle, reduced_motion: bool) {
+        self.entrance.begin(style, reduced_motion);
+        self.entrance_paint.clear();
+        self.entrance_tick = Instant::now();
+        self.last_key.clear();
         self.frame_requested = true;
     }
 
@@ -179,80 +200,14 @@ impl AgentWorkspaceSurfaceHost {
     }
 
     fn sync_evidence_images(&mut self, service: &AgentService) {
-        let Some(workspace) = service
-            .selected_workspace()
-            .filter(|workspace| !workspace.closing)
-        else {
-            if !self.evidence_keys.is_empty() {
-                for key in self.evidence_keys.drain() {
-                    self.host.images_mut().remove(&key);
-                }
-                self.evidence_fingerprint.clear();
-                self.last_key.clear();
-            }
-            return;
+        let changed = match service.selected_workspace() {
+            Some(workspace) => self.thumbnails.sync(
+                &mut self.host,
+                Some((workspace.project.path.as_path(), &workspace.panel.borrow())),
+            ),
+            None => self.thumbnails.sync(&mut self.host, None),
         };
-        let (artifacts, draft_images) = {
-            let panel = workspace.panel.borrow();
-            let drafts = panel
-                .history
-                .active_session()
-                .map(|session| {
-                    session
-                        .draft_images
-                        .iter()
-                        .map(|image| image.file.clone())
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            (collect_evidence_artifacts(&panel), drafts)
-        };
-        let fingerprint = artifacts
-            .iter()
-            .map(|artifact| artifact.uri.as_str())
-            .chain(draft_images.iter().map(String::as_str))
-            .collect::<Vec<_>>()
-            .join("|");
-        if fingerprint == self.evidence_fingerprint {
-            return;
-        }
-        self.last_key.clear();
-        let mut keep = HashSet::new();
-        for artifact in artifacts.iter().take(16) {
-            let key = evidence_image_key(&artifact.uri);
-            let path = workspace.project.path.join(&artifact.uri);
-            let Some(pixels) = evidence_thumbnail(&path) else {
-                continue;
-            };
-            if self
-                .host
-                .images_mut()
-                .insert_rgba(key.clone(), [320, 180], pixels)
-                .is_ok()
-            {
-                keep.insert(key);
-            }
-        }
-        for file in draft_images.iter().take(raf_ai::chat_media::MAX_IMAGES) {
-            let key = attachment_image_key(file);
-            let path = workspace.project.path.join(file);
-            let Some(pixels) = evidence_thumbnail(&path) else {
-                continue;
-            };
-            if self
-                .host
-                .images_mut()
-                .insert_rgba(key.clone(), [320, 180], pixels)
-                .is_ok()
-            {
-                keep.insert(key);
-            }
-        }
-        for stale in self.evidence_keys.difference(&keep) {
-            self.host.images_mut().remove(stale);
-        }
-        self.evidence_keys = keep;
-        self.evidence_fingerprint = fingerprint;
+        self.frame_requested |= changed || self.thumbnails.pending();
     }
 
     pub fn sync_preview(&mut self, service: &AgentService, now: Instant) {
@@ -314,6 +269,11 @@ impl AgentWorkspaceSurfaceHost {
         editor_open: &EditorOpenFeedback,
     ) {
         self.rect = rect;
+        let now = Instant::now();
+        let delta = (now - self.entrance_tick).as_secs_f32().clamp(0.0, 0.1);
+        self.entrance_tick = now;
+        self.entrance
+            .advance(delta, settings.prefers_reduced_motion);
         self.sync_preview(service, Instant::now());
         self.sync_evidence_images(service);
         let logical_size = rect.logical_size().map(|value| value as f32);
@@ -381,6 +341,7 @@ impl AgentWorkspaceSurfaceHost {
             )
         );
         if key == self.last_key {
+            self.paint_entrance(rect);
             return;
         }
         self.host
@@ -406,6 +367,10 @@ impl AgentWorkspaceSurfaceHost {
             rect.logical_size().map(|v| v as f32),
             self.confirmation.as_ref(),
         ));
+        if self.entrance.needs_paint() {
+            self.entrance_paint.clear();
+            self.paint_entrance(rect);
+        }
         if self.confirmation.is_some()
             && !self
                 .host
@@ -424,6 +389,7 @@ impl AgentWorkspaceSurfaceHost {
             let panel = workspace.panel.borrow();
             let controls = &mut self.host.session_mut().interaction.controls;
             controls.set_text("agent.input", &panel.input_text, 16_384);
+            controls.set_text("agent.image.crop", &panel.crop_spec, 64);
             controls.set_text("agent.new-model.id", &panel.new_model_id, 256);
         }
         self.last_key = key;
@@ -541,6 +507,46 @@ impl AgentWorkspaceSurfaceHost {
                     }
                 }
                 UiAction::Command { name } => match name.as_str() {
+                    command if command.starts_with("agent.model.provider.select:") => {
+                        let changed = command["agent.model.provider.select:".len()..]
+                            .split_once(':')
+                            .and_then(|(provider_id, value)| {
+                                crate::native_workbench::ai_provider_from_id(provider_id)
+                                    .map(|provider| (provider, value))
+                            })
+                            .is_some_and(|(provider, value)| {
+                                crate::panels::ai_model_options::apply_model_selection(
+                                    settings, provider, value, true,
+                                )
+                            });
+                        if let Some(workspace) = service.selected_workspace() {
+                            let mut panel = workspace.panel.borrow_mut();
+                            panel.model_menu_open = false;
+                            if changed {
+                                panel.selected_model =
+                                    crate::panels::ai_chat::MODEL_SENTINEL.to_string();
+                                panel.settings_changed = true;
+                            }
+                        }
+                    }
+                    command if command.starts_with("agent.model.provider.pin:") => {
+                        let changed = command["agent.model.provider.pin:".len()..]
+                            .split_once(':')
+                            .and_then(|(provider_id, value)| {
+                                crate::native_workbench::ai_provider_from_id(provider_id)
+                                    .map(|provider| (provider, value))
+                            })
+                            .is_some_and(|(provider, value)| {
+                                crate::panels::ai_model_options::apply_model_pin(
+                                    settings, provider, value,
+                                )
+                            });
+                        if changed {
+                            if let Some(workspace) = service.selected_workspace() {
+                                workspace.panel.borrow_mut().settings_changed = true;
+                            }
+                        }
+                    }
                     command if command.starts_with("agent.lab.") => {
                         intents.push(AgentWorkspaceIntent::Laboratory(
                             command["agent.lab.".len()..].to_owned(),
@@ -609,7 +615,9 @@ impl AgentWorkspaceSurfaceHost {
                     }
                     "agent.workspace.back" => intents.push(AgentWorkspaceIntent::Back),
                     "agent.workspace.projects" => intents.push(AgentWorkspaceIntent::Projects),
-                    "agent.workspace.editor.retry" => intents.push(AgentWorkspaceIntent::RetryEditor),
+                    "agent.workspace.editor.retry" => {
+                        intents.push(AgentWorkspaceIntent::RetryEditor)
+                    }
                     "agent.workspace.settings" => intents.push(AgentWorkspaceIntent::Settings),
                     "agent.workspace.editor" => {
                         if let Some(path) = service.selected.clone() {
@@ -630,10 +638,15 @@ impl AgentWorkspaceSurfaceHost {
                         }
                     }
                     _ => {
-                        if let Some(action) =
+                        if let Some(mut action) =
                             crate::native_workbench::parse_agent_action(&name, language)
                         {
                             if let Some(workspace) = service.selected_workspace() {
+                                if let AgentAction::InsertImageReference(_, selection) = &mut action {
+                                    let interaction = &mut self.host.session_mut().interaction;
+                                    *selection = Some(interaction.controls.text_edit("agent.input").selection());
+                                    interaction.focus.request_focus("agent.input");
+                                }
                                 let reset = matches!(
                                     action,
                                     AgentAction::NewChat | AgentAction::SelectSession(_)
@@ -668,6 +681,10 @@ impl AgentWorkspaceSurfaceHost {
                             None
                         }
                         "agent.input" => Some(AgentAction::SetInput(value)),
+                        "agent.image.crop" => Some(AgentAction::SetCrop(value)),
+                        key if key.starts_with("agent.question.custom") => {
+                            Some(AgentAction::SetQuestionAnswer(value))
+                        }
                         "agent.new-model.id" => Some(AgentAction::SetNewModelId(value)),
                         _ => None,
                     };
@@ -776,6 +793,38 @@ impl AgentWorkspaceSurfaceHost {
         intents
     }
 
+    /// True while the one-shot workspace entrance still owes frames. The
+    /// native loop uses this to keep presenting until the tween settles; it is
+    /// false at rest, so the Agent workspace does not repaint when idle.
+    pub fn has_entrance_motion(&self) -> bool {
+        self.entrance.is_animating()
+    }
+
+    /// Applies opacity and the accent layer to the live retained surface. The
+    /// workspace builders are not rerun per frame.
+    fn paint_entrance(&mut self, rect: EditorRect) {
+        if !self.entrance.needs_paint() {
+            return;
+        }
+        if !self.entrance_paint.is_valid() {
+            let base = UiRect::new(0.0, 0.0, rect.width.max(1.0), rect.height.max(1.0));
+            if !self
+                .entrance_paint
+                .capture(self.host.surface(), "agent.workspace.root", base)
+            {
+                return;
+            }
+        }
+        let paint = self.entrance.paint();
+        let accents = self.entrance.accents();
+        let rainbow = self.entrance.rainbow();
+        let surface = self.host.surface_mut();
+        self.entrance_paint
+            .apply(surface, &paint, false, &accents, rainbow, AGENT_ACCENT_LAYER_Z);
+        self.frame_requested |= self.entrance.is_animating();
+        self.entrance.mark_painted();
+    }
+
     pub fn has_active_text_repeat(&self) -> bool {
         self.host.has_active_text_repeat()
     }
@@ -786,41 +835,26 @@ impl AgentWorkspaceSurfaceHost {
         self.host.cursor_hint()
     }
     pub fn compositor_layer(&mut self, scale: f32, size: [u32; 2]) -> EditorUiLayer<'_> {
+        let mut logical_rect = self.rect;
+        if self.entrance.needs_paint() {
+            let paint = self.entrance.paint();
+            let paint_scale = paint.scale.clamp(0.0, 1.0);
+            let width = (self.rect.width * paint_scale).max(1.0);
+            let height = (self.rect.height * paint_scale).max(1.0);
+            logical_rect = EditorRect::new(
+                self.rect.x + (self.rect.width - width) * 0.5 + paint.offset[0],
+                self.rect.y + (self.rect.height - height) * 0.5 + paint.offset[1],
+                width,
+                height,
+            );
+        }
         EditorUiLayer {
             host: &mut self.host,
-            target_rect: self.rect.to_physical(scale, size),
+            target_rect: logical_rect.to_physical(scale, size),
             logical_size: self.rect.logical_size(),
             raster_scale: scale.max(1.0),
         }
     }
-}
-
-fn evidence_thumbnail(path: &std::path::Path) -> Option<Vec<u8>> {
-    let source = image::open(path).ok()?.to_rgba8();
-    let (width, height) = source.dimensions();
-    if width == 0 || height == 0 {
-        return None;
-    }
-    const THUMB_WIDTH: u32 = 320;
-    const THUMB_HEIGHT: u32 = 180;
-    let scale = (THUMB_WIDTH as f32 / width as f32).min(THUMB_HEIGHT as f32 / height as f32);
-    let resized_width = ((width as f32 * scale).round() as u32).clamp(1, THUMB_WIDTH);
-    let resized_height = ((height as f32 * scale).round() as u32).clamp(1, THUMB_HEIGHT);
-    let resized = image::imageops::resize(
-        &source,
-        resized_width,
-        resized_height,
-        image::imageops::FilterType::Triangle,
-    );
-    let mut canvas =
-        image::RgbaImage::from_pixel(THUMB_WIDTH, THUMB_HEIGHT, image::Rgba([18, 19, 22, 255]));
-    image::imageops::overlay(
-        &mut canvas,
-        &resized,
-        ((THUMB_WIDTH - resized_width) / 2) as i64,
-        ((THUMB_HEIGHT - resized_height) / 2) as i64,
-    );
-    Some(canvas.into_raw())
 }
 
 fn environment(settings: &EngineSettings, size: [f32; 2]) -> raf_ui::UiEnvironment {

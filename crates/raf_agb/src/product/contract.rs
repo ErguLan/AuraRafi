@@ -381,12 +381,24 @@ impl MaterialParameters {
         {
             return Err(Error::Invalid("invalid material emissive"));
         }
-        if self
-            .terrain
+        // The terrain row is only layer tiling when the terrain flag is set.
+        // Otherwise scene materials reuse it as the packed highlight term:
+        // color xyz in 0..1 and a bit-packed word in w whose float bits may
+        // fall outside any numeric range, so it is not range-checked here.
+        let terrain_flag = emissive[3] as u32 & TERRAIN_LAYER_MATERIAL_FLAG != 0;
+        if terrain_flag {
+            if self
+                .terrain
+                .iter()
+                .any(|value| !value.is_finite() || *value < 0. || *value > 512.)
+            {
+                return Err(Error::Invalid("invalid terrain layer tiling"));
+            }
+        } else if self.terrain[..3]
             .iter()
-            .any(|value| !value.is_finite() || *value < 0. || *value > 512.)
+            .any(|value| !value.is_finite() || !(0. ..=1.).contains(value))
         {
-            return Err(Error::Invalid("invalid terrain layer tiling"));
+            return Err(Error::Invalid("invalid highlight color"));
         }
         Ok(())
     }
@@ -793,6 +805,9 @@ pub struct SkyBackdrop {
     pub halo_cos: f32,
     pub stars_density: f32,
     pub stars_intensity: f32,
+    pub moon_direction: [f32; 3],
+    pub moon_radiance: [f32; 3],
+    pub moon_cos: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -808,7 +823,9 @@ pub struct FrameUniforms {
     /// normalized by the shader. Spot cosines must be in `0..=1`, with
     /// `inner_cos >= outer_cos`.
     pub entity_lights: [[f32; 4]; LOCAL_LIGHT_VECS],
-    /// `x` is the number of active entries in `entity_lights`; `yzw` stay zero.
+    /// `x` is the number of active entries in `entity_lights`; `y` carries
+    /// monotonic frame time in seconds for pulse-driven shader terms;
+    /// `zw` stay zero.
     pub entity_light_counts: [f32; 4],
     /// Clustered local lights bound read-only to the scene shader. Shared so a
     /// per-frame uniform copy never duplicates the candidate tables.

@@ -77,6 +77,19 @@ pub struct HubSurfaceModel {
     /// hover shortcut.
     pub hovered_project_path: Option<PathBuf>,
     pub create_name: String,
+    /// Multiline Agent brief. Only the Agent Build mode edits this field; the
+    /// normal create flow keeps using `create_name`.
+    pub create_brief: String,
+    /// True while `create_name` mirrors the name derived from the brief. A
+    /// manual edit turns it off so the brief never overwrites user intent.
+    pub create_name_auto: bool,
+    /// Whether the current AI settings can start an Agent run. When false the
+    /// Hub disables Build and offers a direct Settings -> AI action.
+    pub create_ai_ready: bool,
+    pub create_ai_label: String,
+    /// Confirmation shown when Agent Build is requested without a configured
+    /// model. The user can continue without the Agent or open AI settings.
+    pub create_ai_confirm: bool,
     pub create_path: String,
     pub create_project_type: ProjectType,
     pub create_error: Option<HubProjectCreateError>,
@@ -95,6 +108,10 @@ pub struct HubSurfaceModel {
     /// Transient hover state for the name pill. The host mirrors it so the
     /// whole pill (sparkle, padding and rounded corners) reacts as one unit.
     pub create_name_hovered: bool,
+    /// Focus and hover for the multiline Agent brief, which replaces the name
+    /// pill as the primary field while Build is selected.
+    pub create_brief_focused: bool,
+    pub create_brief_hovered: bool,
     /// Same contract for the location pill.
     pub create_path_hovered: bool,
     /// True while the host is scanning the filesystem in the background. The
@@ -121,6 +138,9 @@ pub enum HubProjectCreateError {
     NameRequired,
     NameInvalid,
     LocationRequired,
+    /// The derived or explicit name already owns a folder. The Hub fills the
+    /// suggested variant so the user can review it before the next attempt.
+    NameInUseSuggested,
     CreationFailed(String),
 }
 
@@ -169,6 +189,11 @@ impl Default for HubSurfaceModel {
             window_size: [1280.0, 900.0],
             hovered_project_path: None,
             create_name: String::new(),
+            create_brief: String::new(),
+            create_name_auto: true,
+            create_ai_ready: true,
+            create_ai_label: String::new(),
+            create_ai_confirm: false,
             create_path: String::new(),
             create_project_type: ProjectType::Game,
             create_error: None,
@@ -180,6 +205,8 @@ impl Default for HubSurfaceModel {
             create_path_is_project: false,
             create_name_focused: false,
             create_name_hovered: false,
+            create_brief_focused: false,
+            create_brief_hovered: false,
             create_path_hovered: false,
             discovery_pending: false,
             context_confirm_forget: false,

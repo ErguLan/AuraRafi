@@ -585,55 +585,93 @@ impl SettingsSurfaceHost {
                     self.surface_dirty = true;
                 }
             }
-            // The displayed provider card refreshes its model catalog on
-            // demand; the fingerprint turns a finished fetch into a surface
-            // rebuild so rows appear without reopening the picker.
-            if let Some(provider) = self
-                .draft
-                .ai_providers
-                .iter()
-                .find(|config| config.provider == self.draft.default_ai_provider)
-                .cloned()
-            {
+            // The provider card whose picker is open refreshes its own model
+            // catalog on demand; the provider-scoped fingerprint turns a
+            // finished fetch into a surface rebuild so rows appear without
+            // reopening the picker.
+            let open_provider = self.open_select.as_deref().and_then(|open| {
+                let id = open
+                    .strip_prefix("settings.ai-provider.")?
+                    .strip_suffix(".model.trigger")?;
+                self.draft
+                    .ai_providers
+                    .iter()
+                    .find(|config| provider_id(config.provider) == id)
+                    .cloned()
+            });
+            if let Some(provider) = open_provider {
                 if !(provider.provider == AiProvider::OpenAI && self.draft.agent_openai_use_plan)
-                    && matches!(
-                        provider.provider,
-                        AiProvider::OpenRouter
-                            | AiProvider::OpenAI
-                            | AiProvider::OpenCode
-                            | AiProvider::OpenCodeGo
-                    )
+                    && provider.provider.is_editor_supported()
                 {
                     let base_url = match provider.provider {
                         AiProvider::OpenRouter | AiProvider::OpenAI => provider.base_url.clone(),
                         _ => String::new(),
                     };
-                    let trigger = format!(
-                        "settings.ai-provider.{}.model.trigger",
-                        provider_id(provider.provider)
-                    );
-                    if self.open_select.as_deref() == Some(trigger.as_str()) {
-                        raf_ai::provider_catalog::ensure_requested(
-                            provider.provider,
-                            &base_url,
-                            &provider.api_key,
-                        );
-                    }
-                    let view = raf_ai::provider_catalog::snapshot_for(
+                    raf_ai::provider_catalog::ensure_requested(
                         provider.provider,
                         &base_url,
                         &provider.api_key,
                     );
-                    self.catalog_loading = view.loading;
-                    let fingerprint = format!(
-                        "{:?}{:?}{}{}",
-                        view.models, view.error, view.loading, view.fetched
-                    );
-                    if fingerprint != self.catalog_fingerprint {
-                        self.catalog_fingerprint = fingerprint;
-                        self.surface_dirty = true;
-                    }
                 }
+            }
+            // The cross-provider Agent picker lists every enabled provider, so
+            // opening it requests each catalog once instead of waiting for the
+            // user to open the individual provider cards.
+            if self.open_select.as_deref() == Some("settings.agent-model.trigger") {
+                for provider in self
+                    .draft
+                    .ai_providers
+                    .iter()
+                    .filter(|config| config.enabled && config.provider.is_editor_supported())
+                {
+                    if provider.provider == AiProvider::OpenAI
+                        && self.draft.agent_openai_use_plan
+                    {
+                        continue;
+                    }
+                    let base_url = match provider.provider {
+                        AiProvider::OpenRouter | AiProvider::OpenAI => provider.base_url.clone(),
+                        _ => String::new(),
+                    };
+                    raf_ai::provider_catalog::ensure_requested(
+                        provider.provider,
+                        &base_url,
+                        &provider.api_key,
+                    );
+                }
+            }
+            // Cards advertise their own catalog state, so every supported
+            // provider contributes to the rebuild fingerprint even while its
+            // picker is closed.
+            let mut catalog_fingerprint = String::new();
+            for provider in self
+                .draft
+                .ai_providers
+                .iter()
+                .filter(|config| config.provider.is_editor_supported())
+            {
+                let base_url = match provider.provider {
+                    AiProvider::OpenRouter | AiProvider::OpenAI => provider.base_url.clone(),
+                    _ => String::new(),
+                };
+                let view = raf_ai::provider_catalog::snapshot_for(
+                    provider.provider,
+                    &base_url,
+                    &provider.api_key,
+                );
+                self.catalog_loading |= view.loading;
+                catalog_fingerprint.push_str(&format!(
+                    "{}:{:?}{:?}{}{};",
+                    provider_id(provider.provider),
+                    view.models,
+                    view.error,
+                    view.loading,
+                    view.fetched
+                ));
+            }
+            if catalog_fingerprint != self.catalog_fingerprint {
+                self.catalog_fingerprint = catalog_fingerprint;
+                self.surface_dirty = true;
             }
         }
         if !self.draft_dirty && self.draft != *settings {
@@ -676,11 +714,9 @@ impl SettingsSurfaceHost {
                     self.open_select.as_deref(),
                 );
                 if let Some(card) = surface.root.find_mut("settings.ai-provider.openai") {
-                    card.children.insert(2.min(card.children.len()), account);
-                } else if let Some(section_card) = surface.root.find_mut("settings.ai_providers") {
-                    section_card
-                        .children
-                        .insert(3.min(section_card.children.len()), account);
+                    // Plan and account controls belong to the OpenAI card and
+                    // never float at the top of the AI section.
+                    card.children.insert(3.min(card.children.len()), account);
                 }
                 if self.account_view.needs_welcome {
                     surface
@@ -775,6 +811,9 @@ impl SettingsSurfaceHost {
             ("directory", &self.draft.external_asset_studio.directory),
             ("program", &self.draft.external_asset_studio.program),
             ("entry_point", &self.draft.external_asset_studio.entry_point),
+            ("model_http_config", &self.draft.external_asset_studio.model_http_config),
+            ("source_program", &self.draft.external_asset_studio.source_program),
+            ("source_directory", &self.draft.external_asset_studio.source_directory),
         ] {
             controls.set_text(
                 format!("settings.external_studio.{field}"),

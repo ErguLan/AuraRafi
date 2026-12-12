@@ -366,11 +366,8 @@ pub fn apply_panel_action(
                 "terrain.root.update",
                 json!({"path": reference, "starter_palette": true}),
             );
-            let output = crate::commands::terrain::execute_with_scene(
-                &command,
-                Some(root.as_path()),
-                scene,
-            );
+            let output =
+                crate::commands::terrain::execute_with_scene(&command, Some(root.as_path()), scene);
             apply_command_result(runtime, &output, false, TerrainPreviewUpdate::Full);
             if output.changed {
                 runtime.terrain_mut().set_reference(reference);
@@ -383,6 +380,9 @@ pub fn apply_panel_action(
                 return panel_error(runtime, "Terrain authoring requires an open project.");
             };
             let reference = reference.trim().to_string();
+            // Keep the runtime projection on the asset the brush is editing;
+            // global undo/redo resolves terrain history through this reference.
+            runtime.terrain_mut().set_reference(reference.clone());
             let [x, z] = resolve_brush_xz(runtime, scene, &reference, request.x, request.z);
             let mut args = sculpt_arguments(&reference, &request, x, z);
             // Interactive dabs join one stroke session: the command mutates the
@@ -400,11 +400,8 @@ pub fn apply_panel_action(
                 Some(id)
             };
             let command = parsed_command("terrain.sculpt", args);
-            let output = crate::commands::terrain::execute_with_scene(
-                &command,
-                Some(root.as_path()),
-                scene,
-            );
+            let output =
+                crate::commands::terrain::execute_with_scene(&command, Some(root.as_path()), scene);
             if let Some(stroke_id) = stroke_id.as_deref() {
                 let edits =
                     crate::commands::terrain::take_interactive_preview(stroke_id, &reference);
@@ -482,7 +479,10 @@ pub fn apply_panel_action(
             let command = parsed_command("terrain.paint", args);
             let output =
                 crate::commands::terrain::execute_with_scene(&command, Some(root.as_path()), scene);
-            if fill && output.level != crate::commands::CommandLevel::Error && !fill_acknowledged(&output.json) {
+            if fill
+                && output.level != crate::commands::CommandLevel::Error
+                && !fill_acknowledged(&output.json)
+            {
                 let error = "terrain.paint reported success but did not return a fill result; the region was not filled.";
                 runtime.terrain_mut().set_error(error.to_string());
                 return CommandOutput::error("Terrain paint fill", error);
@@ -622,14 +622,15 @@ pub fn apply_panel_action(
                 return panel_error(runtime, "Choose a .rterrain asset first.");
             }
             let command = parsed_command(
-                if forward { "terrain.redo" } else { "terrain.undo" },
+                if forward {
+                    "terrain.redo"
+                } else {
+                    "terrain.undo"
+                },
                 json!({"path": reference}),
             );
-            let output = crate::commands::terrain::execute_with_scene(
-                &command,
-                Some(root.as_path()),
-                scene,
-            );
+            let output =
+                crate::commands::terrain::execute_with_scene(&command, Some(root.as_path()), scene);
             if output.changed {
                 runtime.terrain_mut().set_reference(reference.clone());
                 let _ = runtime.terrain_mut().refresh();
@@ -769,11 +770,8 @@ pub fn apply_panel_action(
             }
             let command = parsed_command("terrain.root.remove", args);
             let before = scene.clone();
-            let output = crate::commands::terrain::execute_with_scene(
-                &command,
-                Some(root.as_path()),
-                scene,
-            );
+            let output =
+                crate::commands::terrain::execute_with_scene(&command, Some(root.as_path()), scene);
             if output.level == crate::commands::CommandLevel::Error {
                 if let Some(error) = output_error(&output) {
                     runtime.terrain_mut().set_error(error);
@@ -956,7 +954,11 @@ pub(crate) fn sculpt_arguments(
     if let Some(target) = request.target_height {
         args["target_height"] = json!(target);
     }
-    if let Some(preset) = request.preset.as_deref().filter(|preset| !preset.trim().is_empty()) {
+    if let Some(preset) = request
+        .preset
+        .as_deref()
+        .filter(|preset| !preset.trim().is_empty())
+    {
         args["preset"] = json!(preset);
     }
     args
@@ -1007,8 +1009,7 @@ pub fn migrate_terrain_roots(
 ) -> Option<CommandOutput> {
     let command = parsed_command("terrain.root.migrate", json!({}));
     let before = scene.clone();
-    let output =
-        crate::commands::terrain::execute_with_scene(&command, Some(project_root), scene);
+    let output = crate::commands::terrain::execute_with_scene(&command, Some(project_root), scene);
     if output.level == crate::commands::CommandLevel::Error {
         return None;
     }
@@ -1058,10 +1059,7 @@ pub fn resolve_brush_xz(
 }
 
 /// World matrix of the terrain node that owns `reference`.
-pub fn terrain_matrix_for(
-    scene: &raf_core::scene::SceneGraph,
-    reference: &str,
-) -> Option<Mat4> {
+pub fn terrain_matrix_for(scene: &raf_core::scene::SceneGraph, reference: &str) -> Option<Mat4> {
     let normalized = asset_paths::normalize_reference(reference).ok();
     scene.iter().find_map(|(id, node)| {
         let terrain = node.terrain.as_ref()?;
@@ -1259,7 +1257,12 @@ mod tests {
 
     #[test]
     fn noise_arguments_carry_the_real_mode_parameters() {
-        let args = sculpt_arguments("terrain/a.rterrain", &request(TerrainBrushMode::Noise), 4.0, 6.0);
+        let args = sculpt_arguments(
+            "terrain/a.rterrain",
+            &request(TerrainBrushMode::Noise),
+            4.0,
+            6.0,
+        );
         assert_eq!(args["mode"].as_str(), Some("noise"));
         assert_eq!(args["amplitude"].as_f64(), Some(2.5));
         assert_eq!(args["frequency"].as_f64(), Some(0.25));
@@ -1268,13 +1271,22 @@ mod tests {
 
     #[test]
     fn erode_and_terrace_arguments_match_the_command_contract() {
-        let erode = sculpt_arguments("terrain/a.rterrain", &request(TerrainBrushMode::Erode), 1.0, 2.0);
+        let erode = sculpt_arguments(
+            "terrain/a.rterrain",
+            &request(TerrainBrushMode::Erode),
+            1.0,
+            2.0,
+        );
         assert_eq!(erode["mode"].as_str(), Some("erode"));
         assert_eq!(erode["strength"].as_f64(), Some(0.5));
         assert!(erode.get("step").is_none());
 
-        let terrace =
-            sculpt_arguments("terrain/a.rterrain", &request(TerrainBrushMode::Terrace), 1.0, 2.0);
+        let terrace = sculpt_arguments(
+            "terrain/a.rterrain",
+            &request(TerrainBrushMode::Terrace),
+            1.0,
+            2.0,
+        );
         assert_eq!(terrace["mode"].as_str(), Some("terrace"));
         assert_eq!(terrace["step"].as_f64(), Some(3.5));
         assert_eq!(terrace["strength"].as_f64(), Some(0.5));

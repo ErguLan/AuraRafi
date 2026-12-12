@@ -68,9 +68,7 @@ impl RuntimeAudio {
                 match (scene, meta.entity.as_deref()) {
                     (Some(scene), Some(entity_name)) => scene
                         .iter()
-                        .find(|(id, node)| {
-                            scene.is_valid_node(*id) && node.name == entity_name
-                        })
+                        .find(|(id, node)| scene.is_valid_node(*id) && node.name == entity_name)
                         .map(|(id, _)| {
                             let position = scene.world_matrix(id).w_axis.truncate();
                             let distance = position.distance(self.listener);
@@ -232,15 +230,10 @@ impl RuntimeAudio {
                     } else {
                         1.0
                     };
-                    let gain =
-                        self.settings.gain(source.bus) * source.volume * spatial_gain;
+                    let gain = self.settings.gain(source.bus) * source.volume * spatial_gain;
                     // Open first so a decode/device failure never evicts a
                     // healthy voice for a clip that cannot play.
-                    let voice = windows::Voice::open(
-                        &clip,
-                        source.looping,
-                        gain.clamp(0.0, 1.0),
-                    )?;
+                    let voice = windows::Voice::open(&clip, source.looping, gain.clamp(0.0, 1.0))?;
                     let replacing = self.voices.remove(&name).is_some();
                     if !replacing && self.voices.len() >= limit {
                         let victim = self
@@ -283,12 +276,7 @@ impl RuntimeAudio {
     }
 
     /// One-shot playback for the Assets audition button.
-    pub fn preview_file(
-        &mut self,
-        path: &Path,
-        volume: f32,
-        looping: bool,
-    ) -> Result<(), String> {
+    pub fn preview_file(&mut self, path: &Path, volume: f32, looping: bool) -> Result<(), String> {
         if !self.enabled {
             return Err("audio is disabled".into());
         }
@@ -353,7 +341,9 @@ fn spatial_curve(distance: f32, min: f32, max: f32, rolloff: f32) -> f32 {
         return 0.0;
     }
     let normalized = (distance - min) / (max - min).max(f32::EPSILON);
-    (1.0 - normalized).clamp(0.0, 1.0).powf(rolloff.clamp(0.1, 8.0))
+    (1.0 - normalized)
+        .clamp(0.0, 1.0)
+        .powf(rolloff.clamp(0.1, 8.0))
 }
 
 #[cfg(test)]

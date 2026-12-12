@@ -1,7 +1,7 @@
 //! Retained animation dock and isolated viewport pose preview.
 
 use super::*;
-use crate::commands::game::animation::{prepare_preview, preview, sample_preview};
+use crate::commands::game::animation::{prepare_preview, sample_preview};
 use raf_assets::animation_asset;
 use raf_core::scene::animation::{
     resolve_path, AnimationChannel, AnimationKey, AnimationLayer, AnimationRig, AnimationTrack,
@@ -10,6 +10,8 @@ use raf_core::scene::SceneNode;
 use raf_runtime::animation::AnimationPlayback;
 use raf_ui::{UiAlign, UiOverflow, UiRange, UiSizeMode, UiSpacing, UiTextOverflow, UiTextStyle};
 use std::time::{Duration, Instant};
+
+mod rig_controls;
 
 const TAB: &str = "animations";
 const PLAYHEAD: &str = "animations.time";
@@ -24,6 +26,9 @@ pub(super) struct AnimationPanel {
     status: Option<(&'static str, Option<String>)>,
     key_edit: Option<KeyEdit>,
     key_revision: u32,
+    rig_controls: rig_controls::RigControls,
+    pub(super) preview_gravity: glam::Vec3,
+    pub(super) disable_preview_physics: bool,
 }
 
 struct PlayingPreview {
@@ -60,7 +65,11 @@ impl NativeGameWorkbench {
         self.assets_import = None;
         self.assets_surface.selected_asset = Some(row.to_owned());
         self.bottom_dock.select(TAB);
-        self.animations = AnimationPanel::default();
+        self.animations = AnimationPanel {
+            preview_gravity: self.animations.preview_gravity,
+            disable_preview_physics: self.animations.disable_preview_physics,
+            ..Default::default()
+        };
         let result = self
             .assets_project_root
             .as_deref()
@@ -128,6 +137,9 @@ impl NativeGameWorkbench {
         intents: &mut Vec<NativeWorkbenchIntent>,
     ) -> bool {
         let name = match action {
+            UiAction::SetText { key, value } if self.animations.rig_controls.text(key, value) => {
+                return true
+            }
             UiAction::SetText { key, value } if key.starts_with("animations.key-value.") => {
                 if let Some(index) = key
                     .rsplit('.')
@@ -184,13 +196,14 @@ impl NativeGameWorkbench {
                 }
             }
             "animations.create" => {
-                if let Some((_, node)) = selected_node {
+                if let Some((id, node)) = selected_node {
                     if let Some(project) = project.as_deref() {
                         let rig = node
                             .animation
                             .clone()
-                            .unwrap_or_else(|| rig_from_pose(node));
-                        match animation_asset::create(project, &node.name, &rig) {
+                            .map_or_else(|| rig_controls::seed_rig(scene, id), Ok);
+                        match rig.and_then(|rig| animation_asset::create(project, &node.name, &rig))
+                        {
                             Ok(path) => {
                                 self.project_catalog.refresh();
                                 self.open_animation_asset(&path);
@@ -207,6 +220,7 @@ impl NativeGameWorkbench {
                         self.animations.layer =
                             (self.animations.layer + 1) % asset.rig.layers.len();
                         self.animations.key_edit = None;
+                        self.animations.rig_controls.close();
                     }
                 }
             }
@@ -288,7 +302,24 @@ impl NativeGameWorkbench {
                 }
             }
             _ => {
-                if let Some((track, key)) = name
+                if let Some(action) = name.strip_prefix("animations.rig.") {
+                    match self.animations.rig_action(
+                        action,
+                        project.as_deref(),
+                        scene,
+                        selected_node.map(|(id, _)| id),
+                    ) {
+                        Ok(())
+                            if matches!(action, "save" | "remove")
+                                || action.starts_with("morph:")
+                                || action.starts_with("bone:") =>
+                        {
+                            self.animations.update_preview(scene, selected);
+                        }
+                        Ok(()) => {}
+                        Err(error) => self.animations.error(error),
+                    }
+                } else if let Some((track, key)) = name
                     .strip_prefix("animations.key:")
                     .and_then(|raw| raw.split_once(':'))
                     .and_then(|(track, key)| {
@@ -326,6 +357,8 @@ impl AnimationPanel {
     ) -> Result<(), String> {
         let asset = self.asset.as_ref().ok_or("Open an animation asset")?;
         let (mut snapshot, mut evaluator) = prepare_preview(scene, id, &asset.rig)?;
+        evaluator
+            .set_preview_gravity((!self.disable_preview_physics).then_some(self.preview_gravity));
         if self.time >= self.duration() {
             self.time = 0.0;
         }
@@ -465,7 +498,15 @@ impl AnimationPanel {
     fn update_preview(&mut self, scene: &SceneGraph, selected: &[SceneNodeId]) {
         self.preview = None;
         if let (Some(asset), Some((id, node))) = (&self.asset, selection(scene, selected)) {
-            match preview(scene, id, &asset.rig, f64::from(self.time)) {
+            let pose =
+                prepare_preview(scene, id, &asset.rig).and_then(|(mut snapshot, mut evaluator)| {
+                    evaluator.set_preview_gravity(
+                        (!self.disable_preview_physics).then_some(self.preview_gravity),
+                    );
+                    sample_preview(&mut snapshot, &mut evaluator, id, f64::from(self.time))?;
+                    Ok::<_, String>(snapshot)
+                });
+            match pose {
                 Ok(preview) => {
                     self.preview = Some((scene.document_revision(), node.uuid, preview));
                     self.status = None;
@@ -521,7 +562,8 @@ impl AnimationPanel {
         width: f32,
     ) -> UiSurface {
         let tokens = palette.tokens();
-        let target = selection(scene, selected).map(|(_, node)| node);
+        let selected_target = selection(scene, selected);
+        let target = selected_target.map(|(_, node)| node);
         let linked = target.and_then(|node| node.animation_asset.as_deref());
         let draft = self.asset.as_ref();
         let layer = draft.and_then(|asset| asset.rig.layers.get(self.layer));
@@ -587,6 +629,11 @@ impl AnimationPanel {
             root = root.with_child(status);
         }
         if draft.is_some() {
+            root = root.with_child(self.rig_surface(
+                palette,
+                scene,
+                selected_target.map(|(id, _)| id),
+            ));
             root = root.with_child(
                 row("animations.timeline")
                     .with_child(button(
@@ -639,11 +686,23 @@ impl AnimationPanel {
                     .with_child(button("bake", "animation.bake", target.is_some(), palette)),
             );
             for (index, track) in layer.tracks.iter().enumerate() {
-                let name = track.path.join(" / ");
+                let mut name = track.path.join(" / ");
                 let channel = match track.channel {
                     AnimationChannel::Position => "animation.position",
                     AnimationChannel::Rotation => "animation.rotation",
                     AnimationChannel::Scale => "animation.scale",
+                    AnimationChannel::MorphWeight(slot) => {
+                        let expression = selected_target
+                            .and_then(|(owner, _)| resolve_path(scene, owner, &track.path).ok())
+                            .and_then(|id| {
+                                scene.get(id)?.skin.as_ref()?.morphs.get(usize::from(slot))
+                            })
+                            .map(|morph| morph.name.clone())
+                            .unwrap_or_else(|| format!("#{}", slot + 1));
+                        name.push_str(" · ");
+                        name.push_str(&expression);
+                        "animation.expressions"
+                    }
                 };
                 let mut lane = row(&format!("animations.track.{index}"))
                     .with_child(
@@ -690,15 +749,20 @@ impl AnimationPanel {
         }
         if let Some(edit) = &self.key_edit {
             let mut controls = row("animations.key-editor");
-            for (index, name) in [
-                "animation.key_time",
-                "animation.key_x",
-                "animation.key_y",
-                "animation.key_z",
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            let is_morph = layer
+                .and_then(|layer| layer.tracks.get(edit.track))
+                .is_some_and(|track| matches!(track.channel, AnimationChannel::MorphWeight(_)));
+            let names: &[&str] = if is_morph {
+                &["animation.key_time", "animation.layer_weight"]
+            } else {
+                &[
+                    "animation.key_time",
+                    "animation.key_x",
+                    "animation.key_y",
+                    "animation.key_z",
+                ]
+            };
+            for (index, &name) in names.iter().enumerate() {
                 let id = format!("animations.key-value.{}.{index}", self.key_revision);
                 controls = controls
                     .with_child(
@@ -739,6 +803,14 @@ fn node_value(node: &SceneNode, channel: AnimationChannel) -> glam::Vec3 {
         AnimationChannel::Position => node.position,
         AnimationChannel::Rotation => node.rotation,
         AnimationChannel::Scale => node.scale,
+        AnimationChannel::MorphWeight(slot) => {
+            glam::Vec3::X
+                * node
+                    .skin
+                    .as_ref()
+                    .and_then(|skin| skin.morphs.get(usize::from(slot)))
+                    .map_or(0.0, |morph| morph.weight)
+        }
     }
 }
 
@@ -775,6 +847,9 @@ fn rig_from_pose(node: &SceneNode) -> AnimationRig {
             motion_speed: None,
             motion_heading_degrees: 0.0,
             action: None,
+            pose_inputs: Vec::new(),
+            mask: Vec::new(),
+            impact_pose: None,
             additive: false,
             tracks,
         }],
@@ -837,6 +912,29 @@ fn button(name: &str, key: &'static str, enabled: bool, palette: StudioUiPalette
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn animations_seed_rig_uses_bound_visual_bones_under_a_physics_root() {
+        use raf_core::scene::mesh_asset::SkinBinding;
+
+        let mut scene = SceneGraph::new();
+        let owner = scene.add_root("Character");
+        scene.get_mut(owner).unwrap().rigid_body.enabled = true;
+        let hip = scene.add_child(owner, "Hip");
+        scene.get_mut(hip).unwrap().position = glam::Vec3::Y;
+        let mesh = scene.add_child(owner, "Mesh");
+        scene.get_mut(mesh).unwrap().skin = Some(SkinBinding {
+            joints: vec![vec!["Hip".into()]],
+            morphs: Vec::new(),
+        });
+
+        let rig = rig_controls::seed_rig(&scene, owner).unwrap();
+        assert!(rig.layers[0]
+            .tracks
+            .iter()
+            .all(|track| track.path == ["Hip"]));
+        assert_eq!(rig.layers[0].tracks[0].sample(0.0), glam::Vec3::Y);
+    }
 
     #[test]
     fn animations_dock_preview_uses_asset_keys_without_changing_the_document() {

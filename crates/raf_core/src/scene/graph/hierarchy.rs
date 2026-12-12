@@ -343,6 +343,8 @@ impl SceneGraph {
         self.nodes[id.0].rigid_body = Default::default();
         self.nodes[id.0].character_controller = None;
         self.nodes[id.0].physics_joints.clear();
+        self.nodes[id.0].item = None;
+        self.nodes[id.0].container = None;
         self.nodes[id.0].scripts.clear();
         self.nodes[id.0].variables.clear();
         self.nodes[id.0].behavior_parameters.clear();

@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use raf_assets::terrain::{
@@ -35,7 +35,7 @@ const TERRAIN_STROKE_PAGE_CACHE_LIMIT: usize = 96;
 pub struct TerrainHeightPageEdit {
     pub chunk: ChunkCoord,
     pub lod: u8,
-    pub page: TerrainHeightPage,
+    pub page: Arc<TerrainHeightPage>,
 }
 
 /// Result of one interactive dab.
@@ -161,7 +161,12 @@ struct PageCache {
 }
 
 impl PageCache {
-    fn take(&mut self, manifest_path: &Path, chunk: ChunkCoord, lod: u8) -> Option<(TerrainHeightPage, Option<Vec<u8>>, bool, PathBuf)> {
+    fn take(
+        &mut self,
+        manifest_path: &Path,
+        chunk: ChunkCoord,
+        lod: u8,
+    ) -> Option<(TerrainHeightPage, Option<Vec<u8>>, bool, PathBuf)> {
         self.clock = self.clock.wrapping_add(1);
         let entry = self
             .pages
@@ -214,8 +219,7 @@ impl PageCache {
     }
 
     fn forget_manifest(&mut self, manifest_path: &Path) {
-        self.pages
-            .retain(|(path, _, _), _| path != manifest_path);
+        self.pages.retain(|(path, _, _), _| path != manifest_path);
     }
 }
 
@@ -420,9 +424,13 @@ impl StrokeSession {
                 if !super::stroke_touches_chunk(stroke, chunk_size, chunk) {
                     continue;
                 }
-                let outcome = sculpt_height_page_brush(&mut entry.page, stroke).map_err(|error| {
-                    format!("Sculpt failed for chunk ({}, {}): {error}", chunk.x, chunk.z)
-                })?;
+                let outcome =
+                    sculpt_height_page_brush(&mut entry.page, stroke).map_err(|error| {
+                        format!(
+                            "Sculpt failed for chunk ({}, {}): {error}",
+                            chunk.x, chunk.z
+                        )
+                    })?;
                 evaluated += outcome.samples_evaluated;
                 changed_samples += outcome.samples_changed;
             }
@@ -440,7 +448,7 @@ impl StrokeSession {
                 self.preview.push(TerrainHeightPageEdit {
                     chunk,
                     lod: self.lod,
-                    page: entry.page.clone(),
+                    page: Arc::new(entry.page.clone()),
                 });
                 report.dirty_pages += 1;
             }
@@ -500,23 +508,13 @@ impl StrokeSession {
                 })
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let page = if let Some(region_uuid) = region {
-                    self.builder
-                        .build_region_height_page(region_uuid, chunk, self.lod)
-                        .map_err(|error| {
-                            format!(
-                                "Cannot build region height page ({}, {}) lod {}: {error}",
-                                chunk.x, chunk.z, self.lod
-                            )
-                        })?
-                } else {
-                    self.builder.build_height_page(chunk, self.lod).map_err(|error| {
-                        format!(
-                            "Cannot build height page ({}, {}) lod {}: {error}",
-                            chunk.x, chunk.z, self.lod
-                        )
-                    })?
-                };
+                let page = super::build_authoring_height_page(
+                    &self.builder,
+                    &self.world.manifest,
+                    region,
+                    chunk,
+                    self.lod,
+                )?;
                 if let Ok(mut cache) = page_cache().lock() {
                     cache.put(
                         &self.manifest_path,
@@ -657,18 +655,17 @@ impl StrokeSession {
 }
 
 fn page_height_range(page: &TerrainHeightPage) -> (f32, f32) {
-    page.heights
-        .iter()
-        .map(|raw| {
-            raf_core::terrain::dequantize_height_m(
-                *raw,
-                page.base_height_m,
-                page.height_scale_m,
-            )
-        })
-        .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), height| {
-            (min.min(height), max.max(height))
-        })
+    let Some((&first, rest)) = page.heights.split_first() else {
+        return (f32::INFINITY, f32::NEG_INFINITY);
+    };
+    let (min, max) = rest.iter().fold((first, first), |(min, max), &height| {
+        (min.min(height), max.max(height))
+    });
+    let decode = |height| {
+        raf_core::terrain::dequantize_height_m(height, page.base_height_m, page.height_scale_m)
+    };
+    let (a, b) = (decode(min), decode(max));
+    (a.min(b), a.max(b))
 }
 
 /// Drain the pages edited by the current dab of one stroke for preview upload.
@@ -676,10 +673,7 @@ fn page_height_range(page: &TerrainHeightPage) -> (f32, f32) {
 /// Pages are only returned for the requested asset: a stroke id can hold a
 /// session per asset, and injecting another asset's pages into the live node
 /// would corrupt its surface.
-pub fn take_interactive_preview(
-    stroke_id: &str,
-    reference: &str,
-) -> Vec<TerrainHeightPageEdit> {
+pub fn take_interactive_preview(stroke_id: &str, reference: &str) -> Vec<TerrainHeightPageEdit> {
     let Ok(mut guard) = sessions().lock() else {
         return Vec::new();
     };

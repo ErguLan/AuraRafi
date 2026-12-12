@@ -40,28 +40,46 @@ pub(super) fn build_composer(
     }
     let running = matches!(
         panel.runtime.status,
-        AgentStatus::Thinking | AgentStatus::ExecutingTools | AgentStatus::AwaitingApproval
+        AgentStatus::Thinking
+            | AgentStatus::ExecutingTools
+            | AgentStatus::AwaitingApproval
+            | AgentStatus::AwaitingInput
     );
     let in_dock = variant == AgentSurfaceVariant::Dock;
     let compact = in_dock && !panel.dock_classic;
     let media_height = composer_media_height(panel);
+    let queued = panel.history.active_session().map_or(0, |session| session.queued_prompts.len());
+    let recent_image_failed = panel.runtime.messages.iter().rev()
+        .find(|m| m.role == raf_ai::chat::MessageRole::User)
+        .is_some_and(|message| message.image_delivery.iter().any(|item| {
+            item.state != raf_ai::chat_media::ImageDeliveryState::Sent
+        }));
+    let menu_height = if panel.attachment_menu { 34.0 } else { 0.0 };
+    let crop_height = if panel.crop_target.is_some() { 36.0 } else { 0.0 };
+    let followup_height = if running || queued > 0 || recent_image_failed { 36.0 } else { 0.0 };
     let mut meta = composer_meta(panel, settings);
-    if in_dock {
-        if let Some(targets) = panel.dock_context.as_ref()
-            .and_then(|context| context.get("entity_uuids"))
-            .and_then(serde_json::Value::as_array)
+    let draft = panel.history.active_session();
+    let context = panel.dock_context.as_ref()
+        .or_else(|| draft.and_then(|session| session.draft_selection.as_ref()));
+    if let Some(context) = context {
+        let names = context["entity_names"].as_array();
+        let targets = context["entity_uuids"].as_array().map_or(0, Vec::len);
+        let selection = if let Some(name) = names.filter(|names| names.len() == 1)
+            .and_then(|names| names[0].as_str())
         {
-            let selection = format!(
-                "{} · {}",
-                t("agent.dock.bound_selection", settings.language),
-                targets.len()
-            );
-            meta = if meta.is_empty() {
-                selection
-            } else {
-                format!("{selection}  ·  {meta}")
-            };
-        }
+            format!("@{}", short_text(name, 30))
+        } else {
+            format!("{} · {targets}", t("agent.dock.bound_selection", settings.language))
+        };
+        meta = join_composer_context(selection, meta);
+    }
+    if let Some(mode) = draft.and_then(|session| session.draft_mode) {
+        let key = match mode {
+            AgentMode::Inspect => "settings.agent_mode_inspect",
+            AgentMode::Plan => "settings.agent_mode_plan",
+            AgentMode::Active => "settings.agent_mode_active",
+        };
+        meta = join_composer_context(t(key, settings.language), meta);
     }
     let mut input_row =
         UiNode::new("agent.composer.row", UiNodeKind::Toolbar).with_layout(UiLayout {
@@ -79,15 +97,18 @@ pub(super) fn build_composer(
                 "agent.input",
                 raf_render::api_graphic_basic::ui_surface::UiTextInput {
                     value_key: "agent.input".to_string(),
-                    placeholder_key: Some(if in_dock && panel.dock_question {
-                        "agent.dock.question_placeholder"
-                    } else if in_dock && panel.dock_context.is_some() {
-                        "agent.dock.selection_placeholder"
-                    } else if compact {
-                        "agent.dock.quick_placeholder"
-                    } else {
-                        "app.agent_input_placeholder"
-                    }.to_string()),
+                    placeholder_key: Some(
+                        if in_dock && panel.dock_question {
+                            "agent.dock.question_placeholder"
+                        } else if in_dock && context.is_some() {
+                            "agent.dock.selection_placeholder"
+                        } else if compact {
+                            "agent.dock.quick_placeholder"
+                        } else {
+                            "app.agent_input_placeholder"
+                        }
+                        .to_string(),
+                    ),
                     max_length: MAX_VISIBLE_MESSAGE_CHARS,
                     multiline: true,
                     password: false,
@@ -144,7 +165,8 @@ pub(super) fn build_composer(
         );
     }
     if compact || (in_dock && panel.dock_question) {
-        footer = footer.with_child(action_button(
+        footer = footer.with_child(
+            action_button(
                 "agent.dock.question",
                 if panel.dock_question {
                     "agent.dock.question_on"
@@ -155,17 +177,18 @@ pub(super) fn build_composer(
                 panel.dock_question,
             )
             .with_tooltip_key("agent.dock.question_tooltip")
-            .disabled(running || panel.has_pending_submission()));
+            .disabled(running || panel.has_pending_submission()),
+        );
     }
     footer = footer
         .with_child(
             icon_button(
-                "agent.image.paste",
+                "agent.attachment.menu",
                 UiIconId::Add,
-                "agent.media.paste",
-                "agent.image.paste",
+                "agent.media.attach_menu",
+                "agent.attachment.menu",
             )
-            .disabled(running || panel.media_pending()),
+            .disabled(panel.media_pending()),
         )
         .with_child(
             if settings.agent_openai_use_plan
@@ -287,13 +310,78 @@ pub(super) fn build_composer(
             flow: UiFlow::Column,
             gap: 6.0,
             padding: UiSpacing::xy(12.0, 8.0),
-            ..UiLayout::fixed(0.0, (if compact { 90.0 } else { DOCK_COMPOSER_HEIGHT }) + media_height)
-                .with_width_mode(UiSizeMode::Fill)
+            ..UiLayout::fixed(
+                0.0,
+                (if compact { 90.0 } else { DOCK_COMPOSER_HEIGHT }) + media_height + menu_height + crop_height + followup_height,
+            )
+            .with_width_mode(UiSizeMode::Fill)
         })
-        .with_child(input_row)
-        .with_child(footer);
-    composer = composer.with_child(composer_media(palette, panel, running));
-    composer
+        ;
+    if media_height > 0.0 {
+        composer = composer.with_child(composer_media(palette, panel, running));
+    }
+    if panel.attachment_menu {
+        let menu = UiNode::scroll_view("agent.attachment.actions", raf_ui::UiScrollAxis::Horizontal)
+            .with_layout(UiLayout {
+                flow: UiFlow::Row, gap: 4.0,
+                ..UiLayout::fixed(0.0, 28.0).with_width_mode(UiSizeMode::Fill)
+            })
+            .with_child(action_button("agent.attachment.file", "agent.media.add_file", "agent.attachment.file", false))
+            .with_child(action_button("agent.attachment.paste", "agent.media.add_clipboard", "agent.image.paste", false))
+            .with_child(action_button("agent.attachment.capture", "agent.media.capture", "agent.attachment.capture", false))
+            .with_child(action_button("agent.attachment.selection", "agent.media.add_selection", "agent.attachment.selection", false));
+        composer = composer.with_child(menu);
+    }
+    if panel.crop_target.is_some() {
+        let crop = UiNode::new("agent.image.crop.row", UiNodeKind::Toolbar)
+            .with_layout(UiLayout {
+                flow: UiFlow::Row, gap: 4.0,
+                ..UiLayout::fixed(0.0, 30.0).with_width_mode(UiSizeMode::Fill)
+            })
+            .with_child(UiNode::text_input("agent.image.crop.input", raf_render::api_graphic_basic::ui_surface::UiTextInput {
+                value_key: "agent.image.crop".into(),
+                placeholder_key: Some("agent.media.crop_prompt".into()),
+                max_length: 64,
+                multiline: false,
+                password: false,
+                submit_command: Some("agent.image.crop.apply".into()),
+            }).with_class("agent-input").with_layout(UiLayout {
+                grow: 1.0, width_mode: UiSizeMode::Fill, ..UiLayout::fixed(0.0, 30.0)
+            }))
+            .with_child(action_button("agent.image.crop.apply", "agent.media.crop", "agent.image.crop.apply", true));
+        composer = composer.with_child(crop);
+    }
+    composer = composer.with_child(input_row);
+    if followup_height > 0.0 {
+        let mut followup = UiNode::scroll_view("agent.prompt.followup", raf_ui::UiScrollAxis::Horizontal)
+            .with_layout(UiLayout {
+                flow: UiFlow::Row, gap: 4.0,
+                ..UiLayout::fixed(0.0, 30.0).with_width_mode(UiSizeMode::Fill)
+            });
+        if running {
+            followup = followup
+                .with_child(action_button("agent.prompt.steer", "agent.prompt.steer", "agent.prompt.steer", true))
+                .with_child(action_button("agent.prompt.queue", "agent.prompt.queue", "agent.prompt.queue", false));
+        }
+        if queued > 0 {
+            followup = followup.with_child(
+                action_button("agent.prompt.take_queued", "agent.prompt.take_queued", "agent.prompt.take_queued", false)
+                    .with_text_value(format!("{} · {queued}", t("agent.prompt.take_queued", settings.language)))
+            );
+            if draft.is_some_and(|session| session.queue_paused) {
+                followup = followup.with_child(
+                    action_button("agent.prompt.resume_queue", "agent.prompt.resume_queue", "agent.prompt.resume_queue", true)
+                );
+            }
+        }
+        if recent_image_failed && !running {
+            followup = followup
+                .with_child(action_button("agent.image.retry", "agent.media.recover_images", "agent.image.retry", false))
+                .with_child(action_button("agent.image.choose_model", "agent.media.choose_model", "agent.model.toggle", false));
+        }
+        composer = composer.with_child(followup);
+    }
+    composer.with_child(footer)
 }
 
 fn composer_primary_button(
@@ -361,12 +449,16 @@ fn composer_meta(panel: &AgentPanel, settings: &EngineSettings) -> String {
     )
 }
 
+fn join_composer_context(context: String, meta: String) -> String {
+    if meta.is_empty() { context } else { format!("{context}  ·  {meta}") }
+}
+
 pub(super) fn composer_media_height(panel: &AgentPanel) -> f32 {
     let count = panel
         .history
         .active_session()
         .map_or(0, |s| s.draft_images.len());
-    (count.min(raf_ai::chat_media::MAX_IMAGES) as f32 * 30.0)
+    (count.min(3) as f32 * 30.0)
         + if panel.media_pending() || panel.media_error.is_some() {
             38.0
         } else {
@@ -377,10 +469,10 @@ pub(super) fn composer_media_height(panel: &AgentPanel) -> f32 {
 pub(super) fn composer_media(
     palette: StudioUiPalette,
     panel: &AgentPanel,
-    running: bool,
+    _running: bool,
 ) -> UiNode {
     let tokens = crate::agent_workspace_surface::workspace_tokens(palette);
-    let mut list = UiNode::new("agent.composer.media", UiNodeKind::Panel).with_layout(UiLayout {
+    let mut list = UiNode::scroll_view("agent.composer.media", raf_ui::UiScrollAxis::Vertical).with_layout(UiLayout {
         flow: UiFlow::Column,
         gap: 2.0,
         ..UiLayout::fixed(0.0, composer_media_height(panel)).with_width_mode(UiSizeMode::Fill)
@@ -389,7 +481,6 @@ pub(super) fn composer_media(
         for (index, image) in session
             .draft_images
             .iter()
-            .take(raf_ai::chat_media::MAX_IMAGES)
             .enumerate()
         {
             list = list.with_child(
@@ -430,12 +521,26 @@ pub(super) fn composer_media(
                     )
                     .with_child(
                         icon_button(
+                            &format!("agent.image.{index}.reference"),
+                            UiIconId::Add,
+                            "agent.media.insert_reference",
+                            &format!("agent.image.reference:{}", image.file),
+                        )
+                    )
+                    .with_child(action_button(
+                        &format!("agent.image.{index}.crop"),
+                        "agent.media.crop",
+                        &format!("agent.image.crop:{}", image.file),
+                        false,
+                    ))
+                    .with_child(
+                        icon_button(
                             &format!("agent.image.{index}.remove"),
                             UiIconId::Close,
                             "agent.media.remove",
                             &format!("agent.image.remove:{}", image.file),
                         )
-                        .disabled(running || panel.media_pending()),
+                        .disabled(panel.media_pending()),
                     ),
             );
         }

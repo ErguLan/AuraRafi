@@ -14,6 +14,7 @@ use raf_navigation::{
     bake, AgentProfile, BakeSettings, NavDataSet, NavProfileId, NavSourceGeometry, PathOptions,
     PathStatus,
 };
+use uuid::Uuid;
 
 /// Default agent profile id used by the script-facing convenience functions.
 pub const NAV_DEFAULT_PROFILE: NavProfileId = NavProfileId(0);
@@ -165,6 +166,43 @@ pub trait NavigationHost {
     ) -> Result<u64, String>;
 
     fn crowd_set_target(&self, agent: u64, target: Vec3) -> Result<bool, String>;
+
+    // --- Crowd/entity binding ----------------------------------------------
+    // A bound agent drives one scene entity each fixed tick (position copied
+    // from the crowd snapshot, yaw from velocity). Hosts without a live
+    // simulation keep the explicit unavailable error; the defaults below
+    // return it so existing implementations keep compiling unchanged.
+    // `entity` is the stable `SceneNode.uuid` of the driven node.
+
+    fn crowd_bind(&self, _agent: u64, _entity: Uuid) -> Result<bool, String> {
+        Err(unavailable_error("crowd_bind"))
+    }
+
+    fn crowd_unbind(&self, _agent: u64) -> Result<bool, String> {
+        Err(unavailable_error("crowd_unbind"))
+    }
+
+    fn crowd_bound_entity(&self, _agent: u64) -> Result<Option<Uuid>, String> {
+        Err(unavailable_error("crowd_bound_entity"))
+    }
+
+    fn crowd_get_position(&self, _agent: u64) -> Result<Option<Vec3>, String> {
+        Err(unavailable_error("crowd_get_position"))
+    }
+
+    /// Stable state slug (`idle`/`walking`/`blocked`/`arrived`) from the
+    /// host crowd snapshot, or `None` when the agent does not exist.
+    fn crowd_get_state(&self, _agent: u64) -> Result<Option<String>, String> {
+        Err(unavailable_error("crowd_get_state"))
+    }
+
+    fn crowd_set_speed(&self, _agent: u64, _speed: f32) -> Result<bool, String> {
+        Err(unavailable_error("crowd_set_speed"))
+    }
+
+    fn crowd_remove(&self, _agent: u64) -> Result<bool, String> {
+        Err(unavailable_error("crowd_remove"))
+    }
 
     fn traffic_spawn(&self, lane: u32, distance: f32, speed: f32) -> Result<u64, String>;
 
@@ -467,6 +505,34 @@ impl NavigationHost for SceneNavigationHost {
 
     fn crowd_set_target(&self, _agent: u64, _target: Vec3) -> Result<bool, String> {
         Err(unavailable_error("crowd_set_target"))
+    }
+
+    fn crowd_bind(&self, _agent: u64, _entity: Uuid) -> Result<bool, String> {
+        Err(unavailable_error("crowd_bind"))
+    }
+
+    fn crowd_unbind(&self, _agent: u64) -> Result<bool, String> {
+        Err(unavailable_error("crowd_unbind"))
+    }
+
+    fn crowd_bound_entity(&self, _agent: u64) -> Result<Option<Uuid>, String> {
+        Err(unavailable_error("crowd_bound_entity"))
+    }
+
+    fn crowd_get_position(&self, _agent: u64) -> Result<Option<Vec3>, String> {
+        Err(unavailable_error("crowd_get_position"))
+    }
+
+    fn crowd_get_state(&self, _agent: u64) -> Result<Option<String>, String> {
+        Err(unavailable_error("crowd_get_state"))
+    }
+
+    fn crowd_set_speed(&self, _agent: u64, _speed: f32) -> Result<bool, String> {
+        Err(unavailable_error("crowd_set_speed"))
+    }
+
+    fn crowd_remove(&self, _agent: u64) -> Result<bool, String> {
+        Err(unavailable_error("crowd_remove"))
     }
 
     fn traffic_spawn(&self, _lane: u32, _distance: f32, _speed: f32) -> Result<u64, String> {

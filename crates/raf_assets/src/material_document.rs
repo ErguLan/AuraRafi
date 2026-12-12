@@ -810,6 +810,7 @@ pub fn resolve_scene_materials_with_cache(
             node.material
                 .as_ref()
                 .is_some_and(|material| material.path.is_some())
+                || node.editable_mesh.as_ref().is_some_and(|m|m.material_slots.iter().any(|r|r.path.is_some()))
         })
         .map(|(id, _)| id)
         .collect();
@@ -819,10 +820,12 @@ pub fn resolve_scene_materials_with_cache(
             continue;
         };
         let node_name = node.name.clone();
-        let Some(reference) = node.material.as_mut() else {
-            continue;
-        };
+        let mut changed_slots=false;
+        let slots=node.editable_mesh.as_mut().map(|m|m.material_slots.iter_mut()).into_iter().flatten();
+        for reference in node.material.iter_mut().chain(slots) {
+        let before=reference.clone();
         let resolution = upgrade_material_ref_with_cache(project_root, reference, cache);
+        changed_slots|=before!=*reference;
         match resolution.source {
             MaterialResolutionSource::Document => report.upgraded += 1,
             MaterialResolutionSource::InlineFallback => {
@@ -835,6 +838,8 @@ pub fn resolve_scene_materials_with_cache(
             }
             MaterialResolutionSource::Inline => {}
         }
+        }
+        if changed_slots {if let Some(mesh)=&mut node.editable_mesh {mesh.touch();}}
     }
     report
 }

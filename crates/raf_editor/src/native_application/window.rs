@@ -274,6 +274,7 @@ impl NativeEditorApplication {
         }
         let rect = self.current_window_rect();
         let palette = native_palette(self.settings_state.theme);
+        let agent_build_available = self.agent_build_available();
         let Some(host) = self.window_host.as_ref() else {
             return;
         };
@@ -282,6 +283,11 @@ impl NativeEditorApplication {
             rect,
             palette,
             self.event_loop_proxy.clone(),
+        );
+        studio.set_agent_build_available(agent_build_available);
+        studio.set_agent_build_label(
+            crate::panels::ai_model_options::agent_model_label(&self.settings_state)
+                .unwrap_or_default(),
         );
         studio.set_language(self.settings_state.language);
         studio.set_environment(native_environment(

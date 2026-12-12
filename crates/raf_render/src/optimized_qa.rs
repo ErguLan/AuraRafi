@@ -66,7 +66,7 @@ fn optimized_project_ab_read_only_captures() {
             (Camera::default(), "QA default camera (no authored camera)")
         };
         eprintln!("A/B project={} session={} camera={} env={:?} shadow={}@{} distance={} soft={} resolution={:?} texture={:?}",project.name,session.name,camera_source,scene.environment().mode,scene.environment().shadows.enabled,scene.environment().shadows.resolution,scene.environment().shadows.distance,scene.environment().shadows.soft_filter,project.settings.viewport_resolution,project.settings.texture_quality);
-        let saved = *scene.environment();
+        let saved = scene.environment().clone();
         {
             let mut device = BasicDevice::new(BasicDeviceConfig {
                 allow_gpu: false,
@@ -79,9 +79,9 @@ fn optimized_project_ab_read_only_captures() {
                 (LightingTechnology::OptimizedCurrent, "current"),
                 (LightingTechnology::OptimizedImproved, "improved"),
             ] {
-                let mut environment = saved;
+                let mut environment = saved.clone();
                 environment.technology = technology;
-                scene.set_environment(environment);
+                scene.set_environment(environment.clone());
                 let mut cpu_times = Vec::new();
                 let mut gpu_times = Vec::new();
                 for sample in 0..12 {

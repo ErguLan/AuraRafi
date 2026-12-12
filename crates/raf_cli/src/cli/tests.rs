@@ -305,6 +305,10 @@ fn mcp_initialize_and_tool_catalog_are_json_rpc() {
     }
     for name in [
         "raf_scene_reconcile",
+        "raf_mesh_generate",
+        "raf_mesh_export",
+        "raf_mesh_select",
+        "raf_model_generate_external",
         "raf_viewport_capture",
         "raf_scene_top_down_map",
         "raf_task_list",
@@ -333,6 +337,19 @@ fn mcp_initialize_and_tool_catalog_are_json_rpc() {
     assert_eq!(mcp_tool_command("raf_scene_cancel"), Some("game.cancel"));
     assert_eq!(mcp_tool_command("raf_scene_patch"), Some("game.plan"));
     let attached = mcp_tools(true);
+    assert_eq!(mcp_tool_command("raf_model_generate_external"), Some("asset.studio_generate"));
+    let external = attached.iter().find(|item| item["name"] == "raf_model_generate_external").unwrap();
+    assert_eq!(external["annotations"]["readOnlyHint"], false);
+    assert_eq!(external["annotations"]["openWorldHint"], true);
+    for (tool, action) in [("raf_mesh_generate", "generate"), ("raf_mesh_select", "select"), ("raf_mesh_export", "export")] {
+        assert_eq!(mcp_tool_command(tool), Some("game.mesh"));
+        let schema = attached.iter().find(|item| item["name"] == tool).unwrap();
+        assert_eq!(schema["annotations"]["readOnlyHint"], action == "select");
+        let shared = raf_core::scene::editable::procedural::schemas::modeling_tool_schema(action);
+        for (key, value) in shared["properties"].as_object().unwrap() {
+            assert_eq!(&schema["inputSchema"]["properties"][key], value);
+        }
+    }
     assert!(attached
         .iter()
         .any(|tool| tool["name"] == "raf_scene_cancel"));

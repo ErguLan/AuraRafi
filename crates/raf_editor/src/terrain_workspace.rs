@@ -20,23 +20,22 @@ pub use brush::{
     erode_mode, noise_mode, sample_stroke_path, terrace_mode, BrushPreset, TerrainBrushSettings,
     TerrainSculptSettings, TERRAIN_BRUSH_DEFAULT_SIZE_M, TERRAIN_BRUSH_GRID_STEP_M,
     TERRAIN_BRUSH_MAX_NOISE_AMPLITUDE_M, TERRAIN_BRUSH_MAX_NOISE_FREQUENCY,
-    TERRAIN_BRUSH_MAX_TERRACE_STEP_M, TERRAIN_BRUSH_MAX_SIZE_M,
+    TERRAIN_BRUSH_MAX_SIZE_M, TERRAIN_BRUSH_MAX_TERRACE_STEP_M,
     TERRAIN_BRUSH_MIN_NOISE_AMPLITUDE_M, TERRAIN_BRUSH_MIN_NOISE_FREQUENCY,
-    TERRAIN_BRUSH_MIN_TERRACE_STEP_M, TERRAIN_BRUSH_MIN_SIZE_M, TERRAIN_BRUSH_NOISE_AMPLITUDE_M,
-    TERRAIN_BRUSH_NOISE_FREQUENCY, TERRAIN_BRUSH_TERRACE_STEP_M,
-    TERRAIN_SCULPT_METERS_PER_RADIUS,
+    TERRAIN_BRUSH_MIN_SIZE_M, TERRAIN_BRUSH_MIN_TERRACE_STEP_M, TERRAIN_BRUSH_NOISE_AMPLITUDE_M,
+    TERRAIN_BRUSH_NOISE_FREQUENCY, TERRAIN_BRUSH_TERRACE_STEP_M, TERRAIN_SCULPT_METERS_PER_RADIUS,
 };
-pub use measure::{TerrainMeasurePoint, TerrainMeasureReport, TerrainMeasureState};
 pub use cursor::{
     camera_right, cursor_from_hit, pixels_per_meter, project_to_viewport, TerrainBrushCursor,
     TERRAIN_CURSOR_INNER_SAMPLES, TERRAIN_CURSOR_OUTER_SAMPLES,
 };
+pub use measure::{TerrainMeasurePoint, TerrainMeasureReport, TerrainMeasureState};
 pub use presets::{
     generate_preview, preset_by_id, presets, thumbnail_image_key, thumbnail_image_key_with_hash,
     TerrainThumbnailCache, TerrainThumbnailState, TERRAIN_PRESET_THUMBNAIL_PX,
 };
-pub use region::{TerrainPolygonPoint, TerrainRegionDraft, TerrainRegionShapeKind};
 pub use raf_core::terrain::{TerrainRegionBounds, TerrainRegionShape};
+pub use region::{TerrainPolygonPoint, TerrainRegionDraft, TerrainRegionShapeKind};
 pub use section::TerrainPanelSection;
 pub use tools::{TerrainTool, TerrainToolAvailability, TerrainToolGroup};
 

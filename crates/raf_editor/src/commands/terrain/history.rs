@@ -52,14 +52,8 @@ impl TerrainHistoryRecord {
             .iter()
             .map(TerrainPageDelta::resident_bytes)
             .sum::<usize>()
-            + self
-                .before_manifest
-                .as_ref()
-                .map_or(0, String::len)
-            + self
-                .after_manifest
-                .as_ref()
-                .map_or(0, String::len)
+            + self.before_manifest.as_ref().map_or(0, String::len)
+            + self.after_manifest.as_ref().map_or(0, String::len)
     }
 }
 
@@ -104,15 +98,16 @@ pub fn record_stroke(
     if page_deltas.is_empty() && before_manifest == after_manifest {
         return Err("Terrain history received an empty stroke.".to_string());
     }
-    let mut state = history().lock().map_err(|_| "Terrain history lock is poisoned.".to_string())?;
+    let mut state = history()
+        .lock()
+        .map_err(|_| "Terrain history lock is poisoned.".to_string())?;
     state.redo.clear();
     if let Some(stroke_id) = stroke_id {
         // Search by asset/stroke id, not only the newest record: command
         // execution can be interleaved by hosts/tests while a single editor
         // stroke is still being coalesced.
         if let Some(position) = state.undo.iter().rposition(|record| {
-            record.stroke_id.as_deref() == Some(stroke_id)
-                && record.asset_path == asset_path
+            record.stroke_id.as_deref() == Some(stroke_id) && record.asset_path == asset_path
         }) {
             let last = &mut state.undo[position];
             last.after_manifest = Some(after_manifest);
@@ -168,7 +163,9 @@ pub fn record_operation(
         return Err("Terrain history received an empty operation.".to_string());
     }
     let token = Uuid::new_v4();
-    let mut state = history().lock().map_err(|_| "Terrain history lock is poisoned.".to_string())?;
+    let mut state = history()
+        .lock()
+        .map_err(|_| "Terrain history lock is poisoned.".to_string())?;
     state.undo.push_back(TerrainHistoryRecord {
         token,
         asset_path: asset_path.to_path_buf(),
@@ -191,7 +188,9 @@ pub fn undo(
     token: Option<Uuid>,
     asset_path: Option<&Path>,
 ) -> Result<TerrainHistoryOutcome, String> {
-    let mut state = history().lock().map_err(|_| "Terrain history lock is poisoned.".to_string())?;
+    let mut state = history()
+        .lock()
+        .map_err(|_| "Terrain history lock is poisoned.".to_string())?;
     let position = find_record(&state.undo, token, asset_path)
         .ok_or_else(|| "No terrain undo record matches this asset.".to_string())?;
     let record = state.undo.remove(position).expect("record position");
@@ -205,7 +204,9 @@ pub fn redo(
     token: Option<Uuid>,
     asset_path: Option<&Path>,
 ) -> Result<TerrainHistoryOutcome, String> {
-    let mut state = history().lock().map_err(|_| "Terrain history lock is poisoned.".to_string())?;
+    let mut state = history()
+        .lock()
+        .map_err(|_| "Terrain history lock is poisoned.".to_string())?;
     let position = find_record(&state.redo, token, asset_path)
         .ok_or_else(|| "No terrain redo record matches this asset.".to_string())?;
     let record = state.redo.remove(position).expect("record position");
@@ -218,9 +219,10 @@ pub fn can_undo(asset_path: Option<&Path>) -> bool {
     history()
         .lock()
         .map(|state| {
-            state.undo.iter().any(|record| {
-                asset_path.map_or(true, |asset_path| record.asset_path == asset_path)
-            })
+            state
+                .undo
+                .iter()
+                .any(|record| asset_path.map_or(true, |asset_path| record.asset_path == asset_path))
         })
         .unwrap_or(false)
 }
@@ -229,9 +231,10 @@ pub fn can_redo(asset_path: Option<&Path>) -> bool {
     history()
         .lock()
         .map(|state| {
-            state.redo.iter().any(|record| {
-                asset_path.map_or(true, |asset_path| record.asset_path == asset_path)
-            })
+            state
+                .redo
+                .iter()
+                .any(|record| asset_path.map_or(true, |asset_path| record.asset_path == asset_path))
         })
         .unwrap_or(false)
 }
@@ -279,14 +282,21 @@ fn apply_record(
         };
         match bytes {
             Some(bytes) => {
-                raf_assets::asset_paths::write_atomic(&delta.path, bytes)
-                    .map_err(|error| format!("Cannot restore terrain page '{}': {error}", delta.path.display()))?;
+                raf_assets::asset_paths::write_atomic(&delta.path, bytes).map_err(|error| {
+                    format!(
+                        "Cannot restore terrain page '{}': {error}",
+                        delta.path.display()
+                    )
+                })?;
                 restored_pages += 1;
             }
             None => {
                 if delta.path.is_file() {
                     std::fs::remove_file(&delta.path).map_err(|error| {
-                        format!("Cannot remove terrain page '{}': {error}", delta.path.display())
+                        format!(
+                            "Cannot remove terrain page '{}': {error}",
+                            delta.path.display()
+                        )
                     })?;
                     removed_pages += 1;
                 }
@@ -313,7 +323,11 @@ fn prune(state: &mut TerrainHistoryState) {
     while state.undo.len() > TERRAIN_HISTORY_MAX_RECORDS {
         state.undo.pop_front();
     }
-    let mut total: usize = state.undo.iter().map(TerrainHistoryRecord::resident_bytes).sum();
+    let mut total: usize = state
+        .undo
+        .iter()
+        .map(TerrainHistoryRecord::resident_bytes)
+        .sum();
     while total > TERRAIN_HISTORY_MAX_BYTES && state.undo.len() > 1 {
         if let Some(removed) = state.undo.pop_front() {
             total = total.saturating_sub(removed.resident_bytes());
@@ -364,10 +378,7 @@ pub fn last_scene_outcome(token: Uuid, forward: bool) -> Option<SceneGraph> {
 
 /// Restore a scene snapshot returned by an undo/redo outcome when the command
 /// executor owns the live scene.
-pub fn scene_snapshot_for(
-    token: Uuid,
-    forward: bool,
-) -> Option<SceneGraph> {
+pub fn scene_snapshot_for(token: Uuid, forward: bool) -> Option<SceneGraph> {
     history().lock().ok().and_then(|state| {
         let records = if forward { &state.redo } else { &state.undo };
         records

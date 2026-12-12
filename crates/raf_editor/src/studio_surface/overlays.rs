@@ -145,6 +145,58 @@ pub(crate) fn hub_adopt_overlay(
     hub_dialog_overlay(model, "hub.adopt.overlay", card)
 }
 
+pub(crate) fn hub_ai_missing_overlay(palette: StudioUiPalette, model: &HubSurfaceModel) -> UiNode {
+    let tokens = hub_tokens(palette);
+    let card = hub_dialog_card(palette, "hub.ai-missing.card", 560.0)
+        .with_accessibility_label_key("app.hub_no_ai_title")
+        .with_child(
+            UiNode::new("hub.ai-missing.title", UiNodeKind::Label)
+                .with_text_key("app.hub_no_ai_title")
+                .with_text_style(UiTextStyle::panel_title(tokens.text))
+                .with_layout(UiLayout::fit_content()),
+        )
+        .with_child(
+            UiNode::new("hub.ai-missing.body", UiNodeKind::Label)
+                .with_text_key("app.hub_no_ai_body")
+                .with_text_style(UiTextStyle::body(tokens.text_muted))
+                .with_text_overflow(raf_ui::UiTextOverflow::Wrap)
+                .with_layout(UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)),
+        )
+        .with_child(
+            UiNode::new("hub.ai-missing.actions", UiNodeKind::Toolbar)
+                .with_layout(UiLayout {
+                    flow: UiFlow::Row,
+                    justify_content: UiJustify::End,
+                    gap: 8.0,
+                    ..UiLayout::fit_content()
+                })
+                .with_child(hub_command_button(
+                    "hub.ai-missing.cancel",
+                    "app.cancel",
+                    "hub.create.ai-cancel",
+                    110.0,
+                    32.0,
+                    "hub-project-menu",
+                ))
+                .with_child(hub_command_button(
+                    "hub.ai-missing.configure",
+                    "app.hub_configure_model",
+                    "hub.create.ai-configure",
+                    170.0,
+                    32.0,
+                    "hub-project-menu",
+                ))
+                .with_child(hub_dialog_primary_button(
+                    palette,
+                    "hub.ai-missing.continue",
+                    "app.hub_continue_without_agent",
+                    "hub.create.ai-continue",
+                    210.0,
+                )),
+        );
+    hub_dialog_overlay(model, "hub.ai-missing.overlay", card)
+}
+
 pub(crate) fn hub_open_error_overlay(
     palette: StudioUiPalette,
     model: &HubSurfaceModel,

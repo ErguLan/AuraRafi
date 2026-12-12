@@ -423,3 +423,40 @@ captures as project evidence. It never starts Play or Runtime.
 
 See [AGENT_CLI_MCP_EXPANSION.md](AGENT_CLI_MCP_EXPANSION.md) for the architecture
 and the v0.12 headless-core plan.
+
+## Portable client setup and modeling
+
+```text
+raf mcp config --format json
+raf mcp config --format toml --attach "PROJECT_PATH"
+raf mcp config --format servers-json
+raf mcp config --format bundle
+```
+
+These print settings for review, leaving client files untouched. Use JSON
+for an mcpServers map, TOML for mcp_servers, or servers-json for a servers
+map. Default stdio uses the current executable and dynamic editor discovery.
+With multiple editors, select a project explicitly. A fixed attachment needs
+a live endpoint. Refresh tools after attaching.
+
+For local HTTP clients, set a private random ASCII token of at least 24
+characters in RAF_MCP_TOKEN for both processes. The optional adapter uses
+Python 3 and its standard library. The endpoint accepts authenticated POSTs
+on loopback. Add an exact trusted browser origin with --origin only if needed.
+
+```text
+raf mcp http --port 8765 --token-env RAF_MCP_TOKEN
+raf mcp config --format toml --url http://127.0.0.1:8765/mcp
+raf mcp config --format json --url http://127.0.0.1:8765/mcp
+```
+
+JSON HTTP configuration requires a client with environment interpolation
+in headers. TOML uses bearer_token_env_var. Each initialized session owns
+one stdio process. Keep the returned Mcp-Session-Id and use DELETE to close.
+This adapter does not expose a public server or provide remote sign-in.
+
+Read raf://modeling or request the raf_model_authoring prompt with a request
+argument. Inspect assets and scene state, preview proposed writes, then use
+the confirmed revision. Use raf_mesh_inspect before and after edits. Re-select
+regions whenever topology changes. See [model authoring](MODEL_AUTHORING.md)
+for import, surface finishing, job status and visual acceptance.

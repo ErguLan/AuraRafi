@@ -445,7 +445,15 @@ impl UiSurfaceCompilationCache {
             (Arc::clone(&cached.draw_list), cached.draw_list_revision)
         } else {
             let paint_started = Instant::now();
-            session.sync_resolved_text(&frame, &resolved_text);
+            if !Arc::ptr_eq(&frame, &cached_frame)
+                && frame.text_requests != cached_frame.text_requests
+            {
+                let measured_writes = session.text_atlas.dirty_region();
+                session.sync_resolved_text(&frame, &resolved_text);
+                // Both passes belong to one paint. Keep the glyph writes from
+                // measurement when the final layout also changes its requests.
+                session.text_atlas.merge_frame_writes(measured_writes);
+            }
             let draw_list = Arc::new(self.regional_paint.build(
                 surface,
                 &frame,

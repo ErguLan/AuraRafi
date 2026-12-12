@@ -9,12 +9,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use raf_ai::agent_history::{AgentHistory, AgentHistoryWriter};
+use raf_ai::agent_history::{AgentHistory, AgentHistoryWriter, AgentPrompt};
 use raf_ai::agent_runtime::{
     AgentRuntime, AgentStatus, AgentToolResult, ToolExecutionMode, ToolExecutor,
 };
 use raf_ai::chat::ChatMessage;
-use raf_ai::model_capabilities::{vision_support, VisionSupport};
 use raf_ai::openai_client::{OpenAiConfig, OpenAiTool};
 use raf_ai::provider::{AgentMode, AiProvider, AiProviderConfig};
 use raf_core::config::EngineSettings;
@@ -41,9 +40,13 @@ struct ConversationRun {
     routes: HashMap<String, AgentToolRoute>,
     prompt: String,
     draft: String,
-    submission: Option<String>,
+    submission: Option<AgentPrompt>,
     dock_context: Option<serde_json::Value>,
     dock_question: bool,
+    draft_capture: bool,
+    draft_selection: bool,
+    crop_target: Option<String>,
+    crop_spec: String,
     runtime_key: Option<RuntimeKey>,
     selected_model: String,
     decision: Option<AgentDecision>,
@@ -104,12 +107,18 @@ pub struct AgentPanel {
     pub(crate) dock_classic: bool,
     pub(crate) dock_question: bool,
     pub(crate) dock_context: Option<serde_json::Value>,
+    pub(crate) attachment_menu: bool,
+    pub(crate) crop_target: Option<String>,
+    pub(crate) crop_spec: String,
+    pub(crate) draft_capture: bool,
+    pub(crate) draft_selection: bool,
     pub new_model_id: String,
     pub new_model_error: Option<String>,
     pub open_settings_requested: bool,
     pub settings_changed: bool,
     pub(crate) attach_restart_requested: bool,
     pub(crate) attach_copy_feedback_at: Option<Instant>,
+    pub(crate) question_custom: String,
     pub(crate) model_menu_open: bool,
     pub(crate) mode_menu_open: bool,
     pub(crate) add_model_open: bool,
@@ -127,7 +136,8 @@ pub struct AgentPanel {
     runtime_key: Option<RuntimeKey>,
     external_studio_enabled: bool,
     system_prompt: String,
-    pending_submission: Option<String>,
+    pending_submission: Option<AgentPrompt>,
+    image_attachment_limit: Option<usize>,
     last_saved_message_count: usize,
     history_writer: AgentHistoryWriter,
     parked_runs: HashMap<String, ConversationRun>,
@@ -165,6 +175,11 @@ impl Default for AgentPanel {
             selected_model: MODEL_SENTINEL.to_string(),
             sidebar_open: true,
             dock_classic: false,
+            attachment_menu: false,
+            crop_target: None,
+            crop_spec: String::new(),
+            draft_capture: false,
+            draft_selection: false,
             dock_question: false,
             dock_context: None,
             runtime_captures: AgentRuntimeCaptures::default(),
@@ -174,6 +189,7 @@ impl Default for AgentPanel {
             settings_changed: false,
             attach_restart_requested: false,
             attach_copy_feedback_at: None,
+            question_custom: String::new(),
             model_menu_open: false,
             mode_menu_open: false,
             add_model_open: false,
@@ -192,6 +208,7 @@ impl Default for AgentPanel {
             external_studio_enabled: false,
             system_prompt: String::new(),
             pending_submission: None,
+            image_attachment_limit: None,
             last_saved_message_count: 0,
             history_writer: AgentHistoryWriter::new(),
             parked_runs: HashMap::new(),
@@ -251,6 +268,7 @@ impl AgentPanel {
         _catalog: &CommandCatalog,
     ) -> AgentReadiness {
         self.language = settings.language;
+        self.image_attachment_limit = (settings.agent_max_image_attachments > 0).then_some(settings.agent_max_image_attachments as usize);
         self.show_reasoning = settings.agent_show_reasoning;
         if settings.agent_openai_use_plan && settings.default_ai_provider == AiProvider::OpenAI {
             raf_ai::chatgpt_auth::ensure_models_requested();
@@ -331,6 +349,7 @@ impl AgentPanel {
         self.ensure_project_history(project);
         self.poll_media();
         self.ensure_runtime_config(settings);
+        self.runtime.set_language(self.language);
         if let Some(session) = self.history.active_session() {
             self.runtime.client.set_session_id(&session.id);
         }
@@ -399,6 +418,10 @@ impl AgentPanel {
             || self.catalog_pending
             || self.opening
             || self.pending_submission.is_some()
+            || self.history.sessions.iter().any(|session| {
+                !session.queue_paused && !session.queued_prompts.is_empty()
+            })
+            || self.draft_capture || self.draft_selection
             || self.decision.is_some()
             || self.runtime.status == AgentStatus::Thinking
             || (self.save_error.is_none() && self.runtime.status.needs_continuous_frame())
@@ -419,6 +442,8 @@ impl AgentPanel {
         self.media_job.is_some()
             || self.opening
             || self.pending_submission.is_some()
+            || self.has_queued_prompt()
+            || self.draft_capture || self.draft_selection
             || self.decision.is_some()
             || self.runtime.status == AgentStatus::Thinking
             || (self.save_error.is_none() && self.runtime.status.needs_continuous_frame())
@@ -492,19 +517,88 @@ impl AgentPanel {
         provider.model.clone()
     }
 
-    /// Automatic image-input policy. Only a model family known to be text-only
-    /// withholds pixels; the attachment itself is always kept as project
-    /// evidence and unknown models are attempted.
-    #[allow(dead_code)]
-    pub(crate) fn vision_support(&self, settings: &EngineSettings) -> VisionSupport {
-        self.effective_provider(settings)
-            .map(|provider| vision_support(&self.effective_model(provider)))
-            .unwrap_or(VisionSupport::Unknown)
-    }
-
     pub(crate) fn apply_action(&mut self, action: AgentAction, settings: &mut EngineSettings) {
         match action {
             AgentAction::PasteImage => self.paste_image(settings),
+            AgentAction::ToggleAttachmentMenu => self.attachment_menu = !self.attachment_menu,
+            AgentAction::PickAttachment => {
+                self.attachment_menu = false;
+                if let Some(path) = crate::folder_picker::pick_agent_image_file(
+                    &t("agent.media.file_picker_title", self.language),
+                    &t("agent.media.file_picker_filter", self.language),
+                ) {
+                    self.attach_files(vec![path], settings);
+                }
+            }
+            AgentAction::CaptureAttachment => {
+                self.attachment_menu = false;
+                self.draft_capture = true;
+            }
+            AgentAction::AttachSelection => {
+                self.attachment_menu = false;
+                self.draft_selection = true;
+            }
+            AgentAction::QueuePrompt => self.queue_prompt(settings, false),
+            AgentAction::SteerPrompt => self.queue_prompt(settings, true),
+            AgentAction::TakeQueuedPrompt => self.take_queued_prompt(),
+            AgentAction::ResumeQueue => {
+                if let Some(session) = self.history.active_session_mut() {
+                    session.queue_paused = false;
+                }
+                self.enqueue_history_snapshot();
+            }
+            AgentAction::RecoverImages => {
+                if let Some(message) = self.runtime.messages.iter().rev()
+                    .find(|message| {
+                        message.role == raf_ai::chat::MessageRole::User
+                            && !message.images.is_empty()
+                    })
+                {
+                    if let Some(session) = self.history.active_session_mut() {
+                        for image in &message.images {
+                            if !session.draft_images.iter().any(|item| item.file == image.file) {
+                                session.draft_images.push(image.clone());
+                            }
+                        }
+                    }
+                    if self.input_text.is_empty() {
+                        self.input_text = message.content.clone();
+                    }
+                    self.visual_revision = self.visual_revision.wrapping_add(1);
+                    self.persist_history();
+                    self.enqueue_history_snapshot();
+                }
+            }
+            AgentAction::InsertImageReference(file, selection) => {
+                if self.history.active_session().is_some_and(|session| {
+                    session.draft_images.iter().any(|image| image.file == file)
+                }) {
+                    let mut inserted = raf_ai::chat_media::reference_token(&file);
+                    let bytes = |index| self.input_text.char_indices().nth(index)
+                        .map_or(self.input_text.len(), |(byte, _)| byte);
+                    let range = selection.map(|range| bytes(range.start)..bytes(range.end))
+                        .unwrap_or(self.input_text.len()..self.input_text.len());
+                    if self.input_text[..range.start].chars().next_back().is_some_and(|c| !c.is_whitespace()) {
+                        inserted.insert(0, ' ');
+                    }
+                    if !self.input_text[range.end..].starts_with(char::is_whitespace) {
+                        inserted.push(' ');
+                    }
+                    self.input_text.replace_range(range, &inserted);
+                    self.visual_revision = self.visual_revision.wrapping_add(1);
+                    self.persist_history();
+                }
+            }
+            AgentAction::SelectCrop(file) => {
+                self.crop_target = (self.crop_target.as_deref() != Some(&file)).then_some(file);
+                self.crop_spec.clear();
+                self.visual_revision = self.visual_revision.wrapping_add(1);
+            }
+            AgentAction::SetCrop(value) => {
+                self.crop_spec = value;
+                self.visual_revision = self.visual_revision.wrapping_add(1);
+            }
+            AgentAction::ApplyCrop => self.apply_crop(settings),
             AgentAction::RefreshModelCatalog => {
                 match settings.default_ai_provider {
                     AiProvider::OpenAI if settings.agent_openai_use_plan => {
@@ -693,6 +787,9 @@ impl AgentPanel {
                 self.add_model_open = false;
             }
             AgentAction::SetMode(mode) => {
+                if let Some(session) = self.history.active_session_mut() {
+                    session.draft_mode = None;
+                }
                 if settings.agent_mode != mode {
                     settings.agent_mode = mode;
                     self.settings_changed = true;
@@ -744,7 +841,13 @@ impl AgentPanel {
                 self.model_menu_open = false;
                 self.visual_revision = self.visual_revision.wrapping_add(1);
             }
-            AgentAction::OpenSettings => self.open_settings_requested = true,
+            AgentAction::OpenSettings | AgentAction::ConfigureProvider => {
+                self.model_menu_open = false;
+                self.mode_menu_open = false;
+                self.add_model_open = false;
+                self.open_settings_requested = true;
+                self.visual_revision = self.visual_revision.wrapping_add(1);
+            }
             AgentAction::RestartAttach => self.attach_restart_requested = true,
             AgentAction::CopyAttachSetup => {
                 if crate::attach_status::copy_setup_to_clipboard().is_ok() {
@@ -757,6 +860,41 @@ impl AgentPanel {
                 self.settings_changed = true;
                 self.visual_revision = self.visual_revision.wrapping_add(1);
             }
+            AgentAction::AnswerQuestion(index, id) => {
+                if let Some(question) = self.runtime.pending_question.clone() {
+                    if question.id == id {
+                        if let Some(option) = question.options.get(index) {
+                            if self.runtime.answer_question(option.value.clone()) {
+                                self.question_custom.clear();
+                                self.visual_revision = self.visual_revision.wrapping_add(1);
+                            }
+                        }
+                    }
+                }
+            }
+            AgentAction::SetQuestionAnswer(value) => {
+                self.question_custom = value;
+                self.visual_revision = self.visual_revision.wrapping_add(1);
+            }
+            AgentAction::SubmitQuestionAnswer => {
+                let answer = self.question_custom.trim().to_string();
+                if !answer.is_empty() && self.runtime.answer_question(answer) {
+                    self.question_custom.clear();
+                    self.visual_revision = self.visual_revision.wrapping_add(1);
+                }
+            }
+            AgentAction::DismissQuestion(id) => {
+                if self
+                    .runtime
+                    .pending_question
+                    .as_ref()
+                    .is_some_and(|question| question.id == id)
+                    && self.runtime.dismiss_question()
+                {
+                    self.question_custom.clear();
+                    self.visual_revision = self.visual_revision.wrapping_add(1);
+                }
+            }
             AgentAction::DismissToolCallWarning => self.dismiss_tool_call_warning(),
             AgentAction::Submit => {
                 self.queue_submission(settings);
@@ -766,10 +904,15 @@ impl AgentPanel {
                 self.queue_submission(settings);
             }
             AgentAction::Stop => {
+                if let Some(session) = self.history.active_session_mut() {
+                    session.queue_paused = !session.queued_prompts.is_empty();
+                }
                 self.runtime.cancel();
+                self.question_custom.clear();
                 self.runtime_captures = AgentRuntimeCaptures::default();
                 self.last_status = AgentStatus::Done;
                 self.persist_history();
+                self.enqueue_history_snapshot();
             }
             AgentAction::Approve => {
                 self.decision = Some(AgentDecision::ApproveAll);
@@ -862,6 +1005,7 @@ impl AgentPanel {
         self.model_menu_open = false;
         self.mode_menu_open = false;
         self.add_model_open = false;
+        self.attachment_menu = false;
         self.new_model_error = None;
     }
 
@@ -873,10 +1017,9 @@ impl AgentPanel {
         self.media_job.is_some()
     }
 
-    fn paste_image(&mut self, _settings: &EngineSettings) {
+    fn paste_image(&mut self, settings: &EngineSettings) {
         if self.media_job.is_some()
             || self.pending_submission.is_some()
-            || self.runtime.status.blocks_input()
         {
             return;
         }
@@ -889,21 +1032,48 @@ impl AgentPanel {
         let Some(session) = self.history.active_session() else {
             return;
         };
-        if session.draft_images.len() >= raf_ai::chat_media::MAX_IMAGES {
+        if settings.agent_max_image_attachments > 0
+            && session.draft_images.len() >= settings.agent_max_image_attachments as usize
+        {
             self.media_error = Some(t("agent.media.too_many", self.language));
             self.visual_revision = self.visual_revision.wrapping_add(1);
             return;
         }
         self.media_error = None;
-        self.media_job = Some((session.id.clone(), crate::agent_media::clipboard_job(root)));
+        self.media_job = Some((session.id.clone(), crate::agent_media::clipboard_job(root, settings.agent_attachment_image_edge)));
         self.visual_revision = self.visual_revision.wrapping_add(1);
     }
 
-    fn attach_files(&mut self, files: Vec<std::path::PathBuf>, _settings: &EngineSettings) {
+    fn apply_crop(&mut self, settings: &EngineSettings) {
+        let Some(root) = self.loaded_project_path.clone() else { return };
+        let Some(file) = self.crop_target.clone() else { return };
+        let Some(session) = self.history.active_session() else { return };
+        if self.media_job.is_some() || !session.draft_images.iter().any(|image| image.file == file) {
+            return;
+        }
+        if settings.agent_max_image_attachments > 0
+            && session.draft_images.len() >= settings.agent_max_image_attachments as usize
+        {
+            self.set_attachment_error("agent.media.too_many");
+            return;
+        }
+        let rect = self.crop_spec.split(',').map(|part| part.trim().parse::<u32>())
+            .collect::<Result<Vec<_>, _>>().ok().and_then(|values| <[u32; 4]>::try_from(values).ok());
+        let Some(rect) = rect else {
+            self.set_attachment_error("agent.media.crop_invalid");
+            return;
+        };
+        self.crop_target = None;
+        self.crop_spec.clear();
+        self.media_error = None;
+        self.media_job = Some((session.id.clone(), crate::agent_media::crop_job(root, file, rect)));
+        self.visual_revision = self.visual_revision.wrapping_add(1);
+    }
+
+    fn attach_files(&mut self, files: Vec<std::path::PathBuf>, settings: &EngineSettings) {
         if files.is_empty()
             || self.media_job.is_some()
             || self.pending_submission.is_some()
-            || self.runtime.status.blocks_input()
         {
             return;
         }
@@ -913,7 +1083,9 @@ impl AgentPanel {
         let Some(root) = self.loaded_project_path.clone() else {
             return;
         };
-        let error = if files.len() + session.draft_images.len() > raf_ai::chat_media::MAX_IMAGES {
+        let error = if settings.agent_max_image_attachments > 0
+            && files.len() + session.draft_images.len() > settings.agent_max_image_attachments as usize
+        {
             Some("agent.media.too_many")
         } else {
             None
@@ -924,7 +1096,7 @@ impl AgentPanel {
             self.media_error = None;
             self.media_job = Some((
                 session.id.clone(),
-                crate::agent_media::files_job(root, files),
+                crate::agent_media::files_job(root, files, settings.agent_attachment_image_edge),
             ));
         }
         self.visual_revision = self.visual_revision.wrapping_add(1);
@@ -957,31 +1129,151 @@ impl AgentPanel {
         }
     }
 
-    fn queue_submission(&mut self, _settings: &EngineSettings) {
-        let content = self.input_text.trim().to_string();
-        let has_images = self
-            .history
-            .active_session_mut()
-            .is_some_and(|s| !s.draft_images.is_empty());
-        if (content.is_empty() && !has_images)
-            || self.runtime.status.blocks_input()
-            || self.media_job.is_some()
-        {
+    fn queue_submission(&mut self, settings: &EngineSettings) {
+        if self.runtime.status.blocks_input() || self.pending_submission.is_some() {
             return;
+        }
+        self.pending_submission = self.take_prompt(settings, false);
+    }
+
+    fn take_prompt(&mut self, settings: &EngineSettings, steer: bool) -> Option<AgentPrompt> {
+        if self.media_job.is_some() || self.draft_capture || self.draft_selection {
+            return None;
+        }
+        let session = self.history.active_session_mut()?;
+        let text = self.input_text.trim().to_string();
+        if text.is_empty() && session.draft_images.is_empty() {
+            return None;
         }
         self.input_text.clear();
         self.media_error = None;
-        self.pending_submission = Some(content);
         self.visual_revision = self.visual_revision.wrapping_add(1);
+        let mut images = std::mem::take(&mut session.draft_images);
+        if let (Some(file), Some(root)) = (&self.evidence_pinned, &self.loaded_project_path) {
+            if !images.iter().any(|image| image.file == *file) {
+                if let Ok(path) = raf_ai::chat_media::project_image_path(root, file) {
+                    if let Ok((width, height)) = image::image_dimensions(path) {
+                        images.push(raf_ai::chat_media::ChatImage { file: file.clone(), width, height });
+                    }
+                }
+            }
+        }
+        let restored_mode = session.draft_mode.take();
+        Some(AgentPrompt {
+            text,
+            images,
+            selection: self.dock_context.take().or(session.draft_selection.take()),
+            mode: if std::mem::take(&mut self.dock_question) {
+                AgentMode::Inspect
+            } else {
+                restored_mode.unwrap_or(settings.agent_mode)
+            },
+            steer,
+        })
+    }
+
+    fn queue_prompt(&mut self, settings: &EngineSettings, steer: bool) {
+        if !self.runtime.status.blocks_input() {
+            self.queue_submission(settings);
+            return;
+        }
+        let Some(prompt) = self.take_prompt(settings, steer) else { return };
+        if let Some(session) = self.history.active_session_mut() {
+            session.queued_prompts.push(prompt);
+        }
+        self.persist_history();
+        self.enqueue_history_snapshot();
+    }
+
+    fn take_queued_prompt(&mut self) {
+        let Some(session) = self.history.active_session_mut() else { return };
+        if !self.input_text.is_empty() || !session.draft_images.is_empty() {
+            return;
+        }
+        if let Some(prompt) = session.queued_prompts.pop() {
+            if session.queued_prompts.is_empty() {
+                session.queue_paused = false;
+            }
+            self.input_text = prompt.text;
+            session.draft_images = prompt.images;
+            self.dock_context = None;
+            self.dock_question = false;
+            session.draft_selection = prompt.selection;
+            session.draft_mode = Some(prompt.mode);
+            self.visual_revision = self.visual_revision.wrapping_add(1);
+            self.persist_history();
+            self.enqueue_history_snapshot();
+        }
+    }
+
+    pub(crate) fn has_queued_prompt(&self) -> bool {
+        self.history.active_session().is_some_and(|session| {
+            !session.queue_paused && !session.queued_prompts.is_empty()
+        })
+    }
+
+    pub(crate) fn promote_queued_prompt(&mut self, tool_in_flight: bool) {
+        if tool_in_flight || self.pending_submission.is_some() {
+            return;
+        }
+        let Some(session) = self.history.active_session_mut() else { return };
+        if session.queue_paused {
+            return;
+        }
+        let index = if self.runtime.status.blocks_input() {
+            session.queued_prompts.iter().position(|prompt| prompt.steer)
+        } else {
+            (!session.queued_prompts.is_empty()).then_some(0)
+        };
+        if let Some(index) = index {
+            let prompt = session.queued_prompts.remove(index);
+            if self.runtime.status.blocks_input() {
+                self.runtime.redirect_at_boundary();
+            }
+            self.pending_submission = Some(prompt);
+            self.visual_revision = self.visual_revision.wrapping_add(1);
+            self.enqueue_history_snapshot();
+        }
     }
 
     pub(crate) fn open_dock_selection(&mut self, context: serde_json::Value) {
         self.dock_classic = false;
-        if !self.runtime.status.blocks_input() && self.pending_submission.is_none() {
+        if self.pending_submission.is_none() {
             self.dock_context = Some(context);
         }
         self.close_menus();
         self.visual_revision = self.visual_revision.wrapping_add(1);
+    }
+
+    pub(crate) fn set_attachment_error(&mut self, key: &str) {
+        self.media_error = Some(t(key, self.language));
+        self.visual_revision = self.visual_revision.wrapping_add(1);
+    }
+
+    pub(crate) fn attach_capture_result(&mut self, result: Result<AgentToolResult, String>, settings: &EngineSettings) {
+        let images = result.ok().filter(|result| result.ok)
+            .and_then(|result| result.data.get("visual_evidence").cloned())
+            .and_then(|images| images.as_array().cloned()).unwrap_or_default();
+        if images.is_empty() {
+            self.set_attachment_error("agent.media.capture_failed");
+            return;
+        }
+        if let Some(session) = self.history.active_session_mut() {
+            for image in images.into_iter().filter_map(|value| serde_json::from_value::<raf_ai::chat_media::ChatImage>(value).ok()) {
+                if settings.agent_max_image_attachments > 0
+                    && session.draft_images.len() >= settings.agent_max_image_attachments as usize
+                {
+                    self.set_attachment_error("agent.media.too_many");
+                    return;
+                }
+                if !session.draft_images.iter().any(|item| item.file == image.file) {
+                    session.draft_images.push(image);
+                }
+            }
+            self.media_error = None;
+            self.visual_revision = self.visual_revision.wrapping_add(1);
+            self.enqueue_history_snapshot();
+        }
     }
 
     pub(crate) fn start_pending_run(
@@ -992,13 +1284,13 @@ impl AgentPanel {
         mode: AgentMode,
         _viewport_available: bool,
     ) {
-        let Some(content) = self.pending_submission.take() else {
+        let Some(AgentPrompt { text: content, images, selection, mode: submitted_mode, .. }) = self.pending_submission.take() else {
             return;
         };
-        let mode = if std::mem::take(&mut self.dock_question) {
-            AgentMode::Inspect
-        } else {
-            mode
+        let mode = match (submitted_mode, mode) {
+            (AgentMode::Inspect, _) | (_, AgentMode::Inspect) => AgentMode::Inspect,
+            (AgentMode::Plan, _) | (_, AgentMode::Plan) => AgentMode::Plan,
+            _ => AgentMode::Active,
         };
         let continuation = ["continue", "continua", "continúa", "sigue", "termina"]
             .iter()
@@ -1030,19 +1322,20 @@ impl AgentPanel {
         self.tools = pack.tools;
         self.tool_routes = pack.routes;
         self.system_prompt = build_agent_system_prompt(snapshot, mode.label(), self.language);
-        if let Some(context) = self.dock_context.take() {
+        if let Some(context) = selection {
             self.system_prompt.push_str(&format!(
                 "\nViewport selection at composer open: {context}. Resolve these UUIDs in the active document before using them. If a target disappeared, report it explicitly."
             ));
         }
-        let contract = build_agent_contract(
-            self.loaded_project_path.as_deref(),
-            project_type,
-            &content,
-        );
+        let contract =
+            build_agent_contract(self.loaded_project_path.as_deref(), project_type, &content);
         if !contract.is_empty() {
             self.system_prompt.push_str("\n\n");
             self.system_prompt.push_str(&contract);
+        }
+        if let Some(build_contract) = self.runtime.build_contract_prompt(self.language) {
+            self.system_prompt.push_str("\n\n");
+            self.system_prompt.push_str(&build_contract);
         }
         if let Some(note) = dropped_tools_note {
             self.system_prompt.push_str("\n\n");
@@ -1065,40 +1358,10 @@ impl AgentPanel {
             AgentMode::Plan => ToolExecutionMode::Preview,
             AgentMode::Active => ToolExecutionMode::Apply,
         };
-        if let (Some(pinned), Some(root)) = (
-            self.evidence_pinned.clone(),
-            self.loaded_project_path.clone(),
-        ) {
-            if let Ok(root) = root.canonicalize() {
-                let candidate = root.join(&pinned);
-                if let Ok(path) = candidate.canonicalize() {
-                    if path.starts_with(&root) {
-                        if let Ok((width, height)) = image::image_dimensions(&path) {
-                            if let Some(session) = self.history.active_session_mut() {
-                                if session.draft_images.len() < raf_ai::chat_media::MAX_IMAGES
-                                    && !session
-                                        .draft_images
-                                        .iter()
-                                        .any(|image| image.file == pinned)
-                                {
-                                    session.draft_images.push(raf_ai::chat_media::ChatImage {
-                                        file: pinned,
-                                        width,
-                                        height,
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let images = self
-            .history
-            .active_session_mut()
-            .map(|s| std::mem::take(&mut s.draft_images))
-            .unwrap_or_default();
+        self.runtime.build_contract.reset_reminders();
         self.runtime.media_root = self.loaded_project_path.clone();
+        self.runtime.image_attachment_limit = self.image_attachment_limit;
+        self.runtime.vision_provider = self.runtime_key.as_ref().map(|key| key.provider.display_name().to_string()).unwrap_or_default();
         self.runtime
             .start_run_with_images(&content, images, &self.tools, execution_mode);
         self.sync_execution_permissions(mode);
@@ -1179,6 +1442,7 @@ impl AgentPanel {
             return;
         }
         let messages = self.runtime.messages.clone();
+        let build_contract = self.runtime.build_contract.clone();
         self.runtime.cancel();
         self.runtime = AgentRuntime::new(OpenAiConfig {
             base_url: if key.chatgpt_plan {
@@ -1200,6 +1464,7 @@ impl AgentPanel {
             streaming: key.streaming,
         });
         self.runtime.messages = messages;
+        self.runtime.build_contract = build_contract;
         self.runtime_captures = AgentRuntimeCaptures::default();
         self.runtime.set_run_limits(
             128,
@@ -1245,7 +1510,12 @@ impl AgentPanel {
     }
 
     pub(crate) fn select_session_by_id(&mut self, id: &str) {
-        if let Some(index) = self.history.sessions.iter().position(|session| session.id == id) {
+        if let Some(index) = self
+            .history
+            .sessions
+            .iter()
+            .position(|session| session.id == id)
+        {
             if self.history.active_index != Some(index) {
                 self.select_session(index);
             }
@@ -1271,6 +1541,10 @@ impl AgentPanel {
             self.pending_submission = run.submission;
             self.dock_context = run.dock_context;
             self.dock_question = run.dock_question;
+            self.draft_capture = run.draft_capture;
+            self.draft_selection = run.draft_selection;
+            self.crop_target = run.crop_target;
+            self.crop_spec = run.crop_spec;
             self.runtime_key = run.runtime_key;
             self.selected_model = run.selected_model;
             self.decision = run.decision;
@@ -1293,11 +1567,16 @@ impl AgentPanel {
             .map(|session| session.messages.clone())
             .unwrap_or_default();
         self.runtime = AgentRuntime::new(self.runtime.client.config.clone());
+        self.runtime.build_contract = self.history.sessions[index].build_contract.clone();
         self.tool_call_warning_dismissed = false;
         self.runtime.messages = messages;
         self.runtime_captures = AgentRuntimeCaptures::default();
         self.dock_context = None;
         self.dock_question = false;
+        self.draft_capture = false;
+        self.draft_selection = false;
+        self.crop_target = None;
+        self.crop_spec.clear();
         self.runtime.set_system_prompt(self.system_prompt.clone());
         self.input_text = self.history.sessions[index].draft.clone();
         self.last_status = AgentStatus::Done;
@@ -1380,16 +1659,21 @@ impl AgentPanel {
         let task_changed = task != session.last_task;
         let receipt_changed = session.saved_revision != self.saved_revision;
         let draft_changed = session.draft != self.input_text;
+        let contract_changed = session.build_contract != self.runtime.build_contract;
         if !messages_changed
             && !title_changed
             && !task_changed
             && !receipt_changed
             && !draft_changed
+            && !contract_changed
         {
             return;
         }
         if draft_changed {
             session.draft = self.input_text.clone();
+        }
+        if contract_changed {
+            session.build_contract = self.runtime.build_contract.clone();
         }
         session.saved_revision = self.saved_revision;
         if task_changed {
@@ -1435,6 +1719,10 @@ impl AgentPanel {
             submission: self.pending_submission.take(),
             dock_context: self.dock_context.take(),
             dock_question: std::mem::take(&mut self.dock_question),
+            draft_capture: std::mem::take(&mut self.draft_capture),
+            draft_selection: std::mem::take(&mut self.draft_selection),
+            crop_target: self.crop_target.take(),
+            crop_spec: std::mem::take(&mut self.crop_spec),
             runtime_key: self.runtime_key.take(),
             selected_model: self.selected_model.clone(),
             decision: self.decision.take(),
@@ -1466,7 +1754,7 @@ impl AgentPanel {
                         || run.submission.is_some()
                         || run.decision.is_some()
                 });
-                (selected == Some(index) || running).then_some(index)
+                (selected == Some(index) || running || (!session.queue_paused && !session.queued_prompts.is_empty())).then_some(index)
             })
             .collect();
         for index in indices {
@@ -1500,7 +1788,12 @@ impl AgentPanel {
             .collect()
     }
 
-    pub(crate) fn owns_pending_call(&self, conversation: &str, task: Option<raf_core::AgentTaskId>, call_id: &str) -> bool {
+    pub(crate) fn owns_pending_call(
+        &self,
+        conversation: &str,
+        task: Option<raf_core::AgentTaskId>,
+        call_id: &str,
+    ) -> bool {
         let runtime = if self.loaded_conversation.as_deref() == Some(conversation) {
             &self.runtime
         } else if let Some(run) = self.parked_runs.get(conversation) {
@@ -1509,7 +1802,10 @@ impl AgentPanel {
             return false;
         };
         runtime.task_id() == task
-            && runtime.pending_calls.iter().any(|call| call.id == call_id && call.result.is_none())
+            && runtime
+                .pending_calls
+                .iter()
+                .any(|call| call.id == call_id && call.result.is_none())
     }
 
     pub(crate) fn session_is_running(&self, index: usize) -> bool {
@@ -1586,6 +1882,10 @@ impl AgentPanel {
     pub(crate) fn cancel_all(&mut self) {
         self.visit_runs(|panel| {
             panel.pending_submission = None;
+            if let Some(session) = panel.history.active_session_mut() {
+                session.queued_prompts.clear();
+            }
+            panel.enqueue_history_snapshot();
             panel.decision = None;
             panel.opening = false;
             panel.runtime.cancel();
@@ -1634,6 +1934,19 @@ fn fallback_session_title(content: &str) -> String {
 #[allow(dead_code)]
 pub(crate) enum AgentAction {
     AttachFiles(Vec<std::path::PathBuf>),
+    ToggleAttachmentMenu,
+    PickAttachment,
+    CaptureAttachment,
+    AttachSelection,
+    QueuePrompt,
+    SteerPrompt,
+    TakeQueuedPrompt,
+    ResumeQueue,
+    RecoverImages,
+    InsertImageReference(String, Option<std::ops::Range<usize>>),
+    SelectCrop(String),
+    SetCrop(String),
+    ApplyCrop,
     RefreshModelCatalog,
     OpenPlanUsage,
     CycleReasoning,
@@ -1656,9 +1969,14 @@ pub(crate) enum AgentAction {
     SetNewModelId(String),
     AddModel,
     OpenSettings,
+    ConfigureProvider,
     RestartAttach,
     CopyAttachSetup,
     ToggleAttach,
+    AnswerQuestion(usize, String),
+    SetQuestionAnswer(String),
+    SubmitQuestionAnswer,
+    DismissQuestion(String),
     DismissToolCallWarning,
     Submit,
     Resume,
@@ -1685,6 +2003,7 @@ fn messages_equal(left: &[ChatMessage], right: &[ChatMessage]) -> bool {
                 && left.role == right.role
                 && left.content == right.content
                 && left.images == right.images
+                && left.image_delivery == right.image_delivery
                 && left.reasoning == right.reasoning
                 && left.tool_calls == right.tool_calls
         })
@@ -1716,8 +2035,35 @@ mod tests {
     }
 
     #[test]
+    fn harness_queued_prompt_restores_original_images_selection_and_mode() {
+        let mut panel = AgentPanel::default();
+        panel.history.start_session("Queued");
+        panel.runtime.status = AgentStatus::Thinking;
+        let settings = EngineSettings { agent_mode: AgentMode::Plan, ..EngineSettings::default() };
+        let selection = serde_json::json!({"entity_uuids":["original"]});
+        panel.dock_context = Some(selection.clone());
+        panel.input_text = "Use this reference".into();
+        panel.history.active_session_mut().unwrap().draft_images.push(
+            raf_ai::chat_media::ChatImage { file: "reference.png".into(), width: 48, height: 32 },
+        );
+        panel.queue_prompt(&settings, false);
+        panel.promote_queued_prompt(true);
+        assert!(panel.has_queued_prompt());
+        assert!(panel.pending_submission.is_none());
+        panel.take_queued_prompt();
+
+        let changed_settings = EngineSettings { agent_mode: AgentMode::Active, ..EngineSettings::default() };
+        let prompt = panel.take_prompt(&changed_settings, false).unwrap();
+        assert_eq!(prompt.mode, AgentMode::Plan);
+        assert_eq!(prompt.selection, Some(selection));
+        assert_eq!(prompt.images[0].file, "reference.png");
+        assert_eq!(prompt.text, "Use this reference");
+    }
+
+    #[test]
     fn plan_actions_apply_and_cancel_review_cards() {
         let mut panel = AgentPanel::default();
+        panel.history.start_session("Plan");
         let mut settings = EngineSettings::default();
         panel.apply_action(
             AgentAction::CancelPlan("plan_demo_1234567890".to_string()),
@@ -1733,7 +2079,8 @@ mod tests {
         assert!(!panel.dismissed_plans.contains("plan_demo_1234567890"));
         let prompt = panel
             .pending_submission
-            .as_deref()
+            .as_ref()
+            .map(|prompt| prompt.text.as_str())
             .expect("apply action queues a plan prompt");
         assert!(prompt.contains("plan_demo_1234567890"), "{prompt}");
         assert!(prompt.contains("scene_commit"), "{prompt}");
@@ -1799,23 +2146,30 @@ mod tests {
         settings.ai_providers[0].model = "unknown-local-model".into();
         settings.agent_vision_enabled = false;
         panel.apply_action(AgentAction::Submit, &mut settings);
-        assert_eq!(panel.pending_submission.as_deref(), Some(""));
-        panel.pending_submission = None;
+        let first = panel
+            .pending_submission
+            .take()
+            .expect("first image prompt");
+        assert!(first.text.is_empty());
+        assert_eq!(first.images.len(), 1);
+        // The queued prompt owns the attachments. Restore them to simulate the
+        // user retrying after changing the model.
+        if let Some(session) = panel.history.active_session_mut() {
+            session.draft_images = first.images;
+        }
 
         // A known text-only family no longer blocks the submission. The image
-        // stays in project evidence and the runtime withholds its pixels with a
-        // textual notice, so the user can still ask the question.
+        // stays attached to the prompt and the runtime withholds its pixels
+        // with a textual notice, so the user can still ask the question.
         settings.ai_providers[0].model = "deepseek-chat".into();
         panel.apply_action(AgentAction::Submit, &mut settings);
-        assert_eq!(panel.pending_submission.as_deref(), Some(""));
+        let prompt = panel
+            .pending_submission
+            .as_ref()
+            .expect("second image prompt");
+        assert!(prompt.text.is_empty());
+        assert_eq!(prompt.images.len(), 1);
         assert!(panel.media_error.is_none());
-        assert_eq!(
-            panel
-                .history
-                .active_session()
-                .map(|session| session.draft_images.len()),
-            Some(1)
-        );
     }
 
     #[test]
@@ -2001,6 +2355,20 @@ mod tests {
         assert!(provider.pinned_models.contains(&"local-model".to_string()));
         assert!(panel.selected_model == MODEL_SENTINEL);
         assert!(panel.settings_changed);
+    }
+
+    #[test]
+    fn harness_model_switch_keeps_the_current_build_contract() {
+        let mut panel = AgentPanel::default();
+        let index = panel.history.start_session("Build");
+        panel.load_session_into_runtime(index);
+        panel.runtime.set_build_contract_state(raf_core::agent_contract::load().unwrap());
+        let mut settings = EngineSettings::default();
+        settings.ai_providers[0].enabled = true;
+        panel.ensure_runtime_config(&settings);
+        assert!(panel.runtime.has_build_contract());
+        panel.persist_history();
+        assert!(panel.history.sessions[index].build_contract.is_active());
     }
 
     #[test]

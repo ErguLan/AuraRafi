@@ -288,7 +288,7 @@ impl AgentPreview {
             settings.render_execution_policy,
         );
         if resources.key != Some(key) {
-            let mut environment = *scene.environment();
+            let mut environment = scene.environment().clone();
             environment.shadows.enabled = false;
             let options = RenderOptions {
                 environment_override: Some(environment),

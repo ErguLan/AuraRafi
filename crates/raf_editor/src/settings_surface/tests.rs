@@ -17,7 +17,7 @@ use super::{
 };
 
 #[test]
-fn provider_redesign_plan_hides_api_fields_and_picker_scrolls() {
+fn provider_redesign_plan_keeps_api_fields_and_picker_scrolls() {
     let mut settings = EngineSettings::default();
     settings.default_ai_provider = AiProvider::OpenAI;
     settings.agent_openai_use_plan = true;
@@ -29,7 +29,7 @@ fn provider_redesign_plan_hides_api_fields_and_picker_scrolls() {
         &[],
         "",
     );
-    assert!(find_node(&plan, "settings.ai-provider.openai.api-fields").is_none());
+    assert!(find_node(&plan, "settings.ai-provider.openai.api-fields").is_some());
     assert!(find_node(&plan, "settings.ai-provider.openai.plan-note").is_some());
     assert!(find_node(&plan, "settings.ai-provider.openai.model.scroll").is_some());
     settings.agent_openai_use_plan = false;
@@ -49,22 +49,17 @@ fn provider_redesign_plan_hides_api_fields_and_picker_scrolls() {
 }
 
 #[test]
-fn harness_ai_settings_focus_one_provider_and_hide_inactive_limits() {
+fn harness_ai_settings_render_every_provider_and_hide_inactive_limits() {
     let mut settings = EngineSettings::default();
     let palette = StudioUiPalette::IndustrialDark;
     let root = ai(palette, &settings, None, &[], "");
+    assert!(find_node(&root, "settings.ai-provider-default.row").is_none());
     for provider in &settings.ai_providers {
-        assert_eq!(
-            find_node(
-                &root,
-                &format!(
-                    "settings.ai-provider.{}.title",
-                    provider_id(provider.provider)
-                )
-            )
-            .is_some(),
-            provider.provider == settings.default_ai_provider
-        );
+        let id = provider_id(provider.provider);
+        assert!(find_node(&root, &format!("settings.ai-provider.{id}.title")).is_some());
+        assert!(find_node(&root, &format!("settings.ai-provider.{id}.enabled.row")).is_some());
+        assert!(find_node(&root, &format!("settings.ai-provider.{id}.model.trigger")).is_some());
+        assert!(find_node(&root, &format!("settings.ai-provider.{id}.api-fields")).is_some());
     }
     for id in [
         "settings.agent-max-tool-calls.slider",

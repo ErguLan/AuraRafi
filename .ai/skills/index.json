@@ -142,6 +142,59 @@
       "references": []
     },
     {
+      "id": "raf-memory-optimization",
+      "name": "Raf Memory & Resource Optimization",
+      "description": "Diagnose AuraRafi CPU/GPU memory, VRAM budgets, retained resource lifetimes, caches, undo snapshots, UI atlas growth, leaks and empty-scene 1 FPS or button/runtime freezes with counters before code changes.",
+      "path": ".ai/skills/raf-memory-optimization/SKILL.md",
+      "project_types": [
+        "game",
+        "electronics"
+      ],
+      "intents": [
+        "memory",
+        "profiling",
+        "optimization",
+        "diagnosis",
+        "leak"
+      ],
+      "priority": 92,
+      "budget_tokens": 5500,
+      "triggers": [
+        "memory",
+        "vram",
+        "gpu memory",
+        "leak",
+        "oom",
+        "1 fps",
+        "empty scene",
+        "freeze",
+        "button lag",
+        "runtime play",
+        "upload",
+        "staging",
+        "texture cache",
+        "undo memory",
+        "device lost",
+        "backend switch",
+        "memoria",
+        "fuga",
+        "congelado"
+      ],
+      "tools": [
+        "raf perf",
+        "raf benchmark",
+        "raf attach command performance.stats",
+        "RAF_SCENE_PROFILE",
+        "RAF_AGB_TRACE_FRAME"
+      ],
+      "requires": [
+        "authorized live measurement window",
+        "CPU/GPU memory counters"
+      ],
+      "conflicts": [],
+      "references": []
+    },
+    {
       "id": "raf-creative-ui-craftsmanship",
       "name": "Raf Creative UI Craftsmanship",
       "description": "Design and implement expressive AuraRafi and RafUI interfaces: tactile surfaces, node canvases, toolbars, and desktop-grade interaction craft.",

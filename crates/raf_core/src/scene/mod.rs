@@ -8,6 +8,7 @@ pub mod editable;
 pub mod geometry;
 pub mod graph;
 pub mod ik;
+pub mod inventory;
 pub mod light;
 pub mod material;
 pub mod merge;
@@ -29,11 +30,13 @@ pub use editable::{
 };
 pub use graph::{NodeColor, Primitive, SceneGraph, SceneNode, SceneNodeId};
 pub use ik::{IkChain, IkError, IkSolution};
+pub use inventory::{Container, ItemDefinition, ItemInstance, Slot};
 pub use light::{LightKind, SceneLight};
 pub use material::{
-    MaterialAlphaMode, MaterialAsset, MaterialRef, MAX_MATERIAL_CONTENT_HASH_BYTES,
-    MAX_MATERIAL_NAME_BYTES, MAX_MATERIAL_NORMAL_SCALE, MAX_MATERIAL_TEXTURE_PATH_BYTES,
-    MAX_MATERIAL_TEXTURE_SLOTS, MAX_MATERIAL_TILING,
+    HighlightMode, HighlightSettings, MaterialAlphaMode, MaterialAsset, MaterialBillboardMode,
+    MaterialRef, MAX_MATERIAL_CONTENT_HASH_BYTES, MAX_MATERIAL_HIGHLIGHT_INTENSITY,
+    MAX_MATERIAL_HIGHLIGHT_PULSE_SPEED, MAX_MATERIAL_NAME_BYTES, MAX_MATERIAL_NORMAL_SCALE,
+    MAX_MATERIAL_TEXTURE_PATH_BYTES, MAX_MATERIAL_TEXTURE_SLOTS, MAX_MATERIAL_TILING,
 };
 pub use merge::{merge_meshes, weld_vertices, MergedMesh, MeshGroup};
 pub use mesh_asset::{normalize_reference, MeshAssetRef};

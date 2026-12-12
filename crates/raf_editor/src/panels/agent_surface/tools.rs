@@ -6,8 +6,8 @@ use raf_core::config::{EngineSettings, Language};
 use raf_core::i18n::t;
 use raf_render::api_graphic_basic::ui_surface::{
     StudioUiPalette, UiAccessibilityRole, UiAlign, UiEventBinding, UiEventKind, UiFlow, UiIcon,
-    UiIconId, UiIconSize, UiLayout, UiNode, UiNodeKind, UiOverflow, UiSizeMode, UiSpacing,
-    UiStyle, UiTextOverflow, UiTextStyle,
+    UiIconId, UiIconSize, UiLayout, UiNode, UiNodeKind, UiOverflow, UiSizeMode, UiSpacing, UiStyle,
+    UiTextOverflow, UiTextStyle,
 };
 
 use crate::panels::ai_chat::{AgentPanel, AgentReadiness};
@@ -178,6 +178,36 @@ pub(super) fn build_status_strip(
         );
     }
 
+    if panel.runtime.has_build_contract() {
+        let checklist = panel.runtime.build_contract_checklist();
+        if !checklist.is_empty() {
+            let done = checklist.iter().filter(|item| item.completed).count();
+            let total = checklist.len();
+            let label = t("agent.contract.progress", settings.language)
+                .replace("{done}", &done.to_string())
+                .replace("{total}", &total.to_string());
+            chips = chips.with_child(
+                UiNode::new("agent.contract.progress", UiNodeKind::Panel)
+                    .with_layout(chip_layout())
+                    .with_style(chip_style(
+                        &tokens,
+                        Some(if done == total {
+                            tokens.positive
+                        } else {
+                            tokens.warning
+                        }),
+                    ))
+                    .with_accessibility_role(UiAccessibilityRole::Status)
+                    .with_child(
+                        UiNode::new("agent.contract.progress.label", UiNodeKind::Label)
+                            .with_text_value(label)
+                            .with_text_style(UiTextStyle::button(tokens.text))
+                            .with_layout(UiLayout::fit_content()),
+                    ),
+            );
+        }
+    }
+
     match panel.runtime.status {
         AgentStatus::Done => {
             if panel.runtime.task_snapshot().is_none()
@@ -262,6 +292,20 @@ pub(super) fn build_status_strip(
         }
         AgentStatus::AwaitingApproval
             if settings.agent_mode == AgentMode::Active || variant == AgentSurfaceVariant::Dock => {
+        }
+        AgentStatus::AwaitingInput => {
+            chips = chips.with_child(
+                UiNode::new("agent.question.status", UiNodeKind::Panel)
+                    .with_layout(chip_layout())
+                    .with_style(chip_style(&tokens, Some(tokens.warning)))
+                    .with_accessibility_role(UiAccessibilityRole::Status)
+                    .with_child(
+                        UiNode::new("agent.question.status.label", UiNodeKind::Label)
+                            .with_text_key("agent.question.waiting")
+                            .with_text_style(UiTextStyle::button(tokens.warning))
+                            .with_layout(UiLayout::fit_content()),
+                    ),
+            );
         }
         AgentStatus::AwaitingApproval => {
             if let Some(call) = panel
@@ -706,10 +750,7 @@ pub(super) fn build_attach_strip(
     let status = crate::attach_status::snapshot();
     let language = settings.language;
     let (accent, status_text) = if !status.enabled {
-        (
-            tokens.text_muted,
-            t("agent.attach.disabled", language),
-        )
+        (tokens.text_muted, t("agent.attach.disabled", language))
     } else if !status.listening {
         (tokens.danger, t("agent.attach.unavailable", language))
     } else if status.clients == 0 {
@@ -717,8 +758,7 @@ pub(super) fn build_attach_strip(
     } else {
         (
             tokens.positive,
-            t("agent.attach.clients", language)
-                .replace("{count}", &status.clients.to_string()),
+            t("agent.attach.clients", language).replace("{count}", &status.clients.to_string()),
         )
     };
     let copied = panel
@@ -755,8 +795,7 @@ pub(super) fn build_attach_strip(
     if width >= 520.0 {
         if let Some(last) = &status.last {
             let source = status.client_label().unwrap_or("");
-            let last_label = t("agent.attach.last", language)
-                .replace("{command}", &last.name);
+            let last_label = t("agent.attach.last", language).replace("{command}", &last.name);
             let text = if source.is_empty() {
                 last_label
             } else {

@@ -1,4 +1,3 @@
-
 use super::*;
 use raf_electronics::component::ElectronicComponent;
 

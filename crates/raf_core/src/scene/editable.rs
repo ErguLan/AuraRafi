@@ -9,6 +9,11 @@ use std::collections::{HashMap, HashSet};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
+pub mod procedural;
+pub mod selection;
+pub mod bevel;
+pub mod materials;
+
 pub const MAX_EDITABLE_VERTICES: usize = 32_768;
 pub const MAX_EDITABLE_TRIANGLES: usize = 65_536;
 
@@ -17,6 +22,23 @@ pub struct EditableMeshData {
     pub vertices: Vec<[f32; 3]>,
     /// Triangle indices. Every three entries form one face.
     pub indices: Vec<u32>,
+    /// Optional authored per-vertex coordinates and normals; old scenes derive them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uvs: Vec<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uv1s: Vec<[f32;2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub normals: Vec<[f32; 3]>,
+    /// Named face regions produced by a recipe, resolved afresh before each edit.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub face_groups: std::collections::BTreeMap<String, Vec<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<procedural::MeshRecipe>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub material_slots: Vec<super::MaterialRef>,
+    /// Empty uses the entity material; u16::MAX uses it for an individual face.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub face_materials: Vec<u16>,
     /// Monotonic authoring revision used to invalidate renderer caches.
     #[serde(default)]
     pub revision: u64,
@@ -28,12 +50,14 @@ impl EditableMeshData {
             vertices,
             indices,
             revision: 1,
+            ..Self::default()
         };
         mesh.validate()?;
         Ok(mesh)
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_attributes()?;
         if self.vertices.is_empty() || self.indices.is_empty() {
             return Err("Editable mesh requires vertices and faces.".into());
         }
@@ -77,7 +101,53 @@ impl EditableMeshData {
     }
 
     pub fn touch(&mut self) {
+        if self.uvs.len() != self.vertices.len() {
+            self.uvs.clear();
+        }
+        if self.uv1s.len()!=self.vertices.len(){self.uv1s.clear();}
+        if self.normals.len() != self.vertices.len() {
+            self.normals.clear();
+        }
         self.revision = self.revision.wrapping_add(1).max(1);
+    }
+
+    fn validate_attributes(&self) -> Result<(), String> {
+        self.validate_materials()?;
+        if (!self.uvs.is_empty() && self.uvs.len() != self.vertices.len())
+            || (!self.uv1s.is_empty() && self.uv1s.len()!=self.vertices.len())
+            || self.uv1s.iter().flatten().any(|v|!v.is_finite())
+            || (!self.normals.is_empty() && self.normals.len() != self.vertices.len())
+            || self
+                .uvs
+                .iter()
+                .flatten()
+                .chain(self.normals.iter().flatten())
+                .any(|v| !v.is_finite())
+            || self
+                .normals
+                .iter()
+                .any(|n| Vec3::from_array(*n).length_squared() < 1e-12)
+            || self.face_groups.len() > 128
+            || self.face_groups.iter().any(|(name, faces)| {
+                name.len() > 128
+                    || faces.len() > MAX_EDITABLE_TRIANGLES
+                    || faces.iter().any(|f| *f as usize >= self.face_count())
+            })
+        {
+            return Err("Editable mesh has invalid UVs, normals or face groups.".into());
+        }
+        Ok(())
+    }
+
+    /// Topology changes invalidate index-based attributes rather than silently reassigning them.
+    fn invalidate_topology_attributes(&mut self) {
+        self.uvs.clear();
+        self.uv1s.clear();
+        self.normals.clear();
+        self.face_groups.clear();
+        self.recipe = None;
+        // Existing face indices remain stable during append-only operations.
+        if !self.face_materials.is_empty() { self.face_materials.resize(self.face_count(), materials::DEFAULT_SLOT); }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -97,6 +167,13 @@ impl EditableMeshData {
 
     /// Area-weighted smooth normals derived from the current topology.
     pub fn vertex_normals(&self) -> Vec<Vec3> {
+        if self.normals.len() == self.vertices.len() && !self.normals.is_empty() {
+            return self
+                .normals
+                .iter()
+                .map(|n| Vec3::from_array(*n).normalize_or_zero())
+                .collect();
+        }
         let mut normals = vec![Vec3::ZERO; self.vertices.len()];
         for triangle in self.indices.chunks_exact(3) {
             let a = Vec3::from_array(self.vertices[triangle[0] as usize]);
@@ -174,6 +251,8 @@ impl EditableMeshData {
             touched += 1;
         }
         if touched > 0 {
+            self.normals.clear();
+            self.recipe = None;
             self.touch();
         }
         Ok(touched)
@@ -199,6 +278,8 @@ impl EditableMeshData {
             touched += 1;
         }
         if touched > 0 {
+            self.normals.clear();
+            self.recipe = None;
             self.touch();
         }
         Ok(touched)
@@ -274,6 +355,7 @@ impl EditableMeshData {
         }
 
         let mut side_triangles = Vec::new();
+        let mut side_slots = Vec::new();
         for &face in &selected {
             let offset_index = face * 3;
             let triangle = [
@@ -294,6 +376,7 @@ impl EditableMeshData {
                 let b_new = duplicates[&b];
                 side_triangles.push([a, b, b_new]);
                 side_triangles.push([a, b_new, a_new]);
+                side_slots.extend([self.face_material_slot(face); 2]);
             }
         }
 
@@ -310,6 +393,8 @@ impl EditableMeshData {
             self.indices.extend_from_slice(triangle);
         }
         let created_faces = (first_new_face..self.face_count() as u32).collect::<Vec<_>>();
+        if !self.face_materials.is_empty() { self.face_materials.extend(side_slots); }
+        self.invalidate_topology_attributes();
         self.validate_budget()?;
         self.touch();
         Ok(MeshEditOutcome {
@@ -361,8 +446,10 @@ impl EditableMeshData {
                 self.indices.extend_from_slice(&[a, b, b_inner]);
                 created_faces.push(self.face_count() as u32);
                 self.indices.extend_from_slice(&[a, b_inner, a_inner]);
+                if !self.face_materials.is_empty(){let slot=self.face_material_slot(face);self.face_materials.extend([slot;2]);}
             }
         }
+        self.invalidate_topology_attributes();
         self.validate_budget()?;
         self.touch();
         Ok(MeshEditOutcome {
@@ -419,6 +506,11 @@ impl EditableMeshData {
             self.indices.extend_from_slice(triangle);
         }
         let created_faces = (first_new_face..self.face_count() as u32).collect();
+        if !self.face_materials.is_empty() {
+            let inherited: Vec<_> = selected.iter().flat_map(|f| [self.face_material_slot(*f); 3]).collect();
+            self.face_materials.extend(inherited);
+        }
+        self.invalidate_topology_attributes();
         self.validate_budget()?;
         self.touch();
         Ok(MeshEditOutcome {
@@ -455,6 +547,8 @@ impl EditableMeshData {
             .extend_from_slice(&[corners[1], corners[2], new_vertex]);
         self.indices
             .extend_from_slice(&[corners[2], corners[0], new_vertex]);
+        if !self.face_materials.is_empty() { let slot=self.face_material_slot(face);self.face_materials.extend([slot;2]); }
+        self.invalidate_topology_attributes();
         self.touch();
         Ok(new_vertex)
     }
@@ -470,9 +564,11 @@ impl EditableMeshData {
             .collect::<Result<_, _>>()?;
         selected.sort_unstable();
         selected.dedup();
+        self.invalidate_topology_attributes();
         for &face in selected.iter().rev() {
             let start = face * 3;
             self.indices.drain(start..start + 3);
+            if !self.face_materials.is_empty() {self.face_materials.remove(face);}
         }
         self.compact_vertices();
         self.touch();
@@ -504,6 +600,7 @@ impl EditableMeshData {
             return 0;
         }
         let removed = self.vertices.len() - welded.len();
+        self.invalidate_topology_attributes();
         self.vertices = welded;
         for index in &mut self.indices {
             *index = remap[*index as usize];
@@ -528,6 +625,7 @@ impl EditableMeshData {
         if kept.len() == self.vertices.len() {
             return;
         }
+        self.invalidate_topology_attributes();
         for index in &mut self.indices {
             *index = remap[*index as usize];
         }
@@ -543,6 +641,7 @@ impl EditableMeshData {
             return Err("Editable mesh exceeded its vertex budget.".into());
         }
         self.vertices.push(position);
+        self.invalidate_topology_attributes();
         self.touch();
         Ok((self.vertices.len() - 1) as u32)
     }
@@ -557,6 +656,7 @@ impl EditableMeshData {
         }
         let face = self.face_count() as u32;
         self.indices.extend_from_slice(&triangle);
+        self.invalidate_topology_attributes();
         self.touch();
         Ok(face)
     }

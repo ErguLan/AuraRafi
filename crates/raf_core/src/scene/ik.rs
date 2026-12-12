@@ -98,6 +98,60 @@ impl IkChain {
         Ok(Self { joints, lengths })
     }
 
+    /// Refresh the chain from the animated pose without allocating every frame.
+    pub fn reset_pose(&mut self, points: &[Vec3]) -> Result<(), IkError> {
+        if points.len() < 2 {
+            return Err(IkError::TooFewJoints);
+        }
+        if points.iter().any(|p| !p.is_finite()) {
+            return Err(IkError::NonFiniteInput);
+        }
+        let lengths = || points.windows(2).map(|p| p[0].distance(p[1]));
+        if lengths().any(|length| !length.is_finite() || length < MIN_SEGMENT) {
+            return Err(IkError::DegenerateSegment);
+        }
+        self.joints.clear();
+        self.joints.extend_from_slice(points);
+        self.lengths.clear();
+        self.lengths.extend(lengths());
+        Ok(())
+    }
+
+    /// Straight chains need an initial bend to reach a closer collinear goal.
+    /// The first FABRIK pass projects this seed back onto the original lengths.
+    pub fn solve_fabrik_with_pole(
+        &mut self,
+        target: Vec3,
+        pole: Vec3,
+        iterations: u32,
+        tolerance: f32,
+    ) -> Result<IkSolution, IkError> {
+        if !pole.is_finite() || !target.is_finite() {
+            return Err(IkError::InvalidTarget);
+        }
+        let root = self.root();
+        let delta = target - root;
+        let axis = delta.try_normalize().ok_or(IkError::InvalidTarget)?;
+        let reach = self.reach();
+        if delta.length() < reach - MIN_SEGMENT
+            && self
+                .joints
+                .iter()
+                .all(|p| (*p - root).cross(axis).length() < MIN_SEGMENT)
+        {
+            let guide = pole - root;
+            let bend = (guide - axis * guide.dot(axis))
+                .try_normalize()
+                .unwrap_or_else(|| perpendicular(axis));
+            let last = self.joints.len() - 1;
+            for i in 1..last {
+                let phase = std::f32::consts::PI * i as f32 / last as f32;
+                self.joints[i] += bend * (phase.sin() * reach * 0.15);
+            }
+        }
+        self.solve_fabrik(target, iterations, tolerance)
+    }
+
     /// Current joint positions, root first.
     pub fn joints(&self) -> &[Vec3] {
         &self.joints

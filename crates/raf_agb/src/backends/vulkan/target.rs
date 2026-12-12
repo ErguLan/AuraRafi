@@ -108,9 +108,9 @@ impl Target {
                 .width(width)
                 .height(height)
                 .layers(1);
-            target.overlay_framebuffers.push(
-                unsafe { gpu.device.create_framebuffer(&info, None) }.map_err(vk_error)?,
-            );
+            target
+                .overlay_framebuffers
+                .push(unsafe { gpu.device.create_framebuffer(&info, None) }.map_err(vk_error)?);
         }
         Ok(target)
     }

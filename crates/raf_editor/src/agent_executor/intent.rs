@@ -6,6 +6,11 @@ use raf_ai::openai_client::OpenAiTool;
 use crate::commands::catalog::CommandDefinition;
 pub(super) fn order_contextual_tools(tools: &mut Vec<OpenAiTool>) {
     const PRIORITY: &[&str] = &[
+        "ask_user",
+        "project_rename",
+        "terrain_configure",
+        "particles_add",
+        "particles_generate",
         "runtime_capture",
         "runtime_state",
         "runtime_probe",
@@ -27,6 +32,11 @@ pub(super) fn order_contextual_tools(tools: &mut Vec<OpenAiTool>) {
         "scene_visual_diff",
         "scene_camera",
         "scene_component",
+        "mesh_generate",
+        "mesh_bevel",
+        "mesh_material",
+        "mesh_select",
+        "mesh_export",
         "electronics_lab_simulate",
         "electronics_lab_probe",
         "electronics_lab_signals",
@@ -66,6 +76,8 @@ pub(super) fn order_contextual_tools(tools: &mut Vec<OpenAiTool>) {
         "particles_generate",
         "asset_generate_image",
         "external_studio_install",
+        "external_studio_generate_model",
+        "external_studio_import_source",
         "external_studio_generate",
         "assets_recommend",
         "asset_inspect",

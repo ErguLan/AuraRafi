@@ -187,6 +187,10 @@ mod win32 {
             )
         }
     }
+
+    pub(super) fn pick_image_file(title: &str, filter: &str, patterns: &str) -> Option<PathBuf> {
+        unsafe { show_open_dialog(title, false, filter, patterns) }
+    }
 }
 
 /// Normalizes the first non-empty line produced by a platform dialog helper.
@@ -356,6 +360,27 @@ pub fn pick_asset_file() -> Option<PathBuf> {
 
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
+        None
+    }
+}
+
+pub(crate) fn pick_agent_image_file(title: &str, filter: &str) -> Option<PathBuf> {
+    const PATTERNS: &str = "*.png;*.jpg;*.jpeg;*.webp";
+    #[cfg(windows)]
+    {
+        win32::pick_image_file(title, filter, PATTERNS)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::pick_file(title, filter, PATTERNS)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::pick_file(title, filter, PATTERNS)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (title, filter);
         None
     }
 }

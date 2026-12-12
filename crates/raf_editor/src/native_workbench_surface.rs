@@ -49,6 +49,7 @@ impl NativeGameWorkbench {
     ) -> UiSurface {
         let mut roots = Vec::new();
         let mut rules = Vec::new();
+        self.agent_panel_rect = None;
         let search_results = self.project_catalog.search_results(&self.hierarchy_query);
         let hierarchy_menu_target = self.hierarchy_menu_target;
         let hierarchy_menu_label = hierarchy_menu_target
@@ -385,7 +386,9 @@ impl NativeGameWorkbench {
                 .0;
                 if !selected.is_empty() {
                     toolbar.root = toolbar.root.with_child(
-                        crate::panels::viewport_toolbar_surface::agent_selection_button(self.palette),
+                        crate::panels::viewport_toolbar_surface::agent_selection_button(
+                            self.palette,
+                        ),
                     );
                 }
                 toolbar
@@ -592,6 +595,7 @@ impl NativeGameWorkbench {
                 append(
                     if self.hierarchy_active_tab == "lighting" {
                         let lighting_ui = crate::panels::lighting_surface::LightingUiState {
+                            phase: self.lighting_phase,
                             open_color: self.lighting_color_editor.as_deref(),
                             eyedropper: self.lighting_eyedropper.as_deref(),
                             recent_colors: &self.lighting_recent_colors,
@@ -794,19 +798,22 @@ impl NativeGameWorkbench {
                     ),
                     content_rect,
                 ),
-                "agent" => append(
-                    build_dock_agent_surface(
-                        self.palette,
-                        &self.agent_panel.borrow_mut(),
-                        &self.agent_settings,
-                        self.agent_readiness,
-                        self.project_type,
-                        [content_rect.width, content_rect.height],
-                        agent_scroll_offset,
-                        self.agent_motion.value(),
-                    ),
-                    content_rect,
-                ),
+                "agent" => {
+                    self.agent_panel_rect = Some(content_rect);
+                    append(
+                        build_dock_agent_surface(
+                            self.palette,
+                            &self.agent_panel.borrow_mut(),
+                            &self.agent_settings,
+                            self.agent_readiness,
+                            self.project_type,
+                            [content_rect.width, content_rect.height],
+                            agent_scroll_offset,
+                            self.agent_motion.value(),
+                        ),
+                        content_rect,
+                    )
+                },
                 electronics_model::ELECTRONICS_ANALYSIS_DRC_TAB => append(
                     build_electronics_analysis_surface(
                         self.palette,
@@ -929,6 +936,30 @@ impl NativeGameWorkbench {
                     );
                     assets_panel_rect = Some(content_rect);
                 }
+                "particles" => {
+                    if self.particle_editor.is_none() {
+                        if let Some(project) = project {
+                            self.particle_editor =
+                                crate::panels::particle_system_host::ParticleSystemEditorHost::create_blank(
+                                    &project.path,
+                                    "new_particle",
+                                )
+                                .ok();
+                        }
+                    }
+                    if let Some(host) = &self.particle_editor {
+                        append(
+                            crate::panels::particle_system_surface::editor_surface(
+                                self.palette,
+                                host.asset(),
+                                host.asset_path(),
+                                &host.ui_state(),
+                                host.texture_options(),
+                            ),
+                            content_rect,
+                        );
+                    }
+                }
                 "navigation" => append(
                     crate::panels::navigation_surface::build_navigation_surface(
                         self.palette,
@@ -1048,9 +1079,16 @@ impl NativeGameWorkbench {
             || self.agent_settings.electronics_show_status
         {
             append(
-                build_status_surface(
+                build_status_surface_with_clock(
                     self.palette,
                     &status_items(self, selected, scene, electronics),
+                    (self.project_type == ProjectType::Game).then(||
+                        crate::panels::editor_bottom_dock_surface::build_clock_chip_surface(
+                            self.palette,
+                            scene.environment(),
+                        )
+                        .root
+                    ),
                 ),
                 layout.status_bar,
             );
@@ -1318,6 +1356,97 @@ impl NativeGameWorkbench {
                 ),
             );
         }
+        let mut notice_offset = 8.0;
+        if let Some(notice) = &self.agent_build_notice {
+            if self.project_type == ProjectType::Game {
+                let tokens = self.palette.tokens();
+                let message = UiNode::new("agent.build-notice.message", UiNodeKind::Label)
+                    .with_text_value(notice.clone())
+                    .with_tooltip_value(notice.clone())
+                    .with_text_style(UiTextStyle {
+                        size_px: 12.0,
+                        line_height_px: 18.0,
+                        ..UiTextStyle::body(tokens.text)
+                    })
+                    .with_text_overflow(UiTextOverflow::Ellipsis)
+                    .with_layout(UiLayout {
+                        grow: 1.0,
+                        min_size: [160.0, 24.0],
+                        ..UiLayout::fixed(0.0, 24.0)
+                    });
+                let configure = UiNode::new("agent.build-notice.configure", UiNodeKind::Button)
+                    .with_text_key("app.hub_configure_ai")
+                    .with_text_style(UiTextStyle::button(tokens.text))
+                    .with_layout(UiLayout::fixed(120.0, 26.0))
+                    .with_style(
+                        UiStyle::transparent()
+                            .with_fill(tokens.surface_raised)
+                            .with_border(tokens.accent, 1.0)
+                            .with_radius(4.0),
+                    )
+                    .focusable()
+                    .with_accessibility_label_key("app.hub_configure_ai")
+                    .with_event(raf_ui::UiEventBinding::command(
+                        raf_ui::UiEventKind::Click,
+                        "agent.build.configure",
+                    ));
+                let continue_without = UiNode::new("agent.build-notice.continue", UiNodeKind::Button)
+                    .with_text_key("app.hub_continue_without_agent")
+                    .with_text_style(UiTextStyle::button(tokens.text_muted))
+                    .with_layout(UiLayout::fixed(150.0, 26.0))
+                    .with_style(
+                        UiStyle::transparent()
+                            .with_fill(tokens.surface_alt)
+                            .with_border(tokens.border, 1.0)
+                            .with_radius(4.0),
+                    )
+                    .focusable()
+                    .with_accessibility_label_key("app.hub_continue_without_agent")
+                    .with_event(raf_ui::UiEventBinding::command(
+                        raf_ui::UiEventKind::Click,
+                        "agent.build.continue",
+                    ));
+                let notice = UiNode::new("agent.build-notice", UiNodeKind::Panel)
+                    .with_class("agent-build-notice")
+                    .with_layout(UiLayout {
+                        flow: UiFlow::Row,
+                        align_items: raf_ui::UiAlign::Center,
+                        gap: 8.0,
+                        padding: raf_ui::UiSpacing::xy(12.0, 6.0),
+                        ..UiLayout::fixed(0.0, 46.0).with_width_mode(
+                            raf_render::api_graphic_basic::ui_surface::UiSizeMode::Fill,
+                        )
+                    })
+                    .with_style(
+                        UiStyle::transparent()
+                            .with_fill(tokens.surface_alt)
+                            .with_border(tokens.warning, 1.0)
+                            .with_radius(6.0),
+                    )
+                    .with_accessibility_role(raf_ui::UiAccessibilityRole::Status)
+                    .with_accessibility_label_key("app.hub_agent_build_notice_title")
+                    .with_child(
+                        UiNode::new("agent.build-notice.title", UiNodeKind::Label)
+                            .with_text_key("app.hub_agent_build_notice_title")
+                            .with_text_style(UiTextStyle::body(tokens.warning))
+                            .with_text_overflow(UiTextOverflow::Ellipsis)
+                            .with_layout(UiLayout::fixed(170.0, 24.0)),
+                    )
+                    .with_child(message)
+                    .with_child(configure)
+                    .with_child(continue_without);
+                append(
+                    UiSurface::new("agent.build-notice", self.palette, notice),
+                    EditorRect::new(
+                        layout.canvas.x + 12.0,
+                        layout.canvas.y + notice_offset,
+                        (layout.canvas.width - 24.0).clamp(320.0, 900.0),
+                        46.0,
+                    ),
+                );
+                notice_offset += 52.0;
+            }
+        }
         if let Some(notice) = &self.runtime_notice {
             if self.project_type == ProjectType::Game {
                 append(
@@ -1328,7 +1457,7 @@ impl NativeGameWorkbench {
                     ),
                     EditorRect::new(
                         layout.canvas.x + 12.0,
-                        layout.canvas.y + 8.0,
+                        layout.canvas.y + notice_offset,
                         (layout.canvas.width - 24.0).clamp(320.0, 760.0),
                         crate::panels::runtime_notice_surface::RUNTIME_NOTICE_HEIGHT,
                     ),

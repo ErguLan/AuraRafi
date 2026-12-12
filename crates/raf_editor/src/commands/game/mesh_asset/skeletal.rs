@@ -92,15 +92,19 @@ pub(crate) fn place_rig(
             .map(|(joint, inverse)| model_inverse * scene.world_matrix(ids[joint]) * *inverse)
             .collect();
         let normals = vec![glam::Mat3::IDENTITY; palette.len()];
-        let bounds = mesh
-            .vertices
-            .iter()
-            .map(|vertex| skeletal_model::deform_vertex(vertex, &palette, &normals).0)
+        let morphs = mesh.active_morphs(&mesh.morph_defaults);
+        let bounds = (0..mesh.vertices.len())
+            .map(|vertex| mesh.deform(vertex, &palette, &normals, &morphs).0)
             .fold(
                 (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
                 |(min, max), vertex| (min.min(vertex), max.max(vertex)),
             );
-        let id = scene.add_child(root, &format!("Mesh [{}]", mesh.source));
+        let mesh_parent = if mesh.joints.is_empty() {
+            ids[&mesh.source]
+        } else {
+            root
+        };
+        let id = scene.add_child(mesh_parent, &mesh.scene_name());
         let placed = scene.get_mut(id).expect("just inserted");
         let mut reference = MeshAssetRef::new(&path);
         reference.node = Some(mesh.source);
@@ -119,6 +123,7 @@ pub(crate) fn place_rig(
                 .iter()
                 .map(|index| model.paths[index].clone())
                 .collect(),
+            morphs: mesh.morph_defaults,
         });
         placed.locked = true;
     }

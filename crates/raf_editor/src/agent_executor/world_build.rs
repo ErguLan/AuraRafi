@@ -416,6 +416,91 @@ impl AgentToolExecutor<'_> {
         }
     }
 
+    pub(super) fn execute_project_rename(
+        &mut self,
+        arguments: &Value,
+        mode: ToolExecutionMode,
+    ) -> Result<AgentToolResult, String> {
+        let Some(context) = self.project.as_ref() else {
+            return Ok(runtime_failure(
+                "project_rename",
+                "No project is open.",
+                self.ledger.revision(),
+            ));
+        };
+        let name = arguments
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| "project_rename requires a non-empty name.".to_string())?;
+        if mode != ToolExecutionMode::Apply {
+            let mut result = AgentToolResult::success(
+                "Project rename preview; no project file was written.",
+                serde_json::json!({"ok": true, "preview": true, "name": name}),
+            );
+            result.preview = true;
+            result.revision = Some(self.ledger.revision());
+            return Ok(result);
+        }
+        let mut project = match Project::load(&context.root) {
+            Ok(project) => project,
+            Err(error) => {
+                return Ok(runtime_failure(
+                    "project_rename",
+                    &format!("Project could not be reloaded: {error}"),
+                    self.ledger.revision(),
+                ))
+            }
+        };
+        project.name = name.to_string();
+        if let Err(error) = project.save() {
+            return Ok(runtime_failure(
+                "project_rename",
+                &format!("Project name could not be saved: {error}"),
+                self.ledger.revision(),
+            ));
+        }
+        let mut result = AgentToolResult::success(
+            "Project display name updated in project.ron. The project folder was not renamed.",
+            serde_json::json!({"ok": true, "name": name, "path": project.path}),
+        );
+        result.changed = true;
+        result.revision = Some(self.ledger.revision());
+        Ok(result)
+    }
+
+    pub(super) fn execute_terrain_configure(
+        &mut self,
+        arguments: &Value,
+        mode: ToolExecutionMode,
+    ) -> Result<AgentToolResult, String> {
+        let mut settings = serde_json::Map::new();
+        settings.insert(
+            "world_streaming_enabled".to_string(),
+            serde_json::json!(arguments
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true)),
+        );
+        if let Some(value) = arguments.get("region_size").and_then(Value::as_f64) {
+            settings.insert(
+                "world_stream_region_size".to_string(),
+                serde_json::json!(value),
+            );
+        }
+        if let Some(value) = arguments.get("lod_bias").and_then(Value::as_f64) {
+            settings.insert(
+                "world_stream_lod_bias".to_string(),
+                serde_json::json!(value.round() as i64),
+            );
+        }
+        self.execute_project_settings_set(
+            &serde_json::json!({"settings": settings}),
+            mode,
+        )
+    }
+
     pub(super) fn execute_session_manage(
         &mut self,
         arguments: &Value,
@@ -819,12 +904,12 @@ pub(super) fn add_game_program_tools(pack: &mut AgentToolPack) {
             ),
             (
                 "entities".to_string(),
-                serde_json::json!({"type":"array","maxItems":4096,"items":{"type":"object"}}),
+                serde_json::json!({"type":"array","maxItems":4096,"items":raf_core::scene::editable::procedural::schemas::world_entity_schema()}),
             ),
             (
                 "operations".to_string(),
                 serde_json::json!({
-                    "type":"array","maxItems":2048,"items":{"type":"object"},
+                    "type":"array","maxItems":2048,"items":raf_core::scene::editable::procedural::schemas::world_operation_schema(),
                     "description":"group, place, grid, along/path, scatter, camera, script, mirror, variant, update, delete and assert operations. Supports built-in kits such as wall, door, shelf, checkout, street_lamp, tree, bench, crate, platform, stairs, checkpoint, car, aisle, spawn and goal."
                 }),
             ),
@@ -1309,7 +1394,7 @@ pub(super) fn add_game_mutation_tools(pack: &mut AgentToolPack, intent: PromptIn
         );
         pack.push_native(
             "mesh_edit",
-            "Edit persistent per-entity mesh topology with indexed vertices and faces. Use action=enter first to convert a primitive into editable topology, then inspect with topology=true before changing indices. set replaces the topology, move/scale edit vertex indices, and extrude/inset/subdivide/delete operate on face indices. action=revert restores the parametric primitive; action=apply validates the current mesh without changing it. Imported GLB/GLTF meshes are not editable yet; do not enter them, rebuild from primitives instead. Examples: mesh_edit action=enter target=Cube; mesh_edit action=extrude target=Cube faces=[0] distance=0.25.",
+            "Edit persistent topology. Prefer mesh_generate for procedural shapes. Inspect first; region selectors avoid unstable indices. Enter makes a bounded editable copy of a static imported asset, preserving source and both UV channels; animated bindings are rejected. Use mesh_bevel and mesh_material for geometric finishing. Never downgrade a detailed asset to primitives automatically.",
             object_schema(
                 Map::from_iter([
                     (
@@ -1375,6 +1460,7 @@ pub(super) fn add_game_mutation_tools(pack: &mut AgentToolPack, intent: PromptIn
                             "description": "Zero-based face indices for extrude, inset, subdivide and delete."
                         }),
                     ),
+                    ("selector".to_string(), raf_core::scene::editable::procedural::schemas::face_selector_schema()),
                     (
                         "face".to_string(),
                         integer_schema("Single zero-based face index; shortcut for faces=[n].", 0, 65535),
@@ -1530,6 +1616,10 @@ pub(super) fn translate_arguments(
         return Err(format!("Tool '{name}' arguments must be a JSON object."));
     }
     match name {
+        "mesh_generate" | "mesh_select" | "mesh_export" | "mesh_bevel" | "mesh_material" => {
+            let action = name.trim_start_matches("mesh_");
+            arguments["action"] = Value::String(action.into());
+        }
         "scene_create" | "scene_update" => normalize_scene_arguments(&mut arguments)?,
         "light_create" => translate_light_create(&mut arguments)?,
         "light_update" => translate_light_update(&mut arguments)?,

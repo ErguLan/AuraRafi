@@ -1,6 +1,8 @@
 //! General editor settings: appearance, editor workspace, scripting and platform.
 
-use raf_core::config::{EngineSettings, Language, ScriptLanguage, TargetPlatform, Theme};
+use raf_core::config::{
+    AgentTransitionStyle, EngineSettings, Language, ScriptLanguage, TargetPlatform, Theme,
+};
 use raf_render::api_graphic_basic::ui_surface::{StudioUiPalette, UiNode, UiSelectOption};
 
 use super::controls::{
@@ -127,6 +129,29 @@ pub(super) fn appearance(
         ),
         settings.prefers_reduced_motion != defaults.prefers_reduced_motion,
         "settings.prefers-reduced-motion",
+    ));
+    node = node.with_child(row_with_reset(
+        palette,
+        select_row_with_description(
+            palette,
+            "settings.agent-transition",
+            "settings.agent_transition_style",
+            "settings.agent_transition_style",
+            vec![
+                UiSelectOption::new("off", "settings.agent_transition.off"),
+                UiSelectOption::new("soft", "settings.agent_transition.soft"),
+                UiSelectOption::new("expressive", "settings.agent_transition.expressive"),
+            ],
+            match settings.agent_transition_style {
+                AgentTransitionStyle::Off => 0,
+                AgentTransitionStyle::Soft => 1,
+                AgentTransitionStyle::Expressive => 2,
+            },
+            open_select,
+            "settings.agent_transition_style_desc",
+        ),
+        settings.agent_transition_style != defaults.agent_transition_style,
+        "settings.agent-transition",
     ));
     node = node.with_child(row_with_reset(
         palette,

@@ -22,10 +22,8 @@ members = [
     "editor",
 ]
 
-# The editor is the default executable for `cargo run`. The headless CLI
-# remains a workspace member and can be launched explicitly with
-# `cargo run -p raf_cli`.
-default-members = ["editor"]
+# Build both ends of the runtime snapshot contract together.
+default-members = ["editor", "crates/raf_player"]
 
 [workspace.package]
 version = "0.12.0"

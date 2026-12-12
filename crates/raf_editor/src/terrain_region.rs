@@ -94,7 +94,11 @@ impl TerrainRegionRequest {
                 if let Some(target) = self.target.as_ref() {
                     args["region"] = json!(target);
                 }
-                args["sources"] = json!(self.region.clone().map(|source| vec![source]).unwrap_or_default());
+                args["sources"] = json!(self
+                    .region
+                    .clone()
+                    .map(|source| vec![source])
+                    .unwrap_or_default());
             }
             TerrainRegionOperation::Resize => {
                 if let Some(region) = self.region.as_ref() {
@@ -124,7 +128,10 @@ mod tests {
         request.points = Some(vec![[1.0, 2.0], [3.0, 2.0], [3.0, 4.0]]);
         request.lasso = true;
         let args = request.arguments();
-        assert_eq!(args["points"].as_array().map(|points| points.len()), Some(3));
+        assert_eq!(
+            args["points"].as_array().map(|points| points.len()),
+            Some(3)
+        );
         assert_eq!(args["mode"].as_str(), Some("lasso"));
         assert!(args.get("at").is_none());
     }
@@ -154,8 +161,7 @@ pub fn apply_region_request(
         structured_args: Some(request.arguments()),
     };
     let before = scene.clone();
-    let output =
-        crate::commands::terrain::execute_with_scene(&command, Some(project_root), scene);
+    let output = crate::commands::terrain::execute_with_scene(&command, Some(project_root), scene);
     if output.level == crate::commands::CommandLevel::Error {
         if let Some(error) = output
             .json

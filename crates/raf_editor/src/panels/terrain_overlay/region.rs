@@ -66,8 +66,9 @@ pub fn build_region_overlay(palette: StudioUiPalette, state: &TerrainOverlayStat
         }
     }
     if points.len() >= 3 && dots_drawn < POLYLINE_TOTAL_DOT_BUDGET {
-        for (dot_index, dot) in
-            dotted_segment(points[points.len() - 1], points[0]).into_iter().enumerate()
+        for (dot_index, dot) in dotted_segment(points[points.len() - 1], points[0])
+            .into_iter()
+            .enumerate()
         {
             if dots_drawn >= POLYLINE_TOTAL_DOT_BUDGET {
                 break;

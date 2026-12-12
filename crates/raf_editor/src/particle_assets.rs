@@ -189,11 +189,74 @@ pub fn write_particle_asset(
         return Err(format!("particle asset already exists: {}", path.display()));
     }
     let json = serde_json::to_string_pretty(&asset).map_err(|error| error.to_string())?;
-    std::fs::write(&path, json).map_err(|error| error.to_string())?;
+    raf_core::project_store::write_atomic(&path, json.as_bytes())?;
     Ok(format!("particles/{stem}.rafparticle"))
 }
 
-fn sanitize_stem(value: &str) -> Result<String, String> {
+/// Explicit overwrite used only after the calling host confirmed the save.
+/// Mirrors write_particle_asset validation but targets an existing
+/// assets/particles/<stem>.rafparticle instead of refusing to write.
+pub fn overwrite_particle_asset(
+    project_root: &Path,
+    relative_path: &str,
+    asset: &raf_particles::ParticleSystemAsset,
+) -> Result<String, String> {
+    let relative = relative_path.trim().replace('\\', "/");
+    let stem = relative
+        .strip_prefix("particles/")
+        .and_then(|rest| rest.strip_suffix(".rafparticle"))
+        .filter(|stem| !stem.contains('/'))
+        .ok_or_else(|| "particle asset path must be particles/<stem>.rafparticle".to_string())?;
+    let stem = sanitize_stem(stem)?;
+    if asset.emitters.len() > 64 {
+        return Err("particle asset has more than 64 emitters".to_string());
+    }
+    let mut asset = asset.clone();
+    asset.name = stem.clone();
+    asset.validate();
+    let path = project_root
+        .join("assets")
+        .join("particles")
+        .join(format!("{stem}.rafparticle"));
+    if !path.is_file() {
+        return Err(format!("particle asset does not exist: {}", path.display()));
+    }
+    let json = serde_json::to_string_pretty(&asset).map_err(|error| error.to_string())?;
+    raf_core::project_store::write_atomic(&path, json.as_bytes())?;
+    Ok(format!("particles/{stem}.rafparticle"))
+}
+
+/// Project-relative texture choices for the particle editor texture picker:
+/// the embedded starters plus every PNG already under
+/// assets/particles/textures. Callers run this at document-open time, never
+/// inside a frame.
+pub fn particle_texture_options(project_root: &Path) -> Vec<String> {
+    let mut options: Vec<String> = TEXTURES
+        .iter()
+        .map(|(name, _)| format!("particles/textures/{name}"))
+        .collect();
+    let directory = project_root.join("assets/particles/textures");
+    if let Ok(entries) = std::fs::read_dir(&directory) {
+        let mut found: Vec<String> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.to_ascii_lowercase()
+                    .ends_with(".png")
+                    .then(|| format!("particles/textures/{name}"))
+            })
+            .collect();
+        found.sort();
+        for option in found {
+            if !options.contains(&option) {
+                options.push(option);
+            }
+        }
+    }
+    options
+}
+
+pub(crate) fn sanitize_stem(value: &str) -> Result<String, String> {
     let value = value.trim();
     let valid = !value.is_empty()
         && value.len() <= 64

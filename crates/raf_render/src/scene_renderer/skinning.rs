@@ -30,6 +30,7 @@ impl Default for SkinCache {
 
 struct SkinPose {
     palette: Vec<Mat4>,
+    morphs: Vec<(usize, f32)>,
     source: Arc<SkeletalModel>,
     node: usize,
     mesh: Arc<MeshData>,
@@ -81,10 +82,12 @@ impl SkinCache {
                 matrix.is_finite().then_some(matrix)
             })
             .collect::<Option<Vec<_>>>()?;
+        let morphs = shape.active_morphs(&binding.morphs);
         if let Some(last) = self.poses.get(&identity) {
             if Arc::ptr_eq(&last.source, &source)
                 && last.node == source_node
                 && last.palette == palette
+                && last.morphs == morphs
             {
                 return Some(Arc::clone(&last.mesh));
             }
@@ -98,9 +101,8 @@ impl SkinCache {
         mesh.normals.reserve(shape.vertices.len());
         mesh.uvs.reserve(shape.vertices.len());
         mesh.uv1s.reserve(shape.vertices.len());
-        for vertex in &shape.vertices {
-            let (position, normal) =
-                skeletal_model::deform_vertex(vertex, &palette, &normal_palette);
+        for (index, vertex) in shape.vertices.iter().enumerate() {
+            let (position, normal) = shape.deform(index, &palette, &normal_palette, &morphs);
             if !position.is_finite() {
                 return None;
             }
@@ -115,6 +117,7 @@ impl SkinCache {
             identity,
             SkinPose {
                 palette,
+                morphs,
                 source,
                 node: source_node,
                 mesh: Arc::clone(&mesh),

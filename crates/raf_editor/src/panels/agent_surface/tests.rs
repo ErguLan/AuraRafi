@@ -31,6 +31,7 @@ fn message(content: &str) -> ChatMessage {
         role: MessageRole::Assistant,
         content: content.to_string(),
         images: Vec::new(),
+        image_delivery: Vec::new(),
         reasoning: None,
         timestamp: Utc::now(),
         tool_calls: None,
@@ -247,6 +248,7 @@ fn harness_markdown_preserves_code_and_user_literals() {
 #[test]
 fn harness_composer_exposes_removable_images_and_automatic_output() {
     let mut panel = AgentPanel::default();
+    panel.attachment_menu = true;
     panel.history.start_session("Images");
     panel
         .history
@@ -268,7 +270,7 @@ fn harness_composer_exposes_removable_images_and_automatic_output() {
         0,
         AgentSurfaceVariant::Embedded,
     );
-    assert!(node(&composer, "agent.image.paste").is_some());
+    assert!(node(&composer, "agent.attachment.paste").is_some());
     assert!(node(&composer, "agent.image.0.thumb").is_some());
     assert!(node(&composer, "agent.image.0.remove").is_some());
     assert!(node(&composer, "agent.reasoning.cycle").is_some());
@@ -738,6 +740,7 @@ fn dropdown_menus_have_vertical_flow_and_visible_bounds() {
         &panel,
         &settings,
         720.0,
+        400.0,
         AgentSurfaceVariant::Embedded,
     );
     let mode_menu = build_mode_menu(

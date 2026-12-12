@@ -51,6 +51,22 @@ task asks to prove, test, reproduce or debug gameplay.
 
 ## Skills
 
+## Modeling and environment acceptance
+
+For detailed assets, inspect available models/Assemblies before selecting a
+construction route. Built-in world kits tagged `quality.blockout` are layout
+aids, not final detailed content. Prefer imported assets, reusable Assemblies or
+bounded mesh recipes over repeated micro-primitives. Use `mesh_generate` for
+profile extrusion, revolution, sweeps and rounded solids; `mesh_select` resolves
+named regions and geometric filters on the current topology. Never describe
+rounded_box as a general-purpose bevel or a generated PNG as a 3D mesh.
+
+The native runtime loads the compact skills below, not the developer registry.
+Substantial mesh/world edits require current-revision contact-sheet evidence and
+a structured passing `scene_visual_review`. A missing reviewer is a real
+verification limitation: preserve the construction and report it as visually
+unverified. Do not invent a pass or claim all details were generated.
+
 The built-in skill index is compiled into the editor. A project may replace it
 with `<project>/agent/skills/index.json` (bodies resolve inside
 `<project>/agent/`) and add an `AGENTS.md` at the project root. The matching

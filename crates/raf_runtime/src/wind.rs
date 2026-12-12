@@ -74,7 +74,7 @@ mod tests {
             body.mass = mass;
             body.wind_area_m2 = area;
         }
-        let mut environment = *scene.environment();
+        let mut environment = scene.environment().clone();
         environment.wind.enabled = true;
         environment.wind.direction_deg = 90.0;
         environment.wind.speed_mps = 8.0;

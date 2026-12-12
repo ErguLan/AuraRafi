@@ -379,8 +379,7 @@ fn input_section(
             "lighting.bake.run",
             "lighting.bake.run",
             "lighting.bake.panel.run",
-            !host.runtime().project_open
-                || host.runtime().status == LightingBakeJobStatus::Running,
+            !host.runtime().project_open || host.runtime().status == LightingBakeJobStatus::Running,
             78.0,
         ))
         .with_child(action_button(
@@ -768,7 +767,6 @@ fn phase_key(phase: LightingBakePhase) -> &'static str {
     }
 }
 
-
 fn status_color(status: LightingBakeJobStatus, tokens: raf_ui::UiTokens) -> [u8; 4] {
     match status {
         LightingBakeJobStatus::Idle => tokens.text_muted,
@@ -786,4 +784,3 @@ fn format_elapsed(elapsed_ms: u64) -> String {
         format!("{:.2} s", elapsed_ms as f32 / 1000.0)
     }
 }
-

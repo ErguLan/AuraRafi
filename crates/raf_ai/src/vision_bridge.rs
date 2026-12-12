@@ -6,7 +6,7 @@
 //! mutates the scene and never starts Play or Runtime.
 
 use crate::chat_media::{image_part, ChatImage, MAX_IMAGES};
-use crate::model_capabilities::{vision_support, VisionSupport};
+use crate::model_capabilities::{vision_scope, vision_support_for, VisionSupport};
 use crate::openai_client::{OpenAiClient, OpenAiConfig, OpenAiMessage};
 use crate::provider::{AiProvider, AiProviderConfig};
 use raf_core::config::EngineSettings;
@@ -42,6 +42,7 @@ pub fn start_review(
     images: Vec<ChatImage>,
     brief: Value,
     focus: String,
+    revision: u64,
 ) -> bool {
     if call_id.trim().is_empty() {
         return false;
@@ -57,13 +58,14 @@ pub fn start_review(
     let spawn = std::thread::Builder::new()
         .name("raf-vision-review".to_string())
         .spawn(move || {
-            let data = review_images(
+            let mut data = review_images(
                 Some(&reviewer),
                 Some(&project_root),
                 &images,
                 &brief,
                 &focus,
             );
+            data["capture_revision"] = json!(revision);
             let _ = sender.send(data);
         });
     if spawn.is_err() {
@@ -154,7 +156,8 @@ pub fn select_reviewer(settings: &EngineSettings) -> Option<VisionReviewer> {
         }
         let reviewer = VisionReviewer::from_config(config);
         let active = config.provider == settings.default_ai_provider;
-        match vision_support(&config.model) {
+        let scope = vision_scope(config.provider.display_name(), &config.base_url, "chat-completions", &config.model);
+        match vision_support_for(&scope, &config.model) {
             VisionSupport::Supported => supported.push((active, reviewer)),
             VisionSupport::Unknown => unknown.push((active, reviewer)),
             VisionSupport::Unsupported => {}
@@ -183,8 +186,9 @@ pub fn review_images(
             "status": "unavailable",
             "fallback": "vision_unavailable",
             "reason": "No enabled vision-capable model is configured. The captures remain available as project evidence.",
-            "images": images.iter().map(|image| image.file.clone()).collect::<Vec<_>>(),
-            "image_count": images.len(),
+            "images": [],
+            "image_count": 0,
+            "requested_count": images.len(),
         });
     };
     let Some(root) = project_root else {
@@ -194,8 +198,9 @@ pub fn review_images(
             "reason": "The visual reviewer needs an active project root to resolve capture artifacts.",
             "model": reviewer.model,
             "provider": reviewer.provider_label(),
-            "images": images.iter().map(|image| image.file.clone()).collect::<Vec<_>>(),
-            "image_count": images.len(),
+            "images": [],
+            "image_count": 0,
+            "requested_count": images.len(),
         });
     };
     if images.is_empty() {
@@ -211,8 +216,7 @@ pub fn review_images(
     let brief_text = bounded_text(&brief.to_string(), MAX_BRIEF_CHARS);
     let focus = focus.trim();
     let user_text = format!(
-        "Review the attached {} scene capture(s).\nFocus: {}.\nWorld brief: {}",
-        images.len(),
+        "Review the attached scene captures.\nFocus: {}.\nWorld brief: {}",
         if focus.is_empty() {
             "composition, scale, lighting, readability and visible defects"
         } else {
@@ -222,9 +226,13 @@ pub fn review_images(
     );
     let mut parts = vec![json!({"type":"text","text": user_text})];
     let mut warnings = Vec::new();
+    let mut delivered = Vec::new();
     for image in images.iter().take(MAX_IMAGES) {
         match image_part(root, image) {
-            Ok(part) => parts.push(part),
+            Ok(part) => {
+                parts.push(part);
+                delivered.push(&image.file);
+            }
             Err(error) => warnings.push(format!("{}: {error}", image.file)),
         }
     }
@@ -294,9 +302,12 @@ Do not invent entities that are not visible. Do not claim runtime behavior.";
                 object.insert("provider".to_string(), json!(reviewer.provider_label()));
                 object.insert(
                     "images".to_string(),
-                    json!(images.iter().map(|image| image.file.clone()).collect::<Vec<_>>()),
+                    json!(delivered),
                 );
-                object.insert("image_count".to_string(), json!(images.len().min(MAX_IMAGES)));
+                object.insert("image_count".to_string(), json!(delivered.len()));
+                if delivered.len() != images.len() {
+                    object.insert("coverage".to_string(), json!("partial"));
+                }
                 if !warnings.is_empty() {
                     object.insert("warnings".to_string(), json!(warnings));
                 }
@@ -310,8 +321,9 @@ Do not invent entities that are not visible. Do not claim runtime behavior.";
             "error": error,
             "model": reviewer.model,
             "provider": reviewer.provider_label(),
-            "images": images.iter().map(|image| image.file.clone()).collect::<Vec<_>>(),
-            "image_count": images.len(),
+            "images": [],
+            "image_count": 0,
+            "requested_count": images.len(),
             "warnings": warnings,
         }),
     }
@@ -470,6 +482,8 @@ mod tests {
         );
         assert_eq!(result["status"], "unavailable");
         assert_eq!(result["fallback"], "project_unavailable");
+        assert_eq!(result["image_count"], 0);
+        assert_eq!(result["requested_count"], 1);
         assert_eq!(result["model"], "openai/gpt-4o");
     }
 

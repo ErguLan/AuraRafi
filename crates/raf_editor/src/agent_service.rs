@@ -8,7 +8,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use raf_ai::agent_history::AgentHistory;
-use raf_ai::agent_runtime::{AgentStatus, AgentToolKind, AgentToolResult, ToolExecutionMode, ToolExecutor};
+use raf_ai::agent_runtime::{
+    AgentStatus, AgentToolKind, AgentToolResult, ToolExecutionMode, ToolExecutor,
+};
 use raf_core::project_store::{confined_path, read_recoverable, write_atomic, ProjectWriteLease};
 use raf_core::session::{ProjectSession, ProjectSessionRegistry, SessionId};
 use raf_core::{EngineSettings, Project, ProjectType, SceneGraph, TransactionLedger};
@@ -620,7 +622,8 @@ impl AgentService {
                 if attached_here.is_some_and(|(_, id)| id == document_id) {
                     return;
                 }
-                let reserved = reserved_document.is_some_and(|(root, id)| root == path && id == document_id);
+                let reserved =
+                    reserved_document.is_some_and(|(root, id)| root == path && id == document_id);
                 if !workspace
                     .registry
                     .sessions
@@ -663,6 +666,22 @@ impl AgentService {
                         AgentEditorAction::RefreshAssets => {
                             workspace.catalog.refresh();
                             false
+                        }
+                        AgentEditorAction::CreateParticleSystem { asset } => {
+                            let before = document.scene.clone();
+                            let name = std::path::Path::new(&asset)
+                                .file_stem()
+                                .and_then(|stem| stem.to_str())
+                                .filter(|stem| !stem.is_empty())
+                                .map(|stem| format!("Particles {stem}"))
+                                .unwrap_or_else(|| "Particles".to_string());
+                            let id = document.scene.add_root(&name);
+                            if let Some(node) = document.scene.get_mut(id) {
+                                node.particle_system = Some(
+                                    raf_core::scene::ParticleSystemComponent::new(&asset),
+                                );
+                            }
+                            document.history.record_if_changed(before, &document.scene)
                         }
                     };
                     if changed {
@@ -899,13 +918,21 @@ pub(crate) fn poll_conversation(
     panel.sync_execution_permissions(settings.agent_mode);
     save.poll();
     release_abandoned_receipt(save, panel);
-    let Some(conversation) = panel.history.active_session().map(|session| session.id.clone()) else {
+    let Some(conversation) = panel
+        .history
+        .active_session()
+        .map(|session| session.id.clone())
+    else {
         return Vec::new();
     };
     let waiting_for_receipt = save.agent_receipt.as_ref().is_some_and(|receipt| {
         receipt.conversation != conversation || receipt.task != panel.runtime.task_id()
     });
-    panel.set_save_state(save.saved_revision, save.error.clone(), save.is_running() || waiting_for_receipt);
+    panel.set_save_state(
+        save.saved_revision,
+        save.error.clone(),
+        save.is_running() || waiting_for_receipt,
+    );
     if panel.defer_context_open() {
         return Vec::new();
     }
@@ -919,7 +946,10 @@ pub(crate) fn poll_conversation(
     if tools_blocked && panel.runtime.status != AgentStatus::Thinking {
         return Vec::new();
     }
-    if !panel.runtime.status.blocks_input() && panel.readiness(settings) != AgentReadiness::Ready {
+    let ready = panel.readiness(settings) == AgentReadiness::Ready;
+    if !panel.runtime.status.blocks_input() && !ready
+        && !panel.draft_capture && !panel.draft_selection
+    {
         return Vec::new();
     }
     if !panel.current_needs_poll() {
@@ -929,9 +959,34 @@ pub(crate) fn poll_conversation(
         selected_node: viewport.selected_ids().first().copied(),
         selected_nodes: viewport.selected_ids(),
     };
+    let tool_in_flight = save.agent_receipt.is_some()
+        || panel.runtime.pending_calls.iter().any(|call| {
+            assets.is_pending(&call.id)
+                || panel.runtime_captures.is_pending(&call.id)
+                || raf_ai::vision_bridge::is_review_pending(&call.id)
+                || electronics.as_ref().is_some_and(|editor| editor.lab.pending_dc_tool(&call.id))
+        });
+    if !tools_blocked {
+        if ready {
+            panel.promote_queued_prompt(tool_in_flight);
+        }
+        if std::mem::take(&mut panel.draft_selection) {
+            let targets: Vec<_> = selection.selected_nodes.iter().take(32)
+                .filter_map(|id| scene.get(*id)).collect();
+            if targets.is_empty() {
+                panel.set_attachment_error("agent.media.no_selection");
+            } else {
+                panel.open_dock_selection(serde_json::json!({
+                    "entity_uuids": targets.iter().map(|node| node.uuid).collect::<Vec<_>>(),
+                    "entity_names": targets.iter().map(|node| &node.name).collect::<Vec<_>>(),
+                    "scene_revision_at_selection": scene.document_revision(),
+                }));
+            }
+        }
+    }
     // Scene observations traverse real documents. Build them only for a new
     // submission, not for every streaming or HTTP-wait scheduler tick.
-    if !tools_blocked && panel.has_pending_submission() {
+    if !tools_blocked && ready && panel.has_pending_submission() {
         #[cfg(test)]
         OBSERVATION_BUILDS.with(|count| count.set(count.get() + 1));
         let snapshot = AgentObservationContext {
@@ -997,6 +1052,10 @@ pub(crate) fn poll_conversation(
         conversation,
         task: panel.runtime.task_id(),
     };
+    if !tools_blocked && std::mem::take(&mut panel.draft_capture) {
+        let result = executor.inner.execute_viewport_capture(serde_json::json!({"view": "current"}));
+        panel.attach_capture_result(result, settings);
+    }
     if let Some(decision) = (!tools_blocked).then(|| panel.decision.take()).flatten() {
         match decision {
             AgentDecision::ApproveAll => panel.approve_with_executor(&mut executor),
@@ -1028,7 +1087,9 @@ struct DurableExecutor<'a> {
 impl DurableExecutor<'_> {
     fn owns_receipt(&self, id: &str) -> bool {
         self.save.agent_receipt.as_ref().is_some_and(|receipt| {
-            receipt.conversation == self.conversation && receipt.task == self.task && receipt.call == id
+            receipt.conversation == self.conversation
+                && receipt.task == self.task
+                && receipt.call == id
         })
     }
 }
@@ -1096,6 +1157,21 @@ impl ToolExecutor for DurableExecutor<'_> {
                     AgentEditorAction::Undo => self.history.undo(self.inner.scene),
                     AgentEditorAction::Redo => self.history.redo(self.inner.scene),
                     AgentEditorAction::RefreshAssets => false,
+                    AgentEditorAction::CreateParticleSystem { asset } => {
+                        let before = self.inner.scene.clone();
+                        let name = std::path::Path::new(&asset)
+                            .file_stem()
+                            .and_then(|stem| stem.to_str())
+                            .filter(|stem| !stem.is_empty())
+                            .map(|stem| format!("Particles {stem}"))
+                            .unwrap_or_else(|| "Particles".to_string());
+                        let id = self.inner.scene.add_root(&name);
+                        if let Some(node) = self.inner.scene.get_mut(id) {
+                            node.particle_system =
+                                Some(raf_core::scene::ParticleSystemComponent::new(&asset));
+                        }
+                        self.history.record_if_changed(before, self.inner.scene)
+                    }
                 };
             }
             if result.changed {
@@ -1522,7 +1598,8 @@ mod tests {
 
     #[test]
     fn parked_chat_and_active_chat_keep_distinct_receipts_for_the_same_provider_call_id() {
-        let root = std::env::temp_dir().join(format!("raf-agent-concurrency-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("raf-agent-concurrency-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let project = Project::create("Concurrency", ProjectType::Game, &root).unwrap();
         let mut settings = EngineSettings::default();
@@ -1539,11 +1616,18 @@ mod tests {
             first_chat = panel.history.active_session().unwrap().id.clone();
             panel.bind_document(session.id, &session.name);
             panel.runtime.status = AgentStatus::ExecutingTools;
-            panel.runtime.pending_calls.push(raf_ai::agent_runtime::PendingToolCall::new(
-                "shared-id", "scene_create", serde_json::json!({}),
-            ));
+            panel
+                .runtime
+                .pending_calls
+                .push(raf_ai::agent_runtime::PendingToolCall::new(
+                    "shared-id",
+                    "scene_create",
+                    serde_json::json!({}),
+                ));
             save.borrow_mut().agent_receipt = Some(PendingAgentSave {
-                conversation: first_chat.clone(), task: None, call: "shared-id".into(),
+                conversation: first_chat.clone(),
+                task: None,
+                call: "shared-id".into(),
                 result: AgentToolResult::success("Created", serde_json::Value::Null),
             });
             save.borrow_mut().error = Some("agent_workspace.save_worker_failed".into());
@@ -1557,12 +1641,20 @@ mod tests {
         }
         // A disconnected provider still has a response edge for the scheduler to drain.
         assert_eq!(panel.borrow().runtime.status, AgentStatus::Done);
-        assert_eq!(save.borrow().agent_receipt.as_ref().unwrap().conversation, first_chat);
+        assert_eq!(
+            save.borrow().agent_receipt.as_ref().unwrap().conversation,
+            first_chat
+        );
 
         let mut panel = panel.borrow_mut();
-        panel.runtime.pending_calls.push(raf_ai::agent_runtime::PendingToolCall::new(
-            "shared-id", "scene_create", serde_json::json!({}),
-        ));
+        panel
+            .runtime
+            .pending_calls
+            .push(raf_ai::agent_runtime::PendingToolCall::new(
+                "shared-id",
+                "scene_create",
+                serde_json::json!({}),
+            ));
         let mut save = save.borrow_mut();
         save.error = None;
         release_abandoned_receipt(&mut save, &panel);

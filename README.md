@@ -35,8 +35,10 @@ git clone https://github.com/ErguLan/AuraRafi.git
 cd AuraRafi
 cargo check -p raf_editor
 
+# Build the editor and its matching standalone Player together
+cargo build
 # Run the editor
-cargo run
+cargo run -p aura_rafi_editor
 ```
 
 If you are on Windows and use the GNU toolchain, see `SETUP.md` for the MinGW

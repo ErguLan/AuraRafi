@@ -70,6 +70,7 @@ impl NativeGameWorkbench {
             assets_scroll_offset: 0.0,
             asset_previews: Default::default(),
             authoring_notice: None,
+            agent_build_notice: None,
             runtime_notice: None,
             console: ConsolePanel::default(),
             palette,
@@ -87,6 +88,7 @@ impl NativeGameWorkbench {
             hierarchy_state_dirty: false,
             hierarchy_state_writer: hierarchy_state::HierarchyStateWriter::default(),
             lighting_section: "overview".into(),
+            lighting_phase: None,
             lighting_preview_neutral: false,
             lighting_error: false,
             lighting_color_editor: None,
@@ -121,6 +123,7 @@ impl NativeGameWorkbench {
             runtime_toolbar: raf_player::surface::RuntimeToolbarState::default(),
             bottom_dock: EditorBottomDockHost::default(),
             navigation_panel: NavigationPanelHost::default(),
+            particle_editor: None,
             terrain_panel: TerrainPanelHost::default(),
             terrain_workspace: crate::terrain_workspace::TerrainWorkspaceState::default(),
             terrain_motion: UiTween::new(0.0, UiMotionSpec::dock()),
@@ -145,6 +148,7 @@ impl NativeGameWorkbench {
             last_console_revision: 0,
             last_electronics_revision: 0,
             last_agent_revision: 0,
+            agent_thumbnails: Default::default(),
             agent_scroll_projection_offset: 0.0,
             open_menu: None,
             open_submenu: None,
@@ -152,6 +156,10 @@ impl NativeGameWorkbench {
             menu_motion: UiTween::new(0.0, UiMotionSpec::dock()),
             drag_motion: UiTween::new(0.0, UiMotionSpec::dock()),
             agent_motion: UiTween::new(1.0, UiMotionSpec::dock()),
+            agent_transition: AgentSurfaceTransition::default(),
+            agent_transition_paint: AgentPaintScope::default(),
+            agent_panel_rect: None,
+            agent_dock_active: false,
             last_sync_time_seconds: 0.0,
             performance_initialized: false,
             presented_fps: 0.0,
@@ -331,6 +339,7 @@ impl NativeGameWorkbench {
         self.hierarchy_scroll_offset = 0.0;
         self.hierarchy_active_tab = "hierarchy".to_string();
         self.lighting_section = "overview".into();
+        self.lighting_phase = None;
         self.lighting_error = false;
         self.hierarchy_bookmarks = [false; 3];
         self.hierarchy_renaming = None;
@@ -458,6 +467,12 @@ impl NativeGameWorkbench {
     }
 
     pub(super) fn seed_project_settings_values(&mut self, project: &Project) {
+        self.animations.disable_preview_physics = !project.settings.enable_physics;
+        self.animations.preview_gravity = if project.settings.runtime.advanced_physics {
+            project.settings.runtime.gravity
+        } else {
+            -glam::Vec3::Y * 9.81
+        };
         let progress_folder = self
             .agent_settings
             .runtime_save_roots

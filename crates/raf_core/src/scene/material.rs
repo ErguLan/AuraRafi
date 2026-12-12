@@ -24,6 +24,10 @@ pub const MAX_MATERIAL_TILING: f32 = 128.0;
 /// Maximum absolute normal-map scale. Negative values flip the green channel
 /// convention; the magnitude is still bounded.
 pub const MAX_MATERIAL_NORMAL_SCALE: f32 = 100.0;
+/// Maximum highlight intensity multiplier.
+pub const MAX_MATERIAL_HIGHLIGHT_INTENSITY: f32 = 8.0;
+/// Maximum highlight pulse speed in cycles per second.
+pub const MAX_MATERIAL_HIGHLIGHT_PULSE_SPEED: f32 = 16.0;
 
 /// How a material handles alpha.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -58,6 +62,126 @@ impl MaterialAlphaMode {
             Self::Mask => "MASK",
             Self::Blend => "BLEND",
         }
+    }
+}
+
+/// How a node's geometry orients toward the camera at render time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialBillboardMode {
+    /// Authored rotation is kept.
+    #[default]
+    None,
+    /// The full plane faces the camera (spherical billboard).
+    Camera,
+    /// Only yaw rotates toward the camera; the node stays upright.
+    CameraYaw,
+}
+
+impl MaterialBillboardMode {
+    /// Stable slug used by commands, Inspector and scripting bridges.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Camera => "camera",
+            Self::CameraYaw => "camera_yaw",
+        }
+    }
+
+    /// Parse a slug (`none`, `camera`, `camera_yaw`).
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        match slug.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "none" => Some(Self::None),
+            "camera" => Some(Self::Camera),
+            "camera_yaw" | "camerayaw" | "yaw" => Some(Self::CameraYaw),
+            _ => None,
+        }
+    }
+}
+
+/// Screen-space emphasis applied on top of the base shading of a material.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum HighlightMode {
+    /// Pulsing emissive addition driven by the frame time uniform.
+    #[default]
+    Emissive,
+    /// Fresnel rim term from the existing PBR shading.
+    Rim,
+    /// Intended as an expanded back-face hull; see the renderer notes.
+    Hull,
+}
+
+impl HighlightMode {
+    /// Stable slug used by commands and the Inspector.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Emissive => "emissive",
+            Self::Rim => "rim",
+            Self::Hull => "hull",
+        }
+    }
+
+    /// Parse a slug (`emissive`, `rim`, `hull`).
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        match slug.trim().to_ascii_lowercase().as_str() {
+            "emissive" => Some(Self::Emissive),
+            "rim" => Some(Self::Rim),
+            "hull" => Some(Self::Hull),
+            _ => None,
+        }
+    }
+}
+
+/// Highlight settings carried by a material asset.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HighlightSettings {
+    /// Master switch. Disabled highlights cost nothing in the shader.
+    pub enabled: bool,
+    /// Linear RGB highlight color in `0..=1`.
+    pub color: [f32; 3],
+    /// Multiplier in `0..=MAX_MATERIAL_HIGHLIGHT_INTENSITY`.
+    pub intensity: f32,
+    /// Pulse frequency in cycles per second for Emissive/Hull modes.
+    pub pulse_speed: f32,
+    /// Which highlight term the shader evaluates.
+    pub mode: HighlightMode,
+}
+
+impl Default for HighlightSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            color: [1.0, 1.0, 1.0],
+            intensity: 1.0,
+            pulse_speed: 1.0,
+            mode: HighlightMode::Emissive,
+        }
+    }
+}
+
+impl HighlightSettings {
+    /// Validate finite/range values following the material asset rules.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.color.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)) {
+            return Err("Material highlight color must be finite and within 0..1.".to_string());
+        }
+        if !self.intensity.is_finite()
+            || !(0.0..=MAX_MATERIAL_HIGHLIGHT_INTENSITY).contains(&self.intensity)
+        {
+            return Err(format!(
+                "Material highlight intensity must be finite and within 0..{MAX_MATERIAL_HIGHLIGHT_INTENSITY}."
+            ));
+        }
+        if !self.pulse_speed.is_finite()
+            || !(0.0..=MAX_MATERIAL_HIGHLIGHT_PULSE_SPEED).contains(&self.pulse_speed)
+        {
+            return Err(format!(
+                "Material highlight pulse speed must be finite and within 0..{MAX_MATERIAL_HIGHLIGHT_PULSE_SPEED}."
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -117,6 +241,10 @@ pub struct MaterialAsset {
     /// Optional content hash of the source material document or import.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content_hash: Option<String>,
+    /// Camera-facing orientation applied by the renderer.
+    pub billboard_mode: MaterialBillboardMode,
+    /// Screen-space highlight evaluated by the renderer.
+    pub highlight: HighlightSettings,
 }
 
 impl Default for MaterialAsset {
@@ -139,6 +267,8 @@ impl Default for MaterialAsset {
             double_sided: false,
             texture_tiling: [1.0, 1.0],
             content_hash: None,
+            billboard_mode: MaterialBillboardMode::None,
+            highlight: HighlightSettings::default(),
         }
     }
 }
@@ -212,6 +342,7 @@ impl MaterialAsset {
             ));
         }
 
+        self.highlight.validate()?;
         let textures: Vec<&str> = self.texture_references().collect();
         if textures.len() > MAX_MATERIAL_TEXTURE_SLOTS {
             return Err(format!(

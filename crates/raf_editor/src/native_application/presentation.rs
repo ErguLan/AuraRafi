@@ -118,7 +118,11 @@ impl NativeEditorApplication {
                 } else {
                     surface.suspend_preview_input(runtime.input_router_mut());
                 }
-                runtime.set_continuous_ui_motion(self.agents.loading() || surface.preview.moving);
+                runtime.set_continuous_ui_motion(
+                    self.agents.loading()
+                        || surface.preview.moving
+                        || surface.has_entrance_motion(),
+                );
                 if !intents.is_empty() || surface.take_frame_request() {
                     runtime.request_ui_frame();
                 }
@@ -336,7 +340,8 @@ impl NativeEditorApplication {
                         );
                     }
                 }
-                workbench.sync_navigation_panel(runtime.navigation().panel_view());
+                workbench
+                    .sync_navigation_panel(runtime.navigation().panel_view_with_scene(&self.scene));
                 workbench.sync_terrain_panel(runtime.terrain().panel_view());
                 let terrain_reference = workbench.terrain_asset_reference().trim().to_string();
                 if !terrain_reference.is_empty()
@@ -347,17 +352,13 @@ impl NativeEditorApplication {
                     runtime.terrain_mut().set_reference(terrain_reference);
                     let _ = runtime.terrain_mut().refresh();
                 }
-                let terrain_cursor = if !self.settings_open
-                    && !self.exit_confirmation_open
-                {
+                let terrain_cursor = if !self.settings_open && !self.exit_confirmation_open {
                     crate::native_workbench::project_brush_cursor(
                         runtime,
                         &self.scene,
                         workbench.terrain_asset_reference(),
-                        workbench.terrain_brush_hover_position(
-                            runtime.layout(),
-                            self.input.snapshot(),
-                        ),
+                        workbench
+                            .terrain_brush_hover_position(runtime.layout(), self.input.snapshot()),
                         &workbench.terrain_brush_settings(),
                         workbench.terrain_tool(),
                         workbench.terrain_stamp_preset(),
@@ -367,7 +368,10 @@ impl NativeEditorApplication {
                 };
                 let canvas = runtime.layout().canvas;
                 let viewport = [canvas.width.max(1.0), canvas.height.max(1.0)];
-                if runtime.game_viewport_mut().set_terrain_brush(terrain_cursor, viewport) {
+                if runtime
+                    .game_viewport_mut()
+                    .set_terrain_brush(terrain_cursor, viewport)
+                {
                     runtime.request_canvas_frame();
                 }
                 workbench.sync_terrain_brush_cursor(terrain_cursor);
@@ -909,9 +913,10 @@ impl NativeEditorApplication {
             }
             if !self.settings_open
                 && !self.exit_confirmation_open
-                && self.workbench.as_ref().is_some_and(|workbench| {
-                    workbench.terrain_cursor_visible()
-                })
+                && self
+                    .workbench
+                    .as_ref()
+                    .is_some_and(|workbench| workbench.terrain_cursor_visible())
             {
                 cursor_hint = Some(raf_ui::UiCursorIcon::Crosshair);
             }
@@ -1386,8 +1391,8 @@ impl NativeEditorApplication {
             }
             // Input commits can change the document after the pre-input sync.
             // Present and publish the resulting surface in this same frame.
-            let navigation_panel_changed =
-                workbench.sync_navigation_panel(runtime.navigation().panel_view());
+            let navigation_panel_changed = workbench
+                .sync_navigation_panel(runtime.navigation().panel_view_with_scene(&self.scene));
             let terrain_panel_changed =
                 workbench.sync_terrain_panel(runtime.terrain().panel_view());
             let lighting_panel_changed = workbench

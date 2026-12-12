@@ -126,8 +126,14 @@ impl NativeEditorApplication {
                 [window.width, window.height]
             })
             .unwrap_or([1.0; 2]);
+        let agent_build_available = self.agent_build_available();
         if let Some(studio) = self.studio.as_mut() {
             studio.set_language(self.settings_state.language);
+            studio.set_agent_build_available(agent_build_available);
+            studio.set_agent_build_label(
+                crate::panels::ai_model_options::agent_model_label(&self.settings_state)
+                    .unwrap_or_default(),
+            );
             studio.set_environment(native_environment(&self.settings_state, window_size));
         }
         if let Some(exit_confirmation_surface) = self.exit_confirmation_surface.as_mut() {

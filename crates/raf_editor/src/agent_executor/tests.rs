@@ -669,6 +669,36 @@ fn harness_large_batch_is_verified_before_model_compaction() {
 }
 
 #[test]
+fn modeling_tools_keep_typed_schemas_and_mode_boundaries() {
+    let catalog = CommandCatalog::builtin();
+    for language in [Language::English, Language::Spanish] {
+        let pack = AgentToolExecutor::build_tool_pack(
+            &catalog, language, Some(ProjectType::Game), AgentMode::Active,
+            "Crea un modelo 3D detallado con assets y materiales",
+        );
+        assert!(pack.tools.len() <= 76);
+        for action in ["generate", "select", "export"] {
+            let name = format!("mesh_{action}");
+            let tool = pack.tools.iter().find(|t| t.function.name == name).unwrap();
+            assert_eq!(pack.routes[&name].command_name.as_deref(), Some("game.mesh"));
+            assert_eq!(tool.function.parameters,
+                raf_core::scene::editable::procedural::schemas::modeling_tool_schema(action));
+            let args = translate_arguments(&name, "game.mesh", serde_json::json!({})).unwrap();
+            assert_eq!(args["action"], action);
+            assert!(!tool.function.description.as_deref().unwrap_or_default().starts_with("commands."));
+        }
+        assert!(pack.routes.contains_key("external_studio_generate_model"));
+    }
+    let inspect = AgentToolExecutor::build_tool_pack(
+        &catalog, Language::English, Some(ProjectType::Game), AgentMode::Inspect, "model 3d",
+    );
+    assert!(inspect.routes.contains_key("mesh_select"));
+    for name in ["mesh_generate", "mesh_export", "external_studio_generate_model"] {
+        assert!(!inspect.routes.contains_key(name));
+    }
+}
+
+#[test]
 fn mesh_edit_is_a_game_authoring_tool_routed_to_game_mesh() {
     let catalog = CommandCatalog::builtin();
     let mesh_command = catalog.find("game.mesh").expect("game.mesh catalog entry");
@@ -696,12 +726,7 @@ fn mesh_edit_is_a_game_authoring_tool_routed_to_game_mesh() {
             Some("game.mesh")
         );
         assert_eq!(pack.routes["mesh_edit"].kind, AgentToolKind::Mutation);
-        assert!(tool
-            .function
-            .description
-            .as_deref()
-            .unwrap_or_default()
-            .contains("mesh_edit action=enter"));
+        assert!(tool.function.parameters["properties"]["selector"].is_object());
         assert_eq!(
             tool.function.parameters["properties"]["action"]["enum"],
             serde_json::json!([

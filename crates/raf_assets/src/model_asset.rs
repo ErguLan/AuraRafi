@@ -196,6 +196,8 @@ impl ModelMaterial {
             alpha_cutoff: self.alpha_cutoff,
             double_sided: self.double_sided,
             texture_tiling: [1.0, 1.0],
+            billboard_mode: Default::default(),
+            highlight: Default::default(),
             content_hash: None,
         }
     }

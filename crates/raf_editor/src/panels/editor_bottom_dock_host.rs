@@ -668,6 +668,11 @@ fn default_tabs_for_type(project_type: ProjectType) -> Vec<DockTab> {
             UiIconId::Route,
         ));
         tabs.push(DockTab::new("terrain", "terrain.tab", UiIconId::Grid));
+        tabs.push(DockTab::new(
+            "particles",
+            "particle_editor.title",
+            UiIconId::Assets,
+        ));
     } else {
         // The tab titles are localization keys. The previous literals "DRC" and
         // "Simulation" were not catalog keys, so the renderer fell back to the

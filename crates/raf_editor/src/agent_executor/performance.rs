@@ -175,8 +175,7 @@ impl AgentToolExecutor<'_> {
                 let Some(project) = self.project_info else {
                     return Err("Benchmarks require an open project.".to_string());
                 };
-                let comparison =
-                    BenchmarkStore::for_project(&project.path).compare(left, right)?;
+                let comparison = BenchmarkStore::for_project(&project.path).compare(left, right)?;
                 let mut result = AgentToolResult::success(
                     format!(
                         "{} → {}: {} | FPS {:+.1}% | p95 frame {:+.1}%",
@@ -252,9 +251,7 @@ impl AgentToolExecutor<'_> {
 
     fn performance_environment(&self) -> Result<PerformanceEnvironment, String> {
         let Some(graphics) = self.graphics.as_deref() else {
-            return Err(
-                "Performance telemetry requires a live editor viewport.".to_string(),
-            );
+            return Err("Performance telemetry requires a live editor viewport.".to_string());
         };
         let snapshot = graphics.snapshot();
         let scheduler = snapshot.scheduler_metrics;

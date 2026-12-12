@@ -164,12 +164,7 @@ impl SceneHistory {
 }
 
 fn estimated_bytes(scene: &SceneGraph) -> usize {
-    SCENE_BYTES_BASE.saturating_add(
-        scene
-            .iter()
-            .count()
-            .saturating_mul(NODE_BYTES_ESTIMATE),
-    )
+    SCENE_BYTES_BASE.saturating_add(scene.iter().count().saturating_mul(NODE_BYTES_ESTIMATE))
 }
 
 pub(crate) fn scene_fingerprint(scene: &SceneGraph) -> u64 {

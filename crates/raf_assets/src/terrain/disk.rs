@@ -13,9 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use raf_core::terrain::{ChunkCoord, TerrainLayerDef};
 
-use super::edit::{
-    paint_layer_page, sculpt_height_page, TerrainEditError, TerrainSculptStroke,
-};
+use super::edit::{paint_layer_page, sculpt_height_page, TerrainEditError, TerrainSculptStroke};
 use super::io::{
     height_page_path, layer_page_path, read_height_page, read_layer_page, write_height_page,
     write_layer_page, TerrainPageIoError,
@@ -176,9 +174,7 @@ impl TerrainPageDisk {
             return;
         };
         if let Some(page) = state.heights.remove(&key) {
-            state.height_bytes = state
-                .height_bytes
-                .saturating_sub(page.resident_bytes());
+            state.height_bytes = state.height_bytes.saturating_sub(page.resident_bytes());
         }
         if let Some(page) = state.layers.remove(&key) {
             state.layer_bytes = state.layer_bytes.saturating_sub(page.resident_bytes());
@@ -238,8 +234,12 @@ impl TerrainPageDisk {
     /// atomic file write is queued on a worker. Keeping the disk cache coherent
     /// with that page prevents a later reload from resurrecting the old one.
     pub fn insert_height(&self, page: &TerrainHeightPage) {
+        self.insert_shared_height(Arc::new(page.clone()));
+    }
+
+    /// Share the immutable height data between preview and disk residency.
+    pub fn insert_shared_height(&self, page: Arc<TerrainHeightPage>) {
         let key = TerrainPageKey::new(page.chunk, page.lod);
-        let page = Arc::new(page.clone());
         let Ok(mut state) = self.state.lock() else {
             return;
         };
@@ -295,16 +295,18 @@ impl TerrainPageDisk {
         };
         if page.chunk != key.chunk || page.lod != key.lod {
             self.record_error();
-            return Err(TerrainPageIoError::Page(TerrainPageError::Invalid(format!(
-                "file '{}' contains chunk ({}, {}) lod {}, expected ({}, {}) lod {}.",
-                path.display(),
-                page.chunk.x,
-                page.chunk.z,
-                page.lod,
-                key.chunk.x,
-                key.chunk.z,
-                key.lod
-            ))));
+            return Err(TerrainPageIoError::Page(TerrainPageError::Invalid(
+                format!(
+                    "file '{}' contains chunk ({}, {}) lod {}, expected ({}, {}) lod {}.",
+                    path.display(),
+                    page.chunk.x,
+                    page.chunk.z,
+                    page.lod,
+                    key.chunk.x,
+                    key.chunk.z,
+                    key.lod
+                ),
+            )));
         }
         let page = Arc::new(page);
         let bytes = bytes.len() as u64;
@@ -363,16 +365,18 @@ impl TerrainPageDisk {
         };
         if page.chunk != key.chunk || page.lod != key.lod {
             self.record_error();
-            return Err(TerrainPageIoError::Page(TerrainPageError::Invalid(format!(
-                "file '{}' contains chunk ({}, {}) lod {}, expected ({}, {}) lod {}.",
-                path.display(),
-                page.chunk.x,
-                page.chunk.z,
-                page.lod,
-                key.chunk.x,
-                key.chunk.z,
-                key.lod
-            ))));
+            return Err(TerrainPageIoError::Page(TerrainPageError::Invalid(
+                format!(
+                    "file '{}' contains chunk ({}, {}) lod {}, expected ({}, {}) lod {}.",
+                    path.display(),
+                    page.chunk.x,
+                    page.chunk.z,
+                    page.lod,
+                    key.chunk.x,
+                    key.chunk.z,
+                    key.lod
+                ),
+            )));
         }
         let page = Arc::new(page);
         let bytes = bytes.len() as u64;
@@ -394,8 +398,7 @@ impl TerrainPageDisk {
         let key = TerrainPageKey::new(page.chunk, page.lod);
         let path = self.height_path(key);
         let bytes = page.to_bytes()?;
-        crate::asset_paths::write_atomic(&path, &bytes)
-            .map_err(TerrainPageIoError::Write)?;
+        crate::asset_paths::write_atomic(&path, &bytes).map_err(TerrainPageIoError::Write)?;
         let bytes = bytes.len();
         let page = Arc::new(page.clone());
         let Ok(mut state) = self.state.lock() else {
@@ -405,9 +408,7 @@ impl TerrainPageDisk {
         };
         state.missing_heights.remove(&key);
         if let Some(previous) = state.heights.insert(key, Arc::clone(&page)) {
-            state.height_bytes = state
-                .height_bytes
-                .saturating_sub(previous.resident_bytes());
+            state.height_bytes = state.height_bytes.saturating_sub(previous.resident_bytes());
         }
         state.height_bytes = state.height_bytes.saturating_add(page.resident_bytes());
         state.stats.bytes_written = state.stats.bytes_written.saturating_add(bytes as u64);
@@ -421,8 +422,7 @@ impl TerrainPageDisk {
         let key = TerrainPageKey::new(page.chunk, page.lod);
         let path = self.layer_path(key);
         let bytes = page.to_bytes()?;
-        crate::asset_paths::write_atomic(&path, &bytes)
-            .map_err(TerrainPageIoError::Write)?;
+        crate::asset_paths::write_atomic(&path, &bytes).map_err(TerrainPageIoError::Write)?;
         let bytes = bytes.len();
         let page = Arc::new(page.clone());
         let Ok(mut state) = self.state.lock() else {
@@ -432,9 +432,7 @@ impl TerrainPageDisk {
         };
         state.missing_layers.remove(&key);
         if let Some(previous) = state.layers.insert(key, Arc::clone(&page)) {
-            state.layer_bytes = state
-                .layer_bytes
-                .saturating_sub(previous.resident_bytes());
+            state.layer_bytes = state.layer_bytes.saturating_sub(previous.resident_bytes());
         }
         state.layer_bytes = state.layer_bytes.saturating_add(page.resident_bytes());
         state.stats.bytes_written = state.stats.bytes_written.saturating_add(bytes as u64);
@@ -456,8 +454,7 @@ impl TerrainPageDisk {
             )));
         };
         let mut page = cached.as_ref().clone();
-        let edited = sculpt_height_page(&mut page, stroke)
-            .map_err(TerrainPageIoError::Page)?;
+        let edited = sculpt_height_page(&mut page, stroke).map_err(TerrainPageIoError::Page)?;
         self.store_height(&page)?;
         Ok(edited)
     }
@@ -560,8 +557,7 @@ impl TerrainPageDisk {
                 }
                 (Some(_), Some(layer)) => {
                     if let Some(page) = state.layers.remove(&layer) {
-                        state.layer_bytes =
-                            state.layer_bytes.saturating_sub(page.resident_bytes());
+                        state.layer_bytes = state.layer_bytes.saturating_sub(page.resident_bytes());
                         state.stats.evictions = state.stats.evictions.saturating_add(1);
                     }
                 }
@@ -574,8 +570,7 @@ impl TerrainPageDisk {
                 }
                 (None, Some(layer)) => {
                     if let Some(page) = state.layers.remove(&layer) {
-                        state.layer_bytes =
-                            state.layer_bytes.saturating_sub(page.resident_bytes());
+                        state.layer_bytes = state.layer_bytes.saturating_sub(page.resident_bytes());
                         state.stats.evictions = state.stats.evictions.saturating_add(1);
                     }
                 }
@@ -668,9 +663,8 @@ fn bake_manifest_pages_to(
                     let layer_bytes = layer.to_bytes()?;
                     write_layer_page(&layer_path, &layer)?;
                     report.layer_pages += 1;
-                    report.layer_bytes = report
-                        .layer_bytes
-                        .saturating_add(layer_bytes.len() as u64);
+                    report.layer_bytes =
+                        report.layer_bytes.saturating_add(layer_bytes.len() as u64);
                 }
             }
         }

@@ -21,6 +21,9 @@ impl Encoder<'_> {
             || !(0. ..=1.).contains(&sky.halo)
             || !(0. ..=1.).contains(&sky.stars_density)
             || !(0. ..=4.).contains(&sky.stars_intensity)
+            || !(-1.0..=1.0).contains(&sky.moon_cos)
+            || sky.moon_direction.iter().any(|v| !v.is_finite())
+            || sky.moon_radiance.iter().any(|v| !(0.0..=4.0).contains(v))
         {
             return Err(Error::Invalid("invalid sky lighting parameters"));
         }
@@ -31,9 +34,10 @@ impl Encoder<'_> {
             position: [x, y, 0.],
             uv: [0.; 2],
             rgba: [1.; 4],
-            normal: [0.; 3],
+            // The fullscreen triangle carries constant lunar data in unused vertex slots.
+            normal: sky.moon_direction,
             uv1: [0.; 2],
-            layer_weights: [0.; 4],
+            layer_weights: [sky.moon_radiance[0], sky.moon_radiance[1], sky.moon_radiance[2], sky.moon_cos],
         });
         let vertices = self.add_vertices(&triangle)?;
         // The sky batch reuses the instance stream. The columns are payload

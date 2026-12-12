@@ -5,9 +5,11 @@
 //! compact maps or arrays so gameplay scripts do not receive host types.
 
 use super::rhai_backend::{with_ctx, RhaiResult};
+use crate::host_api::ScriptContext;
 use crate::navigation_api::{
     NavBakeSettings, NavPathStatus, NAV_DEFAULT_PROFILE, NAV_MAX_PATH_POINTS,
 };
+use crate::NodeHandle;
 use glam::Vec3;
 use rhai::{Array, Dynamic, Engine, Map, INT};
 
@@ -375,6 +377,110 @@ fn crowd_set_target(agent: INT, x: f64, z: f64) -> RhaiResult<bool> {
     })
 }
 
+fn crowd_agent_id(agent: INT) -> RhaiResult<u64> {
+    let agent = u64::try_from(agent).map_err(|_| "crowd agent id must be a positive integer")?;
+    if agent == 0 {
+        return Err("crowd agent id must be a positive integer".into());
+    }
+    Ok(agent)
+}
+
+fn bound_entity_uuid(
+    handle: NodeHandle,
+    ctx: &ScriptContext<'_>,
+) -> crate::ScriptResult<uuid::Uuid> {
+    let id = handle.resolve(ctx)?;
+    ctx.scene
+        .get(id)
+        .map(|node| node.uuid)
+        .ok_or_else(|| script_error("crowd entity does not exist".into()))
+}
+
+fn crowd_bind_to_entity(agent: INT, entity: NodeHandle) -> RhaiResult<bool> {
+    let agent = crowd_agent_id(agent)?;
+    with_ctx(|ctx| {
+        let entity = bound_entity_uuid(entity, ctx)?;
+        ctx.navigation()?
+            .crowd_bind(agent, entity)
+            .map_err(script_error)
+    })
+}
+
+/// Spawns an agent and binds it atomically: when the bind fails the fresh
+/// agent is removed again before the error reaches the script.
+fn crowd_spawn_bound(
+    x: f64,
+    z: f64,
+    target_x: f64,
+    target_z: f64,
+    entity: NodeHandle,
+) -> RhaiResult<INT> {
+    let position = Vec3::new(coordinate(x, "x")?, 0.0, coordinate(z, "z")?);
+    let target = Vec3::new(
+        coordinate(target_x, "target x")?,
+        0.0,
+        coordinate(target_z, "target z")?,
+    );
+    with_ctx(|ctx| {
+        let entity = bound_entity_uuid(entity, ctx)?;
+        let host = ctx.navigation()?;
+        let agent = host
+            .crowd_spawn(NAV_DEFAULT_PROFILE, position, Some(target))
+            .map_err(script_error)?;
+        let failure = match host.crowd_bind(agent, entity) {
+            Ok(true) => return Ok(agent.min(INT::MAX as u64) as INT),
+            Ok(false) => "Crowd binding was rejected".to_string(),
+            Err(error) => error,
+        };
+        match host.crowd_remove(agent) {
+            Ok(true) => Err(script_error(failure)),
+            _ => Err(script_error(format!("{failure}; could not remove crowd agent {agent}"))),
+        }
+    })
+}
+
+fn crowd_get_position(agent: INT) -> RhaiResult<Dynamic> {
+    let agent = crowd_agent_id(agent)?;
+    with_ctx(|ctx| {
+        let position = ctx
+            .navigation()?
+            .crowd_get_position(agent)
+            .map_err(script_error)?;
+        Ok(match position {
+            Some(position) => Dynamic::from_array(point_array(position)),
+            None => Dynamic::UNIT,
+        })
+    })
+}
+
+/// State slug (`idle`/`walking`/`blocked`/`arrived`). A missing agent
+/// returns an empty string so scripts can tell absence from `idle`.
+fn crowd_get_state(agent: INT) -> RhaiResult<String> {
+    let agent = crowd_agent_id(agent)?;
+    with_ctx(|ctx| {
+        Ok(ctx
+            .navigation()?
+            .crowd_get_state(agent)
+            .map_err(script_error)?
+            .unwrap_or_default())
+    })
+}
+
+fn crowd_remove(agent: INT) -> RhaiResult<bool> {
+    let agent = crowd_agent_id(agent)?;
+    with_ctx(|ctx| ctx.navigation()?.crowd_remove(agent).map_err(script_error))
+}
+
+fn crowd_set_speed(agent: INT, speed: f64) -> RhaiResult<bool> {
+    let agent = crowd_agent_id(agent)?;
+    let speed = bounded(speed, "crowd speed", 0.01, 60.0)?;
+    with_ctx(|ctx| {
+        ctx.navigation()?
+            .crowd_set_speed(agent, speed)
+            .map_err(script_error)
+    })
+}
+
 fn traffic_spawn(lane: INT, distance: f64, speed: f64) -> RhaiResult<INT> {
     let lane = positive_id(lane, "traffic lane")?;
     let distance = bounded(distance, "traffic distance", 0.0, 1_000_000.0)?;
@@ -595,6 +701,12 @@ pub(super) fn register(engine: &mut Engine) {
     engine.register_fn("crowd_spawn", crowd_spawn);
     engine.register_fn("crowd_spawn", crowd_spawn_with_target);
     engine.register_fn("crowd_set_target", crowd_set_target);
+    engine.register_fn("crowd_bind_to_entity", crowd_bind_to_entity);
+    engine.register_fn("crowd_spawn_bound", crowd_spawn_bound);
+    engine.register_fn("crowd_get_position", crowd_get_position);
+    engine.register_fn("crowd_get_state", crowd_get_state);
+    engine.register_fn("crowd_remove", crowd_remove);
+    engine.register_fn("crowd_set_speed", crowd_set_speed);
     engine.register_fn("traffic_spawn", traffic_spawn);
     engine.register_fn("traffic_request_crossing", traffic_request_crossing);
     engine.register_fn("traffic_lane_create", traffic_lane_create);
@@ -627,6 +739,9 @@ mod tests {
         bakes: std::sync::atomic::AtomicUsize,
         paths: std::sync::atomic::AtomicUsize,
         last_start: std::sync::Mutex<Vec3>,
+        bindings: std::sync::Mutex<Vec<(u64, uuid::Uuid)>>,
+        removals: std::sync::atomic::AtomicUsize,
+        spawned: std::sync::atomic::AtomicU64,
     }
 
     impl crate::navigation_api::NavigationHost for FakeNavigation {
@@ -701,10 +816,52 @@ mod tests {
             _position: Vec3,
             _target: Option<Vec3>,
         ) -> Result<u64, String> {
-            Ok(11)
+            Ok(11 + self.spawned.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
         }
 
         fn crowd_set_target(&self, agent: u64, _target: Vec3) -> Result<bool, String> {
+            Ok(agent == 11)
+        }
+
+        fn crowd_bind(&self, agent: u64, entity: uuid::Uuid) -> Result<bool, String> {
+            let mut bindings = self.bindings.lock().unwrap();
+            if bindings
+                .iter()
+                .any(|(id, bound)| *bound == entity && *id == agent)
+            {
+                return Ok(true);
+            }
+            if bindings.iter().any(|(_, bound)| *bound == entity) {
+                return Err(format!("entity {entity} is already bound"));
+            }
+            bindings.push((agent, entity));
+            Ok(true)
+        }
+
+        fn crowd_remove(&self, agent: u64) -> Result<bool, String> {
+            self.removals
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.bindings.lock().unwrap().retain(|(id, _)| *id != agent);
+            Ok(true)
+        }
+
+        fn crowd_get_position(&self, agent: u64) -> Result<Option<Vec3>, String> {
+            Ok(if agent == 11 {
+                Some(Vec3::new(1.0, 0.0, 1.0))
+            } else {
+                None
+            })
+        }
+
+        fn crowd_get_state(&self, agent: u64) -> Result<Option<String>, String> {
+            Ok(if agent == 11 {
+                Some("walking".to_string())
+            } else {
+                None
+            })
+        }
+
+        fn crowd_set_speed(&self, agent: u64, _speed: f32) -> Result<bool, String> {
             Ok(agent == 11)
         }
 
@@ -933,5 +1090,49 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(host.paths.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert_eq!(*host.last_start.lock().unwrap(), Vec3::ZERO);
+    }
+
+    #[test]
+    fn bound_crowd_calls_spawn_bind_and_roll_back() {
+        let host = std::sync::Arc::new(FakeNavigation::default());
+        let errors = run_script(
+            r#"
+            fn on_start() {
+                let guard = spawn_entity("Guard", "cube");
+                let agent = crowd_spawn_bound(0.0, 0.0, 4.0, 0.0, guard);
+                if agent != 11 { throw "spawn bound"; }
+                let pos = crowd_get_position(agent);
+                if pos[0] != 1.0 || pos[2] != 1.0 { throw "position"; }
+                if crowd_get_state(agent) != "walking" { throw "state"; }
+                if crowd_get_state(99) != "" { throw "missing state"; }
+                if !crowd_set_speed(agent, 2.0) { throw "speed"; }
+                if !crowd_bind_to_entity(agent, guard) { throw "rebind"; }
+            }
+            "#,
+            &host,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(host.bindings.lock().unwrap().len(), 1);
+        let host = std::sync::Arc::new(FakeNavigation::default());
+        // A second spawn_bound on the same entity must fail at bind time and
+        // roll its fresh agent back instead of leaking it.
+        let errors = run_script(
+            r#"
+            fn on_start() {
+                let guard = spawn_entity("Guard", "cube");
+                crowd_spawn_bound(0.0, 0.0, 4.0, 0.0, guard);
+                crowd_spawn_bound(1.0, 0.0, 4.0, 0.0, guard);
+            }
+            "#,
+            &host,
+        );
+        assert!(
+            errors.iter().any(|error| error.contains("already bound")),
+            "{errors:?}"
+        );
+        assert_eq!(host.removals.load(std::sync::atomic::Ordering::Relaxed), 1);
+        let bindings = host.bindings.lock().unwrap();
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].0, 11);
     }
 }

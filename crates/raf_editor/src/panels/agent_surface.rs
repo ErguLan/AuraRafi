@@ -12,10 +12,14 @@ mod history;
 mod layout;
 mod messages;
 mod models;
+mod question;
 mod settings;
 #[cfg(test)]
 mod tests;
 mod tools;
+mod transition;
+
+pub(crate) use transition::{AgentPaintScope, AgentSurfaceTransition, AGENT_ACCENT_LAYER_Z};
 
 use raf_ai::chat::{ChatMessage, MessageRole};
 use raf_core::ai::AgentMode;
@@ -26,6 +30,7 @@ use raf_render::api_graphic_basic::ui_surface::{
     StudioUiPalette, UiFlow, UiLayout, UiNode, UiNodeKind, UiOverflow, UiRect, UiSizeMode, UiStyle,
     UiSurface,
 };
+use raf_ui::UiVisual;
 
 use super::ai_chat::{AgentPanel, AgentReadiness};
 
@@ -33,6 +38,7 @@ use self::composer::build_composer;
 use self::history::{build_history, build_sidebar, build_suggestions};
 use self::layout::{agent_style_sheet, build_header, short_text, AgentSurfaceVariant};
 use self::models::build_model_menu;
+use self::question::build_question_card;
 use self::settings::build_mode_menu;
 use self::tools::{build_attach_strip, build_status_strip};
 
@@ -139,7 +145,37 @@ fn build_agent_surface_with_variant(
             sidebar_width,
             scroll_offset,
             variant,
-        ));
+        ))
+        .with_child({
+            let mut accent = UiNode::new("agent.rainbow.accent", UiNodeKind::Panel)
+                .with_layout(
+                    UiLayout::absolute(UiRect::new(0.0, 0.0, width, 2.0)).with_z_index(24),
+                )
+                .with_style(UiStyle::transparent());
+            let segment_width = (width / 4.0).max(1.0);
+            for index in 0..4 {
+                let mut gradient = raf_ui::rainbow_gradient(index as f32 * 0.25);
+                gradient.direction = [1.0, 0.0];
+                accent = accent.with_child(
+                    UiNode::new(
+                        format!("agent.rainbow.accent.{index}"),
+                        UiNodeKind::Panel,
+                    )
+                    .with_layout(UiLayout::absolute(UiRect::new(
+                        index as f32 * segment_width,
+                        0.0,
+                        segment_width,
+                        2.0,
+                    )))
+                    .with_visual(UiVisual {
+                        gradient: Some(gradient),
+                        ..UiVisual::default()
+                    })
+                    .with_style(UiStyle::transparent()),
+                );
+            }
+            accent
+        });
 
     let mut surface = UiSurface::new("editor.bottom.agent", palette, root);
     surface.style_sheet = agent_style_sheet(palette);
@@ -238,7 +274,7 @@ fn build_main(
             width,
             variant,
         ));
-    if !compact {
+    if variant == AgentSurfaceVariant::Dock {
         main = main.with_child(build_attach_strip(palette, panel, settings, width));
     }
 
@@ -284,6 +320,9 @@ fn build_main(
     if !compact && visible_messages.is_empty() && matches!(readiness, AgentReadiness::Ready) {
         content = content.with_child(build_suggestions(palette, project_type));
     }
+    if let Some(card) = build_question_card(palette, panel, settings, width) {
+        content = content.with_child(card);
+    }
     content = content.with_child(build_composer(
         palette,
         panel,
@@ -296,7 +335,14 @@ fn build_main(
     main = main.with_child(content);
 
     if panel.model_menu_open {
-        main = main.with_child(build_model_menu(palette, panel, settings, width, variant));
+        main = main.with_child(build_model_menu(
+            palette,
+            panel,
+            settings,
+            width,
+            (height - 56.0).max(68.0),
+            variant,
+        ));
     }
     // The mode trigger is hidden below 440px; keeping a zero-width popup
     // alive would leave an invisible menu anchored to nothing.

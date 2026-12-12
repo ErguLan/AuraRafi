@@ -13,7 +13,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use uuid::Uuid;
 
+mod model;
+
 enum PendingAsset {
+    Model(model::ModelJob),
     Image {
         job: Uuid,
         root: PathBuf,
@@ -66,23 +69,30 @@ impl AgentAssetTools {
                 .map_err(|error| error.to_string())?;
             if matches!(
                 request.name.as_str(),
-                "asset.image_status" | "asset.cancel_image"
+                "asset.image_status" | "asset.cancel_image" | "asset.job_status" | "asset.cancel_job"
             ) {
                 let id = required_string(&request.params, "job")?;
                 let (job_root, result) = self.command_jobs.get(id).ok_or("Unknown asset job")?;
                 if *job_root != root {
                     return Err("Asset job belongs to a different project".into());
                 }
-                if request.name == "asset.cancel_image" {
+                if matches!(request.name.as_str(),"asset.cancel_image"|"asset.cancel_job") {
                     if request.dry_run {
                         return Ok(json!({"preview": true, "job": id}));
                     }
                     if !request.confirm {
                         return Err("Confirmation required to cancel an asset job".into());
                     }
+                    if let Some(completed)=result {
+                        return Ok(match completed {
+                            Ok(result)=>json!({"job":id,"status":"ready","result":result.data}),
+                            Err(error)=>json!({"job":id,"status":"failed","error":error}),
+                        });
+                    }
                     self.cancel_call(id);
-                    self.command_jobs.get_mut(id).unwrap().1 =
-                        Some(Err(t("app.agent_asset_cancelled", language)));
+                    if let Some((_,state))=self.command_jobs.get_mut(id){
+                        *state=Some(Err(t("app.agent_asset_cancelled", language)));
+                    }
                     return Ok(json!({"job": id, "status": "cancelled"}));
                 }
                 return Ok(match result {
@@ -98,10 +108,18 @@ impl AgentAssetTools {
                 "particles.generate" | "particle.generate" | "particle.generate_asset" => {
                     "particles_generate"
                 }
+                "particles.update" => "particles_update",
                 "asset.generate_local_png" | "asset.local_png" | "asset.icon" => {
                     "asset_generate_local_png"
                 }
                 "asset.studio_install" => "external_studio_install",
+                "asset.import_source" => "external_studio_import_source",
+                "asset.studio_generate"
+                    if request.params.get("output_kind").and_then(Value::as_str)
+                        == Some("model") =>
+                {
+                    "external_studio_generate_model"
+                }
                 "asset.studio_generate" => "external_studio_generate",
                 _ => return Err("Unknown asset command".into()),
             };
@@ -192,6 +210,7 @@ impl AgentAssetTools {
 
     fn cancel_call(&mut self, id: &str) {
         match self.pending.remove(id) {
+            Some(PendingAsset::Model(mut job)) => job.cancel(),
             Some(PendingAsset::Image { job, .. }) => {
                 let _ = self.queue.cancel(job);
                 self.queue.forget_completed(job);
@@ -231,6 +250,19 @@ impl AgentAssetTools {
             .ok_or_else(|| t("app.agent_asset_project_required", language))?
             .canonicalize()
             .map_err(|error| asset_error(language, &error.to_string()))?;
+        if matches!(name,"external_studio_generate_model"|"external_studio_import_source") {
+            if self.pending.len() >= 4 {
+                return Err(t("model.studio.queue_full", language));
+            }
+            let job = model::ModelJob::start(&root, studio, args, name=="external_studio_import_source")
+                .map_err(|error|asset_error(language,&error))?;
+            self.pending
+                .insert(id.to_string(), PendingAsset::Model(job));
+            return Ok(AgentToolResult::success(
+                t("app.agent_model_generating", language),
+                Value::Null,
+            ));
+        }
         if name == "particles_generate" {
             let output_name = required_string(args, "name")?;
             let row = if let Some(definition) = args.get("definition") {
@@ -246,6 +278,22 @@ impl AgentAssetTools {
                 crate::particle_assets::create_particle_asset(&root, template, output_name)
             }
             .map_err(|error| asset_error(language, &error))?;
+            self.catalog_dirty = true;
+            return Ok(AgentToolResult::success(
+                t("app.agent_particle_ready", language),
+                json!({"asset_path": row, "catalog_refresh_requested": true}),
+            ));
+        }
+        if name == "particles_update" {
+            let asset_path = required_string(args, "asset")?;
+            let definition_value = args
+                .get("definition")
+                .ok_or_else(|| "definition is required".to_string())?;
+            let asset: raf_particles::ParticleSystemAsset =
+                serde_json::from_value(definition_value.clone())
+                    .map_err(|error| format!("invalid particle definition: {error}"))?;
+            let row = crate::particle_assets::overwrite_particle_asset(&root, &asset_path, &asset)
+                .map_err(|error| asset_error(language, &error))?;
             self.catalog_dirty = true;
             return Ok(AgentToolResult::success(
                 t("app.agent_particle_ready", language),
@@ -345,6 +393,22 @@ impl AgentAssetTools {
         self.queue.poll();
         let pending = self.pending.get_mut(id)?;
         let result = match pending {
+            PendingAsset::Model(job) => match job.poll()? {
+                Err(error) => Err(asset_error(language, &error)),
+                Ok(data) => {
+                    self.catalog_dirty = true;
+                    let mut result =
+                        AgentToolResult::success(t(if data["generation_mode"]=="source_import"{"app.agent_model_import_ready"}else{"app.agent_model_ready"}, language), data);
+                    result.changed = true;
+                    if let Some(path) = result.data.get("asset_path").and_then(Value::as_str) {
+                        result.references.push(path.to_string());
+                    }
+                    result.verification = Some(
+                        json!({"status":"passed","checks":["project_confined","bounded_static_glb_decode"],"visual_status":"unverified"}),
+                    );
+                    Ok(result)
+                }
+            },
             PendingAsset::Image { job, root } => match self.queue.snapshot(*job)?.status {
                 AssetImageJobStatus::Running => return None,
                 AssetImageJobStatus::Ready(asset) => {
@@ -439,7 +503,7 @@ fn required_string<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
 }
 
 fn asset_error(language: Language, detail: &str) -> String {
-    format!("{}: {detail}", t("app.agent_asset_failed", language))
+    format!("{}: {}", t("app.agent_asset_failed", language), t(detail,language))
 }
 
 fn valid_entry_point(directory: &Path, entry: &str) -> bool {

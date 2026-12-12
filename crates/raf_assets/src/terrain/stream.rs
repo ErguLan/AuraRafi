@@ -116,10 +116,9 @@ impl<L: TerrainPageLoader> TerrainPageSource for SyncTerrainPageSource<L> {
         if self.ready.len() >= self.capacity {
             return false;
         }
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.loader.load(key)
-        }))
-        .unwrap_or_else(|_| Err("Terrain page loader panicked.".to_string()));
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.loader.load(key)))
+                .unwrap_or_else(|_| Err("Terrain page loader panicked.".to_string()));
         self.ready.push(TerrainPageLoad { key, result });
         true
     }
@@ -152,8 +151,7 @@ impl<L: TerrainPageLoader + 'static> NativeTerrainPageSource<L> {
         let worker_count = worker_count.max(1);
         let loader = std::sync::Arc::new(loader);
         let in_flight = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (result_tx, result_rx) =
-            std::sync::mpsc::channel::<TerrainPageLoad<L::Page>>();
+        let (result_tx, result_rx) = std::sync::mpsc::channel::<TerrainPageLoad<L::Page>>();
         let mut senders = Vec::with_capacity(worker_count);
         let mut workers = Vec::with_capacity(worker_count);
         for index in 0..worker_count {
@@ -168,15 +166,11 @@ impl<L: TerrainPageLoader + 'static> NativeTerrainPageSource<L> {
                         Ok(key) => key,
                         Err(_) => break,
                     };
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        loader.load(key)
-                    }))
-                    .unwrap_or_else(|_| Err("Terrain page worker panicked.".to_string()));
+                    let result =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| loader.load(key)))
+                            .unwrap_or_else(|_| Err("Terrain page worker panicked.".to_string()));
                     in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-                    if result_tx
-                        .send(TerrainPageLoad { key, result })
-                        .is_err()
-                    {
+                    if result_tx.send(TerrainPageLoad { key, result }).is_err() {
                         break;
                     }
                 });
@@ -631,11 +625,7 @@ impl<S: TerrainPageSource> TerrainStreamer<S> {
     /// The returned events transfer page ownership to the caller. A failed
     /// load is reported as an event and retried after the configured cooldown;
     /// it never panics the frame.
-    pub fn update(
-        &mut self,
-        camera_x: f32,
-        camera_z: f32,
-    ) -> Vec<TerrainStreamEvent<S::Page>> {
+    pub fn update(&mut self, camera_x: f32, camera_z: f32) -> Vec<TerrainStreamEvent<S::Page>> {
         self.update_index = self.update_index.wrapping_add(1);
         let mut events = Vec::new();
         let mut loads_last = 0usize;
@@ -756,16 +746,12 @@ impl<S: TerrainPageSource> TerrainStreamer<S> {
             && unloads_last < self.config.max_unloads_per_update
             && !self.resident.is_empty()
         {
-            let farthest = self
-                .resident
-                .keys()
-                .copied()
-                .max_by(|a, b| {
-                    self.chunk_distance_squared(camera_x, camera_z, *a)
-                        .partial_cmp(&self.chunk_distance_squared(camera_x, camera_z, *b))
-                        .unwrap_or(Ordering::Equal)
-                        .then_with(|| a.cmp(b))
-                });
+            let farthest = self.resident.keys().copied().max_by(|a, b| {
+                self.chunk_distance_squared(camera_x, camera_z, *a)
+                    .partial_cmp(&self.chunk_distance_squared(camera_x, camera_z, *b))
+                    .unwrap_or(Ordering::Equal)
+                    .then_with(|| a.cmp(b))
+            });
             let Some(chunk) = farthest else {
                 break;
             };
@@ -887,12 +873,7 @@ impl<S: TerrainPageSource> TerrainStreamer<S> {
         if !camera_x.is_finite() || !camera_z.is_finite() {
             return 0;
         }
-        let center = ChunkCoord::from_world(
-            camera_x,
-            camera_z,
-            self.chunk_size_m,
-            self.origin,
-        );
+        let center = ChunkCoord::from_world(camera_x, camera_z, self.chunk_size_m, self.origin);
         let radius = ((self.config.view_distance_m / self.chunk_size_m).ceil() as i32)
             .clamp(1, self.config.max_ring_radius as i32);
         for offset_z in -radius..=radius {
@@ -927,7 +908,8 @@ impl<S: TerrainPageSource> TerrainStreamer<S> {
     }
 
     fn chunk_distance(&self, camera_x: f32, camera_z: f32, chunk: ChunkCoord) -> f32 {
-        self.chunk_distance_squared(camera_x, camera_z, chunk).sqrt()
+        self.chunk_distance_squared(camera_x, camera_z, chunk)
+            .sqrt()
     }
 
     fn chunk_distance_squared(&self, camera_x: f32, camera_z: f32, chunk: ChunkCoord) -> f32 {

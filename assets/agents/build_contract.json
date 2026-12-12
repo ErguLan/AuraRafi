@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "max_gate_prompts": 2,
+  "steps": [
+    {
+      "id": "graphics",
+      "tools": ["project_settings_set"],
+      "minimum": 1,
+      "label_key": "agent.contract.graphics"
+    },
+    {
+      "id": "terrain",
+      "tools": ["terrain_configure"],
+      "minimum": 1,
+      "label_key": "agent.contract.terrain"
+    },
+    {
+      "id": "particles_asset",
+      "tools": ["particles_generate"],
+      "minimum": 1,
+      "label_key": "agent.contract.particles_asset"
+    },
+    {
+      "id": "particles_scene",
+      "tools": ["particles_add"],
+      "minimum": 1,
+      "label_key": "agent.contract.particles_scene"
+    },
+    {
+      "id": "scripting",
+      "tools": ["script_write", "script_attach", "script_validate"],
+      "minimum": 3,
+      "label_key": "agent.contract.scripting"
+    },
+    {
+      "id": "camera_light",
+      "tools": ["game_camera", "lighting_set"],
+      "minimum": 2,
+      "label_key": "agent.contract.camera_light"
+    },
+    {
+      "id": "audit",
+      "tools": ["game_completion_audit"],
+      "minimum": 1,
+      "label_key": "agent.contract.audit"
+    },
+    {
+      "id": "captures",
+      "tools": ["viewport_capture"],
+      "minimum": 2,
+      "label_key": "agent.contract.captures"
+    }
+  ]
+}

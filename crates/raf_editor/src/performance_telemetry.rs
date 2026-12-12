@@ -61,7 +61,11 @@ pub fn record_frame(
     } else {
         (frame_cpu_ms.max(0.0) + frame_gpu_ms.max(0.0)).max(0.0)
     };
-    let fps = if frame_ms > 0.0 { 1000.0 / frame_ms } else { 0.0 };
+    let fps = if frame_ms > 0.0 {
+        1000.0 / frame_ms
+    } else {
+        0.0
+    };
     if fps <= 0.0 && frame_cpu_ms <= 0.0 && frame_gpu_ms <= 0.0 {
         return;
     }
@@ -121,7 +125,11 @@ pub fn record_runtime_frame(
             .unwrap_or_else(|| cpu_ms.max(render_ms).max(0.1));
         state.last_runtime_present = Some(now);
         state.last_target_size = target_size;
-        let fps = if frame_ms > 0.0 { 1000.0 / frame_ms } else { 0.0 };
+        let fps = if frame_ms > 0.0 {
+            1000.0 / frame_ms
+        } else {
+            0.0
+        };
         let sample = PerformanceSample {
             at_seconds: state.now_seconds(),
             fps,
@@ -221,10 +229,9 @@ pub fn benchmark_phase() -> Option<BenchmarkPhase> {
 pub fn finish_benchmark() -> Result<BenchmarkReport, String> {
     STATE.with(|cell| {
         let mut state = cell.borrow_mut();
-        let run = state
-            .benchmark
-            .as_mut()
-            .ok_or_else(|| "No benchmark is active. Start one with performance.benchmark.start.".to_string())?;
+        let run = state.benchmark.as_mut().ok_or_else(|| {
+            "No benchmark is active. Start one with performance.benchmark.start.".to_string()
+        })?;
         let report = run.finish(Instant::now())?;
         state.benchmark = None;
         Ok(report)

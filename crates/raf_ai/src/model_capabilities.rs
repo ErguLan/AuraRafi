@@ -14,20 +14,25 @@ fn observed_text_only() -> &'static Mutex<HashSet<String>> {
     OBSERVED.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-fn capability_file(root: &Path) -> PathBuf {
-    root.join(".aura_rafi").join("model_capabilities.json")
+fn capability_file(root: &Path) -> Result<PathBuf, String> {
+    raf_core::project_store::confined_path(root, Path::new(".aura_rafi/model_capabilities.json"))
 }
 
 /// Load provider observations persisted for this project. The in-memory set is
 /// merged so a model learned in one project is not forgotten when another
 /// project is opened in the same process.
 pub fn load_project_observations(root: &Path) {
-    let Ok(bytes) = std::fs::read(capability_file(root)) else {
+    let Ok(bytes) =
+        capability_file(root).and_then(|path| std::fs::read(path).map_err(|e| e.to_string()))
+    else {
         return;
     };
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
         return;
     };
+    if value.get("version").and_then(serde_json::Value::as_u64) != Some(2) {
+        return;
+    }
     let Some(models) = value.get("text_only").and_then(serde_json::Value::as_array) else {
         return;
     };
@@ -42,7 +47,7 @@ pub fn load_project_observations(root: &Path) {
 }
 
 fn persist_observations(root: &Path) -> Result<(), String> {
-    let path = capability_file(root);
+    let path = capability_file(root)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("Could not create capability directory: {error}"))?;
@@ -55,11 +60,10 @@ fn persist_observations(root: &Path) -> Result<(), String> {
             models
         })
         .map_err(|_| "Model capability state is poisoned.".to_string())?;
-    let body = serde_json::json!({"version": 1, "text_only": models});
+    let body = serde_json::json!({"version": 2, "text_only": models});
     let encoded = serde_json::to_vec_pretty(&body)
         .map_err(|error| format!("Could not encode model capabilities: {error}"))?;
-    std::fs::write(&path, encoded)
-        .map_err(|error| format!("Could not write model capabilities: {error}"))
+    raf_core::project_store::write_atomic(&path, &encoded)
 }
 
 /// Record a provider rejection for this project and persist it so the same
@@ -107,13 +111,6 @@ pub fn vision_support(model_id: &str) -> VisionSupport {
     let id = model_id.trim().to_ascii_lowercase();
     if id.is_empty() {
         return VisionSupport::Unknown;
-    }
-    if observed_text_only()
-        .lock()
-        .map(|observed| observed.contains(&id))
-        .unwrap_or(false)
-    {
-        return VisionSupport::Unsupported;
     }
     const SUPPORTED: &[&str] = &[
         "gpt-4o",
@@ -172,33 +169,65 @@ pub fn vision_support(model_id: &str) -> VisionSupport {
     VisionSupport::Unknown
 }
 
+pub fn vision_scope(provider: &str, endpoint: &str, transport: &str, model: &str) -> String {
+    let key = serde_json::json!([
+        provider,
+        endpoint.trim().trim_end_matches('/'),
+        transport,
+        model.trim()
+    ]);
+    let digest = ring::digest::digest(&ring::digest::SHA256, key.to_string().as_bytes());
+    digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+pub fn vision_support_for(scope: &str, model: &str) -> VisionSupport {
+    if observed_text_only()
+        .lock()
+        .is_ok_and(|observed| observed.contains(scope))
+    {
+        VisionSupport::Unsupported
+    } else {
+        vision_support(model)
+    }
+}
+
 /// True when a provider error means the request content was rejected because
 /// the selected model does not accept images.
 pub fn is_image_rejection(message: &str) -> bool {
     let message = message.to_ascii_lowercase();
-    let image_term = [
-        "image",
-        "vision",
-        "multimodal",
-        "modality",
-        "image_url",
-        "image input",
+    if [
+        "format",
+        "size",
+        "too many",
+        "resolution",
+        "dimensions",
+        "base64",
+        "mime",
+        "image count",
     ]
     .iter()
-    .any(|term| message.contains(term));
-    let rejection_term = [
-        "not support",
-        "unsupported",
-        "does not accept",
-        "cannot process",
-        "invalid content",
-        "invalid message",
-        "modality",
-        "content type",
+    .any(|term| message.contains(term))
+    {
+        return false;
+    }
+    [
+        "not support image",
+        "does not accept image",
+        "unsupported image input",
+        "unsupported modality: image",
+        "image input is not supported",
+        "images are not supported",
+        "does not support vision",
+        "does not support multimodal",
+        "text-only model",
+        "text only model",
     ]
     .iter()
-    .any(|term| message.contains(term));
-    image_term && rejection_term
+    .any(|phrase| message.contains(phrase))
 }
 
 #[cfg(test)]
@@ -227,11 +256,7 @@ mod tests {
             "qwen/qwen3-coder",
             "mistral/codestral-2508",
         ] {
-            assert_eq!(
-                vision_support(model),
-                VisionSupport::Unsupported,
-                "{model}"
-            );
+            assert_eq!(vision_support(model), VisionSupport::Unsupported, "{model}");
         }
     }
 
@@ -245,9 +270,14 @@ mod tests {
     fn observed_provider_rejection_overrides_family_hints() {
         let model = "test/vision-family-lookalike";
         assert_eq!(vision_support(model), VisionSupport::Supported);
-        mark_observed_text_only(model);
-        assert_eq!(vision_support(model), VisionSupport::Unsupported);
-        assert!(!vision_support(model).allows_attempt());
+        let scope = vision_scope("provider", "https://example.com", "chat", model);
+        mark_observed_text_only(&scope);
+        assert_eq!(
+            vision_support_for(&scope, model),
+            VisionSupport::Unsupported
+        );
+        let other = vision_scope("other", "https://example.com", "chat", model);
+        assert!(vision_support_for(&other, model).allows_attempt());
     }
 
     #[test]
@@ -262,17 +292,21 @@ mod tests {
         ));
         std::fs::create_dir_all(&root).unwrap();
         let model = format!("test/persisted-{unique}");
-        mark_project_observed_text_only(&root, &model);
-        let file = capability_file(&root);
+        let scope = vision_scope("provider", "https://example.com", "chat", &model);
+        mark_project_observed_text_only(&root, &scope);
+        let file = capability_file(&root).unwrap();
         let value: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert!(value["text_only"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|entry| entry.as_str() == Some(model.as_str())));
+            .any(|entry| entry.as_str() == Some(scope.as_str())));
         load_project_observations(&root);
-        assert_eq!(vision_support(&model), VisionSupport::Unsupported);
+        assert_eq!(
+            vision_support_for(&scope, &model),
+            VisionSupport::Unsupported
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -284,5 +318,8 @@ mod tests {
         assert!(is_image_rejection("unsupported modality: image_url"));
         assert!(!is_image_rejection("rate limit exceeded"));
         assert!(!is_image_rejection("invalid API key"));
+        assert!(!is_image_rejection("Unsupported image format"));
+        assert!(!is_image_rejection("Unsupported modality: audio"));
+        assert!(!is_image_rejection("Unsupported image MIME type"));
     }
 }

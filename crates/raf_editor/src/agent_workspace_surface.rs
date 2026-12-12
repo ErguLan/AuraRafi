@@ -21,8 +21,10 @@ pub(crate) use layout::{button, loading_ring, workspace_tokens};
 pub(crate) use settings::{with_confirmation, EditorOpenFeedback, WorkspaceConfirmation};
 pub(crate) use tools::{
     attachment_image_key, collect_evidence_artifacts, evidence_image_key, EvidenceArtifact,
-    EvidenceKind, EvidenceTab,
+    EvidenceTab,
 };
+#[cfg(test)]
+use tools::EvidenceKind;
 
 pub(crate) fn build_workspace_surface(
     palette: StudioUiPalette,
@@ -90,8 +92,18 @@ pub(crate) fn build_workspace_surface_with_laboratory(
     laboratory: Option<&crate::electronics_controller::NativeElectronicsEditor>,
 ) -> UiSurface {
     build_workspace_surface_with_navigation(
-        palette, service, projects, settings, size, scroll, step, evidence, review_open, layout,
-        laboratory, &EditorOpenFeedback::Idle,
+        palette,
+        service,
+        projects,
+        settings,
+        size,
+        scroll,
+        step,
+        evidence,
+        review_open,
+        layout,
+        laboratory,
+        &EditorOpenFeedback::Idle,
     )
 }
 
@@ -123,7 +135,14 @@ pub(crate) fn build_workspace_surface_with_navigation(
     );
     let rail = geometry.projects;
     let review = geometry.review.map_or(0.0, |r| r.width);
-    let header = settings::workspace_header(&tokens, ready, is_lab, width, editor_open, settings.language);
+    let header = settings::workspace_header(
+        &tokens,
+        ready,
+        is_lab,
+        width,
+        editor_open,
+        settings.language,
+    );
     let rail_node = sessions::projects_rail(&tokens, service, projects, settings, rail, height);
     let mut root = UiNode::new("agent.workspace.root", UiNodeKind::Root)
         .with_layout(UiLayout::fill(UiFlow::None))

@@ -102,7 +102,11 @@ impl ShadowPass {
         )?;
         let scene_vertex = shader("shadow_scene", naga::ShaderStage::Vertex)?;
         let scene_pixel = shader(
-            if hdr { "shadow_paint_linear" } else { "shadow_paint" },
+            if hdr {
+                "shadow_paint_linear"
+            } else {
+                "shadow_paint"
+            },
             naga::ShaderStage::Fragment,
         )?;
         let scene_pixel_entry = if hdr {

@@ -36,6 +36,8 @@ pub struct ChatMessage {
     pub content: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<crate::chat_media::ChatImage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_delivery: Vec<crate::chat_media::ImageDelivery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<ProviderReasoning>,
     pub timestamp: DateTime<Utc>,
@@ -51,6 +53,7 @@ impl ChatMessage {
             role: MessageRole::User,
             content: content.to_string(),
             images: Vec::new(),
+            image_delivery: Vec::new(),
             reasoning: None,
             timestamp: Utc::now(),
             tool_calls: None,
@@ -64,6 +67,7 @@ impl ChatMessage {
             role: MessageRole::Assistant,
             content: content.to_string(),
             images: Vec::new(),
+            image_delivery: Vec::new(),
             reasoning: None,
             timestamp: Utc::now(),
             tool_calls: None,
@@ -77,6 +81,7 @@ impl ChatMessage {
             role: MessageRole::System,
             content: content.to_string(),
             images: Vec::new(),
+            image_delivery: Vec::new(),
             reasoning: None,
             timestamp: Utc::now(),
             tool_calls: None,

@@ -167,3 +167,27 @@ re-subidas de UI.
   gestos.
 - Evidencia antes/después en el mismo proyecto y calidad; un trazo local no
   debe reconstruir el mundo y el cursor debe responder mientras se guarda.
+
+## skill: raf-memory-optimization
+
+**Cuando usar**: caídas a 1 FPS con escena vacía, congelados al pulsar botones
+o abrir runtime, crecimiento de memoria, leaks de CPU/GPU, texturas, paquetes,
+undo o atlas que no se liberan, o dudas sobre si el problema es VRAM o la ruta
+de frame.
+
+**Reglas**:
+
+- Leer `.ai/skills/raf-memory-optimization/SKILL.md` completo antes de proponer
+  cambios.
+- Medir los tres ledgers: CPU residente, CPU transitorio y GPU
+  residente+staging; no confundir churn con leak.
+- Clasificar antes de tocar: invalidación, lifetime, presupuesto,
+  sincronización, capacidad, bloqueo, presentación o externo.
+- No culpar a la API gráfica sin contadores; WGPU/CPU es un control diferencial,
+  no una prueba.
+- Presupuestos por bytes/LRU, snapshots compartidos con Arc, staging
+  reutilizable, un fence por frame y texturas retenidas.
+- UI frecuente en capa propia; congelar la shell durante gestos;
+  runtime/play/bake en workers.
+- Evidencia antes/después con el mismo proyecto y calidad; nada de bajar
+  sombras, texturas o geometría en silencio.

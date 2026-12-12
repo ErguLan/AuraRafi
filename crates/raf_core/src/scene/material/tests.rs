@@ -21,6 +21,8 @@ fn fully_populated() -> MaterialAsset {
         alpha_cutoff: 0.35,
         double_sided: true,
         texture_tiling: [2.0, 0.5],
+        billboard_mode: Default::default(),
+        highlight: Default::default(),
         content_hash: Some("0a1b2c3d".to_string()),
     }
 }

@@ -339,6 +339,16 @@ impl NodeHandle {
         Ok(())
     }
 
+    /// Sets the multiplicative RGBA tint (white is the identity tint).
+    pub fn particle_set_tint(
+        &self,
+        ctx: &mut ScriptContext<'_>,
+        tint: [u8; 4],
+    ) -> ScriptResult<()> {
+        self.particle_component_mut(ctx)?.color_tint = tint;
+        Ok(())
+    }
+
     /// Get a custom property by key.
     pub fn get_property(&self, ctx: &ScriptContext<'_>, key: &str) -> ScriptResult<ScriptValue> {
         let node = ctx

@@ -206,17 +206,6 @@ pub(crate) fn validate_link(
     Ok(())
 }
 
-pub(crate) fn preview(
-    scene: &SceneGraph,
-    id: SceneNodeId,
-    rig: &AnimationRig,
-    seconds: f64,
-) -> Result<SceneGraph, String> {
-    let (mut snapshot, mut playback) = prepare_preview(scene, id, rig)?;
-    sample_preview(&mut snapshot, &mut playback, id, seconds)?;
-    Ok(snapshot)
-}
-
 pub(crate) fn prepare_preview(
     scene: &SceneGraph,
     id: SceneNodeId,
@@ -235,14 +224,36 @@ pub(crate) fn sample_preview(
     id: SceneNodeId,
     seconds: f64,
 ) -> Result<(), String> {
-    for pose in playback.sample(seconds, 0.0)?.filter(|pose| pose.rig == id) {
+    resolved_poses(snapshot, playback, id, seconds, 0.0).map(|_| ())
+}
+
+/// Editor, agent queries and baking use the same post-IK pose on a private snapshot.
+fn resolved_poses(
+    snapshot: &mut SceneGraph,
+    playback: &mut AnimationPlayback,
+    id: SceneNodeId,
+    seconds: f64,
+    speed: f32,
+) -> Result<Vec<raf_runtime::animation::AnimationPose>, String> {
+    let mut poses: Vec<_> = playback
+        .sample(seconds, speed)?
+        .filter(|pose| pose.rig == id)
+        .collect();
+    for pose in &poses {
         if let Some(node) = snapshot.get_mut(pose.node) {
             node.position = pose.transform.position;
             node.rotation = pose.transform.rotation;
             node.scale = pose.transform.scale;
+            raf_runtime::animation::apply_morph_weights(node, &pose.morph_weights);
         }
     }
-    Ok(())
+    playback.preview_contacts(snapshot, id);
+    for pose in &mut poses {
+        if let Some(node) = snapshot.get(pose.node) {
+            pose.transform = node.into();
+        }
+    }
+    Ok(poses)
 }
 
 fn asset_path(file: &Path) -> Result<std::path::PathBuf, String> {
@@ -283,7 +294,7 @@ pub(super) fn sample(command: &ParsedCommand, ctx: &GameCommandContext<'_>) -> C
             prepare_snapshot(&mut scene, super::world::active_project_root().as_deref())?;
         let rig = scene
             .get(target)
-            .and_then(|node| node.animation.as_ref())
+            .and_then(|node| node.animation.clone())
             .ok_or("Target has no animation rig")?;
         let seconds = command
             .arg("time")
@@ -295,9 +306,10 @@ pub(super) fn sample(command: &ParsedCommand, ctx: &GameCommandContext<'_>) -> C
             .unwrap_or("0")
             .parse::<f32>()
             .map_err(|error| error.to_string())?;
-        let poses: Vec<_> = playback.sample(seconds, speed)?.filter(|pose| pose.rig == target).filter_map(|pose| {
+        let poses: Vec<_> = resolved_poses(&mut scene, &mut playback, target, seconds, speed)?.into_iter().filter_map(|pose| {
             let entry = ctx.scene.get(pose.node)?;
-            Some(json!({ "uuid": entry.uuid, "path": ctx.scene.node_path(pose.node), "transform": pose.transform }))
+            Some(json!({ "uuid": entry.uuid, "path": ctx.scene.node_path(pose.node), "transform": pose.transform,
+                "morph_weights": pose.morph_weights }))
         }).collect();
         Ok(json!({"time": seconds, "speed": speed, "rig": rig,
             "animation_asset": scene.get(target).and_then(|node| node.animation_asset.as_ref()), "poses": poses}))

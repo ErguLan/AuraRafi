@@ -85,7 +85,10 @@ impl RuntimeDiagnostic {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum RuntimePacket {
-    Hello { token: Uuid, instance: Uuid },
+    Hello {
+        token: Uuid,
+        instance: Uuid,
+    },
     Control(RuntimeControl),
     Status(RuntimeStatus),
     /// Legacy plain-text diagnostic. Kept so an older peer still parses.

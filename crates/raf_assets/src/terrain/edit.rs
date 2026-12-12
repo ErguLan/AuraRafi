@@ -7,9 +7,8 @@
 use std::fmt;
 
 use raf_core::terrain::{
-    dequantize_height_m, decode_layer_weights, mix_seed, quantize_height_m,
-    quantize_layer_weights, value_noise, TerrainBrushMode, TerrainBrushStroke,
-    TerrainRegionBounds,
+    decode_layer_weights, dequantize_height_m, mix_seed, quantize_height_m, quantize_layer_weights,
+    value_noise, TerrainBrushMode, TerrainBrushStroke, TerrainRegionBounds,
 };
 
 use super::page::{TerrainHeightPage, TerrainLayerPage, TerrainPageError};
@@ -38,7 +37,9 @@ pub enum TerrainSculptMode {
     /// Blend each sample toward the average of its four grid neighbors.
     Smooth,
     /// Blend each sample toward an explicit height.
-    Flatten { target_height_m: f32 },
+    Flatten {
+        target_height_m: f32,
+    },
 }
 
 /// One deterministic sculpt stroke in page-local XZ coordinates.
@@ -270,7 +271,11 @@ pub fn paint_layer_page(
             let mut weights = decode_layer_weights(&page.weights[start..start + layers]);
             let blend = (strength * weight).clamp(0.0, 1.0);
             weights[layer_index] += (1.0 - weights[layer_index]) * blend;
-            let total: f32 = weights.iter().copied().filter(|value| value.is_finite()).sum();
+            let total: f32 = weights
+                .iter()
+                .copied()
+                .filter(|value| value.is_finite())
+                .sum();
             if total > 1e-6 {
                 for value in &mut weights {
                     *value = (*value / total).clamp(0.0, 1.0);
@@ -308,22 +313,45 @@ pub fn sculpt_height_page_brush(
             "height page shape is inconsistent.".to_string(),
         ));
     }
-    let source = page.heights.to_vec();
+    // Only neighborhood modes need a snapshot of samples already visited by
+    // the brush. Every other mode reads each sample before writing it once.
+    let neighborhood = matches!(
+        stroke.mode,
+        TerrainBrushMode::Smooth | TerrainBrushMode::Erode { .. }
+    )
+    .then(|| page.heights.to_vec());
     let radius = stroke.radius_m;
     let radius_squared = radius * radius;
     let centers = stroke.dab_centers();
+    let scan_axis = |axis: usize, origin: f32| {
+        let mut candidates = (0..grid).filter(|&index| {
+            let coordinate = origin + index as f32 * step;
+            centers.iter().any(|center| {
+                let delta = coordinate - center[axis];
+                delta * delta <= radius_squared
+            })
+        });
+        // The full two-dimensional distance test still decides coverage.
+        // A sample outside either projection cannot pass that test.
+        let Some(first) = candidates.next() else {
+            return 0..0;
+        };
+        first..candidates.next_back().unwrap_or(first) + 1
+    };
+    let columns = scan_axis(0, page.origin_x);
+    let rows = scan_axis(1, page.origin_z);
     let mut evaluated = 0usize;
     let mut changed = 0usize;
     let mut min_height = f32::INFINITY;
     let mut max_height = f32::NEG_INFINITY;
-    for iz in 0..grid {
+    for iz in rows {
         let z = page.origin_z + iz as f32 * step;
         if let Some(bounds) = stroke.bounds {
             if z < bounds.min_z - 1.0e-4 || z > bounds.max_z + 1.0e-4 {
                 continue;
             }
         }
-        for ix in 0..grid {
+        for ix in columns.clone() {
             let x = page.origin_x + ix as f32 * step;
             if let Some(bounds) = stroke.bounds {
                 if x < bounds.min_x - 1.0e-4 || x > bounds.max_x + 1.0e-4 {
@@ -352,13 +380,13 @@ pub fn sculpt_height_page_brush(
             }
             let index = iz * grid + ix;
             let current =
-                dequantize_height_m(source[index], page.base_height_m, page.height_scale_m);
+                dequantize_height_m(page.heights[index], page.base_height_m, page.height_scale_m);
             let target = match &stroke.mode {
                 TerrainBrushMode::Raise => current + stroke.strength * weight,
                 TerrainBrushMode::Lower => current - stroke.strength * weight,
                 TerrainBrushMode::Smooth => {
                     let average = neighbor_average(
-                        &source,
+                        neighborhood.as_deref().expect("smooth snapshot"),
                         grid,
                         ix,
                         iz,
@@ -384,7 +412,7 @@ pub fn sculpt_height_page_brush(
                 }
                 TerrainBrushMode::Erode { strength } => {
                     let lowest = neighbor_min(
-                        &source,
+                        neighborhood.as_deref().expect("erosion snapshot"),
                         grid,
                         ix,
                         iz,
@@ -405,8 +433,7 @@ pub fn sculpt_height_page_brush(
             }
             page.heights[index] = quantized;
             evaluated += 1;
-            let height =
-                dequantize_height_m(quantized, page.base_height_m, page.height_scale_m);
+            let height = dequantize_height_m(quantized, page.base_height_m, page.height_scale_m);
             if height.is_finite() {
                 min_height = min_height.min(height);
                 max_height = max_height.max(height);
@@ -474,7 +501,11 @@ pub fn paint_layer_page_brush(
             let mut weights = decode_layer_weights(&source[start..start + layers]);
             let blend = (stroke.strength * weight).clamp(0.0, 1.0);
             weights[layer_index] += (1.0 - weights[layer_index]) * blend;
-            let total: f32 = weights.iter().copied().filter(|value| value.is_finite()).sum();
+            let total: f32 = weights
+                .iter()
+                .copied()
+                .filter(|value| value.is_finite())
+                .sum();
             if total > 1e-6 {
                 for value in &mut weights {
                     *value = (*value / total).clamp(0.0, 1.0);
@@ -654,7 +685,11 @@ fn blend_layer_one_hot(
         weights.fill(0.0);
         weights[layer_index] = 1.0;
     }
-    let total: f32 = weights.iter().copied().filter(|value| value.is_finite()).sum();
+    let total: f32 = weights
+        .iter()
+        .copied()
+        .filter(|value| value.is_finite())
+        .sum();
     if total > 1e-6 {
         for value in &mut weights {
             *value = (*value / total).clamp(0.0, 1.0);
@@ -669,14 +704,7 @@ fn blend_layer_one_hot(
     changed
 }
 
-fn neighbor_min(
-    heights: &[u16],
-    grid: usize,
-    ix: usize,
-    iz: usize,
-    base: f32,
-    scale: f32,
-) -> f32 {
+fn neighbor_min(heights: &[u16], grid: usize, ix: usize, iz: usize, base: f32, scale: f32) -> f32 {
     let left = heights[iz * grid + ix.saturating_sub(1)];
     let right = heights[iz * grid + (ix + 1).min(grid - 1)];
     let top = heights[iz.saturating_sub(1) * grid + ix];
@@ -708,14 +736,7 @@ pub fn paint_layer_page_to_path(
     layer_index: usize,
     strength: f32,
 ) -> Result<usize, TerrainEditError> {
-    let edited = paint_layer_page(
-        page,
-        center_x,
-        center_z,
-        radius_m,
-        layer_index,
-        strength,
-    )?;
+    let edited = paint_layer_page(page, center_x, center_z, radius_m, layer_index, strength)?;
     super::io::write_layer_page(path, page)?;
     Ok(edited)
 }

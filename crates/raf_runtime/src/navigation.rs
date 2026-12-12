@@ -4,16 +4,17 @@
 //! update budgets are expressed in work units (requests, expansions, agents,
 //! tile operations), never wall-clock time, so replays remain reproducible.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use glam::Vec3;
+use raf_core::scene::{SceneGraph, SceneNodeId};
 use raf_navigation::{
     checksum_label, fnv1a64, AgentProfile, BakeProgress, BakeSettings, CrossingId, CrowdAgentDesc,
-    CrowdSim, CrowdStats, DebugAgent, DebugFlowField, DebugNavMesh, DebugPath, DebugSnapshot,
-    DebugSnapshotOptions, DebugTraffic, FlowFieldId, FlowFieldOptions, FlowFieldSet, HpaGraph,
-    LaneGraph, LaneId, NavDataSet, NavMesh, NavPath, NavProfileId, NavProjectDocument,
+    CrowdAgentState, CrowdSim, CrowdStats, DebugAgent, DebugFlowField, DebugNavMesh, DebugPath,
+    DebugSnapshot, DebugSnapshotOptions, DebugTraffic, FlowFieldId, FlowFieldOptions, FlowFieldSet,
+    HpaGraph, LaneGraph, LaneId, NavDataSet, NavMesh, NavPath, NavProfileId, NavProjectDocument,
     NavSourceGeometry, ObstacleId, ObstacleImpact, ObstacleSet, PathBudget, PathOptions,
     PathRequestQueue, PathRequestSpec, PathStatus, RequestId, RequestMetrics, RequestPriority,
     SignalId, SignalPhase, StreamBudget, StreamingManager, TileCoord, TileStatus, TrafficAgentId,
@@ -23,6 +24,7 @@ use raf_script::navigation_api::{
     NavBakeInfo, NavBakeSettings, NavBakeSource, NavNearestInfo, NavPathInfo, NavPathStatus,
     NavSampleInfo, NavigationHost, NAV_MAX_PATH_POINTS,
 };
+use uuid::Uuid;
 
 use crate::navigation_asset::{
     default_persisted_reference, normalize_nav_reference, read_nav_asset, stat_nav_asset,
@@ -151,6 +153,33 @@ pub struct NavigationSnapshot {
     pub asset_cache_entries: usize,
 }
 
+/// Read-only projection of one crowd agent bound to a scene entity.
+/// `state` is the stable crowd slug (`idle`/`walking`/`blocked`/`arrived`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoundCrowdAgent {
+    pub agent: u64,
+    pub entity: Uuid,
+    pub state: String,
+    pub target: Option<Vec3>,
+    pub speed: f32,
+}
+
+#[derive(Clone, Debug)]
+struct CrowdBinding {
+    entity: Uuid,
+    node: Option<SceneNodeId>,
+    last_state: Option<CrowdAgentState>,
+}
+
+fn crowd_state_slug(state: CrowdAgentState) -> &'static str {
+    match state {
+        CrowdAgentState::Idle => "idle",
+        CrowdAgentState::Moving => "walking",
+        CrowdAgentState::Blocked => "blocked",
+        CrowdAgentState::Arrived => "arrived",
+    }
+}
+
 #[derive(Clone, Debug)]
 struct FlowSpec {
     profile: NavProfileId,
@@ -186,6 +215,9 @@ pub struct RuntimeNavigation {
     loaded_asset: Option<LoadedNavAsset>,
     asset_cache: BTreeMap<String, CachedNavAsset>,
     asset_invalidated: bool,
+    crowd_bindings: BTreeMap<u64, CrowdBinding>,
+    crowd_entity_agents: HashMap<Uuid, u64>,
+    crowd_arrived_pending: Vec<(u64, Uuid)>,
 }
 
 impl Default for RuntimeNavigation {
@@ -235,6 +267,9 @@ impl RuntimeNavigation {
             loaded_asset: None,
             asset_cache: BTreeMap::new(),
             asset_invalidated: false,
+            crowd_bindings: BTreeMap::new(),
+            crowd_entity_agents: HashMap::new(),
+            crowd_arrived_pending: Vec::new(),
         }
     }
 
@@ -426,6 +461,9 @@ impl RuntimeNavigation {
         self.loaded_asset = None;
         self.asset_cache.clear();
         self.asset_invalidated = false;
+        self.crowd_bindings.clear();
+        self.crowd_entity_agents.clear();
+        self.crowd_arrived_pending.clear();
         self.last_bake = None;
         self.last_impact = None;
         self.obstacles_dirty = false;
@@ -1000,6 +1038,249 @@ impl RuntimeNavigation {
         Ok(true)
     }
 
+    /// Binds one existing crowd agent to one scene entity (by stable node
+    /// uuid). One agent drives at most one entity and one entity is driven
+    /// by at most one agent; repeating either is an explicit error, while
+    /// rebinding the same pair is idempotent. The agent keeps simulating
+    /// independently of whether the entity still exists.
+    pub fn crowd_bind(&mut self, agent: u64, entity: Uuid) -> Result<bool, String> {
+        if entity == Uuid::nil() {
+            return Err("crowd entity uuid must not be nil".into());
+        }
+        if self
+            .crowd
+            .snapshot_agent(raf_navigation::CrowdAgentId(agent))
+            .is_none()
+        {
+            return Err(format!("crowd agent {agent} does not exist"));
+        }
+        if let Some(other) = self.crowd_entity_agents.get(&entity) {
+            return if *other == agent {
+                Ok(true)
+            } else {
+                Err(format!(
+                    "entity {entity} is already bound to crowd agent {other}"
+                ))
+            };
+        }
+        if let Some(binding) = self.crowd_bindings.get(&agent) {
+            return Err(format!(
+                "crowd agent {agent} is already bound to entity {}",
+                binding.entity
+            ));
+        }
+        self.crowd_bindings.insert(
+            agent,
+            CrowdBinding {
+                entity,
+                node: None,
+                last_state: None,
+            },
+        );
+        self.crowd_entity_agents.insert(entity, agent);
+        Ok(true)
+    }
+
+    /// Removes the binding of one agent. The agent itself keeps existing in
+    /// the crowd simulation; use `crowd_remove` to delete it.
+    pub fn crowd_unbind(&mut self, agent: u64) -> Result<bool, String> {
+        let Some(binding) = self.crowd_bindings.remove(&agent) else {
+            return Ok(false);
+        };
+        if self.crowd_entity_agents.get(&binding.entity) == Some(&agent) {
+            self.crowd_entity_agents.remove(&binding.entity);
+        }
+        Ok(true)
+    }
+
+    pub fn crowd_bound_entity(&self, agent: u64) -> Option<Uuid> {
+        self.crowd_bindings
+            .get(&agent)
+            .map(|binding| binding.entity)
+    }
+
+    pub fn crowd_get_position(&self, agent: u64) -> Option<Vec3> {
+        self.crowd
+            .snapshot_agent(raf_navigation::CrowdAgentId(agent))
+            .map(|snapshot| snapshot.position)
+    }
+
+    /// Stable state slug for one agent (`idle`/`walking`/`blocked`/
+    /// `arrived`). A missing agent reports `idle`; hosts that must tell
+    /// absence apart check `crowd_get_position` first.
+    pub fn crowd_get_state(&self, agent: u64) -> String {
+        self.crowd
+            .snapshot_agent(raf_navigation::CrowdAgentId(agent))
+            .map_or_else(
+                || "idle".to_string(),
+                |s| crowd_state_slug(s.state).to_string(),
+            )
+    }
+
+    /// Overrides the cruise speed cap of one crowd agent (single profile,
+    /// no per-agent profile switching). Works for bound and unbound agents.
+    pub fn crowd_set_speed(&mut self, agent: u64, speed: f32) -> Result<bool, String> {
+        if !speed.is_finite() || speed <= 0.0 || speed > 1000.0 {
+            return Err("crowd speed must be finite and within (0, 1000]".into());
+        }
+        Ok(self
+            .crowd
+            .set_max_speed(raf_navigation::CrowdAgentId(agent), speed))
+    }
+
+    /// Deletes one crowd agent and any binding attached to it.
+    pub fn crowd_remove(&mut self, agent: u64) -> Result<bool, String> {
+        if !self.crowd.remove_agent(raf_navigation::CrowdAgentId(agent)) {
+            return Ok(false);
+        }
+        if let Some(binding) = self.crowd_bindings.remove(&agent) {
+            self.crowd_entity_agents.remove(&binding.entity);
+        }
+        Ok(true)
+    }
+
+    /// Every current binding in agent order, with live crowd state.
+    pub fn crowd_bound_agents(&self) -> Vec<BoundCrowdAgent> {
+        self.crowd_bindings
+            .iter()
+            .map(|(agent, binding)| {
+                let snapshot = self
+                    .crowd
+                    .snapshot_agent(raf_navigation::CrowdAgentId(*agent));
+                BoundCrowdAgent {
+                    agent: *agent,
+                    entity: binding.entity,
+                    state: snapshot.as_ref().map_or_else(
+                        || "idle".to_string(),
+                        |s| crowd_state_slug(s.state).to_string(),
+                    ),
+                    target: snapshot.as_ref().and_then(|s| s.target),
+                    speed: snapshot.map_or(0.0, |s| s.velocity.length()),
+                }
+            })
+            .collect()
+    }
+
+    /// Arrival edges recorded since the last drain, in tick order. The
+    /// runtime records them deterministically; delivering them as script
+    /// events is left to the host that owns a script context.
+    pub fn crowd_arrived_events(&self) -> &[(u64, Uuid)] {
+        &self.crowd_arrived_pending
+    }
+
+    pub fn drain_crowd_arrived(&mut self) -> Vec<(u64, Uuid)> {
+        std::mem::take(&mut self.crowd_arrived_pending)
+    }
+
+    fn note_crowd_arrivals(&mut self) {
+        if self.crowd_bindings.is_empty() {
+            return;
+        }
+        let mut arrived = Vec::new();
+        for (agent, binding) in self.crowd_bindings.iter_mut() {
+            let Some(snapshot) = self
+                .crowd
+                .snapshot_agent(raf_navigation::CrowdAgentId(*agent))
+            else {
+                continue;
+            };
+            if snapshot.state == CrowdAgentState::Arrived
+                && binding.last_state != Some(CrowdAgentState::Arrived)
+            {
+                arrived.push((*agent, binding.entity));
+            }
+            binding.last_state = Some(snapshot.state);
+        }
+        while self.crowd_arrived_pending.len() + arrived.len() >= 256 {
+            if self.crowd_arrived_pending.is_empty() {
+                break;
+            }
+            self.crowd_arrived_pending.remove(0);
+        }
+        self.crowd_arrived_pending.extend(arrived);
+    }
+
+    /// Copies every bound agent snapshot onto its entity scene transform.
+    /// Runs in O(bound agents) after the first resolution per binding: the
+    /// scene node id is cached from the stable uuid and revalidated each
+    /// tick, so a removed entity is rescanned only once. Mutates the scene
+    /// directly (the same transform pattern physics/animation use), so the
+    /// presentation path picks the new transforms up without a rebuild.
+    /// Position is world XZ on the crowd plane (y = 0), converted to the
+    /// entity local space through its parent like script `set_position`;
+    /// yaw follows XZ velocity above an epsilon, adjusted by parent yaw.
+    pub fn sync_bound_entities(&mut self, scene: &mut SceneGraph) -> usize {
+        if self.crowd_bindings.is_empty() {
+            return 0;
+        }
+        let mut pending = Vec::with_capacity(self.crowd_bindings.len());
+        for (agent, binding) in &self.crowd_bindings {
+            let Some(snapshot) = self
+                .crowd
+                .snapshot_agent(raf_navigation::CrowdAgentId(*agent))
+            else {
+                continue;
+            };
+            pending.push((*agent, binding.entity, snapshot.position, snapshot.velocity));
+        }
+        let mut applied = 0usize;
+        for (agent, entity, position, velocity) in pending {
+            let cached = self
+                .crowd_bindings
+                .get(&agent)
+                .and_then(|binding| binding.node)
+                .filter(|id| {
+                    scene.is_valid_node(*id)
+                        && scene.get(*id).map_or(false, |node| node.uuid == entity)
+                });
+            let node_id = match cached {
+                Some(id) => Some(id),
+                None => scene.iter().find_map(|(id, node)| {
+                    (node.uuid == entity && scene.is_valid_node(id)).then_some(id)
+                }),
+            };
+            let Some(node_id) = node_id else {
+                continue;
+            };
+            if let Some(binding) = self.crowd_bindings.get_mut(&agent) {
+                binding.node = Some(node_id);
+            }
+            let parent = scene
+                .get(node_id)
+                .and_then(|node| node.parent)
+                .filter(|parent| scene.is_valid_node(*parent));
+            let (local_position, parent_yaw_deg) = match parent {
+                Some(parent_id) => {
+                    let parent_world = scene.world_matrix(parent_id);
+                    let local = if parent_world.determinant().abs() > 1.0e-8 {
+                        parent_world.inverse().transform_point3(position)
+                    } else {
+                        position
+                    };
+                    let (_, rotation, _) = parent_world.to_scale_rotation_translation();
+                    let (_, yaw, _) = rotation.to_euler(glam::EulerRot::YXZ);
+                    (local, yaw.to_degrees())
+                }
+                None => (position, 0.0),
+            };
+            if !local_position.is_finite() {
+                continue;
+            }
+            let moving = velocity.x * velocity.x + velocity.z * velocity.z > 1.0e-8;
+            let world_yaw_deg = velocity.x.atan2(velocity.z).to_degrees();
+            let Some(node) = scene.get_mut(node_id) else {
+                continue;
+            };
+            node.position = local_position;
+            if moving && world_yaw_deg.is_finite() && parent_yaw_deg.is_finite() {
+                node.rotation.y =
+                    (world_yaw_deg - parent_yaw_deg + 180.0).rem_euclid(360.0) - 180.0;
+            }
+            applied += 1;
+        }
+        applied
+    }
+
     /// Adds one car to an authored lane within the runtime traffic budget.
     pub fn spawn_traffic_agent(
         &mut self,
@@ -1046,6 +1327,7 @@ impl RuntimeNavigation {
             // traffic continues on any authored lanes. Path queues stay pending
             // until a profile exists.
             self.crowd.step_with_flow(dt, &self.flow_fields);
+            self.note_crowd_arrivals();
             if !self.traffic.agents().is_empty() {
                 self.traffic.step(dt);
             }
@@ -1130,6 +1412,7 @@ impl RuntimeNavigation {
         stats.queue_expansions = self.queue.metrics().last_expansions;
 
         self.crowd.step_with_flow(dt, &self.flow_fields);
+        self.note_crowd_arrivals();
         if self.traffic.graph().lane_count() > 0 || !self.traffic.agents().is_empty() {
             self.traffic.step(dt);
         }
@@ -1460,6 +1743,61 @@ impl NavigationHost for RuntimeNavigationHost {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .set_crowd_agent_target(agent, target)
+    }
+
+    fn crowd_bind(&self, agent: u64, entity: Uuid) -> Result<bool, String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .crowd_bind(agent, entity)
+    }
+
+    fn crowd_unbind(&self, agent: u64) -> Result<bool, String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .crowd_unbind(agent)
+    }
+
+    fn crowd_bound_entity(&self, agent: u64) -> Result<Option<Uuid>, String> {
+        Ok(self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .crowd_bound_entity(agent))
+    }
+
+    fn crowd_get_position(&self, agent: u64) -> Result<Option<Vec3>, String> {
+        Ok(self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .crowd_get_position(agent))
+    }
+
+    fn crowd_get_state(&self, agent: u64) -> Result<Option<String>, String> {
+        let navigation = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if navigation.crowd_get_position(agent).is_none() {
+            return Ok(None);
+        }
+        Ok(Some(navigation.crowd_get_state(agent)))
+    }
+
+    fn crowd_set_speed(&self, agent: u64, speed: f32) -> Result<bool, String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .crowd_set_speed(agent, speed)
+    }
+
+    fn crowd_remove(&self, agent: u64) -> Result<bool, String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .crowd_remove(agent)
     }
 
     fn traffic_spawn(&self, lane: u32, distance: f32, speed: f32) -> Result<u64, String> {
@@ -1927,6 +2265,57 @@ mod tests {
             .graph()
             .lane(LaneId(lane))
             .is_some_and(|lane| lane.width == 4.0 && lane.speed_limit == 10.0));
+    }
+
+    #[test]
+    fn crowd_binding_is_unique_and_syncs_entity_transform() {
+        let mut navigation = plane_navigation();
+        let mut scene = SceneGraph::new();
+        let root = scene.add_root("World");
+        let guard = scene.add_child(root, "Guard");
+        let other = scene.add_child(root, "Other");
+        let guard_uuid = scene.get(guard).unwrap().uuid;
+        let agent = navigation
+            .spawn_crowd_agent(
+                NavProfileId(0),
+                Vec3::new(-4.0, 0.0, 0.0),
+                Some(Vec3::new(4.0, 0.0, 0.0)),
+            )
+            .unwrap();
+        let second = navigation
+            .spawn_crowd_agent(NavProfileId(0), Vec3::new(0.0, 0.0, 2.0), None)
+            .unwrap();
+        assert!(navigation.crowd_bind(agent, guard_uuid).unwrap());
+        // Same pair is idempotent; a second agent on the same entity fails.
+        assert!(navigation.crowd_bind(agent, guard_uuid).unwrap());
+        assert!(navigation.crowd_bind(second, guard_uuid).is_err());
+        assert_eq!(navigation.crowd_bound_entity(agent), Some(guard_uuid));
+        assert!(navigation.crowd_set_speed(agent, 2.0).unwrap());
+        assert!(navigation.crowd_set_speed(agent, -1.0).is_err());
+
+        for _ in 0..30 {
+            navigation.tick(1.0 / 60.0);
+        }
+        let before = scene.get(guard).unwrap().position;
+        assert_eq!(navigation.sync_bound_entities(&mut scene), 1);
+        let after = scene.get(guard).unwrap();
+        assert_ne!(after.position, before);
+        assert!(
+            after.position.x > -4.0,
+            "{before:?} -> {:?}",
+            after.position
+        );
+        assert!((after.position.y).abs() < 1.0e-4);
+        assert!(after.rotation.y.abs() > 1.0, "yaw {:?}", after.rotation);
+        assert_eq!(navigation.crowd_bound_agents().len(), 1);
+        assert_eq!(scene.get(other).unwrap().position, Vec3::ZERO);
+
+        assert!(navigation.crowd_unbind(agent).unwrap());
+        assert_eq!(navigation.crowd_bound_entity(agent), None);
+        assert!(navigation.crowd_bind(second, guard_uuid).unwrap());
+        assert!(navigation.crowd_remove(second).unwrap());
+        assert_eq!(navigation.crowd_bound_entity(second), None);
+        assert!(!navigation.crowd_remove(second).unwrap());
     }
 
     #[test]

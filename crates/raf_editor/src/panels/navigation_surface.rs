@@ -167,7 +167,11 @@ impl NavigationPanelHost {
     }
 
     pub fn traffic_visible_lanes(&self) -> usize {
-        self.runtime.traffic.lanes.len().min(NAVIGATION_PANEL_VISIBLE_ROWS)
+        self.runtime
+            .traffic
+            .lanes
+            .len()
+            .min(NAVIGATION_PANEL_VISIBLE_ROWS)
     }
 }
 
@@ -237,6 +241,14 @@ pub const NAVIGATION_LOCALE_KEYS: &[&str] = &[
     "navigation.traffic.more",
     "navigation.units.points",
     "navigation.units.phases",
+    "navigation.agents.title",
+    "navigation.agents.empty",
+    "navigation.agents.state.idle",
+    "navigation.agents.state.walking",
+    "navigation.agents.state.blocked",
+    "navigation.agents.state.arrived",
+    "navigation.agents.target_none",
+    "navigation.agents.more",
 ];
 
 pub fn build_navigation_surface(
@@ -265,7 +277,7 @@ pub fn build_navigation_surface(
             })
             .with_child(match host.section {
                 NavigationPanelSection::Bake => bake_section(palette, host, width, language),
-                NavigationPanelSection::Debug => debug_section(palette, host),
+                NavigationPanelSection::Debug => debug_section(palette, host, language),
                 NavigationPanelSection::Traffic => {
                     traffic_section(palette, host, width, height, language)
                 }
@@ -358,8 +370,8 @@ fn bake_section(
     let tokens = palette.tokens();
     let runtime = &host.runtime;
     let running = runtime.status == NavigationJobStatus::Running;
-    let mut section = UiNode::new("navigation.bake.section", UiNodeKind::Panel)
-        .with_layout(UiLayout {
+    let mut section =
+        UiNode::new("navigation.bake.section", UiNodeKind::Panel).with_layout(UiLayout {
             flow: UiFlow::Column,
             align_items: UiAlign::Stretch,
             gap: 5.0,
@@ -595,10 +607,14 @@ fn bake_section(
     section
 }
 
-fn debug_section(palette: StudioUiPalette, host: &NavigationPanelHost) -> UiNode {
+fn debug_section(
+    palette: StudioUiPalette,
+    host: &NavigationPanelHost,
+    language: Language,
+) -> UiNode {
     let tokens = palette.tokens();
-    let mut section = UiNode::new("navigation.debug.section", UiNodeKind::Panel)
-        .with_layout(UiLayout {
+    let mut section =
+        UiNode::new("navigation.debug.section", UiNodeKind::Panel).with_layout(UiLayout {
             flow: UiFlow::Column,
             align_items: UiAlign::Stretch,
             gap: 3.0,
@@ -638,6 +654,73 @@ fn debug_section(palette: StudioUiPalette, host: &NavigationPanelHost) -> UiNode
             .with_text_style(UiTextStyle::body(tokens.warning))
             .with_layout(UiLayout::fit_content().fill_width()),
     );
+    section = section.with_child(bound_agents(palette, host, language));
+    section
+}
+
+fn bound_agents(
+    palette: StudioUiPalette,
+    host: &NavigationPanelHost,
+    language: Language,
+) -> UiNode {
+    let tokens = palette.tokens();
+    let runtime = &host.runtime;
+    let mut section =
+        UiNode::new("navigation.agents.section", UiNodeKind::Panel).with_layout(UiLayout {
+            flow: UiFlow::Column,
+            align_items: UiAlign::Stretch,
+            gap: 3.0,
+            ..UiLayout::fit_content().fill_width()
+        });
+    section = section.with_child(
+        UiNode::new("navigation.agents.title", UiNodeKind::Label)
+            .with_text_key("navigation.agents.title")
+            .with_text_style(UiTextStyle::button(tokens.text))
+            .with_layout(UiLayout::fixed(0.0, 18.0).fill_width()),
+    );
+    if runtime.bound_agent_total == 0 {
+        section = section.with_child(
+            UiNode::new("navigation.agents.empty", UiNodeKind::Label)
+                .with_text_key("navigation.agents.empty")
+                .with_text_style(UiTextStyle::body(tokens.text_muted))
+                .with_layout(UiLayout::fixed(0.0, 18.0).fill_width()),
+        );
+        return section;
+    }
+    for (index, row) in runtime.bound_agents.iter().enumerate() {
+        let state = match row.state.as_str() {
+            "walking" => t("navigation.agents.state.walking", language),
+            "blocked" => t("navigation.agents.state.blocked", language),
+            "arrived" => t("navigation.agents.state.arrived", language),
+            _ => t("navigation.agents.state.idle", language),
+        };
+        let target = row.target.map_or_else(
+            || t("navigation.agents.target_none", language),
+            |[x, z]| format!("({x:.1}, {z:.1})"),
+        );
+        section = section.with_child(
+            UiNode::new(format!("navigation.agents.row.{index}"), UiNodeKind::Label)
+                .with_text_value(format!(
+                    "{} · #{} · {} · {} · {:.1} m/s",
+                    row.entity, row.agent, state, target, row.speed
+                ))
+                .with_text_style(UiTextStyle::body(tokens.text_muted))
+                .with_text_overflow(UiTextOverflow::Ellipsis)
+                .with_layout(UiLayout::fixed(0.0, 18.0).fill_width()),
+        );
+    }
+    if runtime.bound_agent_total > runtime.bound_agents.len() {
+        section = section.with_child(
+            UiNode::new("navigation.agents.more", UiNodeKind::Label)
+                .with_text_value(format!(
+                    "+{} {}",
+                    runtime.bound_agent_total - runtime.bound_agents.len(),
+                    t("navigation.agents.more", language)
+                ))
+                .with_text_style(UiTextStyle::body(tokens.text_muted))
+                .with_layout(UiLayout::fixed(0.0, 18.0).fill_width()),
+        );
+    }
     section
 }
 
@@ -650,8 +733,8 @@ fn traffic_section(
 ) -> UiNode {
     let tokens = palette.tokens();
     let runtime = &host.runtime;
-    let mut section = UiNode::new("navigation.traffic.section", UiNodeKind::Panel)
-        .with_layout(UiLayout {
+    let mut section =
+        UiNode::new("navigation.traffic.section", UiNodeKind::Panel).with_layout(UiLayout {
             flow: UiFlow::Column,
             align_items: UiAlign::Stretch,
             gap: 5.0,
@@ -681,30 +764,24 @@ fn traffic_section(
     }
 
     let wide = width >= 720.0;
-    let mut columns = UiNode::new("navigation.traffic.columns", UiNodeKind::Panel).with_layout(
-        UiLayout {
+    let mut columns =
+        UiNode::new("navigation.traffic.columns", UiNodeKind::Panel).with_layout(UiLayout {
             flow: if wide { UiFlow::Row } else { UiFlow::Column },
             align_items: UiAlign::Start,
             gap: 10.0,
             ..UiLayout::fit_content().fill_width()
-        },
-    );
-    let list_width = if wide {
-        (width * 0.42).max(240.0)
-    } else {
-        0.0
-    };
+        });
+    let list_width = if wide { (width * 0.42).max(240.0) } else { 0.0 };
     columns = columns.with_child(traffic_list(palette, host, list_width, height, language));
-    let mut editor = UiNode::new("navigation.traffic.editor", UiNodeKind::Panel).with_layout(
-        UiLayout {
+    let mut editor =
+        UiNode::new("navigation.traffic.editor", UiNodeKind::Panel).with_layout(UiLayout {
             flow: UiFlow::Column,
             align_items: UiAlign::Stretch,
             gap: 4.0,
             grow: 1.0,
             min_size: [240.0, 0.0],
             ..UiLayout::fit_content().fill_width()
-        },
-    );
+        });
     editor = editor.with_child(
         UiNode::new("navigation.traffic.json-label", UiNodeKind::Label)
             .with_text_key("navigation.traffic.json")
@@ -790,22 +867,22 @@ fn traffic_list(
     } else {
         140.0
     };
-    let mut list = UiNode::new("navigation.traffic.list", UiNodeKind::Panel).with_layout(
-        UiLayout {
+    let mut list =
+        UiNode::new("navigation.traffic.list", UiNodeKind::Panel).with_layout(UiLayout {
             flow: UiFlow::Column,
             align_items: UiAlign::Stretch,
             gap: 4.0,
             grow: if width > 0.0 { 0.0 } else { 1.0 },
             min_size: [if width > 0.0 { width } else { 220.0 }, 0.0],
             overflow: UiOverflow::Clip,
-            ..UiLayout::fixed(if width > 0.0 { width } else { 0.0 }, list_height)
-                .with_width_mode(if width > 0.0 {
+            ..UiLayout::fixed(if width > 0.0 { width } else { 0.0 }, list_height).with_width_mode(
+                if width > 0.0 {
                     UiSizeMode::Fixed
                 } else {
                     UiSizeMode::Fill
-                })
-        },
-    );
+                },
+            )
+        });
     let groups = [
         (
             "lanes",
@@ -875,7 +952,10 @@ fn traffic_list(
                 .collect::<Vec<_>>(),
         ),
     ];
-    let total_rows = groups.iter().map(|(_, _, _, rows)| rows.len()).sum::<usize>();
+    let total_rows = groups
+        .iter()
+        .map(|(_, _, _, rows)| rows.len())
+        .sum::<usize>();
     let mut scroll = UiNode::scroll_view("navigation.traffic.list-scroll", UiScrollAxis::Vertical)
         .with_class("navigation-traffic-scroll")
         .with_layout(UiLayout {
@@ -1137,13 +1217,15 @@ mod tests {
         view.baked = true;
         view.project_open = true;
         view.traffic.lane_total = 1;
-        view.traffic.lanes.push(crate::navigation_panel::NavigationLaneRow {
-            id: 7,
-            width: 3.5,
-            speed_limit: 12.0,
-            points: 2,
-            length: 10.0,
-        });
+        view.traffic
+            .lanes
+            .push(crate::navigation_panel::NavigationLaneRow {
+                id: 7,
+                width: 3.5,
+                speed_limit: 12.0,
+                points: 2,
+                length: 10.0,
+            });
         host.apply_runtime(view);
         let surface = build_navigation_surface(
             StudioUiPalette::IndustrialDark,

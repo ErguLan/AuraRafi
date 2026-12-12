@@ -1,10 +1,12 @@
 //! Authored transform rigs. Track targets are unambiguous child paths within the rig.
 
+use super::mesh_asset::{MAX_MORPH_TARGETS, MAX_MORPH_WEIGHT};
 use super::{SceneGraph, SceneNodeId};
 use glam::{EulerRot, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+pub const MAX_IK_SEGMENTS: usize = 16;
 const MAX_LAYERS: usize = 32;
 const MAX_TRACKS: usize = 512;
 const MAX_KEYS: usize = 32_768;
@@ -43,11 +45,25 @@ pub struct MotionMatching {
     pub pose_weight: f32,
 }
 
+/// Transient script override for one IK chain. Resolved after animation and physics.
+#[derive(Debug, Clone, Copy)]
+pub struct IkOverride {
+    pub root: uuid::Uuid,
+    pub target: IkTarget,
+    pub weight: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum IkTarget {
+    Position(Vec3),
+    Entity(SceneNodeId, uuid::Uuid),
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PoseContact {
-    /// Direct root, middle and tip chain, addressed relative to the rig owner.
-    pub chain: [Vec<String>; 3],
+    /// Direct joint paths from root to tip, addressed relative to the rig owner.
+    pub chain: Vec<Vec<String>>,
     pub goal: ContactGoal,
     /// Bend hint relative to the rig owner.
     pub pole: Vec3,
@@ -94,10 +110,27 @@ pub struct AnimationLayer {
     pub motion_heading_degrees: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<ActionLayer>,
+    /// Numeric variables on the rig owner. Their normalized product weights the final pose in Play.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pose_inputs: Vec<String>,
+    /// Optional subtrees relative to the rig owner. Only their tracks are evaluated.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mask: Vec<Vec<String>>,
+    /// Optional physical trigger for this clip. The layer's fade controls recovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impact_pose: Option<ImpactPose>,
     /// Add translations and post-multiply rotations instead of overriding.
     #[serde(default)]
     pub additive: bool,
     pub tracks: Vec<AnimationTrack>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImpactPose {
+    pub body_path: Vec<String>,
+    pub minimum_impulse: f32,
+    pub full_impulse: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -132,13 +165,15 @@ pub enum AnimationChannel {
     Position,
     Rotation,
     Scale,
+    /// Scalar blend-shape weight in the key's X component.
+    MorphWeight(u16),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnimationKey {
     pub time: f32,
-    /// Local meters, Euler degrees (YXZ), or scale, depending on channel.
+    /// Local meters, Euler degrees (YXZ), scale, or a scalar morph weight in X.
     pub value: Vec3,
 }
 
@@ -169,6 +204,9 @@ impl AnimationRig {
         }
         let mut joints = HashSet::new();
         for contact in &self.contacts {
+            if !(3..=MAX_IK_SEGMENTS + 1).contains(&contact.chain.len()) {
+                return Err("IK requires 2 to 16 segments".into());
+            }
             for path in &contact.chain {
                 validate_path(path)?;
                 if !joints.insert(path) {
@@ -244,6 +282,55 @@ impl AnimationRig {
                     return Err(format!("Invalid animation action {:?}", action.request));
                 }
             }
+            if !layer.pose_inputs.is_empty() {
+                let mut inputs = HashSet::new();
+                if layer.pose_inputs.len() > 4
+                    || layer.pose_inputs.iter().any(|name| {
+                        name.trim() != name
+                            || name.is_empty()
+                            || name.len() > 128
+                            || !inputs.insert(name)
+                    })
+                    || layer.motion_speed.is_some()
+                    || layer.action.is_some()
+                    || layer.looping
+                    || layer.start != 0.0
+                    || layer.fade_in != 0.0
+                    || layer.fade_out != 0.0
+                {
+                    return Err(format!(
+                        "Invalid variable-driven pose layer {:?}",
+                        layer.name
+                    ));
+                }
+            }
+            if !layer.mask.is_empty() {
+                let mut paths = HashSet::new();
+                if layer.motion_speed.is_some()
+                    || layer.mask.len() > 32
+                    || layer
+                        .mask
+                        .iter()
+                        .any(|path| !paths.insert(path) || validate_path(path).is_err())
+                    || !layer.tracks.iter().any(|track| layer.includes(&track.path))
+                {
+                    return Err(format!("Invalid animation mask in {:?}", layer.name));
+                }
+            }
+            if let Some(trigger) = &layer.impact_pose {
+                validate_path(&trigger.body_path)?;
+                if !(0.0..trigger.full_impulse).contains(&trigger.minimum_impulse)
+                    || !trigger.full_impulse.is_finite()
+                    || trigger.full_impulse > 1_000_000.0
+                    || layer.looping
+                    || layer.start != 0.0
+                    || layer.motion_speed.is_some()
+                    || layer.action.is_some()
+                    || !layer.pose_inputs.is_empty()
+                {
+                    return Err(format!("Invalid physical trigger in {:?}", layer.name));
+                }
+            }
             if let Some(speed) = layer.motion_speed {
                 if overlays_started
                     || !(0.0..=1_000.0).contains(&speed)
@@ -277,6 +364,10 @@ impl AnimationRig {
                     return Err(format!("Invalid or duplicate track in {:?}", layer.name));
                 }
                 validate_path(&track.path)?;
+                if matches!(track.channel, AnimationChannel::MorphWeight(slot) if usize::from(slot) >= MAX_MORPH_TARGETS)
+                {
+                    return Err("Animation morph target index exceeds the budget".into());
+                }
                 let mut previous = -1.0;
                 if track.keys.is_empty() {
                     return Err("Animation track has no keys".into());
@@ -288,6 +379,10 @@ impl AnimationRig {
                         || key.value.abs().max_element() > 1_000_000.0
                         || (track.channel == AnimationChannel::Scale
                             && key.value.min_element() <= 0.0)
+                        || (matches!(track.channel, AnimationChannel::MorphWeight(_))
+                            && (key.value.x.abs() > MAX_MORPH_WEIGHT
+                                || key.value.y != 0.0
+                                || key.value.z != 0.0))
                     {
                         return Err(format!("Invalid animation key in {:?}", layer.name));
                     }
@@ -369,6 +464,10 @@ pub fn resolve_path(
 }
 
 impl AnimationLayer {
+    pub fn includes(&self, path: &[String]) -> bool {
+        self.mask.is_empty() || self.mask.iter().any(|prefix| path.starts_with(prefix))
+    }
+
     pub fn sample_at(&self, seconds: f64) -> Option<(f32, f32)> {
         let duration = f64::from(self.duration);
         let elapsed = seconds - f64::from(self.start);

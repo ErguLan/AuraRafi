@@ -139,8 +139,37 @@ pub(super) fn build_tool_pack(
         ..AgentToolPack::default()
     };
     add_project_read_tools(&mut pack, intent, project_type);
+    add_agent_question_tool(&mut pack);
+    if project_type.is_some() {
+        pack.push_native(
+            "image_open",
+            "Read a project-relative PNG, JPEG or WebP and attach its pixels as evidence. Use this for saved captures, assets and other images inside the active project.",
+            object_schema(
+                Map::from_iter([("path".to_string(), string_schema("Project-relative image path"))]),
+                &["path"],
+            ),
+            AgentToolKind::Read,
+            None,
+        );
+    }
+    if project_type.is_some() && mode != AgentMode::Inspect {
+        pack.push_native(
+            "project_rename",
+            "Rename the project display name stored in project.ron. This never renames the project folder; use it after asking the user for a name.",
+            object_schema(
+                Map::from_iter([(
+                    "name".to_string(),
+                    string_schema("New project display name."),
+                )]),
+                &["name"],
+            ),
+            AgentToolKind::Mutation,
+            None,
+        );
+    }
     if project_type == Some(ProjectType::Game) {
         add_performance_tools(&mut pack);
+        add_build_contract_tools(&mut pack, catalog, language, mode);
     }
     if project_type.is_some() && mode != AgentMode::Inspect && intent.assets {
         add_asset_generation_tools(&mut pack);
@@ -148,6 +177,7 @@ pub(super) fn build_tool_pack(
 
     match project_type {
         Some(ProjectType::Game) => {
+            super::modeling::add_tools(&mut pack, mode);
             if intent.game_ui {
                 for name in [
                     "ui.document.read",
@@ -267,7 +297,7 @@ pub(super) fn build_tool_pack(
     order_contextual_tools(&mut pack.tools);
     // Intent-critical scripting must survive the contextual tool budget.
     // Stable sorting retains the perception/scene order within each group.
-    if intent.scripting || intent.gameplay {
+    if intent.scripting || intent.gameplay || intent.authoring {
         pack.tools.sort_by_key(|tool| {
             !(matches!(
                 tool.function.name.as_str(),
@@ -285,10 +315,29 @@ pub(super) fn build_tool_pack(
                     | "assembly_revert"
                     | "assembly_update"
                     | "assembly_make_unique"
-            ) || (intent.authoring
+                    | "game_completion_audit"
+                    | "external_studio_generate"
+                    | "external_studio_generate_model"
+                    | "external_studio_install"
+                    | "asset_generate_local_png"
+                    | "asset_generate_image"
+                    | "lighting_inspect"
+                    | "lighting_set"
+                    | "lighting_reset"
+                    | "mesh_edit"
+            ) || ((intent.authoring || intent.gameplay)
                 && matches!(
                     tool.function.name.as_str(),
-                    "scene_build" | "scene_reconcile" | "scene_batch" | "scene_verify"
+                    "scene_build"
+                        | "scene_reconcile"
+                        | "scene_batch"
+                        | "scene_verify"
+                        | "scene_create"
+                        | "scene_create_group"
+                        | "scene_reparent"
+                        | "scene_repair"
+                        | "scene_inspect"
+                        | "project_health"
                 )))
         });
     }
@@ -720,11 +769,18 @@ fn add_project_read_tools(
     if project_type == Some(ProjectType::Game) && (intent.authoring || intent.assets) {
         pack.push_native(
             "assets_recommend",
-            "Rank imported assets for an authoring intent using transparent name, semantic-token, type, and usage evidence.",
+            "Rank imported assets using available authored dimensions, semantic roles, style, material names, triangle budgets and name/type evidence. Missing metadata stays unknown; inspect candidates before placement.",
             object_schema(
                 Map::from_iter([
                     ("intent".to_string(), string_schema("What is needed, such as supermarket shelf or checkout counter.")),
                     ("kind".to_string(), enum_schema("Optional preferred asset kind.", &["image", "model", "audio", "script", "data", "file"])),
+                    ("dimensions".to_string(), serde_json::json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","exclusiveMinimum":0},"description":"Desired local X/Y/Z size in meters."})),
+                    ("style".to_string(), string_schema("Desired authored style, not inferred from pixels.")),
+                    ("max_triangles".to_string(), integer_schema("Preferred per-asset triangle budget.",1,1_000_000)),
+                    ("up".into(), serde_json::json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}})),
+                    ("forward".into(), serde_json::json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}})),
+                    ("surface_normal".into(), serde_json::json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}})),
+                    ("with_previews".into(), boolean_schema("Attach available bounded PNG previews for visual comparison.")),
                     ("limit".to_string(), integer_schema("Maximum recommendations.", 1, 24)),
                 ]),
                 &["intent"],
@@ -1237,6 +1293,122 @@ fn add_asset_admin_tools(pack: &mut AgentToolPack) {
             &["action"],
         ),
         AgentToolKind::Mutation,
+        None,
+    );
+}
+
+fn add_build_contract_tools(
+    pack: &mut AgentToolPack,
+    catalog: &CommandCatalog,
+    language: Language,
+    mode: AgentMode,
+) {
+    if mode == AgentMode::Inspect {
+        return;
+    }
+    for name in [
+        "script.write",
+        "script.attach",
+        "script.validate",
+        "game.camera",
+        "lighting.set",
+    ] {
+        if let Some(command) = catalog.find(name) {
+            pack.push_catalog(command, language, catalog_tool_kind(command));
+        }
+    }
+    pack.push_native(
+        "terrain_configure",
+        "Configure the project terrain/world-streaming settings even when no terrain mesh exists yet. Use world_streaming_enabled plus optional region size and LOD bias.",
+        object_schema(
+            Map::from_iter([
+                ("enabled".to_string(), boolean_schema("Enable world-streaming terrain.")),
+                (
+                    "region_size".to_string(),
+                    number_schema("Terrain streaming region size in metres.", 8.0, 4096.0),
+                ),
+                (
+                    "lod_bias".to_string(),
+                    number_schema("Terrain LOD bias; lower is more detailed.", -4.0, 4.0),
+                ),
+            ]),
+            &[],
+        ),
+        AgentToolKind::Mutation,
+        None,
+    );
+    pack.push_native(
+        "particles_generate",
+        "Create a data-driven .rafparticle asset in assets/particles. Use a built-in template or a complete definition; then call particles_add to place it in the scene.",
+        object_schema(
+            Map::from_iter([
+                ("name".to_string(), string_schema("Project particle asset name.")),
+                (
+                    "template".to_string(),
+                    enum_schema(
+                        "Built-in particle template.",
+                        &["blank", "fire", "smoke", "sparks", "rain", "dust", "magic"],
+                    ),
+                ),
+                (
+                    "definition".to_string(),
+                    serde_json::json!({"type":"object","description":"Complete ParticleSystemAsset JSON."}),
+                ),
+            ]),
+            &["name"],
+        ),
+        AgentToolKind::Mutation,
+        None,
+    );
+    pack.push_native(
+        "particles_add",
+        "Create a scene entity that plays an existing project .rafparticle asset. Call particles_generate first, then pass its asset path here.",
+        object_schema(
+            Map::from_iter([(
+                "asset".to_string(),
+                string_schema("Project-relative .rafparticle path, for example particles/fire.rafparticle."),
+            )]),
+            &["asset"],
+        ),
+        AgentToolKind::Mutation,
+        None,
+    );
+}
+
+fn add_agent_question_tool(pack: &mut AgentToolPack) {
+    pack.push_native(
+        "ask_user",
+        "Ask the user one focused question with 2-4 concrete options when a decision blocks progress. The run pauses until the user answers; use this instead of guessing a genre, view, controls or visual direction. Prefer a custom answer when options do not fit. Do not spam questions; ask only when the answer changes the build.",
+        object_schema(
+            Map::from_iter([
+                (
+                    "question".to_string(),
+                    string_schema("One clear question for the user."),
+                ),
+                (
+                    "reason".to_string(),
+                    string_schema("Short reason why this answer changes the build."),
+                ),
+                (
+                    "options".to_string(),
+                    serde_json::json!({
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 4,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "label": {"type": "string"},
+                                "value": {"type": "string"}
+                            },
+                            "required": ["label", "value"]
+                        }
+                    }),
+                ),
+            ]),
+            &["question", "options"],
+        ),
+        AgentToolKind::Read,
         None,
     );
 }

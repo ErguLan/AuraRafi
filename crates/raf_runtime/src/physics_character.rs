@@ -272,9 +272,8 @@ pub(crate) fn move_character_with_terrain(
     candidates: &mut Vec<SceneNodeId>,
     terrain: Option<&dyn TerrainQuery>,
 ) -> Result<CharacterMovement, &'static str> {
-    let mut movement = move_character_boxes(
-        scene, spatial, owner, center, desired, settings, candidates,
-    )?;
+    let mut movement =
+        move_character_boxes(scene, spatial, owner, center, desired, settings, candidates)?;
     if let Some(terrain) = terrain {
         apply_terrain_support(&mut movement, center, desired, settings, terrain);
     }
@@ -544,9 +543,8 @@ fn apply_terrain_support(
     };
     let gap = bottom.y - sample.height_m;
     let rising = desired.dot(settings.up) > TERRAIN_EPSILON;
-    let supported = !rising
-        && sample.normal.y >= min_up
-        && gap <= settings.support_distance + TERRAIN_EPSILON;
+    let supported =
+        !rising && sample.normal.y >= min_up && gap <= settings.support_distance + TERRAIN_EPSILON;
     if supported {
         movement.grounded = true;
         movement.support_normal = sample.normal;

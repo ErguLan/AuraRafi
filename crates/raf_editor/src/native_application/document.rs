@@ -346,6 +346,7 @@ impl NativeEditorApplication {
         self.ensure_workbench();
         if let Some(workbench) = self.workbench.as_mut() {
             workbench.set_runtime_notice(None);
+            workbench.set_agent_build_notice(None);
             workbench.bind_agent_workspace(panel, asset_tools, save);
             workbench.set_agent_sessions(&project, sessions);
             workbench.set_project_info(project.name.clone(), project.project_type);
@@ -444,10 +445,13 @@ impl NativeEditorApplication {
             return;
         }
         self.agents_open = false;
+        self.pending_agent_build = None;
+        self.pending_agent_build_notice = None;
         self.game_runtime.stop_all();
         self.runtime_notice = None;
         if let Some(workbench) = &mut self.workbench {
             workbench.set_runtime_notice(None);
+            workbench.set_agent_build_notice(None);
         }
         self.settings_open = false;
         self.settings_restore_focus = None;
@@ -469,7 +473,13 @@ impl NativeEditorApplication {
         self.electronics_canvas = None;
         self.electronics_frame_key = None;
         self.ensure_studio();
+        let agent_build_available = self.agent_build_available();
         if let Some(studio) = self.studio.as_mut() {
+            studio.set_agent_build_available(agent_build_available);
+            studio.set_agent_build_label(
+                crate::panels::ai_model_options::agent_model_label(&self.settings_state)
+                    .unwrap_or_default(),
+            );
             studio.reset_for_hub(open_create);
         }
         self.attached_host.update_project(

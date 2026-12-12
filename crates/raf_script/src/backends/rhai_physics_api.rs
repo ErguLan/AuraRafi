@@ -3,7 +3,7 @@ use super::rhai_backend::{with_ctx, RhaiResult};
 use super::rhai_scene_api::{array, vector};
 use crate::{NodeHandle, ScriptError};
 use raf_core::scene::RigidBodyType;
-use rhai::{Array, Engine, ImmutableString};
+use rhai::{Array, Dynamic, Engine, ImmutableString, INT};
 
 pub(super) fn register(engine: &mut Engine) {
     engine.register_fn("get_wind_at", |position: Array| -> RhaiResult<Array> {
@@ -174,6 +174,37 @@ pub(super) fn register(engine: &mut Engine) {
         "set_aabb_collider",
         |h: &mut NodeHandle, min: Array, max: Array| -> RhaiResult<()> {
             with_ctx(|ctx| h.set_aabb_collider(ctx, vector(min)?, vector(max)?))
+        },
+    );
+    engine.register_fn(
+        "set_ik_goal",
+        |handle: NodeHandle, chain: Dynamic, target: Dynamic, weight: f64| -> RhaiResult<()> {
+            let chain = if chain.is_unit() {
+                String::new()
+            } else if chain.is::<INT>() {
+                chain.cast::<INT>().to_string()
+            } else if chain.is::<ImmutableString>() {
+                chain.cast::<ImmutableString>().to_string()
+            } else {
+                return Err("IK chain must be an index, a chain name or ()".into());
+            };
+            if target.is::<NodeHandle>() {
+                let entity = target.cast::<NodeHandle>();
+                with_ctx(|ctx| ctx.set_ik_goal(handle, &chain, Some(entity), None, weight as f32))
+            } else if target.is::<Array>() {
+                let position = target.cast::<Array>();
+                with_ctx(|ctx| {
+                    ctx.set_ik_goal(handle, &chain, None, Some(vector(position)?), weight as f32)
+                })
+            } else {
+                Err("IK target must be an entity handle or [x, y, z]".into())
+            }
+        },
+    );
+    engine.register_fn(
+        "clear_ik_goal",
+        |handle: NodeHandle| -> RhaiResult<()> {
+            with_ctx(|ctx| ctx.clear_ik_goal(handle))
         },
     );
     engine.register_fn("remove_collider", |h: &mut NodeHandle| -> RhaiResult<()> {

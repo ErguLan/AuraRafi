@@ -130,9 +130,9 @@ fn apply_inspector_commit(
             "restitution" => scalar.is_some_and(|v| (0.0..=1.0).contains(&v)),
             "angular_damping" => scalar.is_some_and(|v| (0.0..=10.0).contains(&v)),
             "gravity_scale" => scalar.is_some_and(|v| (-10.0..=10.0).contains(&v)),
-            "wind_area_m2" => scalar.is_some_and(|v| {
-                (0.0..=raf_core::environment::MAX_WIND_AREA_M2).contains(&v)
-            }),
+            "wind_area_m2" => {
+                scalar.is_some_and(|v| (0.0..=raf_core::environment::MAX_WIND_AREA_M2).contains(&v))
+            }
             "collision_layer" | "collision_mask" => unsigned.is_some(),
             _ => false,
         };
@@ -157,6 +157,60 @@ fn apply_inspector_commit(
                 }
             }
         });
+        return None;
+    }
+    if field.starts_with("inventory.") {
+        use raf_core::scene::inventory::{Container, ItemDefinition, ItemInstance, Slot};
+        let node = scene.get(target)?;
+        let mut item = node.item.clone();
+        let mut container = node.container.clone();
+        let invalid = || CommandOutput::error(
+            raf_core::i18n::t("app.inventory_section", runtime.ui_language),
+            raf_core::i18n::t("app.inventory_invalid", runtime.ui_language),
+        );
+        let raw = value.trim();
+        match field {
+            "inventory.item.remove" => item = None,
+            "inventory.container.remove" => container = None,
+            "inventory.item.attach" if item.is_none() => {
+                item = Some(ItemInstance::with_definition(ItemDefinition::new(node.uuid.to_string()),1));
+            }
+            "inventory.container.attach" if container.is_none() => {
+                container = Some(Container::new(vec![Slot::new("any",999)],true));
+            }
+            "inventory.definition" => {
+                let current = item.as_mut()?;
+                let definition = if raw.to_ascii_lowercase().ends_with(".rafitem") {
+                    let Some(asset) = project.and_then(|p| raf_assets::item_document::load(&p.path,raw).ok()) else { return Some(invalid()); };
+                    asset
+                } else {
+                    let mut definition = current.definition_data.clone().unwrap_or_default();
+                    definition.id = raw.to_string();
+                    definition
+                };
+                current.definition = definition.id.clone();
+                current.definition_data = Some(definition);
+            }
+            "inventory.count" => {
+                let Ok(count) = raw.parse() else { return Some(invalid()); };
+                item.as_mut()?.count = count;
+            }
+            "inventory.price" => {
+                let Ok(price) = raw.parse() else { return Some(invalid()); };
+                let current = item.as_mut()?;
+                current.definition_data.get_or_insert_with(|| ItemDefinition::new(current.definition.clone())).price = price;
+            }
+            _ => return None,
+        }
+        if item.as_ref().is_some_and(|v| v.validate().is_err()) { return Some(invalid()); }
+        if item != node.item || container != node.container {
+            runtime.mutate_scene(scene, |scene| {
+                if let Some(node) = scene.get_mut(target) {
+                    node.item = item;
+                    node.container = container;
+                }
+            });
+        }
         return None;
     }
     if field == "terrain" {
@@ -184,16 +238,15 @@ fn apply_inspector_commit(
                 ))
             }
         };
-        let terrain =
-            match crate::commands::game::parse_terrain_component(&parsed, "inspector") {
-                Ok(terrain) => terrain,
-                Err(_) => {
-                    return Some(CommandOutput::error(
-                        raf_core::i18n::t("app.terrain", runtime.ui_language),
-                        raf_core::i18n::t("runtime.invalid_terrain", runtime.ui_language),
-                    ))
-                }
-            };
+        let terrain = match crate::commands::game::parse_terrain_component(&parsed, "inspector") {
+            Ok(terrain) => terrain,
+            Err(_) => {
+                return Some(CommandOutput::error(
+                    raf_core::i18n::t("app.terrain", runtime.ui_language),
+                    raf_core::i18n::t("runtime.invalid_terrain", runtime.ui_language),
+                ))
+            }
+        };
         runtime.mutate_scene(scene, |scene| {
             if let Some(node) = scene.get_mut(target) {
                 node.terrain = terrain;
@@ -237,9 +290,7 @@ fn apply_inspector_commit(
         return None;
     }
     if let Some(slot_label) = field.strip_prefix("material.slot.") {
-        let Some(slot) =
-            crate::commands::game::material_texture_slot_from_label(slot_label)
-        else {
+        let Some(slot) = crate::commands::game::material_texture_slot_from_label(slot_label) else {
             return Some(CommandOutput::error(
                 raf_core::i18n::t("app.material_v2", runtime.ui_language),
                 raf_core::i18n::t("runtime.invalid_material_document", runtime.ui_language),
@@ -251,10 +302,7 @@ fn apply_inspector_commit(
                 raf_core::i18n::t("runtime.invalid_material_document", runtime.ui_language),
             ));
         };
-        let Some(mut material) = scene
-            .get(target)
-            .and_then(|node| node.material.clone())
-        else {
+        let Some(mut material) = scene.get(target).and_then(|node| node.material.clone()) else {
             return Some(CommandOutput::error(
                 raf_core::i18n::t("app.material_v2", runtime.ui_language),
                 raf_core::i18n::t("runtime.invalid_material_document", runtime.ui_language),
@@ -743,11 +791,7 @@ fn apply_console_command(
     } else if parsed.name.starts_with("terrain.") {
         let root = project.map(|project| project.path.clone());
         let before = scene.clone();
-        let output = crate::commands::terrain::execute_with_scene(
-            &parsed,
-            root.as_deref(),
-            scene,
-        );
+        let output = crate::commands::terrain::execute_with_scene(&parsed, root.as_deref(), scene);
         if output.changed {
             if parsed.name == "terrain.road" {
                 runtime.record_scene_change(before, scene);
@@ -869,15 +913,16 @@ fn apply_lighting_bake_command(
         }
         return output;
     }
-    let request =
-        match crate::commands::lighting_bake::request_from_command(command, Some(project.path.as_path()))
-        {
-            Ok(request) => request,
-            Err(error) => {
-                runtime.lighting_bake_mut().set_error(error.clone());
-                return CommandOutput::error("lighting.bake", error);
-            }
-        };
+    let request = match crate::commands::lighting_bake::request_from_command(
+        command,
+        Some(project.path.as_path()),
+    ) {
+        Ok(request) => request,
+        Err(error) => {
+            runtime.lighting_bake_mut().set_error(error.clone());
+            return CommandOutput::error("lighting.bake", error);
+        }
+    };
     if request.bakeset_path.is_file() && !request.overwrite {
         let error = format!(
             "Bakeset '{}' already exists; pass overwrite=true to replace it.",
@@ -887,10 +932,7 @@ fn apply_lighting_bake_command(
         return CommandOutput::error("lighting.bake", error);
     }
     if runtime.lighting_bake().is_running() {
-        return CommandOutput::error(
-            "lighting.bake",
-            "A lighting bake is already running.",
-        );
+        return CommandOutput::error("lighting.bake", "A lighting bake is already running.");
     }
     if let Err(error) = runtime
         .lighting_bake_mut()
@@ -1599,7 +1641,8 @@ pub(crate) fn apply_workbench_intents(
                             }
                         }
                     }
-                } else if let Some(raw_id) = command.strip_prefix("inspector.physics.vehicle.attach:")
+                } else if let Some(raw_id) =
+                    command.strip_prefix("inspector.physics.vehicle.attach:")
                 {
                     if let Ok(id) = raw_id.parse::<usize>() {
                         let id = SceneNodeId(id);
@@ -1610,7 +1653,8 @@ pub(crate) fn apply_workbench_intents(
                             }
                         });
                     }
-                } else if let Some(raw_id) = command.strip_prefix("inspector.physics.vehicle.remove:")
+                } else if let Some(raw_id) =
+                    command.strip_prefix("inspector.physics.vehicle.remove:")
                 {
                     if let Ok(id) = raw_id.parse::<usize>() {
                         let id = SceneNodeId(id);
@@ -1620,8 +1664,7 @@ pub(crate) fn apply_workbench_intents(
                             }
                         });
                     }
-                } else if let Some(raw_id) = command.strip_prefix("inspector.terrain.attach:")
-                {
+                } else if let Some(raw_id) = command.strip_prefix("inspector.terrain.attach:") {
                     if let Ok(id) = raw_id.parse::<usize>() {
                         let id = SceneNodeId(id);
                         runtime.mutate_scene(scene, |scene| {
@@ -1633,8 +1676,7 @@ pub(crate) fn apply_workbench_intents(
                             }
                         });
                     }
-                } else if let Some(raw_id) = command.strip_prefix("inspector.terrain.remove:")
-                {
+                } else if let Some(raw_id) = command.strip_prefix("inspector.terrain.remove:") {
                     if let Ok(id) = raw_id.parse::<usize>() {
                         let id = SceneNodeId(id);
                         runtime.mutate_scene(scene, |scene| {
@@ -1643,19 +1685,16 @@ pub(crate) fn apply_workbench_intents(
                             }
                         });
                     }
-                } else if let Some(raw_id) = command.strip_prefix("inspector.material.attach:")
-                {
+                } else if let Some(raw_id) = command.strip_prefix("inspector.material.attach:") {
                     if let Ok(id) = raw_id.parse::<usize>() {
                         let id = SceneNodeId(id);
                         runtime.mutate_scene(scene, |scene| {
                             if let Some(node) = scene.get_mut(id) {
-                                node.material =
-                                    Some(raf_core::scene::MaterialRef::default());
+                                node.material = Some(raf_core::scene::MaterialRef::default());
                             }
                         });
                     }
-                } else if let Some(raw_id) = command.strip_prefix("inspector.material.remove:")
-                {
+                } else if let Some(raw_id) = command.strip_prefix("inspector.material.remove:") {
                     if let Ok(id) = raw_id.parse::<usize>() {
                         let id = SceneNodeId(id);
                         runtime.mutate_scene(scene, |scene| {
@@ -2066,6 +2105,41 @@ pub(crate) fn apply_workbench_intents(
                                     component.max_particles =
                                         value.round().clamp(0.0, 250_000.0) as u32;
                                 }
+                            } else if let Some(field_name) =
+                                key.strip_prefix("inspector.material.highlight.")
+                            {
+                                if let Some(material) = node.material.clone() {
+                                    let mut asset = material.asset.clone();
+                                    match field_name {
+                                        "intensity" => {
+                                            asset.highlight.intensity = value.clamp(0.0, 8.0)
+                                        }
+                                        "pulse_speed" => {
+                                            asset.highlight.pulse_speed = value.clamp(0.0, 16.0)
+                                        }
+                                        _ => return,
+                                    }
+                                    if asset.validate().is_ok() {
+                                        node.material =
+                                            Some(raf_core::scene::MaterialRef {
+                                                path: material.path.clone(),
+                                                asset,
+                                            });
+                                    }
+                                }
+                            } else if let Some(channel) =
+                                key.strip_prefix("inspector.particle.color_tint.")
+                            {
+                                if let Some(component) = node.particle_system.as_mut() {
+                                    let channel_value = value.round().clamp(0.0, 255.0) as u8;
+                                    match channel {
+                                        "r" => component.color_tint[0] = channel_value,
+                                        "g" => component.color_tint[1] = channel_value,
+                                        "b" => component.color_tint[2] = channel_value,
+                                        "a" => component.color_tint[3] = channel_value,
+                                        _ => return,
+                                    }
+                                }
                             } else if key == "inspector.physics.damping" {
                                 node.rigid_body.damping = value.clamp(0.0, 1.0);
                             } else if let Some(axis) = key.strip_prefix("inspector.surface.tiling.")
@@ -2082,6 +2156,28 @@ pub(crate) fn apply_workbench_intents(
                                 }
                             }
                         });
+                    }
+                } else if let Some(raw) = command.strip_prefix("inspector.material.highlight.toggle:") {
+                    let mut parts = raw.splitn(2, ':');
+                    let enabled = parts.next().unwrap_or_default() == "true";
+                    if let Some(raw_id) = parts.next() {
+                        if let Ok(id) = raw_id.parse::<usize>() {
+                            runtime.mutate_scene(scene, |scene| {
+                                if let Some(node) = scene.get_mut(SceneNodeId(id)) {
+                                    if let Some(material) = node.material.clone() {
+                                        let mut asset = material.asset.clone();
+                                        asset.highlight.enabled = enabled;
+                                        if asset.validate().is_ok() {
+                                            node.material =
+                                                Some(raf_core::scene::MaterialRef {
+                                                    path: material.path.clone(),
+                                                    asset,
+                                                });
+                                        }
+                                    }
+                                }
+                            });
+                        }
                     }
                 } else if let Some(raw_id) = command.strip_prefix("inspector.lock:") {
                     if let Ok(id) = raw_id.parse::<usize>() {
@@ -2117,9 +2213,9 @@ pub(crate) fn apply_workbench_intents(
                         });
                     }
                 } else if command == crate::application_menu::command::EDIT_UNDO {
-                    runtime.undo(scene);
+                    runtime.undo_prefer_terrain(scene);
                 } else if command == crate::application_menu::command::EDIT_REDO {
-                    runtime.redo(scene);
+                    runtime.redo_prefer_terrain(scene);
                 } else if command == crate::application_menu::command::EDIT_DUPLICATE {
                     runtime.duplicate_selected(scene);
                 } else if command == crate::application_menu::command::EDIT_COPY {
@@ -2198,6 +2294,39 @@ pub(crate) fn apply_workbench_intents(
                             console_outputs.push(CommandOutput::error("Create script", error));
                         }
                     }
+                } else if command == "assets.create-material" {
+                    if let Some(project) = project {
+                        let document =
+                            raf_assets::material_document::MaterialDocument::default();
+                        if let Err(error) = raf_assets::material_document::create_material_document(
+                            &project.path,
+                            "materials/material.rafmat",
+                            &document,
+                        ) {
+                            tracing::warn!(%error, "native material asset creation failed");
+                            console_outputs.push(CommandOutput::error(
+                                raf_core::i18n::t("assets.create_material", runtime.ui_language),
+                                error,
+                            ));
+                        }
+                    }
+                } else if command == "assets.create-sprite" {
+                    runtime.mutate_scene(scene, |scene| {
+                        let id = scene.add_root_with_primitive(
+                            "Sprite",
+                            raf_core::scene::Primitive::Sphere2D,
+                        );
+                        if let Some(node) = scene.get_mut(id) {
+                            let mut reference = node.material.clone().unwrap_or_default();
+                            reference.asset.name = "Sprite".to_string();
+                            reference.asset.billboard_mode =
+                                raf_core::scene::MaterialBillboardMode::CameraYaw;
+                            if reference.asset.validate().is_ok() {
+                                node.material = Some(reference);
+                            }
+                            node.position.y = 0.85;
+                        }
+                    });
                 } else if let Some(raw) = command.strip_prefix("assets.create-particle:") {
                     let mut parts = raw.splitn(2, ':');
                     let template = parts.next().unwrap_or("blank");
@@ -2790,10 +2919,38 @@ mod tests {
     }
 
     #[test]
-    fn game_inspector_adds_every_joint_kind_and_toggles_vehicle() {
+    fn inventory_inspector_preserves_valid_data_on_rejected_edits() {
         let mut runtime = NativeEditorRuntime::new(
-            crate::editor_layout::EditorLayoutRequest::game([1280.0, 720.0]),
+            crate::editor_layout::EditorLayoutRequest::game([1280.0, 720.0])
         );
+        let mut scene = SceneGraph::new();
+        let target = scene.add_root_with_primitive("Cup", Primitive::Cube);
+        let commit = |field: &str, value: &str| NativeWorkbenchIntent::InspectorCommit {
+            target,
+            field: format!("inventory.{field}"),
+            value: value.to_string(),
+        };
+        apply_workbench_intents(&mut runtime, &mut scene, None, vec![
+            commit("item.attach", ""), commit("definition", "cup"),
+            commit("count", "2"), commit("container.attach", ""),
+            commit("count", "-1"), commit("definition", "missing.rafitem"),
+        ]);
+        let node = scene.get(target).unwrap();
+        let item = node.item.as_ref().unwrap();
+        assert_eq!(item.definition, "cup");
+        assert_eq!(item.count, 2);
+        assert!(node.container.is_some());
+        apply_workbench_intents(&mut runtime, &mut scene, None, vec![commit("item.remove", "")]);
+        let node = scene.get(target).unwrap();
+        assert!(node.item.is_none() && node.container.is_some());
+    }
+
+    #[test]
+    fn game_inspector_adds_every_joint_kind_and_toggles_vehicle() {
+        let mut runtime =
+            NativeEditorRuntime::new(crate::editor_layout::EditorLayoutRequest::game([
+                1280.0, 720.0,
+            ]));
         let mut scene = SceneGraph::new();
         let owner = scene.add_root_with_primitive("Owner", Primitive::Cube);
         let target = scene.add_root_with_primitive("Target", Primitive::Cube);
@@ -2870,9 +3027,10 @@ mod tests {
 
     #[test]
     fn game_inspector_attaches_removes_and_commits_terrain() {
-        let mut runtime = NativeEditorRuntime::new(
-            crate::editor_layout::EditorLayoutRequest::game([1280.0, 720.0]),
-        );
+        let mut runtime =
+            NativeEditorRuntime::new(crate::editor_layout::EditorLayoutRequest::game([
+                1280.0, 720.0,
+            ]));
         let mut scene = SceneGraph::new();
         let owner = scene.add_root_with_primitive("Ground", Primitive::Cube);
 
@@ -2956,9 +3114,10 @@ mod tests {
 
     #[test]
     fn game_inspector_attaches_removes_and_commits_material() {
-        let mut runtime = NativeEditorRuntime::new(
-            crate::editor_layout::EditorLayoutRequest::game([1280.0, 720.0]),
-        );
+        let mut runtime =
+            NativeEditorRuntime::new(crate::editor_layout::EditorLayoutRequest::game([
+                1280.0, 720.0,
+            ]));
         let mut scene = SceneGraph::new();
         let owner = scene.add_root_with_primitive("Coated", Primitive::Cube);
 

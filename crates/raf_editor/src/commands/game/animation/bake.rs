@@ -1,6 +1,8 @@
 //! Compile a sampled transform take into a reusable, independent clip.
 
-use raf_core::scene::animation::{resolve_path, AnimationChannel, AnimationKey, AnimationRig};
+use raf_core::scene::animation::{
+    resolve_path, AnimationChannel, AnimationKey, AnimationRig, AnimationTrack,
+};
 use raf_core::scene::{SceneGraph, SceneNodeId};
 use raf_runtime::animation::AnimationPlayback;
 use std::collections::{HashMap, HashSet};
@@ -32,19 +34,37 @@ pub(crate) fn bake_rig(
     let mut maps = Vec::new();
     let mut tracks = Vec::new();
     let frames = (duration * fps as f32).ceil() as usize;
-    for track in rig.layers.iter().flat_map(|layer| &layer.tracks) {
+    let active_tracks = || {
+        rig.layers.iter().flat_map(|layer| {
+            layer
+                .tracks
+                .iter()
+                .filter(|track| layer.includes(&track.path))
+        })
+    };
+    for track in active_tracks() {
         if seen.insert((&track.path, track.channel)) {
             let id = resolve_path(scene, owner, &track.path)?;
             maps.push(id);
             let mut output = track.clone();
             output.keys.clear();
-            output.stepped = rig
-                .layers
-                .iter()
-                .flat_map(|layer| &layer.tracks)
+            output.stepped = active_tracks()
                 .filter(|item| item.path == track.path && item.channel == track.channel)
                 .all(|item| item.stepped);
             tracks.push(output);
+        }
+    }
+    for contact in &rig.contacts {
+        for path in &contact.chain[..contact.chain.len() - 1] {
+            if seen.insert((path, AnimationChannel::Rotation)) {
+                maps.push(resolve_path(scene, owner, path)?);
+                tracks.push(AnimationTrack {
+                    path: path.clone(),
+                    channel: AnimationChannel::Rotation,
+                    stepped: false,
+                    keys: Vec::new(),
+                });
+            }
         }
     }
     if (frames + 1).saturating_mul(tracks.len()) > MAX_KEYS {
@@ -52,19 +72,27 @@ pub(crate) fn bake_rig(
     }
     for frame in 0..=frames {
         let time = (frame as f32 / fps as f32).min(duration);
-        let samples: HashMap<_, _> = playback
-            .sample(f64::from(time), 0.0)?
-            .filter(|pose| pose.rig == owner)
-            .map(|pose| (pose.node, pose.transform))
-            .collect();
+        let samples: HashMap<_, _> =
+            super::resolved_poses(&mut snapshot, &mut playback, owner, f64::from(time), 0.0)?
+                .into_iter()
+                .map(|pose| (pose.node, pose))
+                .collect();
         for (track, id) in tracks.iter_mut().zip(&maps) {
-            let transform = samples
+            let pose = samples
                 .get(id)
                 .ok_or("Baked pose is missing a required track")?;
+            let transform = pose.transform;
             let value = match track.channel {
                 AnimationChannel::Position => transform.position,
                 AnimationChannel::Rotation => transform.rotation,
                 AnimationChannel::Scale => transform.scale,
+                AnimationChannel::MorphWeight(slot) => {
+                    glam::Vec3::X
+                        * *pose
+                            .morph_weights
+                            .get(usize::from(slot))
+                            .ok_or("Baked pose is missing a morph target")?
+                }
             };
             if track.keys.last().is_none_or(|key| key.time < time) {
                 track.keys.push(AnimationKey { time, value });
@@ -82,6 +110,9 @@ pub(crate) fn bake_rig(
     layer.additive = false;
     layer.motion_speed = None;
     layer.action = None;
+    layer.pose_inputs.clear();
+    layer.mask.clear();
+    layer.impact_pose = None;
     layer.tracks = tracks;
     let baked = AnimationRig {
         layers: vec![layer],

@@ -13,7 +13,11 @@ impl ScriptContext<'_> {
         if !position.is_finite() {
             return Err(invalid("Wind sample position must be finite"));
         }
-        Ok(self.scene.environment().wind.velocity_at(position, f64::from(self.time.elapsed)))
+        Ok(self
+            .scene
+            .environment()
+            .wind
+            .velocity_at(position, f64::from(self.time.elapsed)))
     }
 
     pub fn set_wind_direction(&mut self, direction: Vec3) -> ScriptResult<()> {
@@ -25,8 +29,14 @@ impl ScriptContext<'_> {
         let elevation = unit.y.clamp(-1.0, 1.0).asin().to_degrees();
         self.set_environment_batch(crate::ScriptValue::Record(
             [
-                ("wind.direction_deg".into(), crate::ScriptValue::Float(azimuth)),
-                ("wind.elevation_deg".into(), crate::ScriptValue::Float(elevation)),
+                (
+                    "wind.direction_deg".into(),
+                    crate::ScriptValue::Float(azimuth),
+                ),
+                (
+                    "wind.elevation_deg".into(),
+                    crate::ScriptValue::Float(elevation),
+                ),
             ]
             .into_iter()
             .collect(),
@@ -98,10 +108,15 @@ impl NodeHandle {
             return Err(invalid("Client scripts cannot change body wind response"));
         }
         if !(0.0..=raf_core::environment::MAX_WIND_AREA_M2).contains(&area_m2) {
-            return Err(invalid("Wind response must be between 0 and 1000 square meters"));
+            return Err(invalid(
+                "Wind response must be between 0 and 1000 square meters",
+            ));
         }
         let id = self.resolve(ctx)?;
-        let node = ctx.scene.get_mut(id).ok_or_else(|| invalid("Body was deleted"))?;
+        let node = ctx
+            .scene
+            .get_mut(id)
+            .ok_or_else(|| invalid("Body was deleted"))?;
         node.rigid_body.wind_area_m2 = area_m2;
         Ok(())
     }

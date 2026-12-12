@@ -99,10 +99,18 @@ pub(super) fn build_header(
         });
     let compact = variant == AgentSurfaceVariant::Dock && !panel.dock_classic;
     if variant == AgentSurfaceVariant::Dock {
-        let label = if compact { "agent.dock.open_chat" } else { "agent.dock.open_quick" };
+        let label = if compact {
+            "agent.dock.open_chat"
+        } else {
+            "agent.dock.open_quick"
+        };
         header = header.with_child(icon_button(
             "agent.dock.toggle",
-            if compact { UiIconId::Menu } else { UiIconId::Agent },
+            if compact {
+                UiIconId::Menu
+            } else {
+                UiIconId::Agent
+            },
             label,
             "agent.dock.toggle",
         ));
@@ -121,8 +129,7 @@ pub(super) fn build_header(
     }
     if !compact && width >= 520.0 {
         header = header.with_child(
-            UiNode::new("agent.header.icon", UiNodeKind::Image)
-                .with_icon(UiIcon::new(UiIconId::Agent).with_size(UiIconSize::Small))
+            raf_ui::rainbow_sparkle("agent.header.icon", 20.0, 0.08)
                 .with_layout(UiLayout::fixed(20.0, 20.0)),
         );
     }

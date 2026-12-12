@@ -19,7 +19,7 @@ use std::fmt;
 
 use glam::Vec3;
 use raf_assets::terrain::{TerrainHeightPage, TerrainLayerPage};
-use raf_core::terrain::{TerrainBounds, TerrainLayerDef, RoadPath, TERRAIN_MAX_LOD};
+use raf_core::terrain::{RoadPath, TerrainBounds, TerrainLayerDef, TERRAIN_MAX_LOD};
 
 use crate::api_graphic_basic::mesh::{BasicMesh, BasicVertex};
 use crate::texture::srgb_to_linear;
@@ -224,13 +224,9 @@ pub fn build_chunk_mesh(
     }
 
     let south: Vec<u32> = (0..samples).map(|x| x as u32).collect();
-    let north: Vec<u32> = (0..samples)
-        .map(|x| (cells * samples + x) as u32)
-        .collect();
+    let north: Vec<u32> = (0..samples).map(|x| (cells * samples + x) as u32).collect();
     let west: Vec<u32> = (0..samples).map(|z| (z * samples) as u32).collect();
-    let east: Vec<u32> = (0..samples)
-        .map(|z| (z * samples + cells) as u32)
-        .collect();
+    let east: Vec<u32> = (0..samples).map(|z| (z * samples + cells) as u32).collect();
     append_skirt(
         &mut vertices,
         &mut colors,
@@ -596,8 +592,8 @@ fn append_skirt(
     let first_bottom = vertices.len() as u32;
     for top_index in top_indices {
         let top = vertices[*top_index as usize];
-        let drop = (top.position.y.abs() * TERRAIN_SKIRT_HEIGHT_FRACTION)
-            .max(TERRAIN_SKIRT_MIN_DROP_M);
+        let drop =
+            (top.position.y.abs() * TERRAIN_SKIRT_HEIGHT_FRACTION).max(TERRAIN_SKIRT_MIN_DROP_M);
         vertices.push(BasicVertex {
             position: Vec3::new(top.position.x, top.position.y - drop, top.position.z),
             normal: Vec3::from_array(normal),

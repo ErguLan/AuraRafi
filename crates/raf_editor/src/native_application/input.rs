@@ -25,7 +25,8 @@ impl NativeEditorApplication {
         let Some(window) = self.window.clone() else {
             return;
         };
-        if self.input.snapshot().modifiers.alt && !self.settings_open
+        if self.input.snapshot().modifiers.alt
+            && !self.settings_open
             && !self.exit_confirmation_open
         {
             if let WindowEvent::KeyboardInput { event, .. } = &event {

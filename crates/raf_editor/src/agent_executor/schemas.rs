@@ -209,6 +209,13 @@ pub(super) fn localized_native_tool_description(
     language: Language,
 ) -> String {
     let key = match name {
+        "mesh_generate" => Some("commands.mesh_generate.desc"),
+        "mesh_bevel" => Some("commands.mesh_bevel.desc"),
+        "mesh_material" => Some("commands.mesh_material.desc"),
+        "mesh_select" => Some("commands.mesh_select.desc"),
+        "mesh_export" => Some("commands.mesh_export.desc"),
+        "external_studio_generate_model" => Some("commands.model_generate_external.desc"),
+        "external_studio_import_source" => Some("commands.model_import_source.desc"),
         "asset_generate_local_png" => Some("commands.asset_generate_local_png.desc"),
         "particles_generate" => Some("commands.particles_generate.desc"),
         "asset_generate_image" => Some("commands.asset_generate_image_native.desc"),

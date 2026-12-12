@@ -1,0 +1,16 @@
+{
+  "create_url": "https://service.example/v1/models",
+  "poll_url": "https://service.example/v1/models/{id}",
+  "api_key_env": "RAF_MODEL_SERVICE_KEY",
+  "api_key_header": "Authorization",
+  "api_key_prefix": "Bearer ",
+  "create_body": { "prompt": "{{prompt}}", "name": "{{name}}", "format": "glb" },
+  "task_id_pointer": "/id",
+  "status_pointer": "/status",
+  "download_pointer": "/model_url",
+  "ready_status": ["SUCCEEDED", "READY", "COMPLETED"],
+  "failed_status": ["FAILED", "CANCELLED"],
+  "allowed_download_hosts": ["cdn.service.example"],
+  "poll_interval_ms": 2000,
+  "timeout_seconds": 180
+}

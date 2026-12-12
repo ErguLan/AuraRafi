@@ -354,7 +354,9 @@ impl<'a> ScriptContext<'a> {
         Ok(())
     }
     /// Navigation host available to this hook, when the host attached one.
-    pub fn navigation(&self) -> ScriptResult<&(dyn crate::navigation_api::NavigationHost + Send + Sync)> {
+    pub fn navigation(
+        &self,
+    ) -> ScriptResult<&(dyn crate::navigation_api::NavigationHost + Send + Sync)> {
         match self.navigation.as_ref() {
             Some(host) => Ok(&**host),
             None => Err(ScriptError::InvalidArgument(

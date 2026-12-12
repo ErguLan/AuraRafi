@@ -37,6 +37,7 @@ pub const TERRAIN_TOOL_SHELF_LOCALE_KEYS: &[&str] = &[
     "terrain.tool.terrace",
     "terrain.tool.paint_layer",
     "terrain.tool.region",
+    "terrain.tool.delete",
     "terrain.tool.measure",
     "terrain.tool.desc.select",
     "terrain.tool.desc.raise",
@@ -48,6 +49,7 @@ pub const TERRAIN_TOOL_SHELF_LOCALE_KEYS: &[&str] = &[
     "terrain.tool.desc.terrace",
     "terrain.tool.desc.paint_layer",
     "terrain.tool.desc.region",
+    "terrain.tool.desc.delete",
     "terrain.tool.desc.measure",
 ];
 
@@ -97,11 +99,7 @@ fn shelf_height(state: &TerrainOverlayState) -> f32 {
     natural.min(available)
 }
 
-fn tool_button(
-    palette: StudioUiPalette,
-    state: &TerrainOverlayState,
-    tool: TerrainTool,
-) -> UiNode {
+fn tool_button(palette: StudioUiPalette, state: &TerrainOverlayState, tool: TerrainTool) -> UiNode {
     let tokens = palette.tokens();
     let active = state.tool == tool;
     let tint = if active {
@@ -127,12 +125,12 @@ fn tool_button(
         ..UiLayout::fixed(TERRAIN_TOOL_SHELF_WIDTH - 8.0, TERRAIN_TOOL_SHELF_BUTTON)
     })
     .with_style(UiStyle {
-        fill: if active { tokens.selection } else { [0, 0, 0, 0] },
-        border: if active {
-            tokens.accent
+        fill: if active {
+            tokens.selection
         } else {
             [0, 0, 0, 0]
         },
+        border: if active { tokens.accent } else { [0, 0, 0, 0] },
         border_width: if active { 1.0 } else { 0.0 },
         text: tint,
         radius: 4.0,
@@ -143,10 +141,7 @@ fn tool_button(
     .with_accessibility_selected(active)
     .with_tooltip_value(tooltip_for(tool, state))
     .focusable()
-    .with_event(UiEventBinding::command(
-        UiEventKind::Click,
-        tool.command(),
-    ));
+    .with_event(UiEventBinding::command(UiEventKind::Click, tool.command()));
     button.with_child(
         UiNode::image(
             format!("terrain.tool.icon.{}", tool.slug()),
@@ -160,7 +155,10 @@ fn tool_button(
                 },
             },
         )
-        .with_layout(UiLayout::fixed(TERRAIN_TOOL_SHELF_ICON, TERRAIN_TOOL_SHELF_ICON)),
+        .with_layout(UiLayout::fixed(
+            TERRAIN_TOOL_SHELF_ICON,
+            TERRAIN_TOOL_SHELF_ICON,
+        )),
     )
 }
 
@@ -184,5 +182,3 @@ fn separator(palette: StudioUiPalette) -> UiNode {
             opacity: 0.7,
         })
 }
-
-

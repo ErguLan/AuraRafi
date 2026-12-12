@@ -94,6 +94,7 @@ pub struct ProductFrameBuilder {
     /// When true, transient overlay commands are omitted from this packet.
     /// Layered editor composition puts them in the dedicated overlay packet.
     split_transient_overlays: bool,
+    split_ordered_draws: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -190,6 +191,7 @@ impl ProductFrameBuilder {
             slot_records: HashMap::new(),
             mesh_slot_bindings: Vec::new(),
             split_transient_overlays: false,
+            split_ordered_draws: false,
         }
     }
 
@@ -200,6 +202,10 @@ impl ProductFrameBuilder {
     /// without re-uploading the static world.
     pub fn set_split_transient_overlays(&mut self, split: bool) {
         self.split_transient_overlays = split;
+    }
+
+    pub(crate) fn set_split_ordered_draws(&mut self, split: bool) {
+        self.split_ordered_draws = split;
     }
 
     /// Key of the retained packet on the product device.
@@ -702,7 +708,11 @@ impl ProductFrameBuilder {
             _ => None,
         };
 
-        let mut recorded = frame.commands.commands().iter();
+        let mut recorded = if self.split_ordered_draws {
+            frame.commands.world_commands()
+        } else {
+            frame.commands.commands()
+        }.iter();
         let Some(first) = recorded.next() else {
             return Err("scene frame has no commands".to_string());
         };
@@ -980,7 +990,7 @@ impl ProductFrameBuilder {
     /// pass. Haze, solar-disk cosine, halo, halo cosine, and stars each travel
     /// on exactly one `DrawSky` command.
     fn append_environment(&mut self, frame: &SceneRenderFrame) {
-        let Some(environment) = frame.commands.environment else {
+        let Some(environment) = &frame.commands.environment else {
             // Neutral mode keeps the clear color and exposes no environment,
             // so there is no sky pass to emit.
             return;
@@ -1014,12 +1024,15 @@ impl ProductFrameBuilder {
             horizon,
             ground,
             haze: if improved {
-                environment.settings.sky.haze.clamp(0.0, 1.0)
+                environment.haze.clamp(0.0, 1.0)
             } else {
                 0.0
             },
             texture: None,
             sun_disk_cos,
+            moon_direction: environment.moon_direction.to_array(),
+            moon_radiance: environment.moon.to_array(),
+            moon_cos: environment.moon_cos,
             halo: if improved {
                 environment.halo_strength.clamp(0.0, 1.0)
             } else {
@@ -1027,12 +1040,13 @@ impl ProductFrameBuilder {
             },
             halo_cos: environment.halo_cos,
             stars_density: if stars.stars_enabled {
-                stars.stars_density.clamp(0.0, 1.0)
+                environment.stars_density.clamp(0.0, 1.0)
             } else {
                 0.0
             },
             stars_intensity: if stars.stars_enabled {
-                stars.stars_intensity.clamp(0.0, 4.0)
+                let visibility = if stars.stars_link_night { environment.night_factor } else { 1.0 };
+                (environment.stars_intensity * visibility).clamp(0.0, 4.0)
             } else {
                 0.0
             },
@@ -1751,7 +1765,7 @@ pub fn scene_frame_uniforms(frame: &SceneRenderFrame) -> FrameUniforms {
         world_position: frame.commands.camera_eye,
     };
     uniforms.light.toward_light = frame.light_dir.try_normalize().unwrap_or(Vec3::Y);
-    if let Some(environment) = frame.commands.environment.filter(|environment| {
+    if let Some(environment) = frame.commands.environment.as_ref().filter(|environment| {
         environment.settings.mode == raf_core::environment::EnvironmentMode::Scene
     }) {
         uniforms.light.toward_light = environment
@@ -1838,6 +1852,9 @@ pub fn scene_frame_uniforms(frame: &SceneRenderFrame) -> FrameUniforms {
     }
     uniforms.entity_lights = frame.commands.entity_lights.words;
     uniforms.entity_light_counts[0] = frame.commands.entity_lights.count as f32;
+    // light_counts.y carries frame time for pulse-driven shader terms; the
+    // remaining components stay zero.
+    uniforms.entity_light_counts[1] = frame.commands.time_seconds.max(0.0);
     uniforms.clusters = std::sync::Arc::clone(&frame.commands.entity_lights.cluster.gpu);
     uniforms.baked = std::sync::Arc::clone(&frame.commands.baked.gpu);
     // Selection is frame state. The records always travel with the uniform so

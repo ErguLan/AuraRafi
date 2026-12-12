@@ -9,6 +9,10 @@ use serde_json::json;
 use super::query::{node_json, resolve_text_target, select_ids, text_argument};
 use super::*;
 
+mod procedural;
+mod advanced;
+mod imported;
+
 const MESH_ACTIONS: &[&str] = &[
     "inspect",
     "enter",
@@ -21,6 +25,11 @@ const MESH_ACTIONS: &[&str] = &[
     "delete",
     "revert",
     "apply",
+    "generate",
+    "select",
+    "export",
+    "bevel",
+    "material",
 ];
 
 pub(super) fn execute(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>) -> CommandOutput {
@@ -29,6 +38,12 @@ pub(super) fn execute(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>)
             .unwrap_or_else(|| "inspect".into())
             .trim()
             .to_ascii_lowercase();
+        if action == "generate" {
+            return procedural::generate(command, ctx);
+        }
+        if action == "export" {
+            return procedural::export(command, ctx);
+        }
         let target_raw = text_argument(command, "target").unwrap_or_else(|| "selected".into());
         let id = if target_raw == "selected" {
             ctx.selection.selected_node
@@ -36,9 +51,24 @@ pub(super) fn execute(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>)
             resolve_text_target(&target_raw, ctx.scene)
         }
         .ok_or_else(|| format!("Mesh target '{target_raw}' not found."))?;
+        if matches!(action.as_str(), "bevel" | "material") { return advanced::execute(&action, id, command, ctx); }
         let node = ctx.scene.get(id).ok_or("Mesh target is not a live node.")?;
 
+        if node.locked && !matches!(action.as_str(),"inspect"|"select"|"apply"){return Err("mesh.target_locked".into());}
         match action.as_str() {
+            "select" => {
+                let mesh = node
+                    .editable_mesh
+                    .as_ref()
+                    .ok_or("Enter or generate an editable mesh first.")?;
+                let selector = json_argument(command, "selector")?.unwrap_or_default();
+                let faces = mesh.select_faces(&selector)?;
+                Ok(CommandOutput::info(
+                    "Mesh face selection",
+                    Vec::new(),
+                    json!({"ok":true,"target":target_raw,"mesh_revision":mesh.revision,"faces":faces,"space":"local"}),
+                ))
+            }
             "inspect" => {
                 let include_topology = bool_arg(command, "topology");
                 Ok(CommandOutput::info(
@@ -48,17 +78,12 @@ pub(super) fn execute(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>)
                 ))
             }
             "enter" => {
-                if node.mesh_asset.is_some() && node.editable_mesh.is_none() {
-                    return Err(
-                        "Imported GLB/GLTF meshes are not editable yet. Use a primitive or an already authored editable mesh."
-                            .into(),
-                    );
-                }
                 if node.is_folder {
                     return Err("Folders have no mesh topology to edit.".into());
                 }
                 let mut mesh = match node.editable_mesh.clone() {
                     Some(mesh) => mesh,
+                    None if node.mesh_asset.is_some()=>imported::copy(node)?,
                     None => raf_render::editable::EditableMesh::from_primitive(node.primitive)
                         .to_scene_data(),
                 };
@@ -94,6 +119,13 @@ pub(super) fn execute(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>)
                     .ok_or("mesh.set requires indices=[a,b,c, ...].")?;
                 let mut mesh = raf_core::scene::EditableMeshData::new(vertices, indices)
                     .map_err(|error| format!("Mesh is invalid: {error}"))?;
+                mesh.uvs = json_argument(command, "uvs")?.unwrap_or_default();
+                mesh.uv1s = json_argument(command, "uv1s")?.unwrap_or_default();
+                mesh.normals = json_argument(command, "normals")?.unwrap_or_default();
+                mesh.material_slots = json_argument(command, "material_slots")?.unwrap_or_default();
+                mesh.face_materials = json_argument(command, "face_materials")?.unwrap_or_default();
+                mesh.validate()?;
+                mesh.revision=node.editable_mesh.as_ref().map_or(0,|m|m.revision);
                 mesh.touch();
                 if let Some(node) = ctx.scene.get_mut(id) {
                     node.editable_mesh = Some(mesh);
@@ -114,7 +146,14 @@ pub(super) fn execute(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>)
                     Some(indices) => indices,
                     None => json_argument::<Vec<u32>>(command, "vertices")?.unwrap_or_default(),
                 };
-                let faces = json_argument::<Vec<u32>>(command, "faces")?.unwrap_or_default();
+                let faces = if let Some(selector) = json_argument(command, "selector")? {
+                    if json_argument::<Vec<u32>>(command, "faces")?.is_some() {
+                        return Err("Use faces or selector, not both.".into());
+                    }
+                    mesh.select_faces(&selector)?
+                } else {
+                    json_argument::<Vec<u32>>(command, "faces")?.unwrap_or_default()
+                };
                 let outcome = match action.as_str() {
                     "move" => {
                         let delta: [f32; 3] = vector_argument(command, "delta")?
@@ -295,10 +334,20 @@ fn mesh_json(
             "face_count": mesh.face_count(),
             "bounds_min": [min.x, min.y, min.z],
             "bounds_max": [max.x, max.y, max.z],
+            "face_groups": mesh.face_groups.keys().collect::<Vec<_>>(),
+            "recipe": mesh.recipe,
+            "authored_uvs": !mesh.uvs.is_empty(),
+            "authored_uv1s": !mesh.uv1s.is_empty(),
+            "material_slots": mesh.material_slots.iter().enumerate().map(|(index,m)|json!({"index":index,"name":m.asset.name,"path":m.path})).collect::<Vec<_>>(),
         });
         if include_topology {
+            data["editable_mesh"]["material_slots"]=json!(mesh.material_slots);
             data["editable_mesh"]["positions"] = json!(mesh.vertices);
             data["editable_mesh"]["indices"] = json!(mesh.indices);
+            data["editable_mesh"]["uvs"] = json!(mesh.uvs);
+            data["editable_mesh"]["normals"] = json!(mesh.normals);
+            data["editable_mesh"]["uv1s"] = json!(mesh.uv1s);
+            data["editable_mesh"]["face_materials"] = json!(mesh.face_materials);
         }
     } else {
         data["has_editable_mesh"] = json!(false);

@@ -6,8 +6,7 @@
 
 use raf_render::api_graphic_basic::ui_surface::{
     StudioUiPalette, UiAlign, UiEventBinding, UiEventKind, UiFlow, UiImage, UiImageFit,
-    UiImageSource, UiLayout, UiNode, UiNodeKind, UiSpacing, UiStyle, UiTextOverflow,
-    UiTextStyle,
+    UiImageSource, UiLayout, UiNode, UiNodeKind, UiSpacing, UiStyle, UiTextOverflow, UiTextStyle,
 };
 use raf_ui::{UiImageOptions, UiSkeleton, UiSkeletonShape};
 
@@ -84,13 +83,13 @@ fn preset_card(
         } else {
             tokens.surface_alt
         },
-        border: if active {
-            tokens.accent
-        } else {
-            tokens.border
-        },
+        border: if active { tokens.accent } else { tokens.border },
         border_width: 1.0,
-        text: if active { tokens.text } else { tokens.text_muted },
+        text: if active {
+            tokens.text
+        } else {
+            tokens.text_muted
+        },
         radius: 5.0,
         opacity: 1.0,
     })
@@ -121,11 +120,7 @@ fn preset_card(
     card
 }
 
-fn thumbnail(
-    palette: StudioUiPalette,
-    cache: &TerrainThumbnailCache,
-    preset_id: &str,
-) -> UiNode {
+fn thumbnail(palette: StudioUiPalette, cache: &TerrainThumbnailCache, preset_id: &str) -> UiNode {
     let tokens = palette.tokens();
     let frame = UiNode::new(
         format!("terrain.preset.thumb.{preset_id}"),

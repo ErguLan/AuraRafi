@@ -148,7 +148,7 @@ impl Backend for WorkloadProbe {
 }
 
 fn environment_frame(settings: EnvironmentSettings) -> SceneRenderFrame {
-    let environment = crate::environment_frame::EnvironmentFrame::new(settings, Mat4::IDENTITY)
+    let environment = crate::environment_frame::EnvironmentFrame::new(settings.clone(), Mat4::IDENTITY)
         .expect("scene mode must resolve an environment frame");
     let mut commands = BasicCommandList::new();
     commands.clear([0; 4]);
@@ -601,7 +601,7 @@ fn scene_environment_becomes_a_sky_backdrop_before_geometry() {
     let mut settings = raf_core::environment::EnvironmentSettings::default();
     settings.mode = raf_core::environment::EnvironmentMode::Scene;
     let environment =
-        crate::environment_frame::EnvironmentFrame::new(settings, Mat4::IDENTITY).unwrap();
+        crate::environment_frame::EnvironmentFrame::new(settings.clone(), Mat4::IDENTITY).unwrap();
     let mut commands = BasicCommandList::new();
     commands.clear([0; 4]);
     commands.environment = Some(environment);
@@ -626,7 +626,7 @@ fn placed_scene_with_environment_keeps_the_sky_first() {
     let mut settings = raf_core::environment::EnvironmentSettings::default();
     settings.mode = raf_core::environment::EnvironmentMode::Scene;
     let environment =
-        crate::environment_frame::EnvironmentFrame::new(settings, Mat4::IDENTITY).unwrap();
+        crate::environment_frame::EnvironmentFrame::new(settings.clone(), Mat4::IDENTITY).unwrap();
     let mut commands = BasicCommandList::new();
     commands.clear([10, 20, 30, 255]);
     commands.environment = Some(environment);
@@ -764,8 +764,8 @@ fn solid_sky_collapses_horizon_and_ground_to_the_zenith() {
     settings.sky.top_color = [30, 90, 220];
     settings.sky.horizon_color = [200, 221, 240];
     settings.sky.ground_color = [40, 50, 60];
-    let scene = environment_frame(settings);
-    let environment = scene.commands.environment.unwrap();
+    let scene = environment_frame(settings.clone());
+    let environment = scene.commands.environment.as_ref().unwrap();
     let sky = packet_sky(&scene, 1);
     for channel in 0..3 {
         close(sky.zenith[channel], environment.sky_top[channel]);
@@ -797,8 +797,8 @@ fn current_environment_preserves_sky_sun_and_toon_fields() {
     settings.sun.toon_softness = 0.5;
     settings.ambient_color = [255, 128, 64];
     settings.ambient_intensity = 0.4;
-    let scene = environment_frame(settings);
-    let environment = scene.commands.environment.unwrap();
+    let scene = environment_frame(settings.clone());
+    let environment = scene.commands.environment.as_ref().unwrap();
 
     let sky = packet_sky(&scene, 1);
     for channel in 0..3 {
@@ -849,8 +849,8 @@ fn improved_environment_maps_exposure_toon_and_bounded_sky_without_double_exposu
     settings.sun.toon_softness = 0.7;
     settings.ambient_color = [255, 128, 64];
     settings.ambient_intensity = 0.4;
-    let scene = environment_frame(settings);
-    let environment = scene.commands.environment.unwrap();
+    let scene = environment_frame(settings.clone());
+    let environment = scene.commands.environment.as_ref().unwrap();
 
     let sky = packet_sky(&scene, 1);
     close(sky.haze, 0.6);
@@ -916,14 +916,14 @@ fn shadow_contract_mapping_follows_enabled_state_and_filter_quality() {
     assert!(mapped.slope_bias_per_texel > 0.0);
     assert_eq!(mapped.filter_taps, 1);
 
-    let mut env = *scene.environment();
+    let mut env = scene.environment().clone();
     env.shadows.soft_filter = true;
-    scene.set_environment(env);
+    scene.set_environment(env.clone());
     let soft = crate::shadow_frame::tests::frame(&mut renderer, &scene);
     assert_eq!(scene_frame_uniforms(&soft).shadows.unwrap().filter_taps, 4);
 
     env.technology = LightingTechnology::OptimizedImproved;
-    scene.set_environment(env);
+    scene.set_environment(env.clone());
     let improved_soft = crate::shadow_frame::tests::frame(&mut renderer, &scene);
     assert_eq!(
         scene_frame_uniforms(&improved_soft)
@@ -934,10 +934,58 @@ fn shadow_contract_mapping_follows_enabled_state_and_filter_quality() {
     );
 
     env.shadows.enabled = false;
-    scene.set_environment(env);
+    scene.set_environment(env.clone());
     let disabled = crate::shadow_frame::tests::frame(&mut renderer, &scene);
     assert!(disabled.commands.shadows.is_none());
     assert!(scene_frame_uniforms(&disabled).shadows.is_none());
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires Vulkan and DX12 hardware"]
+fn native_lighting_moon_changes_only_the_visible_disk() {
+    use crate::{camera::Camera, scene_renderer::{RenderOptions, SceneRenderer}};
+    use raf_agb::{
+        backends::native::{NativeApi, NativeBackend, NativeRequest},
+        capabilities::GraphicsMemoryBudget, Output,
+    };
+    let mut env = raf_core::environment::environment_presets()
+        .iter().find(|preset| preset.id == "night_cycle").unwrap().settings.clone();
+    env.sky.stars_enabled = false;
+    env.cycle.moon_size_deg = 8.0;
+    env.cycle.moon_tilt_deg = 30.0;
+    let camera = Camera {
+        position: Vec3::ZERO,
+        target: env.moon_direction(),
+        ..Default::default()
+    };
+    for api in [NativeApi::Vulkan, NativeApi::Dx12] {
+        let backend = NativeBackend::headless(NativeRequest::Exact(api)).unwrap();
+        let mut device = ProductDevice::new(backend, GraphicsMemoryBudget::potato()).unwrap();
+        device.configure([128, 128], Output::Capture).unwrap();
+        let mut renderer = SceneRenderer::new(128, 128);
+        let mut builder = ProductFrameBuilder::default();
+        let mut scene = raf_core::SceneGraph::new();
+        let mut capture = |enabled: bool| {
+            env.cycle.moon_enabled = enabled;
+            scene.set_environment(env.clone());
+            let frame = renderer.build_frame(
+                &scene, &camera, 64., 64., &[], [0, 0, 0, 255], Vec3::Y,
+                RenderOptions { show_grid_3d: false, ..Default::default() }, None,
+            );
+            builder.append_scene(&frame, if enabled { 2 } else { 1 }).unwrap();
+            let handle = prepare_product_scene(&mut device, &mut builder).unwrap();
+            device.draw(handle, &scene_frame_uniforms(&frame)).unwrap();
+            device.capture().unwrap()
+        };
+        let dark = capture(false);
+        let lit = capture(true);
+        let center = (64 * 128 + 64) * 4;
+        assert!(lit[center] > dark[center].saturating_add(30), "{api} center pixel");
+        assert_eq!(&dark[..4], &lit[..4], "{api} outside disk");
+        let changed = dark.chunks_exact(4).zip(lit.chunks_exact(4)).filter(|(a,b)| a != b).count();
+        assert!((8..2048).contains(&changed), "{api}: {changed} pixels");
+    }
 }
 
 #[cfg(windows)]
@@ -963,13 +1011,13 @@ fn native_lighting_sky_and_shadow_contract_reaches_gpu_pixels() {
         let mut builder = ProductFrameBuilder::default();
         let mut renderer = SceneRenderer::new(128, 128);
         let mut scene = SceneGraph::new();
-        let mut env = *scene.environment();
+        let mut env = scene.environment().clone();
         env.mode = EnvironmentMode::Scene;
         env.sky.top_color = [38, 110, 221];
         env.sky.horizon_color = [38, 110, 221];
         env.sky.ground_color = [38, 110, 221];
         env.sun.enabled = false;
-        scene.set_environment(env);
+        scene.set_environment(env.clone());
         let eye = Vec3::new(1000.0, 40.0, -2000.0);
         for (revision, mode) in [(1, CameraMode::Perspective), (2, CameraMode::Orthographic)] {
             let camera = Camera {
@@ -1009,8 +1057,9 @@ fn native_lighting_sky_and_shadow_contract_reaches_gpu_pixels() {
             for (x, y) in [(32, 32), (64, 64), (95, 95)] {
                 let offset = (y * 128 + x) * 4;
                 assert!(
-                    (181..=187).contains(&rgba[offset + 2])
-                        && (37..=43).contains(&rgba[offset + 1]),
+                    rgba[offset..offset + 3].iter().zip(env.sky.top_color)
+                        .all(|(actual, authored)| actual.abs_diff(authored) <= 1)
+                        && rgba[offset + 3] == 255,
                     "{api} {mode:?} {:?}",
                     &rgba[offset..offset + 4]
                 );
@@ -1022,23 +1071,23 @@ fn native_lighting_sky_and_shadow_contract_reaches_gpu_pixels() {
             );
         }
         let (mut scene, floor, caster) = crate::shadow_frame::tests::fixture();
-        let mut env = *scene.environment();
+        let mut env = scene.environment().clone();
         env.shadows.resolution = 512.0;
-        scene.set_environment(env);
+        scene.set_environment(env.clone());
         let mut before = Vec::new();
         let mut timings = Vec::new();
         for revision in 3..=7 {
             if revision == 4 {
                 env.sky.top_color = [30, 90, 220];
-                scene.set_environment(env);
+                scene.set_environment(env.clone());
             } else if revision == 5 {
                 scene.get_mut(caster).unwrap().position.x += 0.25;
             } else if revision == 6 {
                 env.shadows.soft_filter = true;
-                scene.set_environment(env);
+                scene.set_environment(env.clone());
             } else if revision == 7 {
                 env.shadows.enabled = false;
-                scene.set_environment(env);
+                scene.set_environment(env.clone());
             }
             let frame = crate::shadow_frame::tests::frame(&mut renderer, &scene);
             builder.append_scene(&frame, revision).unwrap();
@@ -1084,7 +1133,7 @@ fn native_lighting_sky_and_shadow_contract_reaches_gpu_pixels() {
             "{api}: moving caster must rebuild, Soft must reuse"
         );
         env.shadows.enabled = true;
-        scene.set_environment(env);
+        scene.set_environment(env.clone());
         scene.get_mut(floor).unwrap().casts_shadows = true;
         let frame = crate::shadow_frame::tests::frame(&mut renderer, &scene);
         builder.append_scene(&frame, 8).unwrap();
@@ -1344,4 +1393,21 @@ fn authored_material_mask_stays_in_the_opaque_batch() {
     let workload = workload.as_ref().expect("the probe received the workload");
     assert_eq!(workload.batches[0].mode, DrawMode::Scene);
     assert_eq!(workload.materials[1].params[3], 1.0);
+}
+
+#[test]
+fn lighting_cycle_packet_uses_phase_stars_haze_and_moon() {
+    let mut settings = raf_core::environment::environment_presets()
+        .iter().find(|p| p.id == "day_cycle").unwrap().settings.clone();
+    settings.clock.time_seconds = 0.;
+    let night = environment_frame(settings.clone());
+    let sky = packet_sky(&night, 1);
+    assert!(sky.moon_direction[1] > 0.0 && sky.moon_radiance[2] > 0.0 && sky.moon_cos < 1.0);
+    close(sky.stars_density, settings.cycle.phases[3].stars_density);
+    close(sky.stars_intensity, settings.cycle.phases[3].stars_intensity);
+    close(sky.haze, settings.cycle.phases[3].haze);
+    settings.clock.time_seconds = 43200.;
+    settings.cycle.phases[1].stars_intensity = 2.0;
+    settings.cycle.phases[1].stars_density = 0.5;
+    close(packet_sky(&environment_frame(settings),2).stars_intensity, 0.);
 }

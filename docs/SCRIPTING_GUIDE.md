@@ -259,3 +259,24 @@ with `rigid_body: {"wind_area_m2": 0.8}`.
 - Prefab cannot save: choose a new filename in an existing folder under assets.
 - Do not treat source compilation, native-window acceptance, low-end performance
   and v0.8 completion as the same check. This pass did not run those checks.
+
+## Independent IK goals
+
+Define contacts with 2 to 16 segments on the rig in Animations. Select each contact by its
+zero-based index or unique root joint name. A target can be an entity handle
+or a world position. The next fixed tick applies each weight once after pose
+sampling. A missing target restores the authored contact. Runtime overrides
+are excluded from scene documents.
+
+```rhai
+fn on_start() {
+    let rig = get_node("Character");
+    set_ik_goal(rig, "LeftArm", get_node("Handle"), 1.0);
+    set_ik_goal(rig, 1, [0.4, 1.2, 0.2], 0.6);
+}
+```
+
+Use weight zero to release one chain. Use `clear_ik_goal(rig)` to release all.
+Ground queries and solid tip sweeps require physics. Explicit targets also
+work when physics is disabled. A goal positions the tip and does not attach
+a prop to the hand.

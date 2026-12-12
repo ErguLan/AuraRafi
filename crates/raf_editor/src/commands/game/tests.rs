@@ -916,7 +916,10 @@ fn game_update_applies_vehicle_and_physics_joint_components() {
     assert_eq!(node.physics_joints[0].motor_target, Some(0.75));
     assert_eq!(node.physics_joints[0].break_force, Some(500.0));
 
-    let clear = parsed_command("game.update", serde_json::json!({"target": "Car", "vehicle": null}));
+    let clear = parsed_command(
+        "game.update",
+        serde_json::json!({"target": "Car", "vehicle": null}),
+    );
     let output = execute("game.update", &clear, &mut ctx);
     assert!(output.changed, "{:?}", output.lines);
     let node = ctx.scene.get(car).expect("live car");

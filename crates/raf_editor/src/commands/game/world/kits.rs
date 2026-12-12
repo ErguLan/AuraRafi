@@ -271,7 +271,9 @@ pub(super) fn archetype_parts(
             "Unknown archetype '{name}'. Declare it in program.archetypes or use a built-in kit."
         )
     })?;
-    Ok((parts, Vec::new()))
+    // Built-ins are layout aids, not detailed final assets. Preserve this
+    // distinction in scene observations and subsequent quality decisions.
+    Ok((parts, vec!["quality.blockout".into()]))
 }
 
 pub(super) fn archetype_text(value: Option<&Value>, label: &str) -> Result<String, String> {

@@ -9,6 +9,7 @@ mod evidence;
 mod execution;
 mod image;
 mod intent;
+mod modeling;
 mod performance;
 mod runtime_jobs;
 mod schemas;
@@ -53,11 +54,12 @@ pub(crate) use capture::{capture_request, capture_target_values};
 pub(crate) use evidence::verify_postconditions;
 pub(crate) use runtime_jobs::AgentRuntimeCaptures;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentEditorAction {
     Undo,
     Redo,
     RefreshAssets,
+    CreateParticleSystem { asset: String },
 }
 
 #[derive(Debug, Clone)]
@@ -78,7 +80,10 @@ impl AgentProjectContext {
 pub struct AgentToolExecutor<'a> {
     pub(crate) asset_tools: &'a mut crate::agent_asset_tools::AgentAssetTools,
     pub(crate) runtime_captures: &'a mut AgentRuntimeCaptures,
-    pub(crate) runtime_document: Option<(&'a raf_core::session::ProjectSession, &'a raf_nodes::NodeGraph)>,
+    pub(crate) runtime_document: Option<(
+        &'a raf_core::session::ProjectSession,
+        &'a raf_nodes::NodeGraph,
+    )>,
     pub(crate) asset_studio: &'a raf_core::ai::ExternalAssetStudio,
     pub(crate) image_provider: Option<raf_ai::AssetImageProvider>,
     pub(crate) image_model: String,
@@ -229,7 +234,9 @@ impl AgentToolExecutor<'_> {
         if !request.dry_run {
             request.idempotency_key = Some(call_id.to_string());
         }
-        let response = gateway.execute(request);
+        let mut response = gateway.execute(request);
+        if response.title.starts_with("commands.mesh_"){response.title=raf_core::i18n::t(&response.title,self.language);}
+        for line in &mut response.lines {if ["mesh.","model.","asset.metadata."].iter().any(|prefix|line.starts_with(prefix)){*line=raf_core::i18n::t(line,self.language);}}
         *self.ledger = gateway.ledger;
         // The command output already carries its own diff when it has one.
         // Building a second per-node JSON fingerprint of the entire scene
@@ -240,8 +247,7 @@ impl AgentToolExecutor<'_> {
             self.ledger.attach_diff(transaction_id, diff.clone());
         }
         let observed_scene_change = response.changed;
-        let mut result =
-            response_to_tool_result(response, request_preview(mode, kind), scene_diff);
+        let mut result = response_to_tool_result(response, request_preview(mode, kind), scene_diff);
         if result.ok && kind == AgentToolKind::Mutation {
             let is_game_mutation = command_name.starts_with("game.")
                 || command_name.starts_with("behavior.")
@@ -390,11 +396,13 @@ impl ToolExecutor for AgentToolExecutor<'_> {
                 call_id,
                 self.ledger.revision(),
                 self.scene.document_revision(),
+                self.language,
             );
         }
         if raf_ai::vision_bridge::is_review_pending(call_id) {
             let data = raf_ai::vision_bridge::poll_review(call_id)?;
-            return Some(Ok(visual_review_tool_result(data, self.ledger.revision())));
+            let revision = data["capture_revision"].as_u64().unwrap_or(self.ledger.revision());
+            return Some(Ok(visual_review_tool_result(data, revision)));
         }
         if let Some(editor) = self
             .electronics
@@ -449,6 +457,8 @@ impl ToolExecutor for AgentToolExecutor<'_> {
                 | "asset_generate_image"
                 | "external_studio_install"
                 | "external_studio_generate"
+                | "external_studio_generate_model"
+                | "external_studio_import_source"
                 | "particles_generate"
         ) {
             return self.execute_asset_generation(call_id, name, &arguments, mode);
@@ -456,6 +466,10 @@ impl ToolExecutor for AgentToolExecutor<'_> {
 
         if name == "world_brief" {
             return self.execute_world_brief(&arguments, mode);
+        }
+        if name == "image_open" {
+            let path = arguments.get("path").and_then(Value::as_str).ok_or("An image path is required.")?;
+            return self.queue_image_open(call_id, path);
         }
 
         if name == "capabilities_call" {
@@ -496,6 +510,42 @@ impl ToolExecutor for AgentToolExecutor<'_> {
 
         if name.starts_with("performance_") {
             return self.execute_performance(name, &arguments);
+        }
+
+        if name == "project_rename" {
+            return self.execute_project_rename(&arguments, mode);
+        }
+
+        if name == "terrain_configure" {
+            return self.execute_terrain_configure(&arguments, mode);
+        }
+
+        if name == "particles_add" {
+            let asset = arguments
+                .get("asset")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|asset| !asset.is_empty())
+                .ok_or_else(|| "particles_add requires a project-relative particle asset.".to_string())?;
+            if mode != ToolExecutionMode::Apply {
+                let mut result = AgentToolResult::success(
+                    "Particle system preview; no scene node was created.",
+                    serde_json::json!({"ok": true, "preview": true, "asset": asset}),
+                );
+                result.preview = true;
+                result.revision = Some(self.ledger.revision());
+                return Ok(result);
+            }
+            self.editor_actions.push(AgentEditorAction::CreateParticleSystem {
+                asset: asset.to_string(),
+            });
+            let mut result = AgentToolResult::success(
+                "Particle system queued on the active scene.",
+                serde_json::json!({"ok": true, "asset": asset, "queued": true}),
+            );
+            result.changed = true;
+            result.revision = Some(self.ledger.revision());
+            return Ok(result);
         }
 
         if name == "scene_visual_review" {

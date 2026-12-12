@@ -16,6 +16,7 @@ fn default_settings() {
     );
     assert_eq!(s.agent_message_page_size, AGENT_MESSAGE_PAGE_SIZE_DEFAULT);
     assert!(s.agent_streaming_enabled);
+    assert_eq!(s.agent_transition_style, AgentTransitionStyle::Soft);
     assert!(s.ai_persist_credentials);
     assert_eq!(
         s.agent_max_response_tokens,

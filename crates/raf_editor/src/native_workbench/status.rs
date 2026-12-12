@@ -3,6 +3,16 @@
 use super::*;
 
 impl NativeGameWorkbench {
+    /// Shows the Hub Agent build failure banner. It carries an explicit
+    /// Configure AI action and a Continue action, so it is not a dead end.
+    pub(crate) fn set_agent_build_notice(&mut self, notice: Option<String>) {
+        if self.agent_build_notice == notice {
+            return;
+        }
+        self.agent_build_notice = notice;
+        self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+    }
+
     pub(crate) fn authoring_status(&mut self, key: &str) {
         let label = raf_core::i18n::t(key, self.agent_settings.language);
         self.assets_surface.status = Some(
@@ -15,7 +25,7 @@ impl NativeGameWorkbench {
         self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
     }
     pub fn log_console_output(&mut self, mut output: crate::commands::CommandOutput) {
-        if output.title.starts_with("ui.") {
+        if output.title.starts_with("ui.") || output.title.starts_with("commands.mesh_") {
             output.title = raf_core::i18n::t(&output.title, self.agent_settings.language);
         }
         for line in &mut output.lines {
@@ -24,6 +34,9 @@ impl NativeGameWorkbench {
             }
             if line.starts_with("commands.error.dimensions_") {
                 *line = raf_core::i18n::t(line, self.agent_settings.language);
+            }
+            if ["mesh.","model.","asset.metadata."].iter().any(|prefix|line.starts_with(prefix)) {
+                *line=raf_core::i18n::t(line,self.agent_settings.language);
             }
         }
         if output.title == raf_core::i18n::t("authoring.edit_pending", self.agent_settings.language)

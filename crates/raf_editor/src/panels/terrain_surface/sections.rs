@@ -209,6 +209,22 @@ fn asset_section(
         ));
     section = section.with_child(actions);
 
+    let mut remove = row("terrain.asset.remove.row", 30.0);
+    remove = remove.with_child(action_button(
+        "terrain.asset.remove",
+        "terrain.asset.remove",
+        "terrain.panel.remove-root",
+        palette,
+        !runtime.project_open,
+        120.0,
+    ));
+    section = section.with_child(remove);
+    section = section.with_child(note_line(
+        palette,
+        "terrain.asset.remove_hint",
+        "terrain.asset.remove_hint",
+    ));
+
     section = section.with_child(
         UiNode::toggle(
             "terrain.asset.overwrite",
@@ -272,6 +288,22 @@ fn sculpt_section(
             .with_layout(UiLayout::fixed(0.0, 18.0).fill_width().grow(1.0)),
     );
     section = section.with_child(tool_row);
+    if tool == TerrainTool::Delete {
+        section = section.with_child(note_line(
+            palette,
+            "terrain.asset.remove_hint",
+            "terrain.asset.remove_hint",
+        ));
+        section = section.with_child(action_button(
+            "terrain.sculpt.delete",
+            "terrain.asset.remove",
+            "terrain.panel.remove-root",
+            palette,
+            !runtime.project_open,
+            132.0,
+        ));
+        return section;
+    }
     if tool == TerrainTool::Measure {
         return section.with_child(measure_block(palette, view.measure, language));
     }
@@ -347,7 +379,8 @@ fn sculpt_section(
         ));
     section = section.with_child(position);
     section = section.with_child(crate::panels::terrain_overlay::build_brush_details(
-        palette, &view.brush,
+        palette,
+        &view.brush,
     ));
     match tool {
         TerrainTool::Noise => {
@@ -549,7 +582,8 @@ fn paint_section(
     let mut section = column("terrain.paint.section");
     section = section.with_child(build_paint_modes(palette, host.paint_eraser()));
     section = section.with_child(crate::panels::terrain_overlay::build_brush_details(
-        palette, &view.brush,
+        palette,
+        &view.brush,
     ));
     section = section.with_child(section_title(
         palette,
@@ -573,11 +607,7 @@ fn paint_section(
             182.0,
         ));
     }
-    section = section.with_child(build_auto_rules(
-        palette,
-        &runtime.auto_rules,
-        language,
-    ));
+    section = section.with_child(build_auto_rules(palette, &runtime.auto_rules, language));
 
     let mut actions = row("terrain.paint.actions", 28.0);
     actions = actions
@@ -586,9 +616,7 @@ fn paint_section(
             "terrain.brush.paint",
             "terrain.panel.paint",
             palette,
-            !runtime.project_open
-                || runtime.layers.is_empty()
-                || host.paint_eraser(),
+            !runtime.project_open || runtime.layers.is_empty() || host.paint_eraser(),
             78.0,
         ))
         .with_child(
@@ -640,11 +668,7 @@ fn region_section(
     section
 }
 
-fn debug_section(
-    palette: StudioUiPalette,
-    host: &TerrainPanelHost,
-    language: Language,
-) -> UiNode {
+fn debug_section(palette: StudioUiPalette, host: &TerrainPanelHost, language: Language) -> UiNode {
     let tokens = palette.tokens();
     let runtime = host.runtime();
     let mut section = column("terrain.debug.section");
@@ -721,11 +745,7 @@ fn debug_section(
     section
 }
 
-fn summary_block(
-    palette: StudioUiPalette,
-    host: &TerrainPanelHost,
-    language: Language,
-) -> UiNode {
+fn summary_block(palette: StudioUiPalette, host: &TerrainPanelHost, language: Language) -> UiNode {
     let tokens = palette.tokens();
     let runtime = host.runtime();
     let Some(summary) = runtime.summary.as_ref() else {
@@ -781,11 +801,7 @@ fn summary_block(
     block
 }
 
-fn brush_stats(
-    palette: StudioUiPalette,
-    host: &TerrainPanelHost,
-    language: Language,
-) -> UiNode {
+fn brush_stats(palette: StudioUiPalette, host: &TerrainPanelHost, language: Language) -> UiNode {
     let tokens = palette.tokens();
     let operation = host.runtime().last_operation.as_ref();
     let mut block = column("terrain.brush.stats");
@@ -831,21 +847,16 @@ fn brush_stats(
     block
 }
 
-fn bake_status(
-    palette: StudioUiPalette,
-    host: &TerrainPanelHost,
-    language: Language,
-) -> UiNode {
+fn bake_status(palette: StudioUiPalette, host: &TerrainPanelHost, language: Language) -> UiNode {
     let tokens = palette.tokens();
     let runtime = host.runtime();
-    let mut line = UiNode::new("terrain.bake.status-row", UiNodeKind::Panel).with_layout(
-        UiLayout {
+    let mut line =
+        UiNode::new("terrain.bake.status-row", UiNodeKind::Panel).with_layout(UiLayout {
             flow: UiFlow::Row,
             align_items: UiAlign::Center,
             gap: 10.0,
             ..UiLayout::fixed(0.0, 22.0).with_width_mode(UiSizeMode::Fill)
-        },
-    );
+        });
     line = line.with_child(
         UiNode::new("terrain.bake.status", UiNodeKind::Label)
             .with_text_value(t(status_key(runtime.status), language))

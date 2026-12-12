@@ -2,7 +2,7 @@
 use super::*;
 use crate::panels::lighting_surface::{self, value_key};
 use raf_core::environment::{
-    environment_presets, environment_property, EnvironmentPropertyKind, EnvironmentSettings,
+    environment_presets, environment_field, EnvironmentPropertyKind, EnvironmentSettings,
     ENVIRONMENT_PROPERTIES,
 };
 use raf_ui::UiColorPicker;
@@ -13,7 +13,7 @@ const COLOR_ACTION_PREFIX: &str = "lighting.color.";
 
 impl NativeGameWorkbench {
     pub(super) fn seed_lighting_values(&mut self, scene: &SceneGraph) {
-        let env = *scene.environment();
+        let env = scene.environment().clone();
         let focused = self.host.session().interaction.focus.focused.clone();
         let controls = &mut self.host.session_mut().interaction.controls;
         for p in ENVIRONMENT_PROPERTIES {
@@ -34,6 +34,12 @@ impl NativeGameWorkbench {
                     }
                 }
                 _ => {}
+            }
+        }
+        if self.lighting_section == "sky" && env.cycle.enabled {
+            let index = self.lighting_phase.filter(|i| *i < env.cycle.phases.len()).unwrap_or_else(|| env.cycle_phase_info().phase_index);
+            for field in raf_core::environment::PHASE_FIELDS {
+                self.sync_lighting_control(&env, &format!("cycle.phases.{index}.{}", field.field));
             }
         }
     }
@@ -107,6 +113,14 @@ impl NativeGameWorkbench {
                     self.end_text_gesture(intents);
                     self.end_environment_gesture(intents);
                     let mut patch = Map::new();
+                    if *value && matches!(path, "cycle.enabled" | "clock.running") {
+                        patch.insert("mode".into(), json!("scene"));
+                        patch.insert("sun.control".into(), json!("clock"));
+                        patch.insert("clock.running".into(), json!(true));
+                    }
+                    if *value && path == "cycle.moon_enabled" {
+                        patch.insert("mode".into(), json!("scene"));
+                    }
                     patch.insert(path.to_string(), json!(value));
                     self.queue_lighting_patch(scene, patch, intents);
                 }
@@ -147,7 +161,7 @@ impl NativeGameWorkbench {
             }
             UiAction::SetRange { key, value } if key.starts_with("lighting.value.") => {
                 if let Some(path) = key.strip_prefix("lighting.value.") {
-                    if let Ok(property) = environment_property(path) {
+                    if let Ok(property) = environment_field(path) {
                         if let EnvironmentPropertyKind::Number { min, max, .. } = property.kind {
                             let mut patch = Map::new();
                             patch.insert(path.to_string(), json!(value.clamp(min, max)));
@@ -307,8 +321,9 @@ impl NativeGameWorkbench {
                     self.end_text_gesture(intents);
                     self.end_environment_gesture(intents);
                     intents.push(NativeWorkbenchIntent::ReplaceEnvironment {
-                        settings: preset.settings,
+                        settings: preset.settings.clone(),
                     });
+                    self.lighting_phase = None;
                     self.lighting_section = "overview".to_string();
                     self.lighting_color_editor = None;
                     self.lighting_eyedropper = None;
@@ -316,9 +331,64 @@ impl NativeGameWorkbench {
                 }
                 return true;
             }
+            UiAction::Command { name } if name.starts_with("lighting.cycle.phase_") => {
+                let mut cycle = scene.environment().cycle.clone();
+                let (action, index) = name.split_once(':').map_or((name.as_str(), None), |(action, index)| (action, index.parse::<usize>().ok()));
+                let index = index.filter(|i| *i < cycle.phases.len());
+                let selected = match (action, index) {
+                    ("lighting.cycle.phase_select", Some(i)) => i,
+                    ("lighting.cycle.phase_add", _) if cycle.phases.len() < 16 => {
+                        let i = self.lighting_phase.filter(|i| *i < cycle.phases.len()).unwrap_or_else(|| scene.environment().cycle_phase_info().phase_index);
+                        if cycle.duplicate_phase(i) { i + 1 } else {
+                            cycle.phases.push(Default::default());
+                            0
+                        }
+                    }
+                    ("lighting.cycle.phase_duplicate", Some(i)) if cycle.duplicate_phase(i) => i + 1,
+                    ("lighting.cycle.phase_remove", Some(i)) if cycle.remove_phase(i) => i.min(cycle.phases.len()-1),
+                    _ => return true,
+                };
+                self.end_text_gesture(intents);
+                self.end_environment_gesture(intents);
+                self.lighting_color_editor = None;
+                self.lighting_eyedropper = None;
+                self.lighting_section = "sky".into();
+                self.lighting_phase = Some(selected);
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                if action != "lighting.cycle.phase_select" {
+                    let mut patch = Map::new();
+                    patch.insert("cycle.phases".into(), json!(cycle.phases));
+                    self.queue_lighting_patch(scene, patch, intents);
+                }
+                return true;
+            }
+            UiAction::Command { name } if name == "editor.clock.toggle" => {
+                let env = scene.environment().clone();
+                let mut patch = Map::new();
+                if !env.clock.running {
+                    patch.insert("mode".into(),json!("scene"));
+                    patch.insert("sun.control".into(),json!("clock"));
+                }
+                patch.insert("clock.running".to_string(), json!(!env.clock.running));
+                self.queue_lighting_patch(scene, patch, intents);
+                return true;
+            }
+            UiAction::Command { name } if name == "editor.clock.speed" => {
+                let env = scene.environment().clone();
+                let durations = [1200.0_f32, 600.0, 300.0, 60.0];
+                let next = durations
+                    .iter()
+                    .copied()
+                    .find(|duration| *duration < env.clock.day_duration - 1.0)
+                    .unwrap_or(durations[0]);
+                let mut patch = Map::new();
+                patch.insert("clock.day_duration".to_string(), json!(next));
+                self.queue_lighting_patch(scene, patch, intents);
+                return true;
+            }
             UiAction::Command { name } if name.starts_with("lighting.sky.edit:") => {
                 let path = name.strip_prefix("lighting.sky.edit:").unwrap_or_default();
-                if environment_property(path).is_ok() {
+                if environment_field(path).is_ok() {
                     self.lighting_section = "sky".to_string();
                     self.lighting_color_editor = Some(path.to_string());
                     self.lighting_eyedropper = None;
@@ -480,7 +550,7 @@ impl NativeGameWorkbench {
     fn sync_lighting_control(&mut self, env: &EnvironmentSettings, path: &str) {
         let focused = self.host.session().interaction.focus.focused.clone();
         let controls = &mut self.host.session_mut().interaction.controls;
-        match environment_property(path).map(|property| property.kind) {
+        match environment_field(path).map(|property| property.kind) {
             Ok(EnvironmentPropertyKind::Number { .. }) => {
                 let key = value_key(path);
                 if focused.as_deref() != Some(key.as_str()) {
@@ -582,7 +652,7 @@ impl NativeGameWorkbench {
     ) {
         self.end_text_gesture(intents);
         self.end_environment_gesture(intents);
-        let Ok(property) = environment_property(path) else {
+        let Ok(property) = environment_field(path) else {
             return;
         };
         let EnvironmentPropertyKind::Number {
@@ -616,7 +686,7 @@ impl NativeGameWorkbench {
         let Some(pointer) = self.host.session().interaction.pointer_position() else {
             return;
         };
-        let Ok(property) = environment_property(path) else {
+        let Ok(property) = environment_field(path) else {
             return;
         };
         if !matches!(property.kind, EnvironmentPropertyKind::Number { .. }) {
@@ -652,7 +722,7 @@ impl NativeGameWorkbench {
         let Some(pointer) = self.host.session().interaction.pointer_position() else {
             return;
         };
-        let Ok(property) = environment_property(path) else {
+        let Ok(property) = environment_field(path) else {
             return;
         };
         let EnvironmentPropertyKind::Number {

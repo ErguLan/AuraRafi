@@ -14,10 +14,10 @@ use raf_core::terrain::{
     validate_region_layout, ChunkCoord, TerrainAutoRule, TerrainClimate, TerrainGeneratorParams,
     TerrainLayerDef, TerrainLayerPreset, TerrainRegionBounds, TerrainRegionPage,
     TerrainRegionRecord, TerrainRegionShape, TERRAIN_GENERATOR_VERSION, TERRAIN_MAX_AUTO_RULES,
-    TERRAIN_MAX_CHUNK_SIZE_M, TERRAIN_MAX_CHUNKS_PER_SIDE, TERRAIN_MAX_HEIGHT_RESOLUTION_M,
-    TERRAIN_MAX_HEIGHT_SCALE_M, TERRAIN_MAX_LAYERS, TERRAIN_MAX_REGION_PAGES,
-    TERRAIN_MAX_REGIONS, TERRAIN_MAX_SAMPLES_PER_CHUNK, TERRAIN_MAX_SIZE_M,
-    TERRAIN_MIN_CHUNK_SIZE_M, TERRAIN_MIN_HEIGHT_RESOLUTION_M, TERRAIN_MIN_SIZE_M,
+    TERRAIN_MAX_CHUNKS_PER_SIDE, TERRAIN_MAX_CHUNK_SIZE_M, TERRAIN_MAX_HEIGHT_RESOLUTION_M,
+    TERRAIN_MAX_HEIGHT_SCALE_M, TERRAIN_MAX_LAYERS, TERRAIN_MAX_REGIONS, TERRAIN_MAX_REGION_PAGES,
+    TERRAIN_MAX_SAMPLES_PER_CHUNK, TERRAIN_MAX_SIZE_M, TERRAIN_MIN_CHUNK_SIZE_M,
+    TERRAIN_MIN_HEIGHT_RESOLUTION_M, TERRAIN_MIN_SIZE_M,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -319,12 +319,9 @@ impl TerrainManifest {
     }
 
     pub fn all_region_pages(&self) -> impl Iterator<Item = (Uuid, &TerrainRegionPage)> + '_ {
-        self.regions.iter().flat_map(|region| {
-            region
-                .pages
-                .iter()
-                .map(move |page| (region.uuid, page))
-        })
+        self.regions
+            .iter()
+            .flat_map(|region| region.pages.iter().map(move |page| (region.uuid, page)))
     }
 
     /// First deterministic owner of a logical page, or None when the chunk has
@@ -395,9 +392,7 @@ impl TerrainManifest {
             )));
         };
         if record.pages.len() >= TERRAIN_MAX_REGION_PAGES
-            && record
-                .page(page.chunk_x, page.chunk_z, page.lod)
-                .is_none()
+            && record.page(page.chunk_x, page.chunk_z, page.lod).is_none()
         {
             return Err(TerrainManifestError::Invalid(format!(
                 "Region '{}' exceeds {TERRAIN_MAX_REGION_PAGES} page records.",
@@ -408,9 +403,9 @@ impl TerrainManifest {
             *existing = page;
         } else {
             record.pages.push(page);
-            record.pages.sort_by_key(|page| {
-                (page.chunk_z, page.chunk_x, page.lod)
-            });
+            record
+                .pages
+                .sort_by_key(|page| (page.chunk_z, page.chunk_x, page.lod));
         }
         Ok(())
     }
@@ -428,9 +423,10 @@ impl TerrainManifest {
             .regions
             .iter()
             .filter(|region| {
-                region
-                    .bounds
-                    .overlaps_area(&chunk_bounds, raf_core::terrain::TERRAIN_REGION_BOUNDS_EPSILON)
+                region.bounds.overlaps_area(
+                    &chunk_bounds,
+                    raf_core::terrain::TERRAIN_REGION_BOUNDS_EPSILON,
+                )
             })
             .map(|region| region.uuid)
             .collect();
@@ -484,9 +480,10 @@ impl TerrainManifest {
         self.regions
             .iter()
             .filter(|region| {
-                region
-                    .bounds
-                    .overlaps_area(&chunk_bounds, raf_core::terrain::TERRAIN_REGION_BOUNDS_EPSILON)
+                region.bounds.overlaps_area(
+                    &chunk_bounds,
+                    raf_core::terrain::TERRAIN_REGION_BOUNDS_EPSILON,
+                )
             })
             .min_by(|left, right| {
                 left.bounds
@@ -541,9 +538,9 @@ impl TerrainManifest {
             let _ = lod;
         }
         for region in &mut self.regions {
-            region.pages.sort_by_key(|page| {
-                (page.chunk_z, page.chunk_x, page.lod)
-            });
+            region
+                .pages
+                .sort_by_key(|page| (page.chunk_z, page.chunk_x, page.lod));
         }
         orphaned
     }
@@ -704,8 +701,7 @@ impl TerrainManifest {
                 "auto_rules exceed the {TERRAIN_MAX_AUTO_RULES}-rule limit."
             )));
         }
-        validate_layers(&self.layers, &self.auto_rules)
-            .map_err(TerrainManifestError::Invalid)?;
+        validate_layers(&self.layers, &self.auto_rules).map_err(TerrainManifestError::Invalid)?;
         self.climate
             .validate()
             .map_err(TerrainManifestError::Invalid)?;
@@ -735,8 +731,7 @@ impl TerrainManifest {
             validate_region_layout(&self.regions, self.size_m)
                 .map_err(TerrainManifestError::Invalid)?;
             let max_lod = self.max_lod();
-            let mut page_checksums: BTreeMap<(i32, i32, u8), (u32, Option<u32>)> =
-                BTreeMap::new();
+            let mut page_checksums: BTreeMap<(i32, i32, u8), (u32, Option<u32>)> = BTreeMap::new();
             for region in &self.regions {
                 for page in &region.pages {
                     let chunk = ChunkCoord::new(page.chunk_x, page.chunk_z);
@@ -753,10 +748,10 @@ impl TerrainManifest {
                         )));
                     }
                     let chunk_bounds = self.chunk_world_bounds(chunk);
-                    if !region
-                        .bounds
-                        .overlaps_area(&chunk_bounds, raf_core::terrain::TERRAIN_REGION_BOUNDS_EPSILON)
-                    {
+                    if !region.bounds.overlaps_area(
+                        &chunk_bounds,
+                        raf_core::terrain::TERRAIN_REGION_BOUNDS_EPSILON,
+                    ) {
                         return Err(TerrainManifestError::Invalid(format!(
                             "Region '{}' owns page ({}, {}) that does not overlap its bounds.",
                             region.name, page.chunk_x, page.chunk_z

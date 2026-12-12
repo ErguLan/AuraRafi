@@ -23,6 +23,8 @@ pub mod errors;
 pub mod host;
 pub mod host_api;
 pub mod joint_api;
+pub mod ik_api;
+pub mod inventory_api;
 pub mod lifetime;
 pub mod navigation_api;
 pub mod node_handle;
@@ -41,9 +43,7 @@ pub mod vehicle_api;
 pub mod view;
 pub mod viewport_api;
 
-pub use backends::{
-    ExecutionResult, LoadedScript, ScriptLogEntry, ScriptLogLevel, ScriptTier,
-};
+pub use backends::{ExecutionResult, LoadedScript, ScriptLogEntry, ScriptLogLevel, ScriptTier};
 pub use errors::{ScriptError, ScriptResult};
 pub use host_api::{AudioCommand, AudioCommandQueue, InputSnapshot, ScriptContext, TimeInfo};
 pub use node_handle::{NodeHandle, HOST_API_VERSION};

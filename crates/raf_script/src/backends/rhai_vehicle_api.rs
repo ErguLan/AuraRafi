@@ -40,10 +40,7 @@ fn state_map(telemetry: &raf_core::scene::vehicle::VehicleTelemetry) -> Map {
     );
     map.insert("rpm".into(), Dynamic::from(telemetry.engine_rpm as f64));
     map.insert("gear".into(), Dynamic::from(telemetry.gear as i64));
-    map.insert(
-        "steering".into(),
-        Dynamic::from(telemetry.steering as f64),
-    );
+    map.insert("steering".into(), Dynamic::from(telemetry.steering as f64));
     map.insert(
         "wheel_compression".into(),
         telemetry
@@ -101,20 +98,17 @@ pub(super) fn register(engine: &mut Engine) {
     );
     engine.register_fn(
         "clear_vehicle_controls",
-        |h: &mut NodeHandle| -> RhaiResult<()> {
-            with_ctx(|ctx| h.clear_vehicle_controls(ctx))
-        },
+        |h: &mut NodeHandle| -> RhaiResult<()> { with_ctx(|ctx| h.clear_vehicle_controls(ctx)) },
     );
-    engine.register_fn(
-        "reset_vehicle",
-        |h: &mut NodeHandle| -> RhaiResult<()> { with_ctx(|ctx| h.reset_vehicle(ctx)) },
-    );
-    engine.register_fn(
-        "vehicle_state",
-        |h: &mut NodeHandle| -> RhaiResult<Map> {
-            with_ctx(|ctx| h.vehicle_telemetry(ctx).map(|telemetry| state_map(&telemetry)))
-        },
-    );
+    engine.register_fn("reset_vehicle", |h: &mut NodeHandle| -> RhaiResult<()> {
+        with_ctx(|ctx| h.reset_vehicle(ctx))
+    });
+    engine.register_fn("vehicle_state", |h: &mut NodeHandle| -> RhaiResult<Map> {
+        with_ctx(|ctx| {
+            h.vehicle_telemetry(ctx)
+                .map(|telemetry| state_map(&telemetry))
+        })
+    });
     engine.register_fn(
         "vehicle_body_uuid",
         |h: &mut NodeHandle| -> RhaiResult<String> {
@@ -155,7 +149,8 @@ mod vehicle_script_tests {
         seed: Option<VehicleTelemetry>,
     ) -> (SceneGraph, RuntimeViewState, Vec<String>) {
         let engine = create_engine(100_000);
-        let script = compile_source(&engine, "vehicle.rhai", source).expect("vehicle script compiles");
+        let script =
+            compile_source(&engine, "vehicle.rhai", source).expect("vehicle script compiles");
         let (mut scene, uuid) = vehicle_scene();
         let mut view = RuntimeViewState::default();
         if let Some(telemetry) = seed {
@@ -220,14 +215,23 @@ mod vehicle_script_tests {
         );
         assert!(errors.is_empty(), "{errors:?}");
         let node = scene.iter().find(|(_, node)| node.name == "Car").unwrap().1;
-        assert_eq!(node.get_variable("speed"), Some(&VariableValue::Number(12.5)));
-        assert_eq!(node.get_variable("rpm"), Some(&VariableValue::Number(3_200.0)));
+        assert_eq!(
+            node.get_variable("speed"),
+            Some(&VariableValue::Number(12.5))
+        );
+        assert_eq!(
+            node.get_variable("rpm"),
+            Some(&VariableValue::Number(3_200.0))
+        );
         assert_eq!(node.get_variable("gear"), Some(&VariableValue::Number(2.0)));
         assert_eq!(
             node.get_variable("compression"),
             Some(&VariableValue::Number(0.2))
         );
-        assert_eq!(node.get_variable("contact"), Some(&VariableValue::Bool(true)));
+        assert_eq!(
+            node.get_variable("contact"),
+            Some(&VariableValue::Bool(true))
+        );
         assert_eq!(
             node.get_variable("airborne"),
             Some(&VariableValue::Bool(false))
@@ -251,7 +255,9 @@ mod vehicle_script_tests {
             None,
         );
         assert!(
-            errors.iter().any(|error| error.contains("vehicle component")),
+            errors
+                .iter()
+                .any(|error| error.contains("vehicle component")),
             "{errors:?}"
         );
 
@@ -264,7 +270,10 @@ mod vehicle_script_tests {
             "#,
             None,
         );
-        assert!(errors.iter().any(|error| error.contains("0..1")), "{errors:?}");
+        assert!(
+            errors.iter().any(|error| error.contains("0..1")),
+            "{errors:?}"
+        );
         assert!(view.vehicle.controls.is_empty());
 
         let (_, view, errors) = run_script(
@@ -277,7 +286,10 @@ mod vehicle_script_tests {
             "#,
             None,
         );
-        assert!(errors.iter().any(|error| error.contains("finite")), "{errors:?}");
+        assert!(
+            errors.iter().any(|error| error.contains("finite")),
+            "{errors:?}"
+        );
         assert!(view.vehicle.controls.is_empty());
 
         let (_, view, errors) = run_script(

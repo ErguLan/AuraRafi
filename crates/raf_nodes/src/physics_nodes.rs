@@ -25,6 +25,8 @@ pub fn create(slug: &str) -> Option<Node> {
                 | "set-physics-enabled"
                 | "set-aabb-collider"
                 | "remove-collider"
+                | "grab-attach"
+                | "grab-release"
         )
     {
         return None;
@@ -65,6 +67,12 @@ pub fn create(slug: &str) -> Option<Node> {
     if event {
         pin("Entity", K::Output, T::Any);
         pin("Other", K::Output, T::Any);
+    } else if slug == "grab-attach" {
+        pin("Holder", K::Input, T::Any);
+        pin("Item", K::Input, T::Any);
+        pin("Socket", K::Input, T::String);
+    } else if slug == "grab-release" {
+        pin("Item", K::Input, T::Any);
     } else {
         pin("Entity", K::Input, T::Any);
     }
@@ -93,7 +101,9 @@ pub fn create(slug: &str) -> Option<Node> {
             value,
         ))
     };
-    property("entity", ""); // Empty event filter explicitly observes all receivers.
+    if !matches!(slug, "grab-attach" | "grab-release") {
+        property("entity", ""); // Empty event filter explicitly observes all receivers.
+    }
     match slug {
         "set-velocity" | "add-velocity" => property("velocity", "0,0,0"),
         "apply-impulse" => property("impulse", "0,0,0"),
@@ -109,6 +119,12 @@ pub fn create(slug: &str) -> Option<Node> {
             property("collider_min", "-0.5,-0.5,-0.5");
             property("collider_max", "0.5,0.5,0.5");
         }
+        "grab-attach" => {
+            property("grab_holder", "");
+            property("grab_item", "");
+            property("grab_socket", "right_hand");
+        }
+        "grab-release" => property("grab_item", ""),
         _ => {}
     }
     Some(node)

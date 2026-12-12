@@ -139,8 +139,7 @@ impl Bindings {
                 .map_err(vk_error)?;
             objects.layout = device
                 .create_pipeline_layout(
-                    &vk::PipelineLayoutCreateInfo::default()
-                        .set_layouts(&[objects.set_layout]),
+                    &vk::PipelineLayoutCreateInfo::default().set_layouts(&[objects.set_layout]),
                     None,
                 )
                 .map_err(vk_error)?;
@@ -321,24 +320,19 @@ impl Descriptors {
                 write(set, 1, vk::DescriptorType::SAMPLED_IMAGE).image_info(&base),
                 write(set, 2, vk::DescriptorType::SAMPLER).image_info(&sampler_info),
                 write(set, 3, vk::DescriptorType::SAMPLED_IMAGE).image_info(&normal),
-                write(set, 4, vk::DescriptorType::SAMPLED_IMAGE)
-                    .image_info(&metallic_roughness),
+                write(set, 4, vk::DescriptorType::SAMPLED_IMAGE).image_info(&metallic_roughness),
                 write(set, 5, vk::DescriptorType::SAMPLED_IMAGE).image_info(&emissive),
                 write(set, 6, vk::DescriptorType::SAMPLED_IMAGE).image_info(&occlusion),
                 write(set, 7, vk::DescriptorType::UNIFORM_BUFFER).buffer_info(&material_info),
-                write(set, 8, vk::DescriptorType::STORAGE_BUFFER)
-                    .buffer_info(&cluster_info[..1]),
-                write(set, 9, vk::DescriptorType::STORAGE_BUFFER)
-                    .buffer_info(&cluster_info[1..2]),
-                write(set, 10, vk::DescriptorType::STORAGE_BUFFER)
-                    .buffer_info(&cluster_info[2..3]),
+                write(set, 8, vk::DescriptorType::STORAGE_BUFFER).buffer_info(&cluster_info[..1]),
+                write(set, 9, vk::DescriptorType::STORAGE_BUFFER).buffer_info(&cluster_info[1..2]),
+                write(set, 10, vk::DescriptorType::STORAGE_BUFFER).buffer_info(&cluster_info[2..3]),
                 write(set, 21, vk::DescriptorType::SAMPLED_IMAGE).image_info(&layer_0),
                 write(set, 22, vk::DescriptorType::SAMPLED_IMAGE).image_info(&layer_1),
                 write(set, 23, vk::DescriptorType::SAMPLED_IMAGE).image_info(&layer_2),
                 write(set, 24, vk::DescriptorType::SAMPLED_IMAGE).image_info(&layer_3),
                 write(set, 25, vk::DescriptorType::SAMPLED_IMAGE).image_info(&atlas),
-                write(set, 26, vk::DescriptorType::STORAGE_BUFFER)
-                    .buffer_info(&shadow_records),
+                write(set, 26, vk::DescriptorType::STORAGE_BUFFER).buffer_info(&shadow_records),
             ];
             unsafe { device.update_descriptor_sets(&writes, &[]) };
             baked.write(set)?;
@@ -430,7 +424,13 @@ impl Pipelines {
         };
         let scene_entry_name = if hdr { "scene_linear" } else { "scene" };
         let scene_entry = if hdr { c"scene_linear" } else { c"scene" };
-        let scene = Shader::new(gpu, &module, &info, scene_entry_name, naga::ShaderStage::Vertex)?;
+        let scene = Shader::new(
+            gpu,
+            &module,
+            &info,
+            scene_entry_name,
+            naga::ShaderStage::Vertex,
+        )?;
         let overlay = Shader::new(gpu, &module, &info, "overlay", naga::ShaderStage::Vertex)?;
         let scene_pixel = pixel_linear.as_ref().unwrap_or(&pixel);
         let scene_pixel_entry = if hdr { c"paint_linear" } else { c"paint" };
@@ -1134,8 +1134,7 @@ impl Drop for Shader {
 mod tests {
     #[test]
     fn baked_scene_shader_lowers_to_spirv() {
-        let (module, info) =
-            crate::backends::shaders::source().expect("scene WGSL must parse");
+        let (module, info) = crate::backends::shaders::source().expect("scene WGSL must parse");
         for (entry, stage) in [
             ("scene_linear", naga::ShaderStage::Vertex),
             ("paint_linear", naga::ShaderStage::Fragment),

@@ -45,6 +45,7 @@ use crate::electronics_minimap;
 use crate::lighting_bake_panel::LightingBakePanelAction;
 use crate::native_game_runtime::RuntimeNotice;
 use crate::navigation_panel::NavigationPanelAction;
+use crate::panels::agent_surface::{AgentPaintScope, AgentSurfaceTransition, AGENT_ACCENT_LAYER_Z};
 use crate::panels::ai_chat::{AgentAction, AgentPanel, AgentReadiness, SharedAgentPanel};
 use crate::panels::assets_surface::{
     asset_absolute_path, asset_grid_viewport_width, asset_rows_with_builtins,
@@ -73,7 +74,9 @@ use crate::panels::editor_bottom_dock_surface::{
 use crate::panels::editor_panel_splitter_surface::{
     build_editor_splitter_surface, EditorSplitterKind,
 };
-use crate::panels::editor_status_surface::build_status_surface;
+use crate::panels::editor_status_surface::{
+    build_status_surface, build_status_surface_with_clock,
+};
 use crate::panels::electronics_canvas_overlay_surface::ElectronicsCanvasOverlayParams;
 use crate::panels::electronics_toolbar_surface::build_electronics_toolbar_surface;
 use crate::panels::hierarchy_model::HierarchyModel;
@@ -283,6 +286,7 @@ struct HierarchyDragState {
 
 pub struct NativeGameWorkbench {
     interface: crate::panels::interface_surface_host::InterfaceSurfaceHost,
+    particle_editor: Option<crate::panels::particle_system_host::ParticleSystemEditorHost>,
     ui_performance: performance::UiPerformanceView,
     hierarchy_document_cache: Option<(regions::HierarchyDocumentKey, UiSurface)>,
     region: InputRegionId,
@@ -321,6 +325,9 @@ pub struct NativeGameWorkbench {
     assets_scroll_offset: f32,
     asset_previews: crate::asset_previews::AssetPreviews,
     authoring_notice: Option<String>,
+    /// Hub Agent build that could not start. The notice stays until the user
+    /// configures AI or explicitly continues without the Agent.
+    agent_build_notice: Option<String>,
     runtime_notice: Option<RuntimeNotice>,
     console: ConsolePanel,
     palette: StudioUiPalette,
@@ -337,6 +344,7 @@ pub struct NativeGameWorkbench {
     hierarchy_state_dirty: bool,
     hierarchy_state_writer: hierarchy_state::HierarchyStateWriter,
     lighting_section: String,
+    lighting_phase: Option<usize>,
     lighting_preview_neutral: bool,
     lighting_error: bool,
     lighting_color_editor: Option<String>,
@@ -416,6 +424,7 @@ pub struct NativeGameWorkbench {
     last_console_revision: u64,
     last_electronics_revision: u64,
     last_agent_revision: u64,
+    agent_thumbnails: crate::agent_media::AgentThumbnails,
     agent_scroll_projection_offset: f32,
     open_menu: Option<String>,
     open_submenu: Option<String>,
@@ -423,6 +432,16 @@ pub struct NativeGameWorkbench {
     menu_motion: UiTween,
     drag_motion: UiTween,
     agent_motion: UiTween,
+    /// One-shot entrance state for the Agent dock panel.
+    agent_transition: AgentSurfaceTransition,
+    /// Base snapshot of the live Agent subtree used for paint-only opacity
+    /// and translation while `agent_transition` is unsettled.
+    agent_transition_paint: AgentPaintScope,
+    /// Rect occupied by the Agent dock content in the last composed surface.
+    agent_panel_rect: Option<EditorRect>,
+    /// Last observed Agent dock activation state. The transition starts on a
+    /// false-to-true edge only.
+    agent_dock_active: bool,
     last_sync_time_seconds: f64,
     performance_initialized: bool,
     presented_fps: f32,
@@ -784,6 +803,7 @@ impl NativeGameWorkbench {
         !self.menu_motion.is_settled()
             || !self.drag_motion.is_settled()
             || !self.agent_motion.is_settled()
+            || self.agent_transition.is_animating()
             || !self.assets_menu_motion.is_settled()
             || !self.assets_view_motion.is_settled()
             || !self.assets_highlight_motion.is_settled()
@@ -812,7 +832,7 @@ impl NativeGameWorkbench {
         self.script_relationships.set_wakeup(wakeup);
     }
     pub fn needs_ui_frame(&self) -> bool {
-        self.toolbar_revision != self.last_toolbar_revision
+        self.agent_thumbnails.pending() || self.toolbar_revision != self.last_toolbar_revision
             || self.has_pending_footprint_import()
             || self.agent_panel.borrow_mut().has_live_output()
             || self.has_active_ui_motion()
@@ -822,6 +842,72 @@ impl NativeGameWorkbench {
             || self.bottom_dock.resize().is_some()
             || self.panel_resize.is_some()
             || !self.agent_motion.is_settled()
+            || self.agent_transition.is_animating()
+    }
+
+    /// Advances the one-shot Agent dock entrance from the existing workbench
+    /// clock. Activation is a false-to-true edge of a visible Agent tab so a
+    /// collapsed dock or another active tab never starts a hidden animation.
+    fn sync_agent_transition(&mut self, layout: EditorFrameLayout, delta: f32) -> bool {
+        let active = !self.bottom_dock.is_collapsed()
+            && layout.bottom_dock.height > crate::editor_layout::EDITOR_DOCK_COLLAPSED_HEIGHT + 4.0
+            && self.bottom_dock.has_active_tab("agent");
+        let mut started = false;
+        if active != self.agent_dock_active {
+            self.agent_dock_active = active;
+            if active {
+                self.agent_transition.begin(
+                    self.agent_settings.agent_transition_style,
+                    self.agent_settings.prefers_reduced_motion,
+                );
+                self.agent_transition_paint.clear();
+                started = true;
+            } else {
+                self.agent_transition.cancel();
+                if self.agent_transition.needs_paint() {
+                    self.paint_agent_transition();
+                    self.agent_transition.mark_painted();
+                }
+            }
+        }
+        if !started {
+            self.agent_transition
+                .advance(delta, self.agent_settings.prefers_reduced_motion);
+        }
+        if !active {
+            self.agent_transition.mark_painted();
+            self.agent_transition_paint.clear();
+        }
+        started
+    }
+
+    /// Applies entrance paint to the live retained surface. Opacity and the
+    /// wrapper offset are patched in place; the dock builders are not rerun.
+    /// The dock shares the workbench compositor layer, so it fades and slides;
+    /// the standalone Agents window adds a compositor-layer scale.
+    fn paint_agent_transition(&mut self) {
+        if !self.agent_transition.needs_paint() {
+            return;
+        }
+        let Some(rect) = self.agent_panel_rect else {
+            return;
+        };
+        if !self.agent_transition_paint.is_valid() {
+            let ui_rect = UiRect::new(rect.x, rect.y, rect.width, rect.height);
+            if !self.agent_transition_paint.capture(
+                self.host.surface(),
+                "editor.bottom.agent.host",
+                ui_rect,
+            ) {
+                return;
+            }
+        }
+        let paint = self.agent_transition.paint();
+        let accents = self.agent_transition.accents();
+        let rainbow = self.agent_transition.rainbow();
+        let surface = self.host.surface_mut();
+        self.agent_transition_paint
+            .apply(surface, &paint, true, &accents, rainbow, AGENT_ACCENT_LAYER_Z);
     }
 
     pub fn open_assets_import(&mut self, path: Option<std::path::PathBuf>) {

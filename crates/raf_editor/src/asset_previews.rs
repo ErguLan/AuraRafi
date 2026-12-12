@@ -431,6 +431,9 @@ impl AssetPreviews {
             while let Ok(job) = rx.recv() {
                 let result =
                     render_preview(&job.entry, job.root.as_deref(), &mut renderer, &mut device);
+                if let (Ok((image,_)),Some(root))=(&result,job.root.as_deref()) {
+                    let _=raf_assets::recommendation::previews::persist(root,&job.entry.path,image);
+                }
                 if result_tx
                     .send(Reply {
                         epoch: job.epoch,

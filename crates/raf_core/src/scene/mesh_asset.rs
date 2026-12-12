@@ -26,11 +26,22 @@ pub struct MeshAssetRef {
     pub bounds: Option<[f32; 6]>,
 }
 
-/// Source skin and relative joint paths in the placed model hierarchy.
-/// The mesh lives directly under the same model root as the joint hierarchy.
+/// Deformation binding in the placed model hierarchy. For a skin, the mesh
+/// lives directly under the model root used to resolve joint paths.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SkinBinding {
     pub joints: Vec<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub morphs: Vec<MorphBinding>,
+}
+
+pub const MAX_MORPH_TARGETS: usize = 64;
+pub const MAX_MORPH_WEIGHT: f32 = 8.0;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MorphBinding {
+    pub name: String,
+    pub weight: f32,
 }
 
 const fn default_import_scale() -> f32 {

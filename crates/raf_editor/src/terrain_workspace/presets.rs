@@ -90,12 +90,7 @@ impl TerrainThumbnailCache {
         }
     }
 
-    pub fn insert_ready(
-        &mut self,
-        preset_id: &str,
-        image_key: impl Into<String>,
-        hash: u64,
-    ) {
+    pub fn insert_ready(&mut self, preset_id: &str, image_key: impl Into<String>, hash: u64) {
         self.set(
             preset_id.to_string(),
             TerrainThumbnailState::Ready {

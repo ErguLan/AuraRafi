@@ -16,6 +16,7 @@
 //! The editor's viewport host consumes its scene output directly.
 
 mod skinning;
+mod face_materials;
 
 use glam::{Mat4, Vec3, Vec4};
 use std::collections::{HashMap, HashSet};
@@ -32,11 +33,11 @@ use crate::bounded_cache::BoundedCache;
 use crate::camera::{Camera, CameraMode};
 use crate::geometry::mesh_data::MeshData;
 use crate::geometry::primitives;
-use crate::math::clip::{clip_triangle_to_near, ClipVertex};
 use crate::local_shadow_frame::{
     LocalShadowCasterFrame, MAX_LOCAL_SHADOW_CASTERS, MAX_LOCAL_SHADOW_MESH_BYTES,
     MAX_LOCAL_SHADOW_TRIANGLES,
 };
+use crate::math::clip::{clip_triangle_to_near, ClipVertex};
 use crate::math::frustum::Frustum;
 use crate::math::transform;
 use crate::particles::{ParticleRenderOptions, ParticleRenderer};
@@ -46,16 +47,17 @@ use crate::render_pipeline::vertex_color::VertexColorScreenVertex;
 use crate::scene_visibility::{
     SceneObjectBounds, SceneVisibility, SceneVisibilityPolicy, WorldStreamVisibility,
 };
-use crate::terrain::{
-    TerrainRenderFrame, TerrainSlotTable, TERRAIN_MAX_SLOT_SHADOW_CASTERS,
-};
+use crate::terrain::{TerrainRenderFrame, TerrainSlotTable, TERRAIN_MAX_SLOT_SHADOW_CASTERS};
 use crate::texture::{linear_to_srgb, CpuTexture};
 
 use raf_assets::ingress::{decode_texture, TextureDecodeLimits};
 use raf_core::project::{GeometryDetailMode, TextureQualityMode};
 use raf_core::scene::geometry::node_geometry_matrix;
 use raf_core::scene::graph::{Primitive, SceneGraph, SceneNodeId};
-use raf_core::scene::{MaterialAlphaMode, MaterialAsset, WorldTransformCache};
+use raf_core::scene::{
+    HighlightSettings, MaterialAlphaMode, MaterialAsset, MaterialBillboardMode,
+    WorldTransformCache,
+};
 
 /// Render statistics for the current frame.
 #[derive(Debug, Clone, Default)]
@@ -79,7 +81,7 @@ pub struct FrameStats {
 /// These values keep the scene renderer independent from the UI while still
 /// allowing the editor to control presentation details such as solid edges,
 /// xray opacity, and selection highlighting.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct RenderOptions {
     pub environment_override: Option<raf_core::environment::EnvironmentSettings>,
     pub show_grid_3d: bool,
@@ -177,10 +179,12 @@ impl MeshDetailLevel {
 
 /// Cached GPU-ready geometry for one persisted editable mesh.
 struct EditableMeshEntry {
+    material_tiling: [u32; 4],
     revision: u64,
     mesh: Arc<MeshData>,
     basic: Arc<BasicMesh>,
     edges: Arc<Vec<[Vec3; 2]>>,
+    material_parts: Arc<Vec<face_materials::MaterialPart>>,
 }
 
 struct CurvedMeshDetail {
@@ -299,6 +303,9 @@ pub struct SceneRenderer {
     particles: ParticleRenderer,
     /// Bounded runtime cache for baked lightmaps and SH L1 probes.
     baked_lighting: crate::baked_lighting::BakedLightingCache,
+    /// Monotonic clock feeding the frame time uniform (highlight pulse).
+    /// Time never enters material rows or the retained packet hash.
+    frame_clock: std::time::Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -353,6 +360,7 @@ impl SceneRenderer {
 
         Self {
             framebuffer: Framebuffer::new(width.max(1), height.max(1)),
+            frame_clock: std::time::Instant::now(),
             cube_basic_mesh: Arc::new(mesh_to_basic(&cube_mesh)),
             cube_edges: primitives::extract_edges(&cube_mesh),
             cube_local_bounds,
@@ -451,13 +459,17 @@ impl SceneRenderer {
         tiling: [f32; 2],
     ) -> Option<(Arc<MeshData>, Arc<BasicMesh>, Arc<Vec<[Vec3; 2]>>)> {
         let data = node.editable_mesh.as_ref()?;
+        let tiling = if data.material_slots.is_empty() { tiling } else { [1.0, 1.0] };
         if data.is_empty() {
             return None;
         }
         let revision = data.revision.max(1);
         let key = (node.uuid, tiling[0].to_bits(), tiling[1].to_bits());
+        let fallback_tiling=if node.material.is_some(){[1.0,1.0]}else{sanitized_surface_tiling(node.surface.texture_tiling)};
+        let shadow_tiling=node.material.as_ref().map_or([1.0,1.0],|m|m.asset.texture_tiling);
+        let material_tiling=[fallback_tiling[0].to_bits(),fallback_tiling[1].to_bits(),shadow_tiling[0].to_bits(),shadow_tiling[1].to_bits()];
         if let Some(entry) = cache.get(&key) {
-            if entry.revision == revision {
+            if entry.revision == revision && entry.material_tiling==material_tiling {
                 return Some((
                     Arc::clone(&entry.mesh),
                     Arc::clone(&entry.basic),
@@ -467,19 +479,33 @@ impl SceneRenderer {
         }
         let editable = crate::editable::EditableMesh::from_scene_data(data);
         let mut mesh = editable.to_mesh_data_uv();
+        // The flat fallback remains unchanged for old meshes. Recipe attributes
+        // follow authored triangle indices through render-vertex duplication.
+        for (corner, &index) in data.indices.iter().enumerate() {
+            if let Some(uv) = data.uvs.get(index as usize) {
+                mesh.uvs[corner] = *uv;
+            }
+            if let Some(uv)=data.uv1s.get(index as usize){mesh.uv1s[corner]=*uv;}
+            if let Some(normal) = data.normals.get(index as usize) {
+                mesh.normals[corner] = Vec3::from_array(*normal).normalize_or_zero();
+            }
+        }
         scale_mesh_uvs(&mut mesh, tiling);
         let mesh = Arc::new(mesh);
         // Wire edges come from the welded authored topology, not the
         // per-face render vertices, so the selection outline stays single.
         let edges = Arc::new(editable.wireframe_edges());
         let basic = Arc::new(mesh_to_basic(mesh.as_ref()));
+        let material_parts = Arc::new(face_materials::partition(data, &mesh, fallback_tiling,node.material.as_ref().map(|r|&r.asset)));
         cache.insert(
             key,
             EditableMeshEntry {
+                material_tiling,
                 revision,
                 mesh: Arc::clone(&mesh),
                 basic: Arc::clone(&basic),
                 edges: Arc::clone(&edges),
+                material_parts,
             },
         );
         Some((mesh, basic, edges))
@@ -525,16 +551,13 @@ impl SceneRenderer {
     /// the results are admitted into the same residency cache the first frame
     /// uses, so entering the city no longer stalls on PNG decode. Geometry
     /// conversion and the first packet upload stay on the first frame.
-    pub fn prewarm_scene_textures(
-        &mut self,
-        scene: &SceneGraph,
-        quality: TextureQualityMode,
-    ) {
+    pub fn prewarm_scene_textures(&mut self, scene: &SceneGraph, quality: TextureQualityMode) {
         let max_dimension = quality.max_dimension();
         // Keep the build/ingress configuration identical to the first frame so
         // the warm cache is not cleared when the real quality arrives.
         self.texture_max_dimension = max_dimension;
-        self.texture_ingress.set_budget(quality.cache_budget_bytes());
+        self.texture_ingress
+            .set_budget(quality.cache_budget_bytes());
         self.texture_ingress
             .set_frame_budget(quality.cache_budget_bytes());
         let Some(root) = self.asset_root.clone() else {
@@ -546,16 +569,12 @@ impl SceneRenderer {
             if !node.visible {
                 continue;
             }
-            let references = node
-                .base_color_texture
-                .as_deref()
-                .into_iter()
-                .chain(
-                    node.material
-                        .as_ref()
-                        .into_iter()
-                        .flat_map(|reference| reference.asset.texture_references()),
-                );
+            let references = node.base_color_texture.as_deref().into_iter().chain(
+                node.material
+                    .as_ref()
+                    .into_iter()
+                    .flat_map(|reference| reference.asset.texture_references()),
+            );
             for reference in references {
                 let Some(path) = resolve_texture_candidate(&root, reference) else {
                     continue;
@@ -596,10 +615,7 @@ impl SceneRenderer {
         });
         let frame = self.texture_frame.wrapping_add(1).max(1);
         let mut warmed = 0usize;
-        for (path, decoded) in results
-            .into_inner()
-            .expect("texture warmup result lock")
-        {
+        for (path, decoded) in results.into_inner().expect("texture warmup result lock") {
             if let Ok(decoded) = decoded {
                 if self
                     .texture_ingress
@@ -844,17 +860,17 @@ impl SceneRenderer {
             let mut job_material = node
                 .material
                 .as_ref()
-                .map(|reference| JobMaterial::from_asset(&reference.asset));            let tiling = job_material
+                .map(|reference| JobMaterial::from_asset(&reference.asset));
+            let tiling = job_material
                 .as_ref()
                 .map(|material| material.tiling)
                 .unwrap_or_else(|| sanitized_surface_tiling(node.surface.texture_tiling));
-            let mesh_tiling = if job_material.is_some() {
+            let mesh_tiling = if job_material.is_some() || node.editable_mesh.as_ref().is_some_and(|m| !m.material_slots.is_empty()) {
                 [1.0, 1.0]
             } else {
                 tiling
             };
-            let editable =
-                Self::editable_geometry_in(&mut self.editable_meshes, node, mesh_tiling);
+            let editable = Self::editable_geometry_in(&mut self.editable_meshes, node, mesh_tiling);
             let custom_mesh = editable
                 .as_ref()
                 .map(|(mesh, _, _)| Arc::clone(mesh))
@@ -883,17 +899,26 @@ impl SceneRenderer {
             let model = transforms
                 .world_matrix(id)
                 .unwrap_or_else(|| node.local_matrix());
-            // Sphere2D is a camera-facing disc: compose a billboard rotation
-            // around the node's world pivot so it keeps its position.
-            let model = if node.primitive == Primitive::Sphere2D {
-                billboard_model(model, camera_position)
-            } else {
-                model
+            // Sphere2D is a camera-facing disc. Any node whose material
+            // declares a billboard mode gets the same treatment: Camera
+            // faces the full plane to the camera, CameraYaw only rotates
+            // around Y so authored characters/sprites stay upright. The
+            // rotation is composed around the node's world pivot, keeping
+            // its position (no new pivot semantics on the retained path).
+            let billboard_mode = job_material
+                .as_ref()
+                .map(|material| material.billboard_mode)
+                .unwrap_or(MaterialBillboardMode::None);
+            let model = match billboard_mode {
+                MaterialBillboardMode::CameraYaw => billboard_yaw_model(model, camera_position),
+                MaterialBillboardMode::Camera => billboard_model(model, camera_position),
+                MaterialBillboardMode::None if node.primitive == Primitive::Sphere2D && job_material.is_none() => billboard_model(model, camera_position),
+                MaterialBillboardMode::None => model,
             };
             // The pivot only compensates the drawn geometry. The authored node
             // transform, gizmos, scripts and children stay on the node origin.
             let geometry_model = node_geometry_matrix(model, node);
-            let custom_bounds = node
+            let custom_bounds = node.editable_mesh.as_ref().and_then(|m|m.bounds()).or_else(||node
                 .mesh_asset
                 .as_ref()
                 .and_then(|reference| reference.bounds)
@@ -903,7 +928,7 @@ impl SceneRenderer {
                         Vec3::new(bounds[3], bounds[4], bounds[5]),
                     )
                 })
-                .or_else(|| custom_mesh.as_ref().map(|mesh| self.mesh_bounds(mesh)));
+                .or_else(|| custom_mesh.as_ref().map(|mesh| self.mesh_bounds(mesh))));
             let (local_min, local_max) = override_bounds
                 .and_then(|(override_id, bounds)| (override_id == id).then_some(bounds))
                 .or(custom_bounds)
@@ -1091,7 +1116,7 @@ impl SceneRenderer {
                     .as_deref()
                     .map(|path| self.intern_texture_key(path))
             };
-            jobs.push(RenderJob {
+            let job = RenderJob {
                 id,
                 primitive: node.primitive,
                 geometry_lod,
@@ -1119,7 +1144,18 @@ impl SceneRenderer {
                 custom_mesh,
                 slot_key: None,
                 terrain: None,
-            });
+                editable_part:false,
+            };
+            let key = (node.uuid, mesh_tiling[0].to_bits(), mesh_tiling[1].to_bits());
+            if let Some(parts) = self.editable_meshes.get(&key).map(|e| Arc::clone(&e.material_parts)).filter(|p| editable.is_some() && !p.is_empty()) {
+                if let Some((_,override_mesh))=mesh_override.filter(|(i,m)|*i==id && node.editable_mesh.as_ref().is_some_and(|d|m.indices.len()==d.indices.len())) {
+                    let data=node.editable_mesh.as_ref().expect("editable partitions");
+                    let fallback_tiling=if node.material.is_some(){[1.0,1.0]}else{sanitized_surface_tiling(node.surface.texture_tiling)};
+                    let updated=face_materials::partition(data,override_mesh,fallback_tiling,node.material.as_ref().map(|r|&r.asset));
+                    let mut job=job;job.custom_edges=Some(Arc::new(primitives::extract_edges(override_mesh)));
+                    face_materials::append_jobs(&mut jobs,job,node,&updated);
+                }else{face_materials::append_jobs(&mut jobs, job, node, &parts);}
+            } else { jobs.push(job); }
         }
 
         // Terrain chunks are separate from scene nodes: the runtime streamer
@@ -1154,15 +1190,18 @@ impl SceneRenderer {
                     continue;
                 }
                 let layer_job = slot_nodes.get(&draw.node).and_then(|info| {
-                    info.layer_textures.as_ref().map(|textures| TerrainLayerJob {
-                        textures: textures.clone(),
-                        tiling: info.layer_tiling,
-                    })
+                    info.layer_textures
+                        .as_ref()
+                        .map(|textures| TerrainLayerJob {
+                            textures: textures.clone(),
+                            tiling: info.layer_tiling,
+                        })
                 });
                 jobs.push(RenderJob {
                     id: node_id,
                     primitive: Primitive::Empty,
                     geometry_lod: crate::terrain::lod_for_slot(draw.slot),
+                    editable_part:false,
                     model: draw.model,
                     // Per-vertex preview-color blending carries the terrain
                     // material; the command tint stays white.
@@ -1207,15 +1246,18 @@ impl SceneRenderer {
                     continue;
                 }
                 let layer_job = slot_nodes.get(&entry.node).and_then(|info| {
-                    info.layer_textures.as_ref().map(|textures| TerrainLayerJob {
-                        textures: textures.clone(),
-                        tiling: info.layer_tiling,
-                    })
+                    info.layer_textures
+                        .as_ref()
+                        .map(|textures| TerrainLayerJob {
+                            textures: textures.clone(),
+                            tiling: info.layer_tiling,
+                        })
                 });
                 jobs.push(RenderJob {
                     id: node_id,
                     primitive: Primitive::Empty,
                     geometry_lod: entry.lod,
+                    editable_part:false,
                     model: entry.model,
                     base_color: [u8::MAX; 4],
                     is_selected: self.selected_ids.contains(&node_id),
@@ -1356,6 +1398,13 @@ impl SceneRenderer {
                 node,
                 sanitized_surface_tiling(node.surface.texture_tiling),
             );
+            let part_key=(node.uuid,1.0f32.to_bits(),1.0f32.to_bits());
+            if let Some(parts)=self.editable_meshes.get(&part_key).map(|e|Arc::clone(&e.material_parts)).filter(|p|editable.is_some() && !p.is_empty() && mesh_override.is_none_or(|(i,_)|i!=id)) {
+                if !face_materials::admit_shadows(&mut casters,face_materials::shadow_parts(node,model,&parts),&mut triangles,&mut mesh_bytes,&mut unique_meshes,[MAX_SHADOW_CASTERS,MAX_SHADOW_TRIANGLES,MAX_SHADOW_MESH_BYTES]) {
+                    self.shadow_geometry=None;self.shadow_budget_exceeded=true;return None;
+                }
+                continue;
+            }
             let mesh = if let Some((_, m)) = mesh_override.filter(|(i, _)| *i == id) {
                 // Admission precedes copying editable geometry into a second frame mesh.
                 let bytes = m
@@ -1559,6 +1608,13 @@ impl SceneRenderer {
                 node,
                 sanitized_surface_tiling(node.surface.texture_tiling),
             );
+            let part_key=(node.uuid,1.0f32.to_bits(),1.0f32.to_bits());
+            if let Some(parts)=self.editable_meshes.get(&part_key).map(|e|Arc::clone(&e.material_parts)).filter(|p|editable.is_some() && !p.is_empty() && mesh_override.is_none_or(|(i,_)|i!=id)) {
+                if !face_materials::admit_shadows(&mut casters,face_materials::shadow_parts(node,model,&parts),&mut triangles,&mut mesh_bytes,&mut unique_meshes,[MAX_LOCAL_SHADOW_CASTERS,MAX_LOCAL_SHADOW_TRIANGLES,MAX_LOCAL_SHADOW_MESH_BYTES]) {
+                    self.local_shadow_casters=None;self.local_shadow_budget_exceeded=true;return None;
+                }
+                continue;
+            }
             let mesh = if let Some((_, mesh)) = mesh_override.filter(|(i, _)| *i == id) {
                 Arc::new(mesh_to_basic(mesh))
             } else if let Some((_, basic, _)) = editable {
@@ -1626,8 +1682,8 @@ impl SceneRenderer {
                 }
                 let mesh = Arc::clone(&entry.mesh);
                 triangles = triangles.saturating_add(mesh.indices.len() / 3);
-                mesh_bytes = mesh_bytes
-                    .saturating_add(mesh.vertices.len() * 32 + mesh.indices.len() * 4);
+                mesh_bytes =
+                    mesh_bytes.saturating_add(mesh.vertices.len() * 32 + mesh.indices.len() * 4);
                 if casters.len() >= MAX_LOCAL_SHADOW_CASTERS
                     || triangles > MAX_LOCAL_SHADOW_TRIANGLES
                     || mesh_bytes > MAX_LOCAL_SHADOW_MESH_BYTES
@@ -1755,10 +1811,14 @@ impl SceneRenderer {
         let vp = proj * view;
         let frustum = Frustum::from_matrix(&vp);
         let environment = crate::environment_frame::EnvironmentFrame::new(
-            options.environment_override.unwrap_or(*scene.environment()),
+            options
+                .environment_override
+                .clone()
+                .unwrap_or_else(|| scene.environment().clone()),
             vp,
         );
         let light_dir = environment
+            .as_ref()
             .map(|env| env.sun_direction)
             .unwrap_or_else(|| light_dir.normalize());
         let cam_eye = camera.eye();
@@ -1776,7 +1836,7 @@ impl SceneRenderer {
             proj.y_axis.y,
             h as f32,
             selected,
-            options,
+            options.clone(),
             mesh_override,
             terrain,
             &terrain_slots,
@@ -1784,7 +1844,8 @@ impl SceneRenderer {
         let profile_collect_ms = profile_started.elapsed().as_secs_f64() * 1000.0;
         self.terrain_slots = std::mem::take(&mut terrain_slots);
         let shadows_started = std::time::Instant::now();
-        let shadows = self.build_shadows(scene, cam_eye, environment, mesh_override, terrain);
+        let shadows =
+            self.build_shadows(scene, cam_eye, environment.clone(), mesh_override, terrain);
         let profile_shadow_ms = shadows_started.elapsed().as_secs_f64() * 1000.0;
         let local_shadow_casters = self.build_local_shadow_casters(scene, mesh_override, terrain);
         let local_shadows = local_shadow_casters.as_ref().and_then(|casters| {
@@ -1844,6 +1905,7 @@ impl SceneRenderer {
             jobs.len().saturating_add(6),
             4 + usize::from(override_basic_mesh.is_some()),
         );
+        commands.time_seconds = self.frame_clock.elapsed().as_secs_f32();
         commands.clear(bg_color);
         // Baked resources are frame state: a new bake changes the fixed slot
         // table and instance bits, never the retained packet topology.
@@ -1854,7 +1916,7 @@ impl SceneRenderer {
         commands.environment = environment;
         commands.optimized_improved = options
             .environment_override
-            .unwrap_or(*scene.environment())
+            .unwrap_or(scene.environment().clone())
             .technology
             == raf_core::environment::LightingTechnology::OptimizedImproved;
         commands.shadows = shadows;
@@ -1884,10 +1946,9 @@ impl SceneRenderer {
                     .casters
                     .iter()
                     .map(|caster| {
-                        caster
-                            .material
-                            .as_ref()
-                            .map(|material| (material.alpha_cutoff, material.base_color_texture.clone()))
+                        caster.material.as_ref().map(|material| {
+                            (material.alpha_cutoff, material.base_color_texture.clone())
+                        })
                     })
                     .collect()
             })
@@ -1917,7 +1978,7 @@ impl SceneRenderer {
                 alpha_cutoff,
                 textures,
                 ..MeshMaterial::default()
-            }))); 
+            })));
             // (terrain fields keep their MeshMaterial::default values)
         }
         if let Some(shadow) = commands.shadows.as_mut() {
@@ -1934,12 +1995,9 @@ impl SceneRenderer {
                     .casters
                     .iter()
                     .map(|caster| {
-                        caster
-                            .material
-                            .as_ref()
-                            .map(|material| {
-                                (material.alpha_cutoff, material.base_color_texture.clone())
-                            })
+                        caster.material.as_ref().map(|material| {
+                            (material.alpha_cutoff, material.base_color_texture.clone())
+                        })
                     })
                     .collect()
             })
@@ -1993,11 +2051,7 @@ impl SceneRenderer {
             if !scene_terrain_nodes.contains(&draw.node) {
                 continue;
             }
-            commands.declare_mesh_slot(
-                draw.key,
-                draw.capacity_vertices,
-                draw.capacity_indices,
-            );
+            commands.declare_mesh_slot(draw.key, draw.capacity_vertices, draw.capacity_indices);
         }
         // A packet can bind one fixed terrain layer texture set. The lowest
         // node UUID with a fully resolved set owns it, which keeps the choice
@@ -2012,6 +2066,9 @@ impl SceneRenderer {
         let mut terrain_layers_bound = false;
         for job in &jobs {
             if job.is_transparent && !grid_drawn {
+                // Keep back-to-front sorting, but let layered executors retain
+                // the opaque geometry when the camera changes this order.
+                commands.begin_ordered_draws();
                 if options.show_grid_3d && matches!(camera.mode, CameraMode::Perspective) {
                     record_world_grid(
                         &mut commands,
@@ -2025,7 +2082,7 @@ impl SceneRenderer {
             }
 
             let job_override_mesh = mesh_override.and_then(|(override_id, override_mesh)| {
-                (override_id == job.id).then_some(override_mesh)
+                (override_id == job.id && !job.editable_part).then_some(override_mesh)
             });
 
             let mesh_tiling = if job.material.is_some() {
@@ -2190,7 +2247,13 @@ impl SceneRenderer {
                     double_sided: job.double_sided,
                     textures,
                     terrain_layers: false,
-                    terrain_tiling: [0.0; 4],
+                    // Non-terrain rows keep the terrain vec4 unused by the
+                    // layer path, so it carries the packed highlight term
+                    // (color xyz + bit-packed mode/intensity/pulse in w).
+                    // The pulse phase itself comes from the frame time
+                    // uniform, never from this row, so the retained packet
+                    // hash stays stable while the highlight animates.
+                    terrain_tiling: highlight_terrain_row(&job_material.highlight),
                 }))
             } else {
                 None
@@ -2248,13 +2311,7 @@ impl SceneRenderer {
                 None => {
                     if let Some(slot_key) = job.slot_key {
                         let command_index = commands.next_command_index();
-                        commands.draw_mesh_slot(
-                            mesh_id,
-                            job.model,
-                            color,
-                            None,
-                            slot_key,
-                        );
+                        commands.draw_mesh_slot(mesh_id, job.model, color, None, slot_key);
                         commands.set_baked_slot(command_index, baked_slot);
                     } else if baked_slot != 0 {
                         // Keep the command addressable so the slot can change
@@ -2289,7 +2346,7 @@ impl SceneRenderer {
             if draw_surface_edges || (options.selection_outline && job.is_selected) {
                 let edges = if let Some(custom_edges) = &job.custom_edges {
                     custom_edges.as_slice()
-                } else if mesh_override.is_some_and(|(override_id, _)| override_id == job.id) {
+                } else if !job.editable_part && mesh_override.is_some_and(|(override_id, _)| override_id == job.id) {
                     override_edges.as_deref().unwrap_or(&[])
                 } else {
                     match job.primitive {
@@ -2492,17 +2549,21 @@ fn material_sample<'a>(
     // The CPU terrain path blends the same four base-color layer images as the
     // scene shader; when the frame binds no layer set the material keeps the
     // flat vertex-color path.
-    let terrain = material.terrain_layers.then(|| {
-        frame.commands.terrain_layers().map(|layers| {
-            rasterizer::TerrainLayerSample {
-                textures: layers.map(|id| {
-                    id.and_then(|id| frame.commands.texture(id))
-                        .map(Arc::as_ref)
-                }),
-                tiling: material.terrain_tiling,
-            }
+    let terrain = material
+        .terrain_layers
+        .then(|| {
+            frame
+                .commands
+                .terrain_layers()
+                .map(|layers| rasterizer::TerrainLayerSample {
+                    textures: layers.map(|id| {
+                        id.and_then(|id| frame.commands.texture(id))
+                            .map(Arc::as_ref)
+                    }),
+                    tiling: material.terrain_tiling,
+                })
         })
-    }).flatten();
+        .flatten();
     rasterizer::MaterialSample {
         textures: [texture(0), texture(1), texture(2), texture(3), texture(4)],
         metallic: material.metallic,
@@ -2518,7 +2579,8 @@ fn material_sample<'a>(
     }
 }
 
-pub(crate) fn rasterize_basic_scene_frame(frame: &SceneRenderFrame, framebuffer: &mut Framebuffer) {    framebuffer.resize(frame.width, frame.height);
+pub(crate) fn rasterize_basic_scene_frame(frame: &SceneRenderFrame, framebuffer: &mut Framebuffer) {
+    framebuffer.resize(frame.width, frame.height);
     let shadows = frame.commands.shadows.as_ref().filter(|s| {
         s.geometry.cpu_depth();
         !s.geometry.cpu_budget_exceeded()
@@ -2542,7 +2604,7 @@ pub(crate) fn rasterize_basic_scene_frame(frame: &SceneRenderFrame, framebuffer:
         match command {
             GraphicCommand::Clear { r, g, b, a } => {
                 framebuffer.clear(*r, *g, *b, *a);
-                if let Some(env) = frame.commands.environment {
+                if let Some(env) = &frame.commands.environment {
                     env.rasterize_sky(framebuffer);
                 }
             }
@@ -2561,13 +2623,14 @@ pub(crate) fn rasterize_basic_scene_frame(frame: &SceneRenderFrame, framebuffer:
                 let texture = texture_id
                     .and_then(|id| frame.commands.texture(id))
                     .map(Arc::as_ref);
-                let material = material
-                    .and_then(|id| frame.commands.material(id))
-                    .map(|material| {
-                        let mut sample = material_sample(frame, material);
-                        sample.two_sided |= current_pipeline.is_two_sided();
-                        sample
-                    });
+                let material =
+                    material
+                        .and_then(|id| frame.commands.material(id))
+                        .map(|material| {
+                            let mut sample = material_sample(frame, material);
+                            sample.two_sided |= current_pipeline.is_two_sided();
+                            sample
+                        });
                 rasterize_mesh_command(
                     framebuffer,
                     mesh,
@@ -2581,7 +2644,7 @@ pub(crate) fn rasterize_basic_scene_frame(frame: &SceneRenderFrame, framebuffer:
                     texture,
                     material.as_ref(),
                     frame.commands.camera_eye,
-                    frame.commands.environment,
+                    frame.commands.environment.clone(),
                     shadows.filter(|_| receives_shadows),
                     &frame.commands.entity_lights,
                     baked_probe,
@@ -2601,13 +2664,14 @@ pub(crate) fn rasterize_basic_scene_frame(frame: &SceneRenderFrame, framebuffer:
                 let texture = texture_id
                     .and_then(|id| frame.commands.texture(id))
                     .map(Arc::as_ref);
-                let material = material
-                    .and_then(|id| frame.commands.material(id))
-                    .map(|material| {
-                        let mut sample = material_sample(frame, material);
-                        sample.two_sided |= current_pipeline.is_two_sided();
-                        sample
-                    });
+                let material =
+                    material
+                        .and_then(|id| frame.commands.material(id))
+                        .map(|material| {
+                            let mut sample = material_sample(frame, material);
+                            sample.two_sided |= current_pipeline.is_two_sided();
+                            sample
+                        });
                 rasterize_mesh_command(
                     framebuffer,
                     mesh,
@@ -2621,7 +2685,7 @@ pub(crate) fn rasterize_basic_scene_frame(frame: &SceneRenderFrame, framebuffer:
                     texture,
                     material.as_ref(),
                     frame.commands.camera_eye,
-                    frame.commands.environment,
+                    frame.commands.environment.clone(),
                     shadows.filter(|_| receives_shadows),
                     &frame.commands.entity_lights,
                     baked_probe,
@@ -2656,7 +2720,7 @@ pub(crate) fn rasterize_basic_scene_frame(frame: &SceneRenderFrame, framebuffer:
                         texture,
                         material.as_ref(),
                         frame.commands.camera_eye,
-                        frame.commands.environment,
+                        frame.commands.environment.clone(),
                         shadows.filter(|_| receives_shadows),
                         &frame.commands.entity_lights,
                         baked_probe,
@@ -2718,7 +2782,9 @@ pub(crate) fn rasterize_basic_scene_frame(frame: &SceneRenderFrame, framebuffer:
 }
 
 /// Intermediate struct to decouple scene traversal from framebuffer mutation.
+#[derive(Clone)]
 struct RenderJob {
+    editable_part:bool,
     id: SceneNodeId,
     primitive: Primitive,
     geometry_lod: u8,
@@ -2776,6 +2842,8 @@ struct JobMaterial {
     alpha_cutoff: f32,
     double_sided: bool,
     tiling: [f32; 2],
+    billboard_mode: MaterialBillboardMode,
+    highlight: HighlightSettings,
     /// Base color, normal, metallic-roughness, emissive, occlusion.
     textures: [Option<Arc<str>>; MATERIAL_TEXTURE_SLOTS],
 }
@@ -2793,14 +2861,17 @@ impl JobMaterial {
         Self {
             metallic: finite(asset.metallic, 0.0).clamp(0.0, 1.0),
             roughness: finite(asset.roughness, 0.5).clamp(0.0, 1.0),
-            normal_scale: finite(asset.normal_scale, 1.0)
-                .clamp(-100.0, 100.0),
-            emissive: asset.emissive.map(|value| finite(value, 0.0).clamp(0.0, 1.0)),
+            normal_scale: finite(asset.normal_scale, 1.0).clamp(-100.0, 100.0),
+            emissive: asset
+                .emissive
+                .map(|value| finite(value, 0.0).clamp(0.0, 1.0)),
             occlusion_strength: finite(asset.occlusion_strength, 1.0).clamp(0.0, 1.0),
             alpha_mode: asset.alpha_mode,
             alpha_cutoff: finite(asset.alpha_cutoff, 0.5).clamp(0.0, 1.0),
             double_sided: asset.double_sided,
             tiling,
+            billboard_mode: asset.billboard_mode,
+            highlight: asset.highlight,
             textures: [
                 asset.base_color_texture.as_deref(),
                 asset.normal_texture.as_deref(),
@@ -2883,6 +2954,60 @@ fn billboard_model(model: Mat4, camera_position: Vec3) -> Mat4 {
         (forward * scale.z).extend(0.0),
         pivot.extend(1.0),
     )
+}
+
+/// Yaw-only billboard: rotate around world Y so the plane faces the camera
+/// horizontally while the node stays upright (characters and sprites).
+/// Translation and scale come from the node model, as in billboard_model.
+fn billboard_yaw_model(model: Mat4, camera_position: Vec3) -> Mat4 {
+    let pivot = model.w_axis.truncate();
+    let to_camera = camera_position - pivot;
+    let horizontal = Vec3::new(to_camera.x, 0.0, to_camera.z);
+    if horizontal.length_squared() < 1e-8 || !horizontal.is_finite() {
+        return model;
+    }
+    let forward = horizontal.normalize();
+    let right = Vec3::Y.cross(forward);
+    if right.length_squared() < 1e-8 {
+        return model;
+    }
+    let right = right.normalize();
+    let scale = Vec3::new(
+        model.x_axis.length(),
+        model.y_axis.length(),
+        model.z_axis.length(),
+    );
+    Mat4::from_cols(
+        (right * scale.x).extend(0.0),
+        (Vec3::Y * scale.y).extend(0.0),
+        (forward * scale.z).extend(0.0),
+        pivot.extend(1.0),
+    )
+}
+
+/// Pack highlight settings into the otherwise-unused terrain row of a
+/// non-terrain material row: color in xyz, and mode (2 bits), intensity
+/// (16 bits over 0..=8) and pulse speed (14 bits over 0..=16 cycles/s)
+/// bit-packed into w. Disabled highlights pack to all zeros, which the
+/// shader reads as mode 0 (no term).
+fn highlight_terrain_row(highlight: &HighlightSettings) -> [f32; 4] {
+    if !highlight.enabled {
+        return [0.0; 4];
+    }
+    let mode_code: u32 = match highlight.mode {
+        raf_core::scene::HighlightMode::Emissive => 1,
+        raf_core::scene::HighlightMode::Rim => 2,
+        raf_core::scene::HighlightMode::Hull => 3,
+    };
+    let intensity_q = (highlight.intensity.clamp(0.0, 8.0) / 8.0 * 65_535.0).round() as u32;
+    let pulse_q = (highlight.pulse_speed.clamp(0.0, 16.0) / 16.0 * 16_383.0).round() as u32;
+    let packed = mode_code | (intensity_q << 2) | (pulse_q << 18);
+    [
+        highlight.color[0].clamp(0.0, 1.0),
+        highlight.color[1].clamp(0.0, 1.0),
+        highlight.color[2].clamp(0.0, 1.0),
+        f32::from_bits(packed),
+    ]
 }
 
 fn projected_radius_pixels(
@@ -2998,9 +3123,11 @@ fn mesh_to_basic(mesh: &MeshData) -> BasicMesh {
                     position: *position,
                     normal: mesh.normals.get(index).copied().unwrap_or(Vec3::Y),
                     uv: mesh.uvs.get(index).copied().unwrap_or([0.0, 0.0]),
-                    uv1: mesh.uv1s.get(index).copied().unwrap_or_else(|| {
-                        mesh.uvs.get(index).copied().unwrap_or([0.0, 0.0])
-                    }),
+                    uv1: mesh
+                        .uv1s
+                        .get(index)
+                        .copied()
+                        .unwrap_or_else(|| mesh.uvs.get(index).copied().unwrap_or([0.0, 0.0])),
                 },
             )
             .collect(),
@@ -3243,6 +3370,7 @@ fn rasterize_clipped_triangle(
                 crate::texture::srgb_to_linear(color[2]),
             ];
             let lighting = environment
+                .as_ref()
                 .map(|env| crate::optimized_lighting::SurfaceLighting {
                     ambient: env.ambient,
                     sun: env.sun,
@@ -3289,7 +3417,7 @@ fn rasterize_clipped_triangle(
                 framebuffer,
                 [colored_first, colored_second, colored_third],
                 color,
-                environment.map(|env| crate::optimized_lighting::SurfaceLighting {
+                environment.as_ref().map(|env| crate::optimized_lighting::SurfaceLighting {
                     ambient: env.ambient,
                     sun: env.sun,
                     steps: env.settings.sun.shading_steps(),
@@ -3297,7 +3425,7 @@ fn rasterize_clipped_triangle(
                     exposure: env.exposure(),
                 }),
                 shadows
-                    .zip(environment)
+                    .zip(environment.as_ref())
                     .map(|(shadow, env)| (shadow, env.inverse_view_projection)),
             );
         } else if texture.is_some() || environment.is_some() {
@@ -3319,7 +3447,7 @@ fn rasterize_clipped_triangle(
                 [textured_first, textured_second, textured_third],
                 texture,
                 color,
-                environment.map(|env| crate::optimized_lighting::SurfaceLighting {
+                environment.as_ref().map(|env| crate::optimized_lighting::SurfaceLighting {
                     ambient: env.ambient,
                     sun: env.sun,
                     steps: env.settings.sun.shading_steps(),
@@ -3327,7 +3455,7 @@ fn rasterize_clipped_triangle(
                     exposure: env.exposure(),
                 }),
                 shadows
-                    .zip(environment)
+                    .zip(environment.as_ref())
                     .map(|(shadow, env)| (shadow, env.inverse_view_projection)),
             );
         } else if color[3] < u8::MAX {
@@ -3530,13 +3658,17 @@ fn rasterize_mesh_command(
             colored,
             vp_w,
             vp_h,
-            environment.filter(|_| shaded).map(|mut env| {
-                if env.improved() {
-                    let up = (n0.y + n1.y + n2.y) / 3.0;
-                    env.ambient = crate::optimized_lighting::ambient(env.ambient, up);
-                }
-                env
-            }),
+            environment
+                .as_ref()
+                .filter(|_| shaded)
+                .map(|borrowed| {
+                    let mut env = borrowed.clone();
+                    if env.improved() {
+                        let up = (n0.y + n1.y + n2.y) / 3.0;
+                        env.ambient = crate::optimized_lighting::ambient(env.ambient, up);
+                    }
+                    env
+                }),
             shadows.filter(|_| shaded),
             entity_lights,
             baked_probe,
@@ -3667,8 +3799,8 @@ mod tests {
 
     #[test]
     fn material_scene_shader_validates_with_naga() {
-        let module = naga::front::wgsl::parse_str(raf_agb::SHADER)
-            .expect("material scene WGSL must parse");
+        let module =
+            naga::front::wgsl::parse_str(raf_agb::SHADER).expect("material scene WGSL must parse");
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::empty(),
@@ -3853,8 +3985,9 @@ mod tests {
             .expect("mesh draw");
         let mesh = frame.commands.mesh(mesh_id).expect("registered mesh");
         assert!(
-            mesh.vertices.iter().all(|vertex| vertex.uv[0] <= 1.0 + 1e-6
-                && vertex.uv[1] <= 1.0 + 1e-6),
+            mesh.vertices
+                .iter()
+                .all(|vertex| vertex.uv[0] <= 1.0 + 1e-6 && vertex.uv[1] <= 1.0 + 1e-6),
             "material tiling must stay a shader parameter, not a mesh variant"
         );
     }
@@ -4215,7 +4348,7 @@ mod tests {
             &[],
             SCENE_BACKGROUND,
             SCENE_LIGHT_DIRECTION,
-            options,
+            options.clone(),
             None,
         );
         assert!(pixels
@@ -4279,7 +4412,7 @@ mod tests {
                 &[],
                 [20, 20, 20, 255],
                 Vec3::Y,
-                options,
+                options.clone(),
                 None,
             )
         };
@@ -4312,8 +4445,7 @@ mod tests {
         // Each redraw keeps the placeholder until the worker admits the real
         // texture on a later frame.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while renderer.texture_ingress_metrics().misses == 0
-            && std::time::Instant::now() < deadline
+        while renderer.texture_ingress_metrics().misses == 0 && std::time::Instant::now() < deadline
         {
             std::thread::sleep(std::time::Duration::from_millis(5));
             let _ = build(&mut renderer, &scene);
@@ -4363,10 +4495,8 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_replacement_texture_keeps_the_previous_variant_until_the_decode_lands() {
-        let root = std::env::temp_dir().join(format!(
-            "raf-scene-texture-swap-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("raf-scene-texture-swap-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).expect("create temporary asset root");
         image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 40, 20, 255]))
             .save(root.join("a.png"))
@@ -4395,21 +4525,25 @@ mod tests {
                 &[],
                 [20, 20, 20, 255],
                 Vec3::Y,
-                options,
+                options.clone(),
                 None,
             )
         };
         let drawn_texture_source = |frame: &SceneRenderFrame| -> Option<PathBuf> {
-            frame.commands.commands().iter().find_map(|command| match command {
-                GraphicCommand::DrawMesh {
-                    texture_id: Some(texture_id),
-                    ..
-                } => frame
-                    .commands
-                    .texture(*texture_id)
-                    .map(|texture| texture.source.clone()),
-                _ => None,
-            })
+            frame
+                .commands
+                .commands()
+                .iter()
+                .find_map(|command| match command {
+                    GraphicCommand::DrawMesh {
+                        texture_id: Some(texture_id),
+                        ..
+                    } => frame
+                        .commands
+                        .texture(*texture_id)
+                        .map(|texture| texture.source.clone()),
+                    _ => None,
+                })
         };
 
         let warm = build(&mut renderer, &scene);

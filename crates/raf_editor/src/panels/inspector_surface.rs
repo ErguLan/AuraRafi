@@ -31,6 +31,7 @@ pub(crate) mod behavior_surface;
 mod behavior;
 mod components;
 mod fields;
+mod inventory_section;
 mod runtime;
 mod sections;
 #[cfg(test)]

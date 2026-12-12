@@ -24,6 +24,7 @@ mod camera;
 mod entity;
 mod light;
 mod material;
+mod particles;
 mod mesh;
 pub(crate) mod mesh_asset;
 mod prefab;
@@ -126,6 +127,12 @@ const KNOWN_GAME_COMMANDS: &[&str] = &[
     "game.scale",
     "game.color",
     "game.material",
+    "material.create",
+    "particles.generate",
+    "particles.update",
+    "particles.attach",
+    "material.assign",
+    "sprite.create",
     "game.arrange_grid",
     "game.generate_prefab",
     "game.mesh_asset",
@@ -186,6 +193,15 @@ pub fn execute(
     command: &ParsedCommand,
     ctx: &mut GameCommandContext<'_>,
 ) -> CommandOutput {
+    execute_with_mode(command_name, command, ctx, false)
+}
+
+pub(crate) fn execute_with_mode(
+    command_name: &str,
+    command: &ParsedCommand,
+    ctx: &mut GameCommandContext<'_>,
+    preview: bool,
+) -> CommandOutput {
     if command_name.starts_with("runtime.") {
         return CommandOutput::error("Runtime", "Runtime controls require manual native UI or local-console interaction; attached Agent/CLI/MCP activation is disabled.");
     }
@@ -204,7 +220,13 @@ pub fn execute(
         "game.rotate" => rotate_entity(command, ctx),
         "game.scale" => scale_entity(command, ctx),
         "game.color" => color_entity(command, ctx),
-        "game.material" => material_command(command, ctx),
+        "game.material" | "material.create" | "material.assign" | "sprite.create" => {
+            material_command(command, ctx, preview)
+        }
+        "particles.attach" | "particles.generate" | "particles.update" => {
+            particles::execute(command, ctx, preview)
+                .unwrap_or_else(|error| CommandOutput::error(&command.name, error))
+        }
         "game.arrange_grid" => arrange_grid(command, ctx),
         "game.generate_prefab" => generate_prefab(command, ctx),
         "game.mesh_asset" => mesh_asset::execute(command, ctx),
@@ -315,6 +337,14 @@ fn batch(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>) -> CommandOu
             positional: Vec::new(),
             structured_args: Some(structured_params),
         };
+        // Filesystem writes cannot roll back with the staged scene.
+        if matches!(parsed.name.as_str(), "particles.generate" | "particles.update" | "material.create")
+            || (matches!(parsed.name.as_str(), "game.material" | "material.assign" | "sprite.create")
+                && !matches!(parsed.arg("action").or_else(|| parsed.arg("op")).unwrap_or(&parsed.name).trim().to_ascii_lowercase().as_str(),
+                    "assign" | "material.assign" | "clear" | "remove" | "load"))
+        {
+            return CommandOutput::error("Game batch", "Document edits require a separate command.");
+        }
         let mut staged_context = GameCommandContext {
             scene: &mut staged_scene,
             selection: &mut staged_selection,

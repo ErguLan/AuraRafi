@@ -302,7 +302,11 @@ pub(super) fn physics_section(
             "gravity_scale",
             "runtime.physics_gravity_scale",
         ))
-        .with_child(physics_text_row(palette, "wind_area_m2", "runtime.physics_wind_area"))
+        .with_child(physics_text_row(
+            palette,
+            "wind_area_m2",
+            "runtime.physics_wind_area",
+        ))
         .with_child(toggle_row(
             palette,
             "runtime.lock_translation_x",
@@ -712,6 +716,84 @@ pub(super) fn particle_section(
             250_000.0,
             1_000.0,
         ))
+        .with_child(section_label(palette, "app.particle_color_tint"))
+        .with_child(
+            UiNode::new(
+                "inspector.particle.color_tint.swatch-row",
+                UiNodeKind::Toolbar,
+            )
+            .with_layout(UiLayout {
+                flow: UiFlow::Row,
+                align_items: UiAlign::Center,
+                gap: 8.0,
+                ..UiLayout::fixed(0.0, 28.0).with_width_mode(UiSizeMode::Fill)
+            })
+            .with_child(
+                UiNode::new("inspector.particle.color_tint.swatch", UiNodeKind::Panel)
+                    .with_layout(UiLayout::fixed(44.0, 22.0))
+                    .with_style(UiStyle {
+                        fill: [
+                            component.color_tint[0],
+                            component.color_tint[1],
+                            component.color_tint[2],
+                            component.color_tint[3].max(32),
+                        ],
+                        border: palette.tokens().border,
+                        text: palette.tokens().text,
+                        border_width: 1.0,
+                        radius: 3.0,
+                        opacity: 1.0,
+                    }),
+            )
+            .with_child(
+                UiNode::new("inspector.particle.color_tint.hex", UiNodeKind::Label)
+                    .with_text_value(format!(
+                        "#{:02X}{:02X}{:02X}{:02X}",
+                        component.color_tint[0],
+                        component.color_tint[1],
+                        component.color_tint[2],
+                        component.color_tint[3]
+                    ))
+                    .with_text_style(UiTextStyle::body(palette.tokens().text))
+                    .with_layout(UiLayout::fit_content()),
+            ),
+        )
+        .with_child(range_labeled(
+            palette,
+            "app.color_r",
+            "inspector.particle.color_tint_r",
+            component.color_tint[0] as f32,
+            0.0,
+            255.0,
+            1.0,
+        ))
+        .with_child(range_labeled(
+            palette,
+            "app.color_g",
+            "inspector.particle.color_tint_g",
+            component.color_tint[1] as f32,
+            0.0,
+            255.0,
+            1.0,
+        ))
+        .with_child(range_labeled(
+            palette,
+            "app.color_b",
+            "inspector.particle.color_tint_b",
+            component.color_tint[2] as f32,
+            0.0,
+            255.0,
+            1.0,
+        ))
+        .with_child(range_labeled(
+            palette,
+            "app.color_a",
+            "inspector.particle.color_tint_a",
+            component.color_tint[3] as f32,
+            0.0,
+            255.0,
+            1.0,
+        ))
         .with_child(section_label(palette, "app.particle_quality"));
     let qualities = [
         (
@@ -1014,7 +1096,9 @@ pub(super) fn material_section(
         );
 
     if let Some(material) = &node.material {
-        let asset = resolution.map(|value| &value.asset).unwrap_or(&material.asset);
+        let asset = resolution
+            .map(|value| &value.asset)
+            .unwrap_or(&material.asset);
         let source = resolution.map(|value| value.source).unwrap_or({
             if material.path.is_some() {
                 MaterialSourceView::Document
@@ -1053,7 +1137,138 @@ pub(super) fn material_section(
                 palette,
                 "app.material_alpha_mode",
                 material_alpha_mode_key(asset.alpha_mode),
+            ))
+            .with_child(metadata_key_line(
+                palette,
+                "app.material_billboard",
+                match asset.billboard_mode {
+                    raf_core::scene::MaterialBillboardMode::None => "app.material_billboard_none",
+                    raf_core::scene::MaterialBillboardMode::Camera => {
+                        "app.material_billboard_camera"
+                    }
+                    raf_core::scene::MaterialBillboardMode::CameraYaw => {
+                        "app.material_billboard_camera_yaw"
+                    }
+                },
+            ))
+            .with_child(section_label(palette, "app.material_highlight"))
+            .with_child(toggle_row(
+                palette,
+                "app.material_highlight_enabled",
+                "inspector.material.highlight.enabled",
+                asset.highlight.enabled,
+            ))
+            .with_child(metadata_line(
+                palette,
+                "app.material_highlight_color",
+                &format!(
+                    "#{:02X}{:02X}{:02X}",
+                    linear_to_srgb_u8(asset.highlight.color[0]),
+                    linear_to_srgb_u8(asset.highlight.color[1]),
+                    linear_to_srgb_u8(asset.highlight.color[2])
+                ),
+            ))
+            .with_child(range_labeled(
+                palette,
+                "app.material_highlight_intensity",
+                "inspector.material.highlight.intensity",
+                asset.highlight.intensity,
+                0.0,
+                8.0,
+                0.1,
+            ))
+            .with_child(range_labeled(
+                palette,
+                "app.material_highlight_pulse_speed",
+                "inspector.material.highlight.pulse_speed",
+                asset.highlight.pulse_speed,
+                0.0,
+                16.0,
+                0.1,
+            ))
+            .with_child(metadata_key_line(
+                palette,
+                "app.material_highlight_mode",
+                match asset.highlight.mode {
+                    raf_core::scene::HighlightMode::Emissive => {
+                        "app.material_highlight_mode_emissive"
+                    }
+                    raf_core::scene::HighlightMode::Rim => "app.material_highlight_mode_rim",
+                    raf_core::scene::HighlightMode::Hull => "app.material_highlight_mode_hull",
+                },
             ));
+        {
+            let mut row = UiNode::new("inspector.material.billboard-row", UiNodeKind::Toolbar)
+                .with_layout(UiLayout {
+                    flow: UiFlow::Row,
+                    compact: UiCompactMode::Wrap,
+                    gap: 4.0,
+                    ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+                });
+            for (slug, key) in [
+                ("none", "app.material_billboard_none"),
+                ("camera", "app.material_billboard_camera"),
+                ("camera_yaw", "app.material_billboard_camera_yaw"),
+            ] {
+                let class = if asset.billboard_mode.slug() == slug {
+                    "inspector-material-mode inspector-material-mode-active"
+                } else {
+                    "inspector-material-mode"
+                };
+                row = row.with_child(
+                    UiNode::new(
+                        format!("inspector.material.billboard-row.{slug}"),
+                        UiNodeKind::Button,
+                    )
+                    .with_class(class)
+                    .with_text_key(key)
+                    .with_text_style(UiTextStyle::button(palette.tokens().text))
+                    .with_layout(UiLayout::fit_content().with_text_safe_area(true))
+                    .focusable()
+                    .with_event(UiEventBinding::command(
+                        UiEventKind::Click,
+                        format!("inspector.material.billboard:{slug}:{node_id}"),
+                    )),
+                );
+            }
+            section = section.with_child(row);
+        }
+        {
+            let mut row = UiNode::new("inspector.material.highlight-mode-row", UiNodeKind::Toolbar)
+                .with_layout(UiLayout {
+                    flow: UiFlow::Row,
+                    compact: UiCompactMode::Wrap,
+                    gap: 4.0,
+                    ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+                });
+            for (slug, key) in [
+                ("emissive", "app.material_highlight_mode_emissive"),
+                ("rim", "app.material_highlight_mode_rim"),
+                ("hull", "app.material_highlight_mode_hull"),
+            ] {
+                let class = if asset.highlight.mode.slug() == slug {
+                    "inspector-material-mode inspector-material-mode-active"
+                } else {
+                    "inspector-material-mode"
+                };
+                row = row.with_child(
+                    UiNode::new(
+                        format!("inspector.material.highlight-mode-row.{slug}"),
+                        UiNodeKind::Button,
+                    )
+                    .with_class(class)
+                    .with_text_key(key)
+                    .with_text_style(UiTextStyle::button(palette.tokens().text))
+                    .with_layout(UiLayout::fit_content().with_text_safe_area(true))
+                    .focusable()
+                    .with_event(UiEventBinding::command(
+                        UiEventKind::Click,
+                        format!("inspector.material.highlight-mode:{slug}:{node_id}"),
+                    )),
+                );
+            }
+            section = section.with_child(row);
+        }
         if resolution
             .and_then(|value| value.diagnostic.as_deref())
             .is_some()
@@ -1081,10 +1296,13 @@ pub(super) fn material_section(
             .any(|reference| reference.starts_with("embedded:"))
         {
             section = section.with_child(
-                UiNode::new("inspector.material.texture.embedded-hint", UiNodeKind::Label)
-                    .with_text_key("app.material_texture_embedded_hint")
-                    .with_text_style(UiTextStyle::body(palette.tokens().text_muted))
-                    .with_layout(UiLayout::fit_content()),
+                UiNode::new(
+                    "inspector.material.texture.embedded-hint",
+                    UiNodeKind::Label,
+                )
+                .with_text_key("app.material_texture_embedded_hint")
+                .with_text_style(UiTextStyle::body(palette.tokens().text_muted))
+                .with_layout(UiLayout::fit_content()),
             );
         }
     }

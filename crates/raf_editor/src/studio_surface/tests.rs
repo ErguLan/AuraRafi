@@ -439,7 +439,7 @@ fn hub_create_name_field_uses_the_ai_sparkle() {
     let serialized = format!("{:?}", surface.root);
 
     assert!(serialized.contains("hub.create.name-sparkle"));
-    assert!(serialized.contains("editor.hub.sparkle"));
+    assert!(serialized.contains("editor.hub.sparkle-rainbow"));
 }
 
 #[test]

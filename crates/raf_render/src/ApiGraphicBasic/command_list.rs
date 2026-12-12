@@ -196,6 +196,18 @@ fn mix_material(hash: &mut u64, material: &MeshMaterial) {
     }
 }
 
+/// The renderer registers resources in draw order. Save the table lengths at
+/// the first alpha draw so later material permutations cannot dirty the world.
+#[derive(Clone, Copy, Debug)]
+struct OrderedStart {
+    command: usize,
+    meshes: usize,
+    textures: usize,
+    materials: usize,
+    pipeline: BasicPipelineKind,
+    receiver: bool,
+}
+
 /// Accumulator of drawing commands that represents a single frame's rendering pipeline instructions.
 #[derive(Debug, Clone)]
 pub struct BasicCommandList {    /// World-space camera position supplied by the scene producer.
@@ -220,6 +232,10 @@ pub struct BasicCommandList {    /// World-space camera position supplied by the
     /// dynamic instance data. Disable it to force a full packet rebuild while
     /// diagnosing a renderer issue.
     pub packet_reuse: bool,
+    /// Monotonic frame time in seconds for shader passes that consume time
+    /// (highlight pulse). Frame state only: never part of a material row or
+    /// the retained packet identity.
+    pub time_seconds: f32,
     /// Bounded local point/spot lights for this frame.
     pub entity_lights: crate::entity_lights_frame::EntityLightFrame,
     /// Fixed-slot baked lightmaps/probes selected for this frame. This is
@@ -241,6 +257,7 @@ pub struct BasicCommandList {    /// World-space camera position supplied by the
     material_ids: std::collections::HashMap<MeshMaterialKey, usize>,
     mesh_cacheable: Vec<bool>,
     current_pipeline: BasicPipelineKind,
+    ordered: Option<OrderedStart>,
     shadow_receiver: bool,
 }
 
@@ -270,6 +287,7 @@ impl BasicCommandList {
             local_shadow_budget_exceeded: false,
             local_shadows: None,
             packet_reuse: true,
+            time_seconds: 0.0,
             entity_lights: Default::default(),
             baked: crate::baked_lighting::BakedLightingFrame::default(),
             baked_slots: std::collections::HashMap::new(),
@@ -285,6 +303,7 @@ impl BasicCommandList {
             material_ids: std::collections::HashMap::new(),
             mesh_cacheable: Vec::with_capacity(mesh_capacity),
             current_pipeline: BasicPipelineKind::FlatColor,
+            ordered: None,
             shadow_receiver: true,
         }
     }
@@ -293,17 +312,18 @@ impl BasicCommandList {
     /// environment uniforms are intentionally excluded: they are frame
     /// uniforms and do not require rebuilding or re-uploading scene geometry.
     pub fn content_hash(&self) -> u64 {
-        self.content_hash_impl(true)
+        self.content_hash_impl(true, None)
     }
 
     /// Content hash of the retained world packet when transient overlays are
     /// composed separately. Keeps mesh transforms so non-patchable backends
     /// still rebuild when an object moves, but ignores gizmo/selection lines.
     pub fn packet_content_hash(&self) -> u64 {
-        self.content_hash_impl(false)
+        self.content_hash_impl(false, None)
     }
 
-    fn content_hash_impl(&self, include_overlays: bool) -> u64 {
+    fn content_hash_impl(&self, include_overlays: bool, ordered: Option<OrderedStart>) -> u64 {
+        let commands = &self.commands[ordered.map_or(0, |start| start.command)..];
         let mut hash = 0xcbf2_9ce4_8422_2325u64;
         let mut material_hash = 0xcbf2_9ce4_8422_2325u64;
         for material in &self.materials {
@@ -314,9 +334,9 @@ impl BasicCommandList {
         };
         let bits = |value: f32| value.to_bits() as u64;
         let command_count = if include_overlays {
-            self.commands.len()
+            commands.len()
         } else {
-            self.commands
+            commands
                 .iter()
                 .filter(|command| !is_transient_overlay(command))
                 .count()
@@ -324,11 +344,27 @@ impl BasicCommandList {
         mix(command_count as u64);
         mix(self.materials.len() as u64);
         mix(material_hash);
-        mix_layer_bindings(&mut mix, &self.terrain_layers);
-        mix_slot_declarations(&mut mix, &self.slot_declarations);
-        for command in &self.commands {
+        if let Some(start) = ordered {
+            mix(start.pipeline as u64);
+            mix(u64::from(start.receiver));
+            for texture in &self.textures {
+                mix(Arc::as_ptr(texture) as u64);
+            }
+        } else {
+            mix_layer_bindings(&mut mix, &self.terrain_layers);
+            mix_slot_declarations(&mut mix, &self.slot_declarations);
+        }
+        for (offset, command) in commands.iter().enumerate() {
             if !include_overlays && is_transient_overlay(command) {
                 continue;
+            }
+            if let Some(start) = ordered {
+                if let GraphicCommand::DrawMesh { mesh_id, .. }
+                | GraphicCommand::DrawMeshBatch { mesh_id, .. } = command
+                {
+                    mix(self.meshes.get(*mesh_id).map_or(0, |mesh| Arc::as_ptr(mesh) as u64));
+                    mix(u64::from(self.baked_slot(start.command + offset)));
+                }
             }
             match command {
                 GraphicCommand::Clear { r, g, b, a } => {
@@ -479,6 +515,9 @@ impl BasicCommandList {
                 }
             }
         }
+        if ordered.is_some() {
+            return hash;
+        }
         if let Some(shadow) = &self.shadows {
             mix(10);
             // The fitted light projection is a frame uniform handled by
@@ -529,7 +568,7 @@ impl BasicCommandList {
     /// Lines and screen-space geometry keep their full payload because they do
     /// not have a bounded instance-patch path yet.
     pub fn structure_hash(&self) -> u64 {
-        self.structure_hash_impl(true)
+        self.structure_hash_impl(true, None)
     }
 
     /// Retained world-packet identity when transient editor overlays are
@@ -537,7 +576,61 @@ impl BasicCommandList {
     /// helpers, the grid and screen-space gizmo triangles are excluded so a
     /// moving handle never invalidates the static world packet.
     pub fn packet_structure_hash(&self) -> u64 {
-        self.structure_hash_impl(false)
+        self.structure_hash_impl(false, None)
+    }
+
+    pub(crate) fn begin_ordered_draws(&mut self) {
+        if self.packet_reuse && self.commands.iter().any(|cmd| matches!(cmd,
+            GraphicCommand::DrawMesh { .. } | GraphicCommand::DrawMeshBatch { .. }
+                | GraphicCommand::DrawMeshSlot { .. }
+        )) {
+            self.ordered = Some(OrderedStart {
+                command: self.commands.len(),
+                meshes: self.meshes.len(),
+                textures: self.textures.len(),
+                materials: self.materials.len(),
+                pipeline: self.current_pipeline,
+                receiver: self.shadow_receiver,
+            });
+        }
+    }
+
+    pub(crate) fn world_commands(&self) -> &[GraphicCommand] {
+        &self.commands[..self.ordered.map_or(self.commands.len(), |start| start.command)]
+    }
+
+    pub(crate) fn world_structure_hash(&self) -> u64 {
+        self.structure_hash_impl(false, self.ordered)
+    }
+
+    pub(crate) fn world_instance_hash(&self) -> u64 {
+        self.instance_hash_for(self.world_commands())
+    }
+
+    /// Only copy command records and shared resource references. The opaque
+    /// packet owns the sky, terrain slots, lights and both shadow caster lists.
+    pub(crate) fn ordered_draws(&self) -> Option<Self> {
+        let start = self.ordered?;
+        let mut draws = Self::with_capacity(self.commands.len() - start.command + 3, 0);
+        draws.commands.push(self.commands[0].clone());
+        draws.set_pipeline(start.pipeline);
+        draws.set_shadow_receiver(start.receiver);
+        for (index, command) in self.commands.iter().enumerate().skip(start.command) {
+            if !is_transient_overlay(command) {
+                draws.set_baked_slot(draws.commands.len(), self.baked_slot(index));
+                draws.commands.push(command.clone());
+            }
+        }
+        draws.meshes.clone_from(&self.meshes);
+        draws.textures.clone_from(&self.textures);
+        draws.materials.clone_from(&self.materials);
+        Some(draws)
+    }
+
+    /// Local IDs can refer to different meshes or textures after sorting.
+    /// The retained source holds their Arcs for the lifetime of this key.
+    pub(crate) fn ordered_draw_hash(&self) -> Option<u64> {
+        self.ordered.map(|start| self.content_hash_impl(false, Some(start)))
     }
 
     /// True when this frame carries any command owned by a transient overlay.
@@ -641,10 +734,12 @@ impl BasicCommandList {
         hash
     }
 
-    fn structure_hash_impl(&self, include_overlays: bool) -> u64 {
+    fn structure_hash_impl(&self, include_overlays: bool, start: Option<OrderedStart>) -> u64 {
+        let commands = &self.commands[..start.map_or(self.commands.len(), |s| s.command)];
+        let materials = &self.materials[..start.map_or(self.materials.len(), |s| s.materials)];
         let mut hash = 0xcbf2_9ce4_8422_2325u64;
         let mut material_hash = 0xcbf2_9ce4_8422_2325u64;
-        for material in &self.materials {
+        for material in materials {
             mix_material(&mut material_hash, material);
         }
         let mut mix = |value: u64| {
@@ -652,21 +747,21 @@ impl BasicCommandList {
         };
         let bits = |value: f32| value.to_bits() as u64;
         let scene_command_count = if include_overlays {
-            self.commands.len()
+            commands.len()
         } else {
-            self.commands
+            commands
                 .iter()
                 .filter(|command| !is_transient_overlay(command))
                 .count()
         };
         mix(scene_command_count as u64);
-        mix(self.meshes.len() as u64);
-        mix(self.textures.len() as u64);
-        mix(self.materials.len() as u64);
+        mix(start.map_or(self.meshes.len(), |s| s.meshes) as u64);
+        mix(start.map_or(self.textures.len(), |s| s.textures) as u64);
+        mix(materials.len() as u64);
         mix(material_hash);
         mix_layer_bindings(&mut mix, &self.terrain_layers);
         mix_slot_declarations(&mut mix, &self.slot_declarations);
-        for command in &self.commands {
+        for command in commands {
             if !include_overlays && is_transient_overlay(command) {
                 continue;
             }
@@ -824,7 +919,17 @@ impl BasicCommandList {
             mix(u64::from(environment.settings.sun.enabled));
             mix(u64::from(environment.settings.sun.disk_visible));
             mix(bits(environment.settings.sun.angular_radius));
-            mix(bits(environment.settings.sky.haze));
+            mix(bits(environment.haze));
+            mix(bits(environment.stars_density));
+            mix(bits(environment.stars_intensity));
+            mix(bits(environment.moon_cos));
+            for value in environment.moon_direction.to_array().into_iter().chain(environment.moon.to_array()) {
+                mix(bits(value));
+            }
+            mix(u64::from(environment.settings.sky.stars_link_night));
+            if environment.settings.sky.stars_link_night {
+                mix(bits(environment.night_factor));
+            }
             mix(u64::from(environment.settings.sky.stars_enabled));
             mix(bits(environment.settings.sky.stars_density));
             mix(bits(environment.settings.sky.stars_intensity));
@@ -879,6 +984,10 @@ impl BasicCommandList {
     /// skip a GPU instance patch on idle frames while still reacting to any
     /// transform, color, batch membership or texture change.
     pub fn instance_state_hash(&self) -> u64 {
+        self.instance_hash_for(&self.commands)
+    }
+
+    fn instance_hash_for(&self, commands: &[GraphicCommand]) -> u64 {
         let mut hash = 0xcbf2_9ce4_8422_2325u64;
         let mut mix = |value: u64| {
             hash = (hash ^ value).wrapping_mul(0x0000_0100_0000_01b3);
@@ -887,7 +996,7 @@ impl BasicCommandList {
         // A bake/probe change rewrites per-instance slot bits without changing
         // the retained packet, so it must participate in the patch hash.
         mix(self.baked.gpu.revision);
-        for (command_index, command) in self.commands.iter().enumerate() {
+        for (command_index, command) in commands.iter().enumerate() {
             mix(u64::from(self.baked_slot(command_index)));
             match command {
                 GraphicCommand::DrawMesh {
@@ -1148,6 +1257,10 @@ impl BasicCommandList {
     /// Add a mesh drawing command.
     pub fn draw_mesh(&mut self, mesh_id: usize, transform: Mat4, color: [u8; 4]) {
         let instance = BasicMeshInstance { transform, color };
+        if self.ordered.is_some_and(|s| s.command == self.commands.len()) {
+            self.draw_mesh_tracked(mesh_id, transform, color, None);
+            return;
+        }
         let can_extend_batch = matches!(
             self.commands.last(),
             Some(GraphicCommand::DrawMeshBatch {
@@ -1532,6 +1645,7 @@ impl BasicCommandList {
 
     /// Clear the command list for the next frame.
     pub fn clear_commands(&mut self) {
+        self.ordered = None;
         self.commands.clear();
         self.meshes.clear();
         self.textures.clear();

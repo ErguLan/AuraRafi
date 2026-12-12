@@ -30,6 +30,13 @@ pub const SCENE_NODES: &[(&str, &str, bool)] = &[
     ("runtime-field", "Read Runtime Field", false),
     ("raycast", "Raycast AABB", false),
     ("overlap-aabb", "Overlap AABB", false),
+    ("inv-count", "Inventory Count", false),
+    ("inv-add", "Inventory Add", true),
+    ("inv-remove", "Inventory Remove", true),
+    ("inv-transfer", "Inventory Transfer", true),
+    ("inv-scan", "Inventory Scan", false),
+    ("grab-attach", "Grab Attach", true),
+    ("grab-release", "Grab Release", true),
     ("environment-get", "Get Environment", false),
     ("environment-set-number", "Set Environment Number", true),
     ("environment-set-bool", "Set Environment Bool", true),
@@ -73,6 +80,7 @@ pub const SCENE_NODES: &[(&str, &str, bool)] = &[
     ("particles-emit", "Emit Particles", true),
     ("particles-set-rate", "Set Particle Rate", true),
     ("particles-set-time-scale", "Set Particle Time Scale", true),
+    ("particles-set-tint", "Set Particle Tint", true),
     ("get-velocity", "Get Velocity", false),
     ("set-velocity", "Set Velocity", true),
     ("add-velocity", "Add Velocity", true),
@@ -184,6 +192,7 @@ pub fn create(slug: &str) -> Option<Node> {
         }
         "particles-emit" => pin("Count", K::Input, T::Int),
         "particles-set-rate" | "particles-set-time-scale" => pin("Scale", K::Input, T::Float),
+        "particles-set-tint" => pin("Tint", K::Input, T::Any),
         _ => {}
     }
     let mut property = |key: &str, value: &str| {
@@ -227,6 +236,7 @@ pub fn create(slug: &str) -> Option<Node> {
         "set-local-position" | "set-rotation" => property("value", "0,0,0"),
         "particles-emit" => property("count", "16"),
         "particles-set-rate" | "particles-set-time-scale" => property("scale", "1"),
+        "particles-set-tint" => property("tint", "255,255,255,255"),
         "send-event" => {
             property("value", "");
             property("broadcast", "false");

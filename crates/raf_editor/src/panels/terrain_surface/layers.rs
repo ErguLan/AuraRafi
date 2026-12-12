@@ -85,11 +85,7 @@ fn layer_row(
         .with_layout(UiLayout::fixed(22.0, 22.0))
         .with_style(UiStyle {
             fill: layer.preview_color,
-            border: if active {
-                tokens.accent
-            } else {
-                tokens.border
-            },
+            border: if active { tokens.accent } else { tokens.border },
             border_width: if active { 1.5 } else { 1.0 },
             text: tokens.text,
             radius: 3.0,
@@ -100,26 +96,26 @@ fn layer_row(
         format!("terrain.paint.layer.name.{}", layer.index),
         UiNodeKind::Button,
     )
-        .with_class(if active {
-            "terrain-layer terrain-layer-active"
-        } else {
-            "terrain-layer"
-        })
-        .with_layout(UiLayout::fixed(0.0, 24.0).fill_width().grow(1.0))
-        .with_text_style(UiTextStyle::button(if active {
-            tokens.text
-        } else {
-            tokens.text_muted
-        }))
-        .with_text_overflow(UiTextOverflow::Ellipsis)
-        .with_tooltip_value(layer.material.clone())
-        .with_accessibility_label_key("terrain.paint.layer")
-        .with_accessibility_selected(active)
-        .focusable()
-        .with_event(UiEventBinding::command(
-            UiEventKind::Click,
-            format!("terrain.panel.layer.{}", layer.index),
-        ));
+    .with_class(if active {
+        "terrain-layer terrain-layer-active"
+    } else {
+        "terrain-layer"
+    })
+    .with_layout(UiLayout::fixed(0.0, 24.0).fill_width().grow(1.0))
+    .with_text_style(UiTextStyle::button(if active {
+        tokens.text
+    } else {
+        tokens.text_muted
+    }))
+    .with_text_overflow(UiTextOverflow::Ellipsis)
+    .with_tooltip_value(layer.material.clone())
+    .with_accessibility_label_key("terrain.paint.layer")
+    .with_accessibility_selected(active)
+    .focusable()
+    .with_event(UiEventBinding::command(
+        UiEventKind::Click,
+        format!("terrain.panel.layer.{}", layer.index),
+    ));
     line = line.with_child(
         if let Some(key) =
             raf_assets::terrain::surface_palette::starter_layer_translation_key(&layer.material)
@@ -172,7 +168,11 @@ fn icon_toggle(
             fill: [0, 0, 0, 0],
             border: [0, 0, 0, 0],
             border_width: 0.0,
-            text: if active { tokens.accent } else { tokens.text_muted },
+            text: if active {
+                tokens.accent
+            } else {
+                tokens.text_muted
+            },
             radius: 3.0,
             opacity: 1.0,
         })
@@ -224,14 +224,13 @@ pub fn build_auto_rules(
     language: Language,
 ) -> UiNode {
     let tokens = palette.tokens();
-    let mut block = UiNode::new("terrain.paint.auto-rules", UiNodeKind::Panel).with_layout(
-        UiLayout {
+    let mut block =
+        UiNode::new("terrain.paint.auto-rules", UiNodeKind::Panel).with_layout(UiLayout {
             flow: UiFlow::Column,
             align_items: UiAlign::Stretch,
             gap: 2.0,
             ..UiLayout::fit_content().fill_width()
-        },
-    );
+        });
     block = block.with_child(
         UiNode::new("terrain.paint.auto-rules.title", UiNodeKind::Label)
             .with_text_key("terrain.paint.auto_rules")

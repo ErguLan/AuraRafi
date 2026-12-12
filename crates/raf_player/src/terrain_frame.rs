@@ -96,9 +96,7 @@ pub(crate) fn build_terrain_frame(
         let roads = node
             .roads()
             .iter()
-            .map(|road| {
-                TerrainRoad::new(road.path.clone()).with_surface_color(road.surface_color)
-            })
+            .map(|road| TerrainRoad::new(road.path.clone()).with_surface_color(road.surface_color))
             .collect::<Vec<_>>();
         let asset = TerrainAsset::new(
             node.uuid,

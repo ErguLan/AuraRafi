@@ -350,8 +350,18 @@ impl PlayerSession {
         if entities_truncated {
             variables_truncated = true;
         }
+        let bound = world.navigation().crowd_bound_agents();
+        let agents: Vec<_> = bound.iter().take(ENTITY_LIMIT).map(|entry| json!({
+            "agent": entry.agent,
+            "entity": entry.entity.to_string(),
+            "state": entry.state,
+            "speed": entry.speed,
+            "target": entry.target.map(|target| [target.x, target.z]),
+        })).collect();
         json!({
             "available": true,
+            "bound_agents": agents,
+            "bound_agent_total": bound.len(),
             "entity_count": total,
             "returned_entities": entities.len(),
             "entities_truncated": entities_truncated,
@@ -396,9 +406,9 @@ impl PlayerSession {
             .unwrap_or(60)
     }
     fn two_d(&self) -> bool {
-        self.world.as_ref().is_some_and(|world| {
-            world.project_settings().runtime.view_mode.is_2d()
-        })
+        self.world
+            .as_ref()
+            .is_some_and(|world| world.project_settings().runtime.view_mode.is_2d())
     }
     fn is_loading_failed(&self) -> bool {
         self.loading.failed || self.status.phase == RuntimePhase::Failed
@@ -626,11 +636,6 @@ impl PlayerSession {
                         }
                     }
                     let _ = sender.try_send(Preparation::Stage("runtime.loading_ui"));
-                    if let Some(path) = ui_path.as_ref() {
-                        if !root.join(path).is_file() {
-                            world.note_error(format!("ui: document not found: {}", path.display()));
-                        }
-                    }
                     let mut document = match load_ui_document(&root, ui_path) {
                         Ok(document) => document,
                         Err(errors) => {
@@ -1205,9 +1210,7 @@ impl PlayerSession {
                     "runtime.cancel" => self.control(RuntimeControl::Stop),
                     "window.drag" => self.execute_window(host, UiWindowCommand::BeginDrag),
                     "window.minimize" => self.execute_window(host, UiWindowCommand::Minimize),
-                    "window.maximize" => {
-                        self.execute_window(host, UiWindowCommand::ToggleMaximize)
-                    }
+                    "window.maximize" => self.execute_window(host, UiWindowCommand::ToggleMaximize),
                     "window.close" => self.control(RuntimeControl::Stop),
                     _ => {}
                 }
@@ -1308,9 +1311,7 @@ impl PlayerSession {
                     "runtime.cancel" => self.control(RuntimeControl::Stop),
                     "window.drag" => self.execute_window(host, UiWindowCommand::BeginDrag),
                     "window.minimize" => self.execute_window(host, UiWindowCommand::Minimize),
-                    "window.maximize" => {
-                        self.execute_window(host, UiWindowCommand::ToggleMaximize)
-                    }
+                    "window.maximize" => self.execute_window(host, UiWindowCommand::ToggleMaximize),
                     "window.close" => self.control(RuntimeControl::Stop),
                     _ => {}
                 }
@@ -1574,8 +1575,7 @@ impl PlayerSession {
                     }
                 }
                 if let Err(error) = world.emit_ui_event("ui.event", structured) {
-                    let diagnostic =
-                        RuntimeDiagnostic::error("runtime.ui_event", "runtime", error);
+                    let diagnostic = RuntimeDiagnostic::error("runtime.ui_event", "runtime", error);
                     self.logs.push(
                         diagnostic.clone(),
                         (self.status.elapsed_seconds.max(0.0) * 1000.0) as u64,
@@ -1722,8 +1722,7 @@ impl PlayerSession {
                 Err(error) => {
                     world.services_mut().effective_cursor =
                         raf_script::services::CursorCapture::Free;
-                    let diagnostic =
-                        RuntimeDiagnostic::error("runtime.cursor", "runtime", error);
+                    let diagnostic = RuntimeDiagnostic::error("runtime.cursor", "runtime", error);
                     self.logs.push(
                         diagnostic.clone(),
                         (self.status.elapsed_seconds.max(0.0) * 1000.0) as u64,
@@ -1766,8 +1765,7 @@ impl PlayerSession {
                 self.audio
                     .set_paused(self.status.phase == RuntimePhase::Paused);
                 for error in audio.into_iter().take(256) {
-                    let diagnostic =
-                        RuntimeDiagnostic::error("runtime.audio", "runtime", error);
+                    let diagnostic = RuntimeDiagnostic::error("runtime.audio", "runtime", error);
                     self.logs.push(diagnostic.clone(), at_ms);
                     if self.last_diagnostic_events.len() < 256 {
                         self.last_diagnostic_events.push(diagnostic);
@@ -2007,10 +2005,13 @@ fn load_ui_document(
         return Ok(None);
     };
     let path = root.join(path);
-    if !path.exists() {
-        return Ok(None);
-    }
-    let path = path.canonicalize().map_err(|e| vec![e.to_string()])?;
+    // Sessions reserve ui.ron even before the first interface is authored.
+    let path = match path.canonicalize() {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            && path.file_name() == Some(std::ffi::OsStr::new("ui.ron")) => return Ok(None),
+        Err(error) => return Err(vec![format!("{}: {error}", path.display())]),
+    };
     let root = root.canonicalize().map_err(|e| vec![e.to_string()])?;
     if !path.starts_with(root) {
         return Err(vec!["game UI document escapes the project".into()]);

@@ -32,6 +32,7 @@ use super::{EditorCanvasLayer, EditorComposedFrame, EditorCompositorMetrics, Edi
 /// Retained packet key for the RafUI half. The scene keeps
 /// `PRODUCT_SCENE_PACKET_KEY` (1) through `ProductFrameBuilder::default`.
 const UI_PACKET_KEY: PacketKey = PacketKey(2);
+const ORDERED_PACKET_KEY: PacketKey = PacketKey(4);
 
 pub struct NativeEditorCompositor {
     // Single-packet path used by every executor without layered support.
@@ -45,6 +46,10 @@ pub struct NativeEditorCompositor {
     scene_fingerprint: Option<SceneFingerprint>,
     scene_instance_hash: Option<u64>,
     scene_handle: Option<PacketHandle>,
+    // Camera-sorted draws share scene depth and lighting, before overlays.
+    ordered_builder: ProductFrameBuilder,
+    ordered_revision: u64,
+    ordered_packet: Option<(u64, PacketHandle)>,
     ui_builder: ProductFrameBuilder,
     ui_revision: u64,
     ui_fingerprint: Option<UiFingerprint>,
@@ -81,6 +86,9 @@ impl NativeEditorCompositor {
             scene_fingerprint: None,
             scene_instance_hash: None,
             scene_handle: None,
+            ordered_builder: ProductFrameBuilder::new(ORDERED_PACKET_KEY),
+            ordered_revision: 0,
+            ordered_packet: None,
             ui_builder: ProductFrameBuilder::new(UI_PACKET_KEY),
             ui_revision: 0,
             ui_fingerprint: None,
@@ -106,6 +114,8 @@ impl NativeEditorCompositor {
         self.scene_instance_hash = None;
         self.scene_handle = None;
         self.scene_builder.clear();
+        self.ordered_builder.clear();
+        self.ordered_packet = None;
         self.last_scene_command_debug.clear();
         self.ui_fingerprint = None;
         self.ui_handle = None;
@@ -185,6 +195,8 @@ impl NativeEditorCompositor {
         self.scene_instance_hash = None;
         self.scene_handle = None;
         self.scene_builder.clear();
+        self.ordered_builder.clear();
+        self.ordered_packet = None;
         self.last_scene_command_debug.clear();
         self.ui_fingerprint = None;
         self.ui_handle = None;
@@ -210,8 +222,8 @@ impl NativeEditorCompositor {
         self.metrics.begin_frame();
         self.metrics.layered = false;
         let clear = linear_clear(self.clear_color);
-        let patchable = device.supports_frame_instance_patches()
-            && device.supports_frame_mesh_patches();
+        let patchable =
+            device.supports_frame_instance_patches() && device.supports_frame_mesh_patches();
         for layer in ui_layers.iter_mut() {
             layer.host.refresh_paint_revision();
         }
@@ -361,9 +373,7 @@ impl NativeEditorCompositor {
             }
 
             let handle = self.handle.expect("product handle was just prepared");
-            let draw = device
-                .draw(handle, &uniforms)
-                .map_err(|error| {
+            let draw = device.draw(handle, &uniforms).map_err(|error| {
                 format!(
                     "product draw failed at {}x{}: {error}",
                     target_size[0], target_size[1]
@@ -380,14 +390,12 @@ impl NativeEditorCompositor {
         let handle = self
             .handle
             .ok_or_else(|| "compositor has no prepared product packet".to_string())?;
-        let draw = device
-            .draw(handle, &uniforms)
-            .map_err(|error| {
-                format!(
-                    "product draw failed at {}x{}: {error}",
-                    target_size[0], target_size[1]
-                )
-            })?;
+        let draw = device.draw(handle, &uniforms).map_err(|error| {
+            format!(
+                "product draw failed at {}x{}: {error}",
+                target_size[0], target_size[1]
+            )
+        })?;
         self.metrics.layer_count = 1;
         self.metrics.record_draw(draw);
 
@@ -453,6 +461,41 @@ impl NativeEditorCompositor {
         Ok(Some(handle))
     }
 
+    fn prepare_ordered_layer<B: Backend>(
+        &mut self,
+        device: &mut ProductDevice<B>,
+        frame: Option<&SceneRenderFrame>,
+    ) -> Result<Option<PacketHandle>, String> {
+        let Some((source, state)) = frame.and_then(|frame| {
+            frame.commands.ordered_draw_hash().map(|state| (frame, state))
+        }) else {
+            if let Some((_, handle)) = self.ordered_packet {
+                device.release(handle).map_err(|error| error.to_string())?;
+                self.ordered_packet = None;
+                self.ordered_builder.clear();
+            }
+            return Ok(None);
+        };
+        if let Some((previous, handle)) = self.ordered_packet {
+            if previous == state {
+                return Ok(Some(handle));
+            }
+        }
+        // No placement background or second sky. The first packet already
+        // owns the target clear and the camera viewport applies to both.
+        let sorted = SceneRenderFrame {
+            commands: source.commands.ordered_draws().expect("ordered draw boundary"),
+            stats: source.stats.clone(),
+            ..*source
+        };
+        self.ordered_revision = self.ordered_revision.wrapping_add(1).max(1);
+        self.ordered_builder.clear_geometry_keep_textures();
+        self.ordered_builder.append_scene(&sorted, self.ordered_revision)?;
+        let handle = prepare_product_packet(device, &mut self.ordered_builder, "ordered")?;
+        self.ordered_packet = Some((state, handle));
+        Ok(Some(handle))
+    }
+
     fn compose_layered<B, F>(
         &mut self,
         device: &mut ProductDevice<B>,
@@ -489,12 +532,13 @@ impl NativeEditorCompositor {
             device.info().backend,
         );
 
-        let patchable = device.supports_frame_instance_patches()
-            && device.supports_frame_mesh_patches();
+        let patchable =
+            device.supports_frame_instance_patches() && device.supports_frame_mesh_patches();
         for layer in ui_layers.iter_mut() {
             layer.host.refresh_paint_revision();
         }
         self.scene_builder.set_split_transient_overlays(true);
+        self.scene_builder.set_split_ordered_draws(patchable);
         let scene_fingerprint = SceneFingerprint::new(&canvas_layer, patchable, true);
         let ui_fingerprint = UiFingerprint::new(&ui_layers[..], target_size);
         let mut scene_changed = canvas_layer.is_some()
@@ -590,7 +634,7 @@ impl NativeEditorCompositor {
         if !scene_changed {
             if let (Some(handle), Some(layer)) = (self.scene_handle, canvas_layer.as_ref()) {
                 if let SceneFrameOutput::Scene(frame) = layer.output.as_ref() {
-                    let instance_hash = frame.commands.instance_state_hash();
+                    let instance_hash = frame.commands.world_instance_hash();
                     if self.scene_instance_hash != Some(instance_hash)
                         || device.supports_frame_mesh_patches()
                     {
@@ -659,7 +703,7 @@ impl NativeEditorCompositor {
             self.metrics.scene_packet_rebuilds = 1;
             self.scene_instance_hash = canvas_layer.as_ref().and_then(|layer| {
                 if let SceneFrameOutput::Scene(frame) = layer.output.as_ref() {
-                    Some(frame.commands.instance_state_hash())
+                    Some(frame.commands.world_instance_hash())
                 } else {
                     None
                 }
@@ -708,13 +752,30 @@ impl NativeEditorCompositor {
             self.metrics.ui_packet_rebuilds = 1;
         }
 
+        let ordered_source = canvas_layer.as_ref().and_then(|layer| {
+            let rect = layer.target_rect.normalized(target_size);
+            match layer.output.as_ref() {
+                SceneFrameOutput::Scene(frame) if patchable && rect[2] > 0.0 && rect[3] > 0.0 => {
+                    Some(frame.as_ref())
+                }
+                _ => None,
+            }
+        });
+        let ordered_started = Instant::now();
+        let previous_ordered = self.ordered_revision;
+        let ordered_handle = self.prepare_ordered_layer(device, ordered_source)?;
+        let ordered_ms = ordered_started.elapsed().as_secs_f64() * 1000.0;
+        profile_prepare_ms += ordered_ms;
         let overlay_handle =
             self.prepare_overlay_layer(device, canvas_layer.as_ref(), target_size, clear)?;
-        let mut handles = Vec::with_capacity(3);
+        let mut handles = Vec::with_capacity(4);
         if canvas_layer.is_some() {
             if let Some(handle) = self.scene_handle {
                 handles.push(handle);
             }
+        }
+        if let Some(handle) = ordered_handle {
+            handles.push(handle);
         }
         if let Some(handle) = overlay_handle {
             handles.push(handle);
@@ -739,20 +800,20 @@ impl NativeEditorCompositor {
         }
 
         let draw_started = Instant::now();
-        let draw = device
-            .draw_layers(&handles, &uniforms)
-            .map_err(|error| {
-                format!(
-                    "product draw failed at {}x{}: {error}",
-                    target_size[0], target_size[1]
-                )
-            })?;
+        let draw = device.draw_layers(&handles, &uniforms).map_err(|error| {
+            format!(
+                "product draw failed at {}x{}: {error}",
+                target_size[0], target_size[1]
+            )
+        })?;
         profile_draw_ms += draw_started.elapsed().as_secs_f64() * 1000.0;
         self.metrics.record_draw(draw);
         if profile {
             tracing::info!(
                 scene_changed,
                 ui_changed,
+                ordered_changed = previous_ordered != self.ordered_revision,
+                ordered_ms,
                 overlay = overlay_handle.is_some(),
                 layers = handles.len(),
                 ui_ms = profile_ui_ms,
@@ -1110,7 +1171,7 @@ impl CanvasFingerprint {
             SceneFrameOutput::Scene(frame) => Self::Scene {
                 content: if split_transient_overlays {
                     if frame.commands.packet_reuse && patchable {
-                        frame.commands.packet_structure_hash()
+                        frame.commands.world_structure_hash()
                     } else {
                         frame.commands.packet_content_hash()
                     }
@@ -1407,6 +1468,48 @@ mod tests {
                 key.to_string()
             })
             .expect("composition")
+    }
+
+    #[test]
+    fn alpha_sort_replaces_only_ordered_draws_and_preserves_receiver_and_bake() {
+        let size = [320, 200];
+        let canvas = retained_canvas(size);
+        let SceneFrameOutput::Scene(source) = canvas.as_ref() else { unreachable!() };
+        let sorted = |order: [f32; 2]| {
+            let mut frame = source.as_ref().clone();
+            let list = &mut frame.commands;
+            list.set_pipeline(BasicPipelineKind::PbrLitTwoSided);
+            list.set_shadow_receiver(false);
+            list.begin_ordered_draws();
+            list.draw_grid(0., 1., false);
+            for z in order {
+                let index = list.draw_mesh_tracked(
+                    0, Mat4::from_translation(Vec3::Z * z), [255, 255, 255, 120], None,
+                );
+                list.set_baked_slot(index, z as u32);
+            }
+            let alpha = list.ordered_draws().unwrap();
+            assert!(matches!(alpha.commands()[1], GraphicCommand::SetPipeline(BasicPipelineKind::PbrLitTwoSided)));
+            assert!(matches!(alpha.commands()[2], GraphicCommand::SetShadowReceiver(false)));
+            assert_eq!(alpha.baked_slot(3), order[0] as u32);
+            assert_eq!(alpha.baked_slot(4), order[1] as u32);
+            assert!(!alpha.has_transient_overlays());
+            Arc::new(SceneFrameOutput::Scene(Arc::new(frame)))
+        };
+        let (mut device, state) = open_probe(true);
+        let mut ui = ui_host();
+        let mut compositor = NativeEditorCompositor::empty([9, 9, 10, 255]);
+        for order in [[2., 1.], [1., 2.], [1., 2.]] {
+            compose(&mut compositor, &mut device, Some(sorted(order)), &mut ui, size);
+        }
+        let state = state.borrow();
+        let [first, moved, idle] = state.draws.as_slice() else { panic!("expected three frames") };
+        assert_eq!(first.len(), 4);
+        assert_eq!(first[0], moved[0]);
+        assert_ne!(first[1], moved[1]);
+        assert_eq!(first[2..], moved[2..]);
+        assert_eq!(moved, idle);
+        assert_eq!(state.uploads, 5);
     }
 
     #[test]

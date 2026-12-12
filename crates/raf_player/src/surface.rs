@@ -288,7 +288,11 @@ pub fn runtime_controls(palette: StudioUiPalette, state: &RuntimeToolbarState) -
                 "runtime.step",
                 "runtime.step",
                 26.0,
-                if paused { tokens.text } else { tokens.text_muted },
+                if paused {
+                    tokens.text
+                } else {
+                    tokens.text_muted
+                },
                 "runtime-transport",
             )
             .disabled(!paused),
@@ -337,7 +341,11 @@ pub fn runtime_controls(palette: StudioUiPalette, state: &RuntimeToolbarState) -
     root
 }
 
-fn shell_drag_region(palette: StudioUiPalette, view: &RuntimeShellView<'_>, show_phase: bool) -> UiNode {
+fn shell_drag_region(
+    palette: StudioUiPalette,
+    view: &RuntimeShellView<'_>,
+    show_phase: bool,
+) -> UiNode {
     let tokens = palette.tokens();
     let mut drag = UiNode::new("runtime.shell.drag", UiNodeKind::Panel)
         .with_layout(UiLayout {
@@ -604,22 +612,25 @@ fn window_controls(palette: StudioUiPalette) -> UiNode {
                 .with_accessibility_role(UiAccessibilityRole::Button)
                 .focusable()
                 .with_child(
-                    UiNode::new(format!("runtime.shell.window.{id}.content"), UiNodeKind::Panel)
-                        .with_layout(UiLayout {
-                            flow: UiFlow::Row,
-                            justify_content: UiJustify::Center,
-                            align_items: UiAlign::Center,
-                            ..UiLayout::fill(UiFlow::Row)
-                        })
-                        .with_child(
-                            UiNode::new(
-                                format!("runtime.shell.window.{id}.glyph"),
-                                UiNodeKind::Label,
-                            )
-                            .with_text_value(glyph)
-                            .with_text_style(UiTextStyle::button(color))
-                            .with_layout(UiLayout::fit_content()),
-                        ),
+                    UiNode::new(
+                        format!("runtime.shell.window.{id}.content"),
+                        UiNodeKind::Panel,
+                    )
+                    .with_layout(UiLayout {
+                        flow: UiFlow::Row,
+                        justify_content: UiJustify::Center,
+                        align_items: UiAlign::Center,
+                        ..UiLayout::fill(UiFlow::Row)
+                    })
+                    .with_child(
+                        UiNode::new(
+                            format!("runtime.shell.window.{id}.glyph"),
+                            UiNodeKind::Label,
+                        )
+                        .with_text_value(glyph)
+                        .with_text_style(UiTextStyle::button(color))
+                        .with_layout(UiLayout::fit_content()),
+                    ),
                 )
                 .with_event(UiEventBinding::command(UiEventKind::Click, command)),
         );
@@ -705,16 +716,15 @@ fn full_shell(palette: StudioUiPalette, view: &RuntimeShellView<'_>, width: f32)
                     )
                     .disabled(!matches!(
                         view.phase,
-                        Some(
-                            RuntimePhase::Running
-                                | RuntimePhase::Paused
-                                | RuntimePhase::Failed
-                        )
+                        Some(RuntimePhase::Running | RuntimePhase::Paused | RuntimePhase::Failed)
                     ))
                     .with_hidden(matches!(
                         view.phase,
-                        Some(RuntimePhase::Preparing | RuntimePhase::Stopping | RuntimePhase::Stopped)
-                            | None
+                        Some(
+                            RuntimePhase::Preparing
+                                | RuntimePhase::Stopping
+                                | RuntimePhase::Stopped
+                        ) | None
                     )),
                 );
             transport
@@ -974,10 +984,14 @@ fn log_row(palette: StudioUiPalette, entry: &RuntimeLogEntry, index: usize) -> U
         raf_runtime::wire::RuntimeDiagnosticSeverity::Warning => tokens.warning,
         raf_runtime::wire::RuntimeDiagnosticSeverity::Error => tokens.danger,
     };
-    let message = entry.detail.as_deref().filter(|detail| !detail.is_empty()).map_or_else(
-        || entry.message.clone(),
-        |detail| format!("{} · {detail}", entry.message),
-    );
+    let message = entry
+        .detail
+        .as_deref()
+        .filter(|detail| !detail.is_empty())
+        .map_or_else(
+            || entry.message.clone(),
+            |detail| format!("{} · {detail}", entry.message),
+        );
     UiNode::new(format!("runtime.console.row.{index}"), UiNodeKind::Panel)
         .with_class("runtime-log-row")
         .with_layout(UiLayout {
@@ -1065,12 +1079,10 @@ fn console_header(palette: StudioUiPalette, view: &RuntimeShellView<'_>) -> UiNo
     }
     header = header
         .with_child(
-            UiNode::new("runtime.console.header.spacer", UiNodeKind::Panel).with_layout(
-                UiLayout {
-                    grow: 1.0,
-                    ..UiLayout::fill(UiFlow::None)
-                },
-            ),
+            UiNode::new("runtime.console.header.spacer", UiNodeKind::Panel).with_layout(UiLayout {
+                grow: 1.0,
+                ..UiLayout::fill(UiFlow::None)
+            }),
         )
         .with_child(icon_button(
             "runtime.console.clear",
@@ -1111,20 +1123,24 @@ fn console_header(palette: StudioUiPalette, view: &RuntimeShellView<'_>) -> UiNo
     header
 }
 
-fn console_open(palette: StudioUiPalette, view: &RuntimeShellView<'_>, width: f32, height: f32) -> UiNode {
+fn console_open(
+    palette: StudioUiPalette,
+    view: &RuntimeShellView<'_>,
+    width: f32,
+    height: f32,
+) -> UiNode {
     let tokens = palette.tokens();
     let drawer_height = (height * 0.34).clamp(150.0, 280.0);
-    let mut entries = UiNode::scroll_view(
-        "runtime.console.entries",
-        raf_ui::UiScrollAxis::Vertical,
-    )
-    .with_layout(UiLayout {
-        flow: UiFlow::Column,
-        padding: UiSpacing::xy(6.0, 4.0),
-        gap: 1.0,
-        overflow: raf_ui::UiOverflow::ScrollY,
-        ..UiLayout::fill(UiFlow::Column)
-    });
+    let mut entries =
+        UiNode::scroll_view("runtime.console.entries", raf_ui::UiScrollAxis::Vertical).with_layout(
+            UiLayout {
+                flow: UiFlow::Column,
+                padding: UiSpacing::xy(6.0, 4.0),
+                gap: 1.0,
+                overflow: raf_ui::UiOverflow::ScrollY,
+                ..UiLayout::fill(UiFlow::Column)
+            },
+        );
     if view.entries.is_empty() {
         entries = entries.with_child(
             UiNode::new("runtime.console.empty", UiNodeKind::Label)
@@ -1184,7 +1200,12 @@ fn console_open(palette: StudioUiPalette, view: &RuntimeShellView<'_>, width: f3
         .with_child(entries)
 }
 
-fn console_strip(palette: StudioUiPalette, view: &RuntimeShellView<'_>, width: f32, height: f32) -> UiNode {
+fn console_strip(
+    palette: StudioUiPalette,
+    view: &RuntimeShellView<'_>,
+    width: f32,
+    height: f32,
+) -> UiNode {
     let tokens = palette.tokens();
     let latest = view.entries.last();
     let summary = latest.map_or_else(
@@ -1214,15 +1235,14 @@ fn console_strip(palette: StudioUiPalette, view: &RuntimeShellView<'_>, width: f
             opacity: 1.0,
         })
         .with_child({
-            let mut blocker =
-                UiNode::new("runtime.console.strip.input-blocker", UiNodeKind::Panel)
-                    .with_layout(UiLayout::absolute(UiRect::new(
-                        0.0,
-                        0.0,
-                        width,
-                        CONSOLE_STRIP_HEIGHT,
-                    )))
-                    .with_style(UiStyle::transparent());
+            let mut blocker = UiNode::new("runtime.console.strip.input-blocker", UiNodeKind::Panel)
+                .with_layout(UiLayout::absolute(UiRect::new(
+                    0.0,
+                    0.0,
+                    width,
+                    CONSOLE_STRIP_HEIGHT,
+                )))
+                .with_style(UiStyle::transparent());
             blocker.interactive = true;
             blocker
         })
@@ -1240,10 +1260,7 @@ fn console_strip(palette: StudioUiPalette, view: &RuntimeShellView<'_>, width: f
         )
         .with_child(text_label(
             "runtime.console.strip.counts",
-            format!(
-                "{} / {}",
-                view.error_count, view.total_entries
-            ),
+            format!("{} / {}", view.error_count, view.total_entries),
             mono_style(if view.error_count > 0 {
                 tokens.danger
             } else {
@@ -1415,9 +1432,7 @@ pub fn player_surface(
                 )
                 .with_child(
                     UiNode::new("runtime.player.debug.values", UiNodeKind::Label)
-                        .with_layout(
-                            UiLayout::fixed(0.0, 18.0).with_width_mode(UiSizeMode::Fill),
-                        )
+                        .with_layout(UiLayout::fixed(0.0, 18.0).with_width_mode(UiSizeMode::Fill))
                         .with_text_value(text)
                         .with_text_overflow(UiTextOverflow::Ellipsis)
                         .with_text_style(mono_style(tokens.text)),
@@ -1450,9 +1465,7 @@ pub fn player_surface(
                     UiNode::new("runtime.player.no-camera.text", UiNodeKind::Label)
                         .with_text_key("runtime.no_camera")
                         .with_text_overflow(UiTextOverflow::Wrap)
-                        .with_layout(
-                            UiLayout::fixed(0.0, 86.0).with_width_mode(UiSizeMode::Fill),
-                        )
+                        .with_layout(UiLayout::fixed(0.0, 86.0).with_width_mode(UiSizeMode::Fill))
                         .with_text_style(UiTextStyle::body(tokens.text_muted)),
                 ),
         );
@@ -1625,9 +1638,17 @@ mod tests {
     #[test]
     fn transport_has_one_primary_control_in_the_same_slot() {
         for (phase, icon, command) in [
-            (Some(RuntimePhase::Running), UiIconId::Pause, "runtime.pause"),
+            (
+                Some(RuntimePhase::Running),
+                UiIconId::Pause,
+                "runtime.pause",
+            ),
             (Some(RuntimePhase::Paused), UiIconId::Play, "runtime.resume"),
-            (Some(RuntimePhase::Preparing), UiIconId::Stop, "runtime.stop"),
+            (
+                Some(RuntimePhase::Preparing),
+                UiIconId::Stop,
+                "runtime.stop",
+            ),
         ] {
             let root = runtime_controls(
                 StudioUiPalette::IndustrialDark,
@@ -1643,7 +1664,10 @@ mod tests {
             assert!(primary.event_handlers.iter().any(|binding| {
                 matches!(&binding.action, raf_ui::UiAction::Command { name } if name == command)
             }));
-            assert!(!root.children.iter().any(|node| node.id == "runtime.control.pause"));
+            assert!(!root
+                .children
+                .iter()
+                .any(|node| node.id == "runtime.control.pause"));
         }
     }
 

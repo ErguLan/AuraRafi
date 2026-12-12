@@ -171,11 +171,7 @@ mod tests {
 
     fn perspective() -> Mat4 {
         Mat4::perspective_rh(60f32.to_radians(), 1.0, 0.1, 1000.0)
-            * Mat4::look_at_rh(
-                Vec3::new(0.0, 10.0, 10.0),
-                Vec3::ZERO,
-                Vec3::Y,
-            )
+            * Mat4::look_at_rh(Vec3::new(0.0, 10.0, 10.0), Vec3::ZERO, Vec3::Y)
     }
 
     #[test]
@@ -188,7 +184,10 @@ mod tests {
 
     #[test]
     fn points_behind_the_camera_are_rejected() {
-        assert!(project_to_viewport(perspective(), Vec3::new(0.0, 10.0, 40.0), [800.0, 600.0]).is_none());
+        assert!(
+            project_to_viewport(perspective(), Vec3::new(0.0, 10.0, 40.0), [800.0, 600.0])
+                .is_none()
+        );
     }
 
     #[test]

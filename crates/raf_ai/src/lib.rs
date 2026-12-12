@@ -16,6 +16,7 @@
 
 pub mod agent_history;
 pub mod agent_runtime;
+pub mod model_generation;
 pub mod asset_gen;
 pub mod chat;
 pub mod chat_media;

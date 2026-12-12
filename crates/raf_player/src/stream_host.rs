@@ -12,9 +12,7 @@ use raf_core::InputSnapshot;
 use raf_net::input::InputTracker;
 use raf_net::protocol::bye_reason;
 use raf_net::{epoch_millis, StreamConfig, StreamMessage, StreamPeer, StreamServer, VideoFrame};
-use raf_render::api_graphic_basic::ui_surface::{
-    NativeUiInputBridge, NativeUiWindowHost,
-};
+use raf_render::api_graphic_basic::ui_surface::{NativeUiInputBridge, NativeUiWindowHost};
 use raf_render::api_graphic_basic::NativeEditorCompositor;
 use raf_runtime::manifest::RuntimeManifest;
 use serde::Serialize;

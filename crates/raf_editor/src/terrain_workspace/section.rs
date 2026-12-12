@@ -71,7 +71,10 @@ mod tests {
     #[test]
     fn sections_are_unique_and_parseable() {
         for section in TerrainPanelSection::ALL {
-            assert_eq!(TerrainPanelSection::from_slug(section.slug()), Some(section));
+            assert_eq!(
+                TerrainPanelSection::from_slug(section.slug()),
+                Some(section)
+            );
         }
     }
 }

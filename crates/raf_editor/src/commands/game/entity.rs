@@ -232,12 +232,13 @@ fn apply_scene_components(
             }
         }
         let wind_area = value.get("wind_area_m2");
-        let mut body: RigidBody = if let Some(area) = wind_area.filter(|_| {
-            value.as_object().is_some_and(|body| body.len() == 1)
-        }) {
+        let mut body: RigidBody = if let Some(area) =
+            wind_area.filter(|_| value.as_object().is_some_and(|body| body.len() == 1))
+        {
             RigidBody {
-                wind_area_m2: serde_json::from_value(area.clone())
-                    .map_err(|error| format!("{label}.rigid_body.wind_area_m2 is invalid: {error}"))?,
+                wind_area_m2: serde_json::from_value(area.clone()).map_err(|error| {
+                    format!("{label}.rigid_body.wind_area_m2 is invalid: {error}")
+                })?,
                 ..node.rigid_body.clone()
             }
         } else {
@@ -313,6 +314,28 @@ fn apply_scene_components(
         }
     }
     apply_mesh_asset_component(command, node, label)?;
+    if let Some(value) =
+        structured_or_json_value(command, "mesh_recipe", &format!("{label}.mesh_recipe"))?
+    {
+        if node.mesh_asset.is_some() || node.is_folder {
+            return Err(format!("{label}.mesh_recipe requires a non-folder without an imported mesh; clear mesh_asset explicitly first."));
+        }
+        let recipe: raf_core::scene::editable::procedural::MeshRecipe =
+            serde_json::from_value(value)
+                .map_err(|error| format!("{label}.mesh_recipe is invalid: {error}"))?;
+        let previous = node.editable_mesh.as_ref().map_or(0, |m| m.revision);
+        let mut mesh = recipe.generate()?;
+        mesh.revision = previous.wrapping_add(1).max(1);
+        node.editable_mesh = Some(mesh);
+    }
+    let slots=structured_or_json_value(command,"material_slots",label)?;
+    let face_materials=structured_or_json_value(command,"face_materials",label)?;
+    if slots.is_some()||face_materials.is_some(){
+        let mesh=node.editable_mesh.as_mut().ok_or("mesh.editable_required")?;
+        if let Some(value)=slots {mesh.material_slots=serde_json::from_value(value).map_err(|_|"mesh.materials.invalid_assignment")?;}
+        if let Some(value)=face_materials {mesh.face_materials=serde_json::from_value(value).map_err(|_|"mesh.materials.invalid_assignment")?;}
+        mesh.validate()?;mesh.touch();
+    }
     let surface_value = if let Some(value) = command.structured_arg("surface") {
         Some(value.clone())
     } else {
@@ -1340,6 +1363,9 @@ pub(super) fn update_entity(
     node.variables = staged_components.variables;
     node.vehicle = staged_components.vehicle;
     node.physics_joints = staged_components.physics_joints;
+    node.editable_mesh = staged_components.editable_mesh;
+    node.mesh_asset = staged_components.mesh_asset;
+    node.skin = staged_components.skin;
     if let Some(animation) = animation {
         node.animation = animation.rig;
         node.animation_asset = animation.asset;

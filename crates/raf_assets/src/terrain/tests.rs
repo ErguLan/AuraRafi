@@ -22,9 +22,7 @@ use super::io::{
     height_page_path, layer_page_path, read_height_page, read_layer_page, write_height_page,
     write_layer_page,
 };
-use super::manifest::{
-    TerrainManifest, TerrainManifestError, TERRAIN_MANIFEST_SCHEMA_VERSION,
-};
+use super::manifest::{TerrainManifest, TerrainManifestError, TERRAIN_MANIFEST_SCHEMA_VERSION};
 use super::page::{
     checksum32, TerrainHeightPage, TerrainLayerPage, TerrainPageBuilder, TerrainPageError,
     TERRAIN_HEIGHT_PAGE_MAGIC, TERRAIN_LAYER_PAGE_MAGIC, TERRAIN_PAGE_FORMAT_VERSION,
@@ -33,13 +31,13 @@ use super::preview::render_and_cache_preview;
 use super::regions::{
     merge_regions, move_region, resize_region, split_region_at, split_region_by_points,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use super::stream::NativeTerrainPageSource;
 use super::stream::{
     lod_for_distance, lod_with_hysteresis, ChunkBounds, SyncTerrainPageSource, TerrainPageData,
     TerrainPageKey, TerrainPageLoader, TerrainPageSource, TerrainStreamEvent, TerrainStreamer,
     TerrainStreamerConfig,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use super::stream::NativeTerrainPageSource;
 
 fn sample_manifest() -> TerrainManifest {
     TerrainManifest {
@@ -96,10 +94,7 @@ fn sample_manifest() -> TerrainManifest {
 }
 
 fn temp_dir(label: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!(
-        "raf-terrain-{label}-{}",
-        uuid::Uuid::new_v4()
-    ));
+    let path = std::env::temp_dir().join(format!("raf-terrain-{label}-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&path).expect("temp directory");
     path
 }
@@ -228,6 +223,20 @@ fn page_checksum_is_fnv1a_of_payload() {
 }
 
 #[test]
+fn flat_authoring_page_is_uniform_at_the_base_height() {
+    let builder = TerrainPageBuilder::new(sample_manifest()).expect("builder");
+    let page = builder
+        .build_flat_height_page(ChunkCoord::new(0, 0), 0)
+        .expect("flat page");
+    let first = *page.heights.first().expect("height");
+    assert!(page.heights.iter().all(|height| *height == first));
+    let field = page.to_height_field().expect("field");
+    let center = field.sample_surface(20.5, 30.5);
+    assert!((center.height_m - field.base_height_m()).abs() < 0.01);
+    assert!(center.slope_degrees < 0.01);
+}
+
+#[test]
 fn neighboring_pages_share_edge_samples() {
     let builder = TerrainPageBuilder::new(sample_manifest()).expect("builder");
     let left = builder
@@ -250,7 +259,13 @@ fn neighboring_pages_share_edge_samples() {
 #[test]
 fn lod_pages_keep_chunk_footprint() {
     let builder = TerrainPageBuilder::new(sample_manifest()).expect("builder");
-    let expected = [(0u8, 65usize, 1.0f32), (1, 33, 2.0), (2, 17, 4.0), (3, 9, 8.0), (4, 5, 16.0)];
+    let expected = [
+        (0u8, 65usize, 1.0f32),
+        (1, 33, 2.0),
+        (2, 17, 4.0),
+        (3, 9, 8.0),
+        (4, 5, 16.0),
+    ];
     for (lod, samples, step) in expected {
         let page = builder
             .build_height_page(ChunkCoord::new(1, 1), lod)
@@ -420,7 +435,10 @@ fn streamer_loads_ring_and_tracks_stats() {
         ChunkCoord::new(0, 1),
         ChunkCoord::new(1, 1),
     ] {
-        assert!(streamer.resident_page_key(chunk).is_some(), "chunk {chunk:?}");
+        assert!(
+            streamer.resident_page_key(chunk).is_some(),
+            "chunk {chunk:?}"
+        );
     }
 }
 
@@ -514,7 +532,13 @@ fn native_worker_source_delivers_pages() {
     }
     assert_eq!(loaded, 1);
     assert_eq!(streamer.stats().resident_pages, 1);
-    assert_eq!(streamer.resident_page_key(ChunkCoord::new(0, 0)).unwrap().lod, 0);
+    assert_eq!(
+        streamer
+            .resident_page_key(ChunkCoord::new(0, 0))
+            .unwrap()
+            .lod,
+        0
+    );
 }
 
 #[test]
@@ -534,7 +558,9 @@ fn streamer_configuration_is_validated() {
 fn disk_cache_roundtrips_height_and_layer_pages_with_checksums() {
     let builder = TerrainPageBuilder::new(sample_manifest()).expect("builder");
     let key = TerrainPageKey::new(ChunkCoord::new(0, 0), 0);
-    let height = builder.build_height_page(key.chunk, key.lod).expect("height");
+    let height = builder
+        .build_height_page(key.chunk, key.lod)
+        .expect("height");
     let layer = builder.build_layer_page(key.chunk, key.lod).expect("layer");
     let dir = temp_dir("disk-cache");
     let disk = TerrainPageDisk::new(&dir, TerrainDiskConfig::default());
@@ -548,16 +574,28 @@ fn disk_cache_roundtrips_height_and_layer_pages_with_checksums() {
 
     let stored = disk.store_layer(&layer).expect("store layer");
     assert!(stored > 0);
-    assert_eq!(&*disk.try_read_layer(key).expect("layer hit").unwrap(), &layer);
+    assert_eq!(
+        &*disk.try_read_layer(key).expect("layer hit").unwrap(),
+        &layer
+    );
     assert!(disk.stats().cached_pages() >= 2);
     assert!(disk.stats().bytes_written > 0);
 
     let fresh = TerrainPageDisk::new(&dir, TerrainDiskConfig::default());
-    assert_eq!(&*fresh.try_read_height(key).expect("fresh").unwrap(), &height);
+    assert_eq!(
+        &*fresh.try_read_height(key).expect("fresh").unwrap(),
+        &height
+    );
     assert_eq!(&*fresh.try_read_layer(key).expect("fresh").unwrap(), &layer);
     assert!(fresh.stats().bytes_read > 0);
-    assert_eq!(read_baked_height_page(&dir, key.chunk, key.lod).unwrap(), height);
-    assert_eq!(read_baked_layer_page(&dir, key.chunk, key.lod).unwrap(), layer);
+    assert_eq!(
+        read_baked_height_page(&dir, key.chunk, key.lod).unwrap(),
+        height
+    );
+    assert_eq!(
+        read_baked_layer_page(&dir, key.chunk, key.lod).unwrap(),
+        layer
+    );
 
     let height_path = disk.height_path(key);
     let mut bytes = fs::read(&height_path).unwrap();
@@ -616,10 +654,14 @@ fn sculpt_operations_are_bounded_and_deterministic() {
     assert_eq!(a, b, "sculpt must be deterministic");
     let index = (page.halo as usize + 32) * page.grid() + page.halo as usize + 32;
     assert!(a.heights[index] > page.heights[index]);
-    let before = a.height_m_at(page.halo as usize + 32, page.halo as usize + 32).unwrap();
+    let before = a
+        .height_m_at(page.halo as usize + 32, page.halo as usize + 32)
+        .unwrap();
     let lower = TerrainSculptStroke::lower(center[0], center[1], 8.0, 1.0);
     sculpt_height_page(&mut a, &lower).expect("lower");
-    let after = a.height_m_at(page.halo as usize + 32, page.halo as usize + 32).unwrap();
+    let after = a
+        .height_m_at(page.halo as usize + 32, page.halo as usize + 32)
+        .unwrap();
     assert!((before - after - 1.0).abs() < 0.02);
 
     let smooth = TerrainSculptStroke::smooth(center[0], center[1], 16.0, 0.5);
@@ -630,7 +672,11 @@ fn sculpt_operations_are_bounded_and_deterministic() {
     assert_eq!(c, d);
     let flatten = TerrainSculptStroke::flatten(center[0], center[1], 16.0, 4.0, 0.75);
     sculpt_height_page(&mut c, &flatten).expect("flatten");
-    assert!(c.height_m_at(page.halo as usize + 32, page.halo as usize + 32).unwrap() > 0.0);
+    assert!(
+        c.height_m_at(page.halo as usize + 32, page.halo as usize + 32)
+            .unwrap()
+            > 0.0
+    );
 
     let mut invalid = raise;
     invalid.radius_m = 0.0;
@@ -647,13 +693,17 @@ fn paint_weights_are_normalized_and_persist_atomically() {
     let mut page = builder
         .build_layer_page(ChunkCoord::new(0, 0), 0)
         .expect("layer");
-    let before = page.weights_at(page.halo as usize + 32, page.halo as usize + 32).unwrap();
+    let before = page
+        .weights_at(page.halo as usize + 32, page.halo as usize + 32)
+        .unwrap();
     let mut a = page.clone();
     let mut b = page.clone();
     assert!(paint_layer_page(&mut a, 32.0, 32.0, 8.0, 1, 0.8).expect("paint") > 0);
     assert!(paint_layer_page(&mut b, 32.0, 32.0, 8.0, 1, 0.8).expect("paint") > 0);
     assert_eq!(a, b, "paint must be deterministic");
-    let after = a.weights_at(page.halo as usize + 32, page.halo as usize + 32).unwrap();
+    let after = a
+        .weights_at(page.halo as usize + 32, page.halo as usize + 32)
+        .unwrap();
     assert!(after[1] > before[1]);
     assert!((after.iter().sum::<f32>() - 1.0).abs() < 1.0e-4);
     let raw = a
@@ -674,8 +724,7 @@ fn paint_weights_are_normalized_and_persist_atomically() {
     let layer_path = dir.join("paint.rtw");
     sculpt_height_page_to_path(&height_path, &mut sculpted, &stroke).expect("sculpt write");
     assert_eq!(read_height_page(&height_path).unwrap(), sculpted);
-    paint_layer_page_to_path(&layer_path, &mut page, 16.0, 16.0, 4.0, 1, 0.5)
-        .expect("paint write");
+    paint_layer_page_to_path(&layer_path, &mut page, 16.0, 16.0, 4.0, 1, 0.5).expect("paint write");
     assert_eq!(read_layer_page(&layer_path).unwrap(), page);
     let _ = fs::remove_dir_all(dir);
 }
@@ -684,7 +733,9 @@ fn paint_weights_are_normalized_and_persist_atomically() {
 fn disk_sculpt_and_paint_update_the_cache() {
     let builder = TerrainPageBuilder::new(sample_manifest()).expect("builder");
     let key = TerrainPageKey::new(ChunkCoord::new(0, 0), 0);
-    let height = builder.build_height_page(key.chunk, key.lod).expect("height");
+    let height = builder
+        .build_height_page(key.chunk, key.lod)
+        .expect("height");
     let layer = builder.build_layer_page(key.chunk, key.lod).expect("layer");
     let dir = temp_dir("disk-edit");
     let disk = TerrainPageDisk::new(&dir, TerrainDiskConfig::default());
@@ -826,7 +877,11 @@ fn empty_region_owns_no_pages_and_split_moves_ownership_without_duplication() {
     manifest.validate().unwrap();
     assert_eq!(split.created.bounds.min_x, 64.0);
     assert_eq!(manifest.region(region).unwrap().pages.len(), 1);
-    assert!(manifest.region(split.created.uuid).unwrap().pages.is_empty());
+    assert!(manifest
+        .region(split.created.uuid)
+        .unwrap()
+        .pages
+        .is_empty());
     assert_eq!(manifest.all_region_pages().count(), 1);
 
     let merge = merge_regions(&mut manifest, region, &[split.created.uuid]).unwrap();
@@ -884,7 +939,6 @@ fn preset_previews_are_real_png_files_and_deterministic() {
     let _ = fs::remove_dir_all(dir);
 }
 
-
 #[test]
 fn fill_layer_page_sets_normalized_weights_inside_bounds_only() {
     let builder = TerrainPageBuilder::new(sample_manifest()).expect("builder");
@@ -892,8 +946,8 @@ fn fill_layer_page_sets_normalized_weights_inside_bounds_only() {
         .build_layer_page(ChunkCoord::new(0, 0), 0)
         .expect("layer page");
     let untouched_index = (3 * page.grid() + 3) * page.layer_count as usize;
-    let untouched_before = page.weights[untouched_index..untouched_index + page.layer_count as usize]
-        .to_vec();
+    let untouched_before =
+        page.weights[untouched_index..untouched_index + page.layer_count as usize].to_vec();
     let bounds = TerrainRegionBounds::new(16.0, 16.0, 48.0, 32.0);
     let outcome = fill_layer_page(&mut page, 1, 1.0, Some(&bounds)).expect("fill");
     assert!(outcome.samples_evaluated > 0);
@@ -907,9 +961,12 @@ fn fill_layer_page_sets_normalized_weights_inside_bounds_only() {
     assert!((weights[1] - 1.0).abs() <= 1.0e-4, "{weights:?}");
     assert!((weights.iter().sum::<f32>() - 1.0).abs() <= 1.0e-5);
 
-    let untouched_after = page.weights[untouched_index..untouched_index + page.layer_count as usize]
-        .to_vec();
-    assert_eq!(untouched_before, untouched_after, "samples outside the fill bounds must not change");
+    let untouched_after =
+        page.weights[untouched_index..untouched_index + page.layer_count as usize].to_vec();
+    assert_eq!(
+        untouched_before, untouched_after,
+        "samples outside the fill bounds must not change"
+    );
 
     let mut repeated = builder
         .build_layer_page(ChunkCoord::new(0, 0), 0)
@@ -957,7 +1014,10 @@ fn fill_layer_page_brush_uses_a_hard_radius_and_stays_deterministic() {
         .expect("layer page");
     fill_layer_page_brush(&mut half, &stroke, 0, 0.25).expect("partial fill");
     let partial = half.weights_at(center_x, center_z).unwrap();
-    assert!((partial.iter().sum::<f32>() - 1.0).abs() <= 1.0e-5, "{partial:?}");
+    assert!(
+        (partial.iter().sum::<f32>() - 1.0).abs() <= 1.0e-5,
+        "{partial:?}"
+    );
     assert!(partial[0] < 1.0, "{partial:?}");
 }
 
@@ -974,7 +1034,12 @@ fn region_split_by_points_accepts_terrain_local_polygon_and_lasso() {
         split.created.bounds,
         TerrainRegionBounds::new(8.0, 0.0, 128.0, 128.0)
     );
-    assert_eq!(&split.created.shape, &TerrainRegionShape::Polygon { points: points.clone() });
+    assert_eq!(
+        &split.created.shape,
+        &TerrainRegionShape::Polygon {
+            points: points.clone()
+        }
+    );
     assert_eq!(
         manifest.region(split.remainder).unwrap().bounds,
         TerrainRegionBounds::new(0.0, 0.0, 8.0, 128.0)

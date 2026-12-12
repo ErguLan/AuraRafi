@@ -11,6 +11,7 @@
 //! - **HotReload**: Polling-based file watcher for live project updates
 
 pub mod agent_context;
+pub mod agent_contract;
 pub mod agent_task;
 pub mod ai;
 pub mod capabilities;

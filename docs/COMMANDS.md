@@ -1,5 +1,10 @@
 # AuraRafi Manual Commands
 
+Bounded procedural meshes, geometric face selection, geometry-only GLB export
+and optional trusted external model jobs are documented in
+[Model Authoring](MODEL_AUTHORING.md). They reuse `game.mesh`, `game.add/update`,
+World Programs and `asset.studio_generate` through the shared command kernel.
+
 ## Native UI cost inspection
 
 `Ctrl+Shift+F12` or `/ui.performance` toggles a snapshot inspector in the native
@@ -208,18 +213,51 @@ substitutes placeholder geometry.
 `action=rig` places the source hierarchy and its skinned geometry. `clip`
 selects an embedded animation by zero-based index and defaults to the first
 clip, when one exists. The command returns the placed root and the available
-clip names. In the editor, use **Assets → Place with Skeleton** and publish the
+clip names. In the editor, use **Assets → Place animatable rig** and publish the
 rig through **Animations → Save rig as asset** to create a reusable clip.
 
-`game.animation.bake` returns a sampled transform clip at 12–120 fps.
-`game.animation.retarget` returns a transform clip transferred between the local
-rest poses of two hierarchies. Both return an `animation` value that can be
+`game.animation.bake` returns sampled transform and morph keys at 12–120 fps.
+`game.animation.retarget` transfers local poses between hierarchies and matches
+mapped mesh expressions by name. Both return an `animation` value that can be
 applied through `game.update`. Bindings use explicit, one-to-one node paths.
 
 ```text
 /game.animation.bake target=Character fps=30
 /game.animation.retarget target=NewCharacter source=Character bindings=[{"source":["Hips","Foot"],"target":["Pelvis","Shoe"]}]
 ```
+
+The Animations dock can append a layer from another `.animation.json` asset and
+configure its weight, fades and override/additive mode. A layer `mask` lists
+rig-relative path prefixes, for example `[["Spine","Head"]]`. Tracks outside
+those subtrees leave their underlying pose alone. In Play, `pose_inputs` can list
+up to four numeric variables from the rig owner. Their clamped `0–1` values are
+multiplied by the layer weight and applied to its final pose. One variable can
+drive an expression. Multiple variables can drive an authored corrective.
+
+**Bones** lists the selected model's bound joints. For a rig built from scene
+entities, it lists the selected hierarchy. Set the playhead, then select
+position, rotation or scale beside a joint to insert or edit that channel.
+
+A model placed with its skeleton or morph targets exposes named expressions in
+the dock. The GLB/glTF file supplies the shapes and optional weight curves. Use
+**Expressions** to insert or edit a weight key at the playhead. For structured
+`game.update` authoring, a morph track uses `"channel":{"morph_weight":0}` and
+stores its scalar in `value[0]`. The slot addresses the placed mesh's ordered
+morph names and `game.animation.sample` returns its evaluated weights.
+
+**IK contacts** bind a tip path and 2 to 16 ancestors to the ground or an
+entity target. Choose **Bones → New contact** on a hand or foot. Enter the
+bend guide in rig space and the offset in target space as comma-separated XYZ
+values. Ground settings are the search distances above and below the tip in
+meters and minimum normal alignment. Blank fields use 0.25, 0.55, 0.55.
+The dock honors project gravity. With physics off only explicit goals run.
+Agent sampling and baking use a Y-up snapshot with solid obstacle probes.
+Baking stores the solved joint rotations. Retargeting requires bindings for
+every joint in the chain and keeps external goals in the same scene.
+
+The optional **Impact reaction** attaches a clip to a collider
+path within the rig and scales its playback by the normal contact impulse. The
+clip's fade-out controls recovery. Both features require explicit authoring.
 
 `game.add` and `game.update` also accept the scene surface and pivot contract.
 The optional `surface` object controls base-color appearance:

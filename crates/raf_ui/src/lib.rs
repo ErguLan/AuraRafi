@@ -42,7 +42,7 @@ pub use action_bar::{
 pub use components::{
     disclosure_header, dropdown_option, dropdown_trigger, editor_tab, empty_state,
     floating_action_rail, form_field, icon_button, icon_button_with_icon, inline_text_row,
-    inspector_field, numeric_field, panel_header, password_field, search_field, segmented_group,
+    inspector_field, numeric_field, panel_header, password_field, rainbow_sparkle, search_field, segmented_group,
     segmented_option, select_trigger, status_badge, technical_toolbar, thumbnail_image,
     tooltip_node, tree_row, tree_row_with_icon, UiSegmentedOption, UiSegmentedOrientation,
     UiStatusTone,
@@ -106,7 +106,7 @@ pub use text::{
     UiTextStyle,
 };
 pub use visual::{
-    UiChromeTokens, UiContentAlign, UiContentLayout, UiFocusRing, UiIconPlacement,
-    UiLinearGradient, UiShadow, UiVisual,
+    rainbow_color, rainbow_gradient, UiChromeTokens, UiContentAlign, UiContentLayout, UiFocusRing,
+    UiIconPlacement, UiLinearGradient, UiShadow, UiVisual,
 };
 pub use window::{UiResizeEdge, UiWindowCommand, UiWindowHitTest};

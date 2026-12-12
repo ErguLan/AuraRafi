@@ -51,6 +51,10 @@ pub(crate) fn hub_root_surface(palette: StudioUiPalette, model: &HubSurfaceModel
         root = root.with_child(hub_open_error_overlay(palette, model, error));
     }
 
+    if model.create_ai_confirm {
+        root = root.with_child(hub_ai_missing_overlay(palette, model));
+    }
+
     if model.opening_project.is_some() {
         root = root.with_child(hub_project_opening(palette, model));
     }
@@ -112,15 +116,17 @@ pub(crate) fn hub_topbar_surface(palette: StudioUiPalette, model: &HubSurfaceMod
             true,
             palette,
         ))
-        .with_child(hub_top_nav_button(
-            "hub.agents",
-            "agent_workspace.title",
-            "hub.agents",
-            false,
-            palette,
+        .with_child(
+            hub_top_nav_button(
+                "hub.agents",
+                "agent_workspace.title",
+                "hub.agents",
+                false,
+                palette,
+            )
+            .with_icon(UiIcon::new(UiIconId::ChevronRight).with_size(UiIconSize::Small))
+            .with_tooltip_key("agent_workspace.go_forward"),
         )
-        .with_icon(UiIcon::new(UiIconId::ChevronRight).with_size(UiIconSize::Small))
-        .with_tooltip_key("agent_workspace.go_forward"))
         .with_child(hub_top_nav_button(
             "hub.settings",
             "app.settings_menu",
@@ -311,6 +317,46 @@ pub(crate) fn hub_workspace_surface(palette: StudioUiPalette, model: &HubSurface
 
 pub(crate) fn hub_create_surface(palette: StudioUiPalette, model: &HubSurfaceModel) -> UiNode {
     let tokens = hub_tokens(palette);
+    let row_height = if model.create_with_agent {
+        HUB_CREATE_BRIEF_ROW_HEIGHT
+    } else {
+        HUB_CREATE_ROW_HEIGHT
+    };
+    let primary_field = if model.create_with_agent {
+        hub_create_brief_input(
+            palette,
+            model.create_brief_focused,
+            model.create_brief_hovered,
+        )
+    } else {
+        hub_create_name_input(
+            palette,
+            model.create_name_focused,
+            model.create_name_hovered,
+        )
+    };
+    let mut row = UiNode::new("hub.create-row", UiNodeKind::Panel)
+        .with_layout(UiLayout {
+            flow: UiFlow::Row,
+            align_items: UiAlign::Center,
+            gap: 12.0,
+            ..UiLayout::fixed(0.0, row_height)
+        })
+        .with_style(UiStyle::transparent())
+        .with_child(primary_field);
+    // Build targets Game projects. The type picker would invite an
+    // Electronics choice that the Agent contract cannot satisfy.
+    if !model.create_with_agent {
+        row = row.with_child(hub_create_type_picker(palette, model));
+    }
+    row = row
+        .with_child(hub_create_location_input(
+            palette,
+            &model.create_path,
+            model.create_path_hovered,
+        ))
+        .with_child(hub_agent_toggle(palette, model.create_with_agent))
+        .with_child(hub_create_submit(palette, model));
     let mut panel = UiNode::new("hub.create-form", UiNodeKind::Panel)
         .with_class("hub-create-form")
         .with_layout(UiLayout {
@@ -318,33 +364,16 @@ pub(crate) fn hub_create_surface(palette: StudioUiPalette, model: &HubSurfaceMod
             gap: 6.0,
             ..UiLayout::fixed(0.0, hub_create_height(model))
         })
-        .with_child(
-            UiNode::new("hub.create-row", UiNodeKind::Panel)
-                .with_layout(UiLayout {
-                    flow: UiFlow::Row,
-                    align_items: UiAlign::Center,
-                    gap: 12.0,
-                    ..UiLayout::fixed(0.0, HUB_CREATE_ROW_HEIGHT)
-                })
-                .with_style(UiStyle::transparent())
-                .with_child(hub_create_name_input(
-                    palette,
-                    model.create_name_focused,
-                    model.create_name_hovered,
-                ))
-                .with_child(hub_create_type_picker(palette, model))
-                .with_child(hub_create_location_input(
-                    palette,
-                    &model.create_path,
-                    model.create_path_hovered,
-                ))
-                .with_child(hub_agent_toggle(palette, model.create_with_agent))
-                .with_child(hub_create_submit(palette, model.create_path_is_project)),
-        );
+        .with_child(row);
     if !model.create_path_is_project {
         panel = panel.with_child(hub_create_advanced_toggle(palette, model));
         if model.create_advanced_open {
             panel = panel.with_child(hub_create_advanced_panel(palette, model));
+        }
+        if model.create_with_agent && !model.create_ai_ready {
+            panel = panel.with_child(hub_create_ai_hint(palette));
+        } else if model.create_with_agent && !model.create_ai_label.is_empty() {
+            panel = panel.with_child(hub_create_ai_model(palette, model));
         }
     }
 
@@ -403,18 +432,14 @@ fn hub_create_advanced_panel(palette: StudioUiPalette, model: &HubSurfaceModel) 
         .with_class("hub-create-advanced")
         .with_layout(UiLayout {
             flow: UiFlow::Column,
-            gap: 4.0,
-            ..UiLayout::fixed(
-                0.0,
-                if model.create_project_type == ProjectType::Game {
-                    HUB_ADVANCED_VIEW_HEIGHT
-                } else {
-                    HUB_ADVANCED_NOTE_HEIGHT
-                },
-            )
-            .with_width_mode(UiSizeMode::Fill)
+            gap: HUB_ADVANCED_GAP,
+            ..UiLayout::fixed(0.0, hub_advanced_height(model))
+                .with_width_mode(UiSizeMode::Fill)
         })
         .with_style(UiStyle::transparent());
+    if model.create_with_agent {
+        panel = panel.with_child(hub_create_project_name_row(palette, model));
+    }
     if model.create_project_type != ProjectType::Game {
         return panel.with_child(
             UiNode::new("hub.create.advanced.game-only", UiNodeKind::Label)
@@ -496,6 +521,20 @@ fn hub_create_advanced_panel(palette: StudioUiPalette, model: &HubSurfaceModel) 
     )
 }
 
+/// The Hub field owns the visible border. Without this, a focused text input
+/// also paints the renderer's default focus ring, producing a second inset
+/// outline around the input inside the larger field.
+fn hub_field_input_visual() -> raf_ui::UiVisual {
+    raf_ui::UiVisual {
+        focus_ring: Some(raf_ui::UiFocusRing {
+            width: 0.0,
+            offset: 0.0,
+            color: [0, 0, 0, 0],
+        }),
+        ..raf_ui::UiVisual::default()
+    }
+}
+
 pub(crate) fn hub_create_name_input(
     _palette: StudioUiPalette,
     focused: bool,
@@ -524,12 +563,12 @@ pub(crate) fn hub_create_name_input(
                 "hub.create.name-sparkle",
                 UiImage {
                     options: Default::default(),
-                    source: UiImageSource::new("editor.hub.sparkle"),
+                    source: UiImageSource::new("editor.hub.sparkle-rainbow"),
                     fit: UiImageFit::Contain,
                     tint: None,
                 },
             )
-            .with_layout(UiLayout::fixed(18.0, 18.0)),
+            .with_layout(UiLayout::fixed(22.0, 22.0)),
         )
         .with_child(
             UiNode::text_input(
@@ -541,6 +580,7 @@ pub(crate) fn hub_create_name_input(
                 },
             )
             .with_class("hub-name-input")
+            .with_visual(hub_field_input_visual())
             .with_layout(UiLayout {
                 grow: 1.0,
                 basis: [0.0, 52.0],
@@ -557,6 +597,219 @@ pub(crate) fn hub_create_name_input(
         field = field.with_class("hub-create-name-focused");
     }
     field
+}
+
+pub(crate) fn hub_create_brief_input(
+    _palette: StudioUiPalette,
+    focused: bool,
+    hovered: bool,
+) -> UiNode {
+    let mut field = UiNode::new("hub.create.brief-field", UiNodeKind::Panel)
+        .with_class("hub-create-name-field")
+        .with_layout(UiLayout {
+            flow: UiFlow::Row,
+            align_items: UiAlign::Center,
+            gap: 10.0,
+            padding: UiSpacing {
+                left: 14.0,
+                right: 12.0,
+                top: 10.0,
+                bottom: 10.0,
+            },
+            grow: 1.0,
+            min_size: [220.0, HUB_CREATE_BRIEF_ROW_HEIGHT],
+            basis: [0.0, HUB_CREATE_BRIEF_ROW_HEIGHT],
+            width_mode: UiSizeMode::Fill,
+            height_mode: UiSizeMode::Fixed,
+            ..UiLayout::default()
+        })
+        .with_child(
+            UiNode::image(
+                "hub.create.brief-sparkle",
+                UiImage {
+                    options: Default::default(),
+                    source: UiImageSource::new("editor.hub.sparkle-rainbow"),
+                    fit: UiImageFit::Contain,
+                    tint: None,
+                },
+            )
+            .with_layout(UiLayout::fixed(26.0, 26.0)),
+        )
+        .with_child(
+            UiNode::text_input(
+                "hub.create.brief",
+                UiTextInput {
+                    value_key: "hub.create.brief".to_string(),
+                    placeholder_key: Some("app.hub_agent_brief_placeholder".to_string()),
+                    multiline: true,
+                    max_length: HUB_CREATE_BRIEF_MAX_LENGTH,
+                    ..UiTextInput::new("hub.create.brief")
+                },
+            )
+            .with_class("hub-name-input")
+            .with_visual(hub_field_input_visual())
+            .with_layout(UiLayout {
+                grow: 1.0,
+                basis: [0.0, HUB_CREATE_BRIEF_ROW_HEIGHT - 23.0],
+                width_mode: UiSizeMode::Fill,
+                height_mode: UiSizeMode::Fixed,
+                ..UiLayout::default()
+            })
+            .with_accessibility_label_key("app.hub_agent_brief_placeholder"),
+        );
+    if hovered {
+        field = field.with_class("hub-create-name-hovered");
+    }
+    if focused {
+        field = field.with_class("hub-create-name-focused");
+    }
+    field
+}
+
+fn hub_create_project_name_row(palette: StudioUiPalette, model: &HubSurfaceModel) -> UiNode {
+    let tokens = hub_tokens(palette);
+    let mut chip = UiNode::new("hub.create.name-chip", UiNodeKind::Panel)
+        .with_class("hub-create-name-field")
+        .with_layout(UiLayout {
+            flow: UiFlow::Row,
+            align_items: UiAlign::Center,
+            gap: 8.0,
+            padding: UiSpacing::xy(10.0, 0.0),
+            grow: 1.0,
+            max_size: [440.0, 0.0],
+            height_mode: UiSizeMode::Fixed,
+            width_mode: UiSizeMode::Fill,
+            ..UiLayout::fixed(0.0, HUB_ADVANCED_NAME_HEIGHT)
+        })
+        .with_tooltip_key("app.hub_project_name_hint")
+        .with_child(
+            UiNode::image(
+                "hub.create.name-chip-sparkle",
+                UiImage {
+                    options: Default::default(),
+                    source: UiImageSource::new("editor.hub.sparkle-rainbow"),
+                    fit: UiImageFit::Contain,
+                    tint: None,
+                },
+            )
+            .with_layout(UiLayout::fixed(16.0, 16.0)),
+        )
+        .with_child(
+            UiNode::text_input(
+                "hub.create.name",
+                UiTextInput {
+                    value_key: "hub.create.name".to_string(),
+                    placeholder_key: Some(
+                        "app.hub_project_name_auto_placeholder".to_string(),
+                    ),
+                    ..UiTextInput::new("hub.create.name")
+                },
+            )
+            .with_class("hub-name-input")
+            .with_visual(hub_field_input_visual())
+            .with_layout(UiLayout {
+                grow: 1.0,
+                basis: [0.0, HUB_ADVANCED_NAME_HEIGHT],
+                width_mode: UiSizeMode::Fill,
+                height_mode: UiSizeMode::Fixed,
+                ..UiLayout::default()
+            })
+            .with_accessibility_label_key("app.hub_project_name_label"),
+        );
+    if model.create_name_hovered {
+        chip = chip.with_class("hub-create-name-hovered");
+    }
+    if model.create_name_focused {
+        chip = chip.with_class("hub-create-name-focused");
+    }
+    UiNode::new("hub.create.name-row", UiNodeKind::Panel)
+        .with_layout(UiLayout {
+            flow: UiFlow::Row,
+            align_items: UiAlign::Center,
+            gap: 10.0,
+            ..UiLayout::fixed(0.0, HUB_ADVANCED_NAME_HEIGHT).with_width_mode(UiSizeMode::Fill)
+        })
+        .with_style(UiStyle::transparent())
+        .with_child(
+            UiNode::new("hub.create.name-label", UiNodeKind::Label)
+                .with_text_key("app.hub_project_name_label")
+                .with_text_style(UiTextStyle::body(tokens.text_muted))
+                .with_text_overflow(raf_ui::UiTextOverflow::Ellipsis)
+                .with_layout(UiLayout::fixed(128.0, 28.0)),
+        )
+        .with_child(chip)
+}
+
+fn hub_create_ai_model(palette: StudioUiPalette, model: &HubSurfaceModel) -> UiNode {
+    let tokens = hub_tokens(palette);
+    UiNode::new("hub.create.ai-model", UiNodeKind::Panel)
+        .with_layout(UiLayout {
+            flow: UiFlow::Row,
+            align_items: UiAlign::Center,
+            gap: 10.0,
+            ..UiLayout::fixed(0.0, HUB_CREATE_AI_HINT_HEIGHT).with_width_mode(UiSizeMode::Fill)
+        })
+        .with_style(UiStyle::transparent())
+        .with_child(
+            UiNode::new("hub.create.ai-model.label", UiNodeKind::Label)
+                .with_text_value(model.create_ai_label.clone())
+                .with_text_style(UiTextStyle::body(tokens.text_muted))
+                .with_text_overflow(raf_ui::UiTextOverflow::Ellipsis)
+                .with_layout(UiLayout {
+                    grow: 1.0,
+                    ..UiLayout::fixed(0.0, 20.0)
+                }),
+        )
+        .with_child(
+            UiNode::new("hub.create.ai-settings", UiNodeKind::Button)
+                .with_class("hub-create-advanced-toggle")
+                .with_layout(UiLayout::fixed(140.0, 26.0))
+                .with_text_key("app.hub_configure_ai")
+                .with_text_style(UiTextStyle::button(tokens.accent))
+                .with_accessibility_label_key("app.hub_configure_ai")
+                .with_accessibility_role(raf_ui::UiAccessibilityRole::Button)
+                .focusable()
+                .with_event(UiEventBinding::command(
+                    UiEventKind::Click,
+                    "hub.create.ai-settings",
+                )),
+        )
+}
+
+fn hub_create_ai_hint(palette: StudioUiPalette) -> UiNode {
+    let tokens = hub_tokens(palette);
+    UiNode::new("hub.create.ai-hint", UiNodeKind::Panel)
+        .with_layout(UiLayout {
+            flow: UiFlow::Row,
+            align_items: UiAlign::Center,
+            gap: 10.0,
+            ..UiLayout::fixed(0.0, HUB_CREATE_AI_HINT_HEIGHT).with_width_mode(UiSizeMode::Fill)
+        })
+        .with_style(UiStyle::transparent())
+        .with_child(
+            UiNode::new("hub.create.ai-hint.label", UiNodeKind::Label)
+                .with_text_key("app.hub_ai_hint")
+                .with_text_style(UiTextStyle::body(tokens.warning))
+                .with_text_overflow(raf_ui::UiTextOverflow::Ellipsis)
+                .with_layout(UiLayout {
+                    grow: 1.0,
+                    ..UiLayout::fixed(0.0, 20.0)
+                }),
+        )
+        .with_child(
+            UiNode::new("hub.create.ai-settings", UiNodeKind::Button)
+                .with_class("hub-create-advanced-toggle")
+                .with_layout(UiLayout::fixed(140.0, 26.0))
+                .with_text_key("app.hub_configure_ai")
+                .with_text_style(UiTextStyle::button(tokens.accent))
+                .with_accessibility_label_key("app.hub_configure_ai")
+                .with_accessibility_role(raf_ui::UiAccessibilityRole::Button)
+                .focusable()
+                .with_event(UiEventBinding::command(
+                    UiEventKind::Click,
+                    "hub.create.ai-settings",
+                )),
+        )
 }
 
 pub(crate) fn hub_create_type_picker(palette: StudioUiPalette, model: &HubSurfaceModel) -> UiNode {
@@ -845,10 +1098,12 @@ pub(crate) fn hub_agent_toggle(palette: StudioUiPalette, enabled: bool) -> UiNod
     toggle
 }
 
-pub(crate) fn hub_create_submit(palette: StudioUiPalette, opens_existing: bool) -> UiNode {
+pub(crate) fn hub_create_submit(palette: StudioUiPalette, model: &HubSurfaceModel) -> UiNode {
     let tokens = hub_tokens(palette);
+    let opens_existing = model.create_path_is_project;
+    let build = !opens_existing && model.create_with_agent;
     let width = if opens_existing { 150.0 } else { 132.0 };
-    UiNode::new("hub.create.submit", UiNodeKind::Button)
+    let mut button = UiNode::new("hub.create.submit", UiNodeKind::Button)
         .with_class("hub-primary-button")
         .with_class("hub-create-submit")
         .with_layout(UiLayout {
@@ -868,6 +1123,8 @@ pub(crate) fn hub_create_submit(palette: StudioUiPalette, opens_existing: bool) 
             UiNode::new("hub.create.submit-label", UiNodeKind::Label)
                 .with_text_key(if opens_existing {
                     "app.hub_open"
+                } else if build {
+                    "app.hub_build"
                 } else {
                     "app.hub_create"
                 })
@@ -897,15 +1154,18 @@ pub(crate) fn hub_create_submit(palette: StudioUiPalette, opens_existing: bool) 
                 },
             )
             .with_layout(UiLayout::fixed(15.0, 15.0)),
-        )
-        .with_style(UiStyle {
-            fill: tokens.accent,
-            border: tokens.accent_hot,
-            text: [18, 18, 20, 255],
-            border_width: 1.0,
-            radius: 8.0,
-            opacity: 1.0,
-        })
+        );
+    if build {
+        button = button.with_tooltip_key("app.hub_build_tooltip");
+    }
+    button.with_style(UiStyle {
+        fill: tokens.accent,
+        border: tokens.accent_hot,
+        text: [18, 18, 20, 255],
+        border_width: 1.0,
+        radius: 8.0,
+        opacity: 1.0,
+    })
 }
 
 #[allow(dead_code)]

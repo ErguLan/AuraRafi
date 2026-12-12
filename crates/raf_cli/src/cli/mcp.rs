@@ -2,6 +2,7 @@
 
 mod schemas;
 
+use self::schemas::{budget_schema, mcp_semantic_tools, mcp_tool, schema};
 use crate::attached::AttachedClient;
 use crate::cli::commands::engine::HeadlessEngine;
 use crate::cli::output::clean_path_string;
@@ -10,7 +11,6 @@ use raf_core::{
     CommandEndpoint, CommandSource, EngineCommandRequest, EngineCommandResponse,
     MAX_COMMAND_FRAME_BYTES,
 };
-use self::schemas::{budget_schema, mcp_semantic_tools, mcp_tool, schema};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
@@ -145,9 +145,13 @@ impl McpHost {
     fn attach(&mut self, project: Option<&str>) -> Result<Value, String> {
         let path = match project {
             Some(value) if !value.trim().is_empty() => Path::new(value).to_path_buf(),
-            _ => crate::discovery::pick_single_live(None)
-                .map_err(|error| format!("{error} Pass an explicit project path to raf_attach."))?
-                .project_path,
+            _ => {
+                crate::discovery::pick_single_live(None)
+                    .map_err(|error| {
+                        format!("{error} Pass an explicit project path to raf_attach.")
+                    })?
+                    .project_path
+            }
         };
         if !path.is_dir() {
             return Err(format!(
@@ -249,6 +253,20 @@ fn set_mcp_mode(value: &str) -> Result<&'static str, String> {
 }
 
 pub(crate) fn mcp_command_is_mutation(name: &str) -> bool {
+    if matches!(
+        name,
+        "game.mesh"
+            | "game.mesh_asset"
+            | "game.material"
+            | "asset.studio_generate"
+            | "asset.import_source"
+            | "asset.cancel_job"
+            | "particles.generate"
+            | "particles.update"
+            | "particles.attach"
+    ) {
+        return true;
+    }
     if name.starts_with("terrain.") {
         return !matches!(
             name,
@@ -339,8 +357,8 @@ pub(crate) fn read_plan_resource(root: &Path, id: &str) -> CliResult<Value> {
     let path = root
         .join(".aura_rafi/world/plans")
         .join(format!("{id}.json"));
-    let bytes = std::fs::read(&path)
-        .map_err(|error| format!("Plan '{id}' was not found: {error}"))?;
+    let bytes =
+        std::fs::read(&path).map_err(|error| format!("Plan '{id}' was not found: {error}"))?;
     let plan = serde_json::from_slice::<Value>(&bytes)
         .map_err(|error| format!("Plan '{id}' is not valid JSON: {error}"))?;
     Ok(json!({
@@ -377,11 +395,12 @@ pub(super) fn run_mcp_stdio<H: McpCommandHost>(mut engine: H) -> CliResult<()> {
                 continue;
             }
         };
-        if let Some(response) = handle_mcp_message(&mut engine, &message) {
-            write_mcp_response(&mut writer, &response)?;
-        }
+        let response = handle_mcp_message(&mut engine, &message);
         for notification in take_mcp_notifications() {
             write_mcp_response(&mut writer, &notification)?;
+        }
+        if let Some(response) = response {
+            write_mcp_response(&mut writer, &response)?;
         }
     }
     Ok(())
@@ -404,14 +423,17 @@ fn jsonrpc_error(id: &Value, code: i64, message: impl Into<String>) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message.into()}})
 }
 
-pub(super) fn handle_mcp_message<H: McpCommandHost>(engine: &mut H, message: &Value) -> Option<Value> {
+pub(super) fn handle_mcp_message<H: McpCommandHost>(
+    engine: &mut H,
+    message: &Value,
+) -> Option<Value> {
     let id = message.get("id").cloned().unwrap_or(Value::Null);
     let method = message.get("method")?.as_str()?;
     if !message.get("id").is_some() {
         return None;
     }
     let instructions = if engine.attached() {
-        "AuraRafi attached editor surface. Inspect, preview, confirm and verify. Mutations use the live document and its real undo history. Runtime capture/state are read-only; runtime play/pause/step/stop require confirm=true and default to a bounded headless player run."
+        "AuraRafi attached editor surface. Inspect, preview, confirm and verify. Read raf://modeling for detailed model authoring, assets, face materials and source exchange. Mutations use the live document and real undo history. Runtime capture/state are read-only; runtime controls require confirmation."
     } else if engine.dynamic() {
         "AuraRafi editor surface with no project bound yet. Call raf_editors to list live projects, then raf_attach to connect one. This server never launches or opens projects automatically. Mutations use the live document and its real undo history."
     } else {
@@ -423,7 +445,7 @@ pub(super) fn handle_mcp_message<H: McpCommandHost>(engine: &mut H, message: &Va
             json!({
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {
-                    "tools": {"listChanged": false},
+                    "tools": {"listChanged": true},
                     "resources": {"subscribe": true, "listChanged": true},
                     "prompts": {"listChanged": false},
                 },
@@ -449,6 +471,7 @@ pub(super) fn handle_mcp_message<H: McpCommandHost>(engine: &mut H, message: &Va
                 {"uri": "raf://workspace", "name": "Workspace summary", "mimeType": "application/json"},
                 {"uri": "raf://performance", "name": "Performance telemetry", "mimeType": "application/json"},
                 {"uri": "raf://runtime", "name": "Runtime state", "mimeType": "application/json"},
+                {"uri":"raf://modeling","name":"Detailed model authoring","mimeType":"text/markdown"},
             ]}),
         )),
         "resources/read" => {
@@ -456,6 +479,12 @@ pub(super) fn handle_mcp_message<H: McpCommandHost>(engine: &mut H, message: &Va
                 .pointer("/params/uri")
                 .and_then(Value::as_str)
                 .unwrap_or("");
+            if uri == "raf://modeling" {
+                return Some(jsonrpc_result(
+                    &id,
+                    json!({"contents":[{"uri":uri,"mimeType":"text/markdown","text":crate::cli::integration::MODEL_GUIDE}]}),
+                ));
+            }
             if uri == "raf://performance" || uri == "raf://runtime" {
                 let (command, params) = if uri == "raf://performance" {
                     ("performance.stats", json!({"window_seconds": 10}))
@@ -487,12 +516,42 @@ pub(super) fn handle_mcp_message<H: McpCommandHost>(engine: &mut H, message: &Va
         }
         "prompts/list" => Some(jsonrpc_result(
             &id,
-            json!({"prompts": [{"name": "raf_plan_scene_change", "description": "Create a dry-run plan for a scene change before committing."}]}),
+            json!({"prompts": [{"name": "raf_plan_scene_change", "description": "Create a dry-run plan for a scene change before committing."},
+            {"name":"raf_model_authoring","description":"Inspect, model, finish and reuse detailed assets with the live editor.","arguments":[{"name":"request","description":"Object or environment brief.","required":true}]}]}),
         )),
-        "prompts/get" => Some(jsonrpc_result(
-            &id,
-            json!({"description": "Rafi scene planning prompt", "messages": [{"role": "user", "content": {"type": "text", "text": "Plan the requested AuraRafi scene change. Inspect capabilities first, preview mutations, then verify the result. Runtime capture is evidence only; runtime control requires explicit confirmation."}}]}),
-        )),
+        "prompts/get"
+            if message.pointer("/params/name").and_then(Value::as_str)
+                == Some("raf_model_authoring") =>
+        {
+            let brief = message
+                .pointer("/params/arguments/request")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if brief.is_empty() || brief.len() > 16384 {
+                return Some(jsonrpc_error(
+                    &id,
+                    -32602,
+                    "modeling.prompt.request_required",
+                ));
+            }
+            let guide=format!("{}\n\nExternal tool mapping: use the exact advertised raf_mesh_generate, raf_mesh_inspect, raf_mesh_enter, raf_mesh_revert, raf_mesh_bevel, raf_mesh_material, raf_mesh_select, raf_mesh_export, raf_assets_recommend, raf_model_import_source and raf_model_generate_external schemas. Read raf://modeling, inspect the live project, preview and confirm writes, and verify the current revision. Native tool names in the guide are conceptual mappings, never guessed callable names.\n\nRequested brief:\n{}",crate::cli::integration::MODEL_GUIDE,brief);
+            Some(jsonrpc_result(
+                &id,
+                json!({"description":"Detailed model authoring","messages":[{"role":"user","content":{"type":"text","text":guide}}]}),
+            ))
+        }
+        "prompts/get"
+            if message
+                .pointer("/params/name")
+                .and_then(Value::as_str)
+                .is_none_or(|s| s == "raf_plan_scene_change") =>
+        {
+            Some(jsonrpc_result(
+                &id,
+                json!({"description": "Rafi scene planning prompt", "messages": [{"role": "user", "content": {"type": "text", "text": "Plan the requested AuraRafi scene change. Inspect capabilities first, preview mutations, then verify the result. Runtime capture is evidence only; runtime control requires explicit confirmation."}}]}),
+            ))
+        }
+        "prompts/get" => Some(jsonrpc_error(&id, -32602, "Unknown authoring prompt.")),
         "tools/call" => handle_mcp_tool_call(engine, &id, message),
         _ => Some(jsonrpc_error(
             &id,
@@ -518,7 +577,10 @@ fn handle_mcp_tool_call<H: McpCommandHost>(
     if name == "raf_editors" {
         return Some(match engine.list_editors() {
             Ok(report) => {
-                let live = report.get("live_count").and_then(Value::as_u64).unwrap_or(0);
+                let live = report
+                    .get("live_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
                 let total = report.get("count").and_then(Value::as_u64).unwrap_or(0);
                 jsonrpc_result(
                     id,
@@ -550,6 +612,12 @@ fn handle_mcp_tool_call<H: McpCommandHost>(
                     .pointer("/project/project_path")
                     .and_then(Value::as_str)
                     .unwrap_or("");
+                queue_mcp_notification(
+                    json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}),
+                );
+                queue_mcp_notification(
+                    json!({"jsonrpc":"2.0","method":"notifications/resources/list_changed"}),
+                );
                 let text = if path.is_empty() {
                     "Attached to the live editor.".to_string()
                 } else {
@@ -586,7 +654,9 @@ fn handle_mcp_tool_call<H: McpCommandHost>(
             ));
         };
         let clean = clean_path_string(root);
-        let project = engine.resource("raf://project").unwrap_or_else(|_| json!({}));
+        let project = engine
+            .resource("raf://project")
+            .unwrap_or_else(|_| json!({}));
         return Some(jsonrpc_result(
             id,
             json!({
@@ -668,6 +738,29 @@ fn handle_mcp_tool_call<H: McpCommandHost>(
         ));
     };
     let mut arguments = arguments;
+    if let Some(action) = match name {
+        "raf_mesh_generate" => Some("generate"),
+        "raf_mesh_select" => Some("select"),
+        "raf_mesh_export" => Some("export"),
+        "raf_mesh_bevel" => Some("bevel"),
+        "raf_mesh_material" => Some("material"),
+        "raf_material_create" => Some("create"),
+        "raf_material_assign" => Some("assign"),
+        "raf_sprite_create" => Some("sprite"),
+        "raf_mesh_inspect" => Some("inspect"),
+        "raf_mesh_revert" => Some("revert"),
+        "raf_mesh_enter" => Some("enter"),
+        _ => None,
+    } {
+        if let Some(object) = arguments.as_object_mut() {
+            object.insert("action".into(), json!(action));
+        }
+    }
+    if name == "raf_model_generate_external" {
+        if let Some(object) = arguments.as_object_mut() {
+            object.insert("output_kind".into(), json!("model"));
+        }
+    }
     if name == "raf_scene_top_down_map" {
         if let Some(object) = arguments.as_object_mut() {
             object
@@ -719,7 +812,13 @@ fn handle_mcp_tool_call<H: McpCommandHost>(
         command_name.to_string()
     };
     let mode = mcp_mode();
-    if mode == "inspect" && mcp_command_is_mutation(&command_name) {
+    let mesh_read = command_name == "game.mesh"
+        && matches!(
+            arguments.get("action").and_then(Value::as_str),
+            Some("inspect" | "select")
+        );
+    let mutating = mcp_command_is_mutation(&command_name) && !mesh_read;
+    if mode == "inspect" && mutating {
         return Some(jsonrpc_error(
             id,
             -32000,
@@ -728,10 +827,7 @@ fn handle_mcp_tool_call<H: McpCommandHost>(
             ),
         ));
     }
-    if mode == "plan"
-        && mcp_command_is_mutation(&command_name)
-        && !mcp_plan_mode_allowed(&command_name)
-    {
+    if mode == "plan" && mutating && !mcp_plan_mode_allowed(&command_name) {
         return Some(jsonrpc_error(
             id,
             -32000,
@@ -844,6 +940,15 @@ pub(super) fn mcp_tool_command(name: &str) -> Option<&'static str> {
         "raf_project_snapshot" => Some("engine.context"),
         "raf_scene_outline" => Some("scene.outline"),
         "raf_scene_digest" => Some("scene.digest"),
+        "raf_mesh_generate" | "raf_mesh_select" | "raf_mesh_export" | "raf_mesh_bevel"
+        | "raf_mesh_material" | "raf_mesh_enter" | "raf_mesh_inspect" | "raf_mesh_revert" => Some("game.mesh"),
+        "raf_material_create" | "raf_material_assign" | "raf_sprite_create" => {
+            Some("game.material")
+        }
+        "raf_model_generate_external" => Some("asset.studio_generate"),
+        "raf_model_import_source" => Some("asset.import_source"),
+        "raf_asset_job_status" => Some("asset.job_status"),
+        "raf_asset_job_cancel" => Some("asset.cancel_job"),
         "raf_scene_query" => Some("scene.query"),
         "raf_scene_spatial_map" => Some("scene.spatial_map"),
         "raf_scene_overlaps" => Some("scene.overlaps"),
@@ -870,6 +975,9 @@ pub(super) fn mcp_tool_command(name: &str) -> Option<&'static str> {
         "raf_script_validate" => Some("script.validate"),
         "raf_script_run" => Some("script.run"),
         "raf_behavior_attach" => Some("behavior.attach"),
+        "raf_particles_generate" => Some("particles.generate"),
+        "raf_particles_update" => Some("particles.update"),
+        "raf_particles_add" | "raf_particles_attach" => Some("particles.attach"),
         "raf_lighting_inspect" => Some("lighting.inspect"),
         "raf_lighting_set" => Some("lighting.set"),
         "raf_lighting_reset" => Some("lighting.reset"),
@@ -1257,6 +1365,59 @@ pub(super) fn mcp_tools(attached: bool) -> Vec<Value> {
             "raf_workspace_describe",
             "Return bounded workspace counts.",
             json!({"type":"object","properties":{"path":{"type":"string"}}}),
+        ),
+        mcp_tool(
+            "raf_particles_generate",
+            "Create a data-driven .rafparticle asset in assets/particles from a built-in template or a complete ParticleSystemAsset definition. Validates and clamps values; never overwrites. Then call raf_particles_add to place it.",
+            schema(
+                vec![
+                    ("name", json!({"type":"string","minLength":1,"maxLength":64})),
+                    ("template", json!({"type":"string","enum":["blank","fire","smoke","sparks","rain","dust","magic"]})),
+                    ("definition", json!({"type":"object","description":"Complete ParticleSystemAsset JSON. Takes precedence over template."})),
+                ],
+                &["name"],
+                true,
+            ),
+        ),
+        mcp_tool(
+            "raf_particles_update",
+            "Overwrite an existing .rafparticle asset with a complete validated definition. Requires confirm=true and expected_revision; dry_run previews without writing.",
+            schema(
+                vec![
+                    ("asset", json!({"type":"string","minLength":1,"description":"Project-relative path such as particles/fire.rafparticle."})),
+                    ("definition", json!({"type":"object","description":"Complete ParticleSystemAsset JSON."})),
+                ],
+                &["asset", "definition"],
+                true,
+            ),
+        ),
+        mcp_tool(
+            "raf_particles_add",
+            "Create a scene entity that plays an existing project .rafparticle asset. Equivalent to raf_particles_attach without a target.",
+            schema(
+                vec![("asset", json!({"type":"string","minLength":1,"description":"Project-relative .rafparticle path, for example particles/fire.rafparticle."}))],
+                &["asset"],
+                true,
+            ),
+        ),
+        mcp_tool(
+            "raf_particles_attach",
+            "Attach a .rafparticle asset to an existing entity (target) or create a new particle entity. Optional tint, quality, playback and placement overrides apply to the instance component.",
+            schema(
+                vec![
+                    ("asset", json!({"type":"string","minLength":1})),
+                    ("target", json!({"type":"string","description":"Optional existing entity ref, UUID, path or exact name."})),
+                    ("name", json!({"type":"string","minLength":1,"maxLength":128})),
+                    ("parent", json!({"type":"string"})),
+                    ("position", json!({"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3})),
+                    ("color_tint", json!({"type":"array","items":{"type":"integer","minimum":0,"maximum":255},"minItems":4,"maxItems":4})),
+                    ("quality", json!({"type":"string","enum":["potato","low","medium","high","epic"]})),
+                    ("play_on_start", json!({"type":"boolean"})),
+                    ("looping", json!({"type":"boolean"})),
+                ],
+                &["asset"],
+                true,
+            ),
         ),
         mcp_tool(
             "raf_command",

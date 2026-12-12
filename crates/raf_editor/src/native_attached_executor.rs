@@ -26,8 +26,8 @@ use raf_core::{
 use raf_runtime::manifest::{RuntimeHostSettings, RuntimeManifest};
 use raf_runtime::{RuntimeControl, RuntimeStatus};
 use serde_json::{json, Value};
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::io::Read;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -294,6 +294,27 @@ impl ParsedCommandExecutor for NativeGameCommandExecutor<'_> {
     }
 
     fn preview_parsed(&mut self, command: &ParsedCommand) -> CommandOutput {
+        if command.name == "game.mesh" && command.arg("action") == Some("export") {
+            let mut preview = command.clone();
+            preview.args.insert("dry_run".into(), "true".into());
+            let mut scene = self.scene.clone();
+            let mut selection = SceneSelectionState::default();
+            let mut viewport = crate::commands::game::HeadlessGameViewportPort::default();
+            let _root = crate::commands::game::bind_project_root(
+                self.assets_root
+                    .as_deref()
+                    .and_then(|p| p.parent().map(Path::to_path_buf)),
+            );
+            return crate::commands::game::execute(
+                "game.mesh",
+                &preview,
+                &mut GameCommandContext {
+                    scene: &mut scene,
+                    selection: &mut selection,
+                    viewport: &mut viewport,
+                },
+            );
+        }
         let _project_root = crate::commands::game::bind_project_root(
             self.assets_root
                 .as_deref()
@@ -443,7 +464,7 @@ impl ParsedCommandExecutor for NativeGameCommandExecutor<'_> {
             selection: &mut selection,
             viewport: &mut viewport,
         };
-        crate::commands::game::execute(&command.name, command, &mut context)
+        crate::commands::game::execute_with_mode(&command.name, command, &mut context, true)
     }
 }
 
@@ -745,12 +766,8 @@ pub(crate) fn poll_attached_commands(
         }
 
         if is_terrain_command(&command.request.name) {
-            let response = execute_attached_terrain(
-                &command.request,
-                runtime,
-                scene,
-                attached_ledger,
-            );
+            let response =
+                execute_attached_terrain(&command.request, runtime, scene, attached_ledger);
             any_changed |= response.changed;
             attached_host.respond(command, response);
             continue;
@@ -867,7 +884,17 @@ pub(crate) fn poll_attached_commands(
             // One snapshot per game command feeds the editor history and the
             // attached undo token. The command gateway already reports whether
             // the graph changed, so no full-scene fingerprint is needed here.
-            game_before = Some(scene.clone());
+            // A scene undo token cannot restore an asset on disk.
+            let name = command.request.name.trim_start_matches('/').to_ascii_lowercase();
+            let file_only = matches!(name.as_str(), "particles.generate" | "particles.update" | "material.create")
+                || (name == "game.material" && matches!(
+                    command.request.params.get("action").or_else(|| command.request.params.get("op"))
+                        .and_then(serde_json::Value::as_str),
+                    Some("create" | "create_from_texture" | "new")
+                ));
+            if !file_only && !command.request.dry_run {
+                game_before = Some(scene.clone());
+            }
             let current_selection = runtime.game_viewport().selected.clone();
             let mut selection = SceneSelectionState {
                 selected_node: current_selection.first().copied(),
@@ -1045,14 +1072,17 @@ fn execute_attached_terrain(
             let mut response = metadata_response(
                 request.id,
                 "Terrain (replayed)",
-                vec!["The terrain command was already applied for this idempotency key.".to_string()],
+                vec![
+                    "The terrain command was already applied for this idempotency key.".to_string(),
+                ],
                 data,
                 ledger.revision(),
             );
             response.changed = false;
             response.transaction_id = Some(existing.id);
             response.undo_token = terrain_token;
-            response.metrics = serde_json::json!({"attached": true, "terrain": true, "replayed": true});
+            response.metrics =
+                serde_json::json!({"attached": true, "terrain": true, "replayed": true});
             return response;
         }
     }
@@ -1671,6 +1701,37 @@ pub(crate) fn apply_project_settings_patch(
             changed_keys.push(changed_key);
         }
     }
+    if let Some(value) = object.get("world_stream_region_size") {
+        let value = value
+            .as_f64()
+            .ok_or_else(|| "world_stream_region_size must be a number.".to_string())?
+            as f32;
+        if !(8.0..=4096.0).contains(&value) {
+            return Err(format!(
+                "world_stream_region_size must be between 8 and 4096, received {value}."
+            ));
+        }
+        let changed = std::mem::replace(&mut project.settings.world_stream_region_size, value);
+        if (changed - value).abs() > f32::EPSILON {
+            changed_keys.push("world_stream_region_size");
+        }
+    }
+    if let Some(value) = object.get("world_stream_lod_bias") {
+        let value = value
+            .as_i64()
+            .or_else(|| value.as_f64().map(|value| value.round() as i64))
+            .ok_or_else(|| "world_stream_lod_bias must be an integer.".to_string())?;
+        if !(-4..=4).contains(&value) {
+            return Err(format!(
+                "world_stream_lod_bias must be between -4 and 4, received {value}."
+            ));
+        }
+        let value = value as i8;
+        let changed = std::mem::replace(&mut project.settings.world_stream_lod_bias, value);
+        if changed != value {
+            changed_keys.push("world_stream_lod_bias");
+        }
+    }
     if let Some(value) = object.get("active_camera") {
         let target = match value {
             Value::Null => None,
@@ -1918,7 +1979,7 @@ fn runtime_capture_queue() -> Option<&'static Sender<HeadlessRuntimeJob>> {
                                 Some(&job.project),
                                 &job.scene,
                                 job.node_graph.as_ref(),
-                            job.session.as_ref(),
+                                job.session.as_ref(),
                                 job.cancelled.as_deref(),
                                 &job.settings,
                                 None,
@@ -2031,7 +2092,8 @@ pub(crate) fn submit_headless_capture(
     if !params.is_object() {
         return Err("Runtime capture arguments must be a JSON object.".into());
     }
-    let mut request = EngineCommandRequest::new("runtime.capture", Value::Null, CommandSource::Agent);
+    let mut request =
+        EngineCommandRequest::new("runtime.capture", Value::Null, CommandSource::Agent);
     let job_id = request.id.0.simple().to_string();
     let output_root = params
         .get("out")
@@ -2040,7 +2102,10 @@ pub(crate) fn submit_headless_capture(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or(".aura_rafi/agent_artifacts");
-    let output_dir = format!("{}/runtime-{job_id}", output_root.replace('\\', "/").trim_end_matches('/'));
+    let output_dir = format!(
+        "{}/runtime-{job_id}",
+        output_root.replace('\\', "/").trim_end_matches('/')
+    );
     params["out"] = json!(output_dir);
     request.params = params;
     let Some(queue) = runtime_capture_queue() else {
@@ -2127,8 +2192,20 @@ fn execute_attached_runtime(
                     revision,
                 );
             }
-            let identity = RuntimeCaptureIdentity { id: request.id, revision, session, cancelled };
-            match run_headless_capture(project, scene, node_graph, identity, settings, &request.params) {
+            let identity = RuntimeCaptureIdentity {
+                id: request.id,
+                revision,
+                session,
+                cancelled,
+            };
+            match run_headless_capture(
+                project,
+                scene,
+                node_graph,
+                identity,
+                settings,
+                &request.params,
+            ) {
                 Ok(outcome) => {
                     let mut data = outcome.report.clone();
                     if let Some(object) = data.as_object_mut() {
@@ -2198,7 +2275,12 @@ fn execute_attached_runtime(
                         "headless": true,
                         "frames": outcome.frame_count,
                     });
-                    if response.data.pointer("/assertions/passed").and_then(Value::as_bool) == Some(false) {
+                    if response
+                        .data
+                        .pointer("/assertions/passed")
+                        .and_then(Value::as_bool)
+                        == Some(false)
+                    {
                         response.warnings.push("Runtime assertions failed. Inspect assertions.checks in the capture report.".into());
                     }
                     response
@@ -2376,7 +2458,12 @@ fn execute_attached_runtime(
             if params.get("frames").is_none() {
                 params["frames"] = json!(if action == "step" { 1 } else { 30 });
             }
-            let identity = RuntimeCaptureIdentity { id: request.id, revision, session, cancelled };
+            let identity = RuntimeCaptureIdentity {
+                id: request.id,
+                revision,
+                session,
+                cancelled,
+            };
             match run_headless_capture(project, scene, node_graph, identity, settings, &params) {
                 Ok(outcome) => {
                     let mut data = outcome.report.clone();
@@ -2608,7 +2695,11 @@ fn run_headless_capture(
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().to_string();
-            let index = name.strip_prefix("frame_")?.strip_suffix(".png")?.parse::<u32>().ok()?;
+            let index = name
+                .strip_prefix("frame_")?
+                .strip_suffix(".png")?
+                .parse::<u32>()
+                .ok()?;
             (index < frames).then(|| (index, entry.path()))
         })
         .collect::<Vec<_>>();
@@ -2801,7 +2892,11 @@ fn write_capture_input(
     Ok(Some(path))
 }
 
-fn snapshot_capture_input(project: &Project, output_dir: &Path, path: &str) -> Result<PathBuf, String> {
+fn snapshot_capture_input(
+    project: &Project,
+    output_dir: &Path,
+    path: &str,
+) -> Result<PathBuf, String> {
     const MAX_INPUT_BYTES: u64 = 4 * 1024 * 1024;
     let source = resolve_capture_input_path(project, path)?;
     let mut bytes = Vec::new();
@@ -4407,12 +4502,17 @@ fn execute_attached_metadata(
         ),
         "assets.recommend" => observation_metadata_response(
             request.id,
-            agent_context::assets_recommend(
+            agent_context::assets_recommend_with_metadata(
                 scene,
                 project_assets,
                 &request.params,
                 catalog_pending,
                 catalog_error,
+                &project
+                    .map(|p| {
+                        raf_assets::recommendation::recommendation_metadata(&p.path, project_assets)
+                    })
+                    .unwrap_or_default(),
             ),
             revision,
         ),

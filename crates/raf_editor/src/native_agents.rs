@@ -230,36 +230,69 @@ impl NativeEditorApplication {
                 &projects,
                 &self.settings_state,
             ));
+            if let Some(surface) = self.agent_surface.as_mut() {
+                surface.begin_entrance(
+                    self.settings_state.agent_transition_style,
+                    self.settings_state.prefers_reduced_motion,
+                );
+            }
         }
     }
 
     pub(super) fn open_agents(&mut self, path: Option<std::path::PathBuf>) {
+        if let Some(path) = path.as_ref() {
+            let leaves_pending_build = self
+                .pending_agent_build
+                .as_ref()
+                .is_some_and(|pending| pending.path != *path);
+            if leaves_pending_build {
+                self.pending_agent_build = None;
+            }
+        }
         self.cancel_editor_project();
         let forward = self.agents_forward.take().filter(|_| path.is_none());
-        if let Some(AgentLocation { project, conversation }) = forward {
-            if let Some(path) = project.filter(|path| !self.agents.is_closing(path)
-                && (self.agents.is_open(path) || self.agents.is_loading(path) || self.agents.load_error(path).is_some()))
-            {
+        if let Some(AgentLocation {
+            project,
+            conversation,
+        }) = forward
+        {
+            if let Some(path) = project.filter(|path| {
+                !self.agents.is_closing(path)
+                    && (self.agents.is_open(path)
+                        || self.agents.is_loading(path)
+                        || self.agents.load_error(path).is_some())
+            }) {
                 self.agents.request(path);
-                if let (Some(workspace), Some(id)) = (self.agents.selected_workspace(), conversation) {
+                if let (Some(workspace), Some(id)) =
+                    (self.agents.selected_workspace(), conversation)
+                {
                     workspace.panel.borrow_mut().select_session_by_id(&id);
                 }
             } else {
                 self.agents.selected = None;
             }
         } else if let Some(path) = path.or_else(|| {
-            if self.agents_open { None } else { self.project.as_ref().map(|p| p.path.clone()) }
+            if self.agents_open {
+                None
+            } else {
+                self.project.as_ref().map(|p| p.path.clone())
+            }
         }) {
             self.agents.request(path);
         }
         self.agents_open = true;
         self.settings_open = false;
         self.ensure_agent_surface();
+        let agent_entrance = (
+            self.settings_state.agent_transition_style,
+            self.settings_state.prefers_reduced_motion,
+        );
         if let Some(runtime) = self.runtime.as_mut() {
             runtime.input_router_mut().cancel_all();
             runtime.request_ui_frame();
             if let Some(surface) = self.agent_surface.as_mut() {
                 surface.reset(runtime.input_router_mut());
+                surface.begin_entrance(agent_entrance.0, agent_entrance.1);
             }
         }
         if let Some(window) = self.window.as_ref() {
@@ -271,13 +304,19 @@ impl NativeEditorApplication {
         self.agents_forward = Some(AgentLocation {
             project: self.agents.selected.clone(),
             conversation: self.agents.selected_workspace().and_then(|workspace| {
-                workspace.panel.borrow().history.active_session().map(|session| session.id.clone())
+                workspace
+                    .panel
+                    .borrow()
+                    .history
+                    .active_session()
+                    .map(|session| session.id.clone())
             }),
         });
     }
 
     fn hide_agents(&mut self) {
         self.remember_agent_location();
+        self.pending_agent_build = None;
         self.agents_open = false;
         if let Some(runtime) = self.runtime.as_mut() {
             runtime.input_router_mut().cancel_all();
@@ -292,6 +331,20 @@ impl NativeEditorApplication {
     }
 
     pub(super) fn request_editor_project(&mut self, path: std::path::PathBuf) {
+        if self
+            .pending_agent_build
+            .as_ref()
+            .is_some_and(|pending| pending.path != path)
+        {
+            self.pending_agent_build = None;
+        }
+        if self
+            .pending_agent_build_notice
+            .as_ref()
+            .is_some_and(|(pending, _)| *pending != path)
+        {
+            self.pending_agent_build_notice = None;
+        }
         // Loading a project is not navigation to the Agents section.
         let from_agents = self.agents_open;
         if !from_agents {
@@ -344,7 +397,9 @@ impl NativeEditorApplication {
         }
     }
 
-    pub(super) fn agent_editor_open_feedback(&self) -> crate::agent_workspace_surface::EditorOpenFeedback {
+    pub(super) fn agent_editor_open_feedback(
+        &self,
+    ) -> crate::agent_workspace_surface::EditorOpenFeedback {
         use crate::agent_workspace_surface::EditorOpenFeedback;
         let Some(path) = self.pending_editor_project.as_deref() else {
             return EditorOpenFeedback::Idle;
@@ -353,10 +408,13 @@ impl NativeEditorApplication {
             return EditorOpenFeedback::Failed(error.clone());
         }
         let saving = self.agents.workspace(path).is_some_and(|workspace| {
-            let id = self.pending_editor_document.unwrap_or(workspace.registry.active_session);
-            workspace.documents.get(&id.0.to_string()).is_some_and(|document| {
-                document.save.borrow().is_running()
-            })
+            let id = self
+                .pending_editor_document
+                .unwrap_or(workspace.registry.active_session);
+            workspace
+                .documents
+                .get(&id.0.to_string())
+                .is_some_and(|document| document.save.borrow().is_running())
         });
         if saving || self.mounted_agent_save_running() {
             EditorOpenFeedback::Saving
@@ -366,12 +424,16 @@ impl NativeEditorApplication {
     }
 
     fn mounted_agent_save_running(&self) -> bool {
-        self.project.as_ref().zip(self.workbench.as_ref()).is_some_and(|(project, workbench)| {
-            let document = workbench.active_session_id();
-            self.agents.workspace(&project.path)
-                .and_then(|workspace| workspace.documents.get(&document.0.to_string()))
-                .is_some_and(|document| document.save.borrow().is_running())
-        })
+        self.project
+            .as_ref()
+            .zip(self.workbench.as_ref())
+            .is_some_and(|(project, workbench)| {
+                let document = workbench.active_session_id();
+                self.agents
+                    .workspace(&project.path)
+                    .and_then(|workspace| workspace.documents.get(&document.0.to_string()))
+                    .is_some_and(|document| document.save.borrow().is_running())
+            })
     }
 
     fn update_editor_open_feedback(&mut self) {
@@ -395,7 +457,7 @@ impl NativeEditorApplication {
     }
 
     fn poll_editor_open(&mut self) {
-        if self.editor_project_error.is_some() || self.mounted_agent_save_running() {
+        if self.mounted_agent_save_running() {
             return;
         }
         let Some(path) = self.pending_editor_project.clone() else {
@@ -476,6 +538,17 @@ impl NativeEditorApplication {
             Ok(()) => {
                 self.cancel_editor_project();
                 self.update_editor_open_feedback();
+                if let Some((path, notice)) = self.pending_agent_build_notice.take() {
+                    let matches = self
+                        .project
+                        .as_ref()
+                        .is_some_and(|project| project.path == path);
+                    if matches {
+                        if let Some(workbench) = self.workbench.as_mut() {
+                            workbench.set_agent_build_notice(Some(notice));
+                        }
+                    }
+                }
             }
             Err(error) => {
                 if self.editor_project_error.as_ref() != Some(&error) {
@@ -772,16 +845,18 @@ impl NativeEditorApplication {
                 .as_ref()
                 .map(|w| (project.path.as_path(), w.active_session_id()))
         });
-        let reserved = self.pending_editor_project.as_ref()
+        let reserved = self
+            .pending_editor_project
+            .as_ref()
             .filter(|_| self.editor_project_error.is_none())
             .and_then(|path| {
-            self.agents.workspace(path).map(|workspace| {
-                (
-                    path.clone(),
-                    self.pending_editor_document
-                        .unwrap_or(workspace.registry.active_session),
-                )
-            })
+                self.agents.workspace(path).map(|workspace| {
+                    (
+                        path.clone(),
+                        self.pending_editor_document
+                            .unwrap_or(workspace.registry.active_session),
+                    )
+                })
             });
         let mut changed = self.agents.poll(
             &self.settings_state,
@@ -790,6 +865,7 @@ impl NativeEditorApplication {
             reserved.as_ref().map(|(root, id)| (root.as_path(), *id)),
         );
         self.poll_editor_open();
+        self.poll_pending_agent_build();
         let live = self.project.is_some()
             && self
                 .workbench
@@ -821,8 +897,7 @@ impl NativeEditorApplication {
                 if let Some(session) = session {
                     let visual_before = workbench.agent_visual_revision();
                     let revision_before = self.attached_ledger.revision();
-                    let (viewport, graphics, history, nodes) =
-                        runtime.agent_document_ports_mut();
+                    let (viewport, graphics, history, nodes) = runtime.agent_document_ports_mut();
                     let actions = workbench.poll_agent(
                         &mut self.scene,
                         nodes,
@@ -844,9 +919,8 @@ impl NativeEditorApplication {
                         || scene_changed
                         || !actions.is_empty();
                     if scene_changed {
-                        self.attached_ledger.mark_document(
-                            crate::scene_history::scene_fingerprint(&self.scene),
-                        );
+                        self.attached_ledger
+                            .mark_document(crate::scene_history::scene_fingerprint(&self.scene));
                         runtime.request_document_frame();
                     }
                     for action in actions {
@@ -860,11 +934,13 @@ impl NativeEditorApplication {
                             crate::agent_executor::AgentEditorAction::RefreshAssets => {
                                 workbench.refresh_asset_catalog()
                             }
+                            crate::agent_executor::AgentEditorAction::CreateParticleSystem {
+                                asset,
+                            } => runtime.create_particle_system(&mut self.scene, &asset),
                         }
                     }
                     if revision_before != self.attached_ledger.revision() {
-                        if let Err(error) =
-                            self.attached_ledger.persist_for_project(&project.path)
+                        if let Err(error) = self.attached_ledger.persist_for_project(&project.path)
                         {
                             tracing::warn!(%error, "Agent ledger save failed");
                         }
@@ -1037,7 +1113,8 @@ mod tests {
         assert_eq!(app.project.as_ref().unwrap().id, project.id);
         assert_eq!(app.scene.document_revision(), revision);
         panel.borrow_mut().apply_action(
-            crate::panels::ai_chat::AgentAction::NewChat, &mut app.settings_state,
+            crate::panels::ai_chat::AgentAction::NewChat,
+            &mut app.settings_state,
         );
         assert_ne!(panel.borrow().history.active_session().unwrap().id, chat_id);
         app.open_agents(None);

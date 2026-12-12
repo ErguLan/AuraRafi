@@ -4,9 +4,7 @@
 //! `RigidBody.mass`. These functions only validate and stage requests. The
 //! fixed-step runtime applies them to the solver.
 
-use crate::{
-    NodeHandle, ScriptContext, ScriptError, ScriptResult,
-};
+use crate::{NodeHandle, ScriptContext, ScriptError, ScriptResult};
 use raf_core::scene::vehicle::{VehicleControls, VehicleState, VehicleTelemetry};
 use raf_core::scene::{RigidBodyType, SceneNodeId};
 use uuid::Uuid;
@@ -15,7 +13,10 @@ fn invalid(message: &str) -> ScriptError {
     ScriptError::InvalidArgument(message.into())
 }
 
-fn vehicle_target(ctx: &ScriptContext<'_>, owner: &NodeHandle) -> ScriptResult<(SceneNodeId, Uuid)> {
+fn vehicle_target(
+    ctx: &ScriptContext<'_>,
+    owner: &NodeHandle,
+) -> ScriptResult<(SceneNodeId, Uuid)> {
     let id = owner.resolve(ctx)?;
     let node = ctx
         .scene
@@ -25,18 +26,13 @@ fn vehicle_target(ctx: &ScriptContext<'_>, owner: &NodeHandle) -> ScriptResult<(
         return Err(invalid("Entity has no vehicle component"));
     }
     let body = &node.rigid_body;
-    if !body.enabled
-        || body.body_type != RigidBodyType::Dynamic
-        || body.is_character
-    {
+    if !body.enabled || body.body_type != RigidBodyType::Dynamic || body.is_character {
         return Err(invalid(
             "Vehicle body must be an enabled dynamic rigid body",
         ));
     }
     if !body.mass.is_finite() || body.mass <= 0.0 {
-        return Err(invalid(
-            "Vehicle body requires a positive RigidBody.mass",
-        ));
+        return Err(invalid("Vehicle body requires a positive RigidBody.mass"));
     }
     Ok((id, node.uuid))
 }

@@ -94,8 +94,7 @@ impl TonemapPass {
                 .map_err(vk_error)?;
             tonemap.layout = device
                 .create_pipeline_layout(
-                    &vk::PipelineLayoutCreateInfo::default()
-                        .set_layouts(&[tonemap.set_layout]),
+                    &vk::PipelineLayoutCreateInfo::default().set_layouts(&[tonemap.set_layout]),
                     None,
                 )
                 .map_err(vk_error)?;
@@ -172,12 +171,7 @@ impl TonemapPass {
         TONEMAP_PARAMS_BYTES
     }
 
-    pub unsafe fn record(
-        &self,
-        cmd: vk::CommandBuffer,
-        index: usize,
-        extent: [u32; 2],
-    ) {
+    pub unsafe fn record(&self, cmd: vk::CommandBuffer, index: usize, extent: [u32; 2]) {
         let Some(framebuffer) = self.framebuffers.get(index).copied() else {
             return;
         };

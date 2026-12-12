@@ -104,6 +104,27 @@ impl NodeHandle {
         Ok(index)
     }
 
+    /// Remove the joint at `index` and return it. Later joints shift down
+    /// by one position; callers holding indices must re-read them. The
+    /// runtime solvers rebuild their rows from the scene each tick, so a
+    /// removed joint simply stops being solved.
+    pub fn remove_physics_joint(
+        &self,
+        ctx: &mut ScriptContext<'_>,
+        index: usize,
+    ) -> ScriptResult<PhysicsJoint> {
+        let id = self.resolve(ctx)?;
+        let joints = &mut ctx
+            .scene
+            .get_mut(id)
+            .ok_or_else(|| invalid("Joint owner was deleted"))?
+            .physics_joints;
+        if index >= joints.len() {
+            return Err(invalid("Invalid joint index"));
+        }
+        Ok(joints.remove(index))
+    }
+
     pub fn configure_joint_motion(
         &self,
         ctx: &mut ScriptContext<'_>,

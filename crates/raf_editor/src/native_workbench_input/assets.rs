@@ -92,6 +92,18 @@ impl NativeGameWorkbench {
                 self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                 return true;
             }
+            "assets.create-material" => {
+                self.assets_surface.close_menus();
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                intents.push(NativeWorkbenchIntent::Command(name.clone()));
+                return true;
+            }
+            "assets.create-sprite" => {
+                self.assets_surface.close_menus();
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                intents.push(NativeWorkbenchIntent::Command(name.clone()));
+                return true;
+            }
             "assets.generate-local-icon" => {
                 self.assets_surface.close_menus();
                 self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);

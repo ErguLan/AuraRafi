@@ -27,21 +27,21 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
+#[cfg(not(target_arch = "wasm32"))]
+use raf_assets::terrain::NativeTerrainPageSource;
+use raf_assets::terrain::SyncTerrainPageSource;
 use raf_assets::terrain::{
-    ChunkBounds, TerrainDiskConfig, TerrainDiskStats, TerrainHeightPage, TerrainLayerPage,
+    build_flat_height_page, ChunkBounds, TerrainDiskConfig, TerrainDiskStats,
+    TerrainHeightPage, TerrainLayerPage,
     TerrainManifest, TerrainPageData, TerrainPageDisk, TerrainPageKey, TerrainPageLoad,
     TerrainPageLoader, TerrainPageSource, TerrainStreamEvent, TerrainStreamer,
     TerrainStreamerConfig, TerrainStreamerStats,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use raf_assets::terrain::NativeTerrainPageSource;
-use raf_assets::terrain::SyncTerrainPageSource;
 use raf_core::scene::{SceneGraph, SceneNodeId};
 use raf_core::terrain::{
-    chunk_cells, dequantize_height_m, evaluate_layer_weights, max_lod_for_cells,
-    quantize_height_m, ChunkCoord, HeightField, RoadComponent, RoadNetwork, RoadPath, RoadSpline,
-    TerrainAutoRule, TerrainComponent, TerrainGenerator, TerrainLayerDef, TERRAIN_MAX_LOD,
-    TERRAIN_PAGE_HALO,
+    chunk_cells, dequantize_height_m, evaluate_layer_weights, max_lod_for_cells, quantize_height_m,
+    ChunkCoord, HeightField, RoadComponent, RoadNetwork, RoadPath, RoadSpline, TerrainAutoRule,
+    TerrainComponent, TerrainGenerator, TerrainLayerDef, TERRAIN_MAX_LOD, TERRAIN_PAGE_HALO,
 };
 use uuid::Uuid;
 
@@ -98,7 +98,8 @@ impl RuntimeTerrainPage {
 impl TerrainPageData for RuntimeTerrainPage {
     fn resident_bytes(&self) -> usize {
         self.height.resident_bytes()
-            + self.layers
+            + self
+                .layers
                 .as_ref()
                 .map_or(0, |layers| layers.resident_bytes())
     }
@@ -114,7 +115,7 @@ impl TerrainPageData for RuntimeTerrainPage {
 pub struct RuntimeTerrainPageEdit {
     pub chunk: ChunkCoord,
     pub lod: u8,
-    pub height: TerrainHeightPage,
+    pub height: Arc<TerrainHeightPage>,
     pub layers: Option<Arc<TerrainLayerPage>>,
 }
 
@@ -161,12 +162,7 @@ impl RuntimeTerrainSet {
     ///
     /// Missing or invalid assets are reported and skipped; they never abort the
     /// rest of the runtime. This runs once before the fixed tick starts.
-    pub fn prepare(
-        &mut self,
-        scene: &SceneGraph,
-        project_root: &Path,
-        focus: Vec3,
-    ) -> Vec<String> {
+    pub fn prepare(&mut self, scene: &SceneGraph, project_root: &Path, focus: Vec3) -> Vec<String> {
         self.root = Some(Arc::new(project_root.to_path_buf()));
         self.scene_revision = scene.document_revision();
         self.update_index = 0;
@@ -361,11 +357,7 @@ impl RuntimeTerrainSet {
     /// the retained terrain frame rebuilds the affected surface, and the disk
     /// cache adopts the same page so a later reload cannot resurrect the
     /// pre-edit surface while the queued atomic write lands.
-    pub fn apply_edited_pages(
-        &mut self,
-        asset: &str,
-        edits: &[RuntimeTerrainPageEdit],
-    ) -> usize {
+    pub fn apply_edited_pages(&mut self, asset: &str, edits: &[RuntimeTerrainPageEdit]) -> usize {
         if edits.is_empty() {
             return 0;
         }
@@ -381,17 +373,21 @@ impl RuntimeTerrainSet {
                 let layers = edit
                     .layers
                     .clone()
-                    .or_else(|| node.render.get(&edit.chunk).and_then(|page| page.layers.clone()))
+                    .or_else(|| {
+                        node.render
+                            .get(&edit.chunk)
+                            .and_then(|page| page.layers.clone())
+                    })
                     .or_else(|| {
                         node.critical
                             .get(&edit.chunk)
                             .and_then(|page| page.layers.clone())
                     });
                 let page = Arc::new(RuntimeTerrainPage::new(
-                    Arc::new(edit.height.clone()),
+                    Arc::clone(&edit.height),
                     layers,
                 ));
-                node.loader.disk.insert_height(&edit.height);
+                node.loader.disk.insert_shared_height(Arc::clone(&edit.height));
                 if edit.lod == 0 && node.critical.contains_key(&edit.chunk) {
                     node.critical.insert(edit.chunk, Arc::clone(&page));
                 }
@@ -443,7 +439,11 @@ impl RuntimeTerrainSet {
         TerrainSetSnapshot {
             revision: self.revision,
             update: self.update_index,
-            nodes: self.nodes.values().map(RuntimeTerrainNode::snapshot).collect(),
+            nodes: self
+                .nodes
+                .values()
+                .map(RuntimeTerrainNode::snapshot)
+                .collect(),
             failures: self
                 .failures
                 .values()
@@ -482,8 +482,8 @@ impl RuntimeTerrainSet {
             let finite = position.is_finite() && matrix.is_finite();
             let placement = TerrainPlacement::from_matrix(matrix);
             let placement_error = placement.as_ref().err().cloned();
-            let placement = placement
-                .unwrap_or_else(|_| TerrainPlacement::fallback([position.x, position.z]));
+            let placement =
+                placement.unwrap_or_else(|_| TerrainPlacement::fallback([position.x, position.z]));
             present.push(Present {
                 uuid: node.uuid,
                 node_id: id,
@@ -659,9 +659,7 @@ impl RuntimeTerrainSet {
 /// camera, then the first terrain node, then the world origin.
 pub fn focus_from_scene(scene: &SceneGraph, active_camera: Option<Uuid>) -> Vec3 {
     let character = scene.iter().find_map(|(id, node)| {
-        (scene.is_valid_node(id)
-            && node.character_controller.is_some()
-            && node.rigid_body.enabled)
+        (scene.is_valid_node(id) && node.character_controller.is_some() && node.rigid_body.enabled)
             .then(|| scene.world_matrix(id).transform_point3(Vec3::ZERO))
     });
     if let Some(position) = character.filter(|position| position.is_finite()) {
@@ -669,9 +667,8 @@ pub fn focus_from_scene(scene: &SceneGraph, active_camera: Option<Uuid>) -> Vec3
     }
     let camera = active_camera.and_then(|uuid| {
         scene.iter().find_map(|(id, node)| {
-            (scene.is_valid_node(id) && node.uuid == uuid).then(|| {
-                scene.world_matrix(id).transform_point3(Vec3::ZERO)
-            })
+            (scene.is_valid_node(id) && node.uuid == uuid)
+                .then(|| scene.world_matrix(id).transform_point3(Vec3::ZERO))
         })
     });
     if let Some(position) = camera.filter(|position| position.is_finite()) {
@@ -782,7 +779,11 @@ impl<'a> TerrainRenderNode<'a> {
             .values()
             .filter(move |page| !render.contains_key(&page.height.chunk))
             .filter_map(|page| page.layers.as_deref())
-            .chain(self.render.values().filter_map(|page| page.layers.as_deref()))
+            .chain(
+                self.render
+                    .values()
+                    .filter_map(|page| page.layers.as_deref()),
+            )
     }
 
     /// Terrain-local baked road centerlines. The renderer builds ribbons from
@@ -822,7 +823,11 @@ impl<'a> TerrainRenderNode<'a> {
             .filter(move |page| !render.contains_key(&page.height.chunk))
             .filter(|page| page.layers.is_some())
             .count()
-            + self.render.values().filter(|page| page.layers.is_some()).count()
+            + self
+                .render
+                .values()
+                .filter(|page| page.layers.is_some())
+                .count()
     }
 }
 
@@ -984,9 +989,7 @@ impl TerrainPlacement {
     fn matrix_close(&self, other: Self) -> bool {
         let a = self.world.to_cols_array();
         let b = other.world.to_cols_array();
-        a.iter()
-            .zip(b.iter())
-            .all(|(a, b)| (a - b).abs() <= 1.0e-3)
+        a.iter().zip(b.iter()).all(|(a, b)| (a - b).abs() <= 1.0e-3)
     }
 }
 
@@ -1035,12 +1038,9 @@ impl RuntimeTerrainNode {
         project_root: &Path,
     ) -> Result<(Self, Vec<String>), String> {
         component.validate()?;
-        let manifest_path = raf_assets::asset_paths::resolve_under_project(
-            project_root,
-            component.asset.as_str(),
-        )?;
-        let manifest =
-            TerrainManifest::load(&manifest_path).map_err(|error| error.to_string())?;
+        let manifest_path =
+            raf_assets::asset_paths::resolve_under_project(project_root, component.asset.as_str())?;
+        let manifest = TerrainManifest::load(&manifest_path).map_err(|error| error.to_string())?;
         let chunks_per_side = manifest.chunks_per_side();
         if chunks_per_side == 0 {
             return Err("terrain manifest has no chunks per side".to_string());
@@ -1057,13 +1057,19 @@ impl RuntimeTerrainNode {
         )?;
         let (roads, render_roads, messages) = build_road_network(&name, placement, &roads)?;
         let road_count = roads.paths().len();
-        // Disk pages are authored from the manifest alone. Instance seeds,
-        // height exaggeration and road networks change the generated surface,
-        // so those instances must generate (and can be rebaked) instead of
-        // reading a stale cached page.
+        // Disk pages are authored from the manifest alone. Instance seeds and
+        // height exaggeration change the generated surface, so those instances
+        // must generate. Roads do not: an authored page is loaded unchanged
+        // and the road cut is applied to the loaded copy by the loader.
         let use_disk = component.seed == 0
-            && (component.height_exaggeration - 1.0).abs() <= 1.0e-6
-            && roads.is_empty();
+            && (component.height_exaggeration - 1.0).abs() <= 1.0e-6;
+        // Authored region pages start flat. Generating a procedural page for
+        // a missing authored page would make the first brush dab materialize
+        // mountains the author never painted.
+        let flat_missing_pages = !manifest.is_legacy_world()
+            && !manifest.procedural_surface
+            && component.seed == 0
+            && (component.height_exaggeration - 1.0).abs() <= 1.0e-6;
         let disk = Arc::new(TerrainPageDisk::from_manifest(
             &manifest_path,
             TerrainDiskConfig::default(),
@@ -1084,6 +1090,7 @@ impl RuntimeTerrainNode {
             roads,
             disk: Arc::clone(&disk),
             use_disk,
+            flat_missing_pages,
         });
         let source = RuntimeTerrainSource::worker(
             Arc::clone(&loader),
@@ -1091,8 +1098,8 @@ impl RuntimeTerrainNode {
             TERRAIN_MAX_IN_FLIGHT_PAGES,
         );
         let world_chunk_size = placement.world_chunk_size(manifest.chunk_size_m);
-        let max_ring_radius = ((component.view_distance_m / world_chunk_size).ceil() as u32)
-            .clamp(1, 64);
+        let max_ring_radius =
+            ((component.view_distance_m / world_chunk_size).ceil() as u32).clamp(1, 64);
         let config = TerrainStreamerConfig {
             view_distance_m: component.view_distance_m,
             lod_bias: component.lod_bias,
@@ -1202,7 +1209,10 @@ impl RuntimeTerrainNode {
             self.pending_critical.clear();
             return messages;
         }
-        let Some(center) = self.focus_chunk_for(focus).filter(|chunk| self.contains(*chunk)) else {
+        let Some(center) = self
+            .focus_chunk_for(focus)
+            .filter(|chunk| self.contains(*chunk))
+        else {
             self.critical.clear();
             self.pending_critical.clear();
             self.focus_chunk = None;
@@ -1285,13 +1295,7 @@ impl RuntimeTerrainNode {
                 }
             }
         }
-        chunks[..count].sort_by_key(|chunk| {
-            (
-                chebyshev(*chunk, center),
-                chunk.z,
-                chunk.x,
-            )
-        });
+        chunks[..count].sort_by_key(|chunk| (chebyshev(*chunk, center), chunk.z, chunk.x));
         (chunks, count)
     }
 
@@ -1319,8 +1323,8 @@ impl RuntimeTerrainNode {
                 | TerrainStreamEvent::Upgraded { key, page, .. } => {
                     let mut page = Arc::new(page);
                     let pending = self.pending_critical.remove(&key);
-                    let critical = pending
-                        || (key.lod == 0 && self.critical.contains_key(&key.chunk));
+                    let critical =
+                        pending || (key.lod == 0 && self.critical.contains_key(&key.chunk));
                     if key.lod == 0 {
                         if let Some(existing) = self.critical.get(&key.chunk) {
                             if existing.height == page.height && existing.layers == page.layers {
@@ -1511,12 +1515,7 @@ impl RuntimeTerrainNode {
         let local = self
             .placement
             .world_to_local(Vec3::new(world_x, 0.0, world_z));
-        let chunk = ChunkCoord::from_world(
-            local.x,
-            local.z,
-            self.local_chunk_size_m,
-            [0.0, 0.0],
-        );
+        let chunk = ChunkCoord::from_world(local.x, local.z, self.local_chunk_size_m, [0.0, 0.0]);
         if !self.contains(chunk) {
             return None;
         }
@@ -1526,11 +1525,7 @@ impl RuntimeTerrainNode {
         let world_point = self.placement.local_to_world(local_point);
         let local_normal = Vec3::from_array(surface.normal);
         let world_normal = self.placement.normal_to_world(local_normal);
-        let slope_degrees = world_normal
-            .y
-            .clamp(-1.0, 1.0)
-            .acos()
-            .to_degrees();
+        let slope_degrees = world_normal.y.clamp(-1.0, 1.0).acos().to_degrees();
         let (layer_index, friction, restitution) =
             self.material_at(surface.height_m, surface.slope_degrees);
         Some(TerrainSample {
@@ -1737,6 +1732,9 @@ struct RuntimeTerrainPageLoader {
     road_bounds: Option<[f32; 4]>,
     disk: Arc<TerrainPageDisk>,
     use_disk: bool,
+    /// Authored regions treat missing pages as a flat base canvas instead of
+    /// generating procedural terrain the author never painted.
+    flat_missing_pages: bool,
 }
 
 impl RuntimeTerrainPageLoader {
@@ -1815,6 +1813,23 @@ impl RuntimeTerrainPageLoader {
                 chunk.x, chunk.z, self.chunks_per_side, self.chunks_per_side
             ));
         }
+        if self.flat_missing_pages {
+            let page = build_flat_height_page(
+                chunk,
+                key.lod,
+                self.chunk_size_m,
+                self.resolution_m,
+                self.base_height_m,
+                self.height_scale_m,
+                self.halo,
+            )
+            .map_err(|error| error.to_string())?;
+            return Ok(if self.road_bounds.is_some() {
+                self.carve_loaded_page(&page)
+            } else {
+                page
+            });
+        }
         let cells = chunk_cells(self.chunk_size_m, self.resolution_m)
             .ok_or_else(|| "terrain sampling does not fill a full chunk".to_string())?;
         if cells % (1usize << key.lod) != 0 {
@@ -1841,7 +1856,8 @@ impl RuntimeTerrainPageLoader {
                     let x = origin_x + ix as f32 * step;
                     let raw = field.raw_height(ix, iz).unwrap_or(u16::MAX / 2);
                     let height = dequantize_height_m(raw, self.base_height_m, self.height_scale_m);
-                    let height = self.base_height_m + (height - self.base_height_m) * self.exaggeration;
+                    let height =
+                        self.base_height_m + (height - self.base_height_m) * self.exaggeration;
                     let height = self.carve_height(x, z, height);
                     heights.push(quantize_height_m(
                         height,
@@ -1903,11 +1919,7 @@ impl RuntimeTerrainPageLoader {
             && (page.origin_z - origin_z).abs() <= 1.0e-3
     }
 
-    fn layer_page_compatible(
-        &self,
-        page: &TerrainLayerPage,
-        height: &TerrainHeightPage,
-    ) -> bool {
+    fn layer_page_compatible(&self, page: &TerrainLayerPage, height: &TerrainHeightPage) -> bool {
         page.chunk == height.chunk
             && page.lod == height.lod
             && page.halo == height.halo
@@ -1984,17 +1996,10 @@ struct RuntimeTerrainSource {
 }
 
 impl RuntimeTerrainSource {
-    fn worker(
-        loader: Arc<RuntimeTerrainPageLoader>,
-        workers: usize,
-        max_in_flight: usize,
-    ) -> Self {
+    fn worker(loader: Arc<RuntimeTerrainPageLoader>, workers: usize, max_in_flight: usize) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
         let (inner, worker_count) = {
-            let source = NativeTerrainPageSource::new(
-                Arc::clone(&loader),
-                workers.max(1),
-            );
+            let source = NativeTerrainPageSource::new(Arc::clone(&loader), workers.max(1));
             let count = source.worker_count();
             (
                 Box::new(source) as Box<dyn TerrainPageSource<Page = RuntimeTerrainPage> + Send>,
@@ -2005,10 +2010,8 @@ impl RuntimeTerrainSource {
         let (inner, worker_count) = {
             let _ = workers;
             (
-                Box::new(SyncTerrainPageSource::new(
-                    Arc::clone(&loader),
-                    16,
-                )) as Box<dyn TerrainPageSource<Page = RuntimeTerrainPage> + Send>,
+                Box::new(SyncTerrainPageSource::new(Arc::clone(&loader), 16))
+                    as Box<dyn TerrainPageSource<Page = RuntimeTerrainPage> + Send>,
                 0,
             )
         };

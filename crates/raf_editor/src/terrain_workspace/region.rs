@@ -265,7 +265,10 @@ mod tests {
         assert!(draft.push_point(TerrainPolygonPoint::new(12.0, 1.0, 3.0)));
         assert!(draft.push_point(TerrainPolygonPoint::new(12.0, 1.0, 13.0)));
         assert!(draft.can_split_with_points());
-        assert_eq!(draft.points_xz(), vec![[2.0, 3.0], [12.0, 3.0], [12.0, 13.0]]);
+        assert_eq!(
+            draft.points_xz(),
+            vec![[2.0, 3.0], [12.0, 3.0], [12.0, 13.0]]
+        );
         assert_eq!(draft.pop_point().map(|point| point.z), Some(13.0));
         assert!(draft.clear_points());
         assert!(draft.points().is_empty());

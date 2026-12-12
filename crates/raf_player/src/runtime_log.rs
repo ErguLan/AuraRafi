@@ -183,7 +183,10 @@ impl RuntimeLogBuffer {
     }
 
     pub fn script_count(&self) -> usize {
-        self.entries.iter().filter(|entry| entry.is_script()).count()
+        self.entries
+            .iter()
+            .filter(|entry| entry.is_script())
+            .count()
     }
 
     pub fn counts(&self) -> (usize, usize, usize) {
@@ -235,7 +238,11 @@ impl RuntimeLogBuffer {
 mod tests {
     use super::*;
 
-    fn diagnostic(level: RuntimeDiagnosticSeverity, source: &str, message: &str) -> RuntimeDiagnostic {
+    fn diagnostic(
+        level: RuntimeDiagnosticSeverity,
+        source: &str,
+        message: &str,
+    ) -> RuntimeDiagnostic {
         RuntimeDiagnostic::new("runtime.script.log", level, source, message)
     }
 
@@ -244,7 +251,11 @@ mod tests {
         let mut buffer = RuntimeLogBuffer::new(3);
         for index in 0..5 {
             buffer.push(
-                diagnostic(RuntimeDiagnosticSeverity::Info, "player.rhai", &format!("line {index}")),
+                diagnostic(
+                    RuntimeDiagnosticSeverity::Info,
+                    "player.rhai",
+                    &format!("line {index}"),
+                ),
                 0,
             );
         }

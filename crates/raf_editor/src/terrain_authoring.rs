@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use raf_assets::terrain::TerrainManifest;
-use raf_core::terrain::{TerrainAutoRule, TerrainLayerDef, TerrainRegionBounds, TerrainRegionShape};
+use raf_core::terrain::{
+    TerrainAutoRule, TerrainLayerDef, TerrainRegionBounds, TerrainRegionShape,
+};
 
 use crate::commands::terrain::{
     TerrainAssetSummary, TerrainBakeApplyReport, TerrainBakePlan, TerrainBrushReport,
@@ -238,11 +240,7 @@ pub fn project_manifest(manifest: &TerrainManifest) -> TerrainManifestProjection
             .enumerate()
             .map(|(index, rule)| auto_rule_view(index, rule))
             .collect(),
-        regions: manifest
-            .regions
-            .iter()
-            .map(region_view)
-            .collect(),
+        regions: manifest.regions.iter().map(region_view).collect(),
     }
 }
 

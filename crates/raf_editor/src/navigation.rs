@@ -17,12 +17,12 @@ use raf_script::navigation_api::{scene_navigation_geometry, NavBakeInfo, NavBake
 
 use crate::commands::output::CommandOutput;
 use crate::commands::parser::ParsedCommand;
+use crate::native_editor_runtime::NativeEditorRuntime;
 use crate::navigation_job::{NavigationJobFinished, NavigationJobOutcome, NavigationJobState};
 use crate::navigation_panel::{
-    NavigationCrossingRow, NavigationDebugLayer, NavigationLaneRow, NavigationRuntimeView,
-    NavigationSignalRow, NavigationTrafficView, MAX_NAVIGATION_PANEL_ROWS,
+    NavigationBoundAgentRow, NavigationCrossingRow, NavigationDebugLayer, NavigationLaneRow,
+    NavigationRuntimeView, NavigationSignalRow, NavigationTrafficView, MAX_NAVIGATION_PANEL_ROWS,
 };
-use crate::native_editor_runtime::NativeEditorRuntime;
 
 /// Hard segment budget for the complete navigation overlay.
 pub const MAX_NAV_DEBUG_SEGMENTS: usize = 4096;
@@ -304,7 +304,8 @@ impl EditorNavigation {
         let write = !dry_run && reference.is_some();
         let overwrite = rebuild;
         if !dry_run && write && !overwrite {
-            if let (Some(root), Some(reference)) = (self.project_root.as_deref(), reference.as_deref())
+            if let (Some(root), Some(reference)) =
+                (self.project_root.as_deref(), reference.as_deref())
             {
                 if stat_nav_asset(root, reference)?.is_some() {
                     return Err(format!(
@@ -399,9 +400,8 @@ impl EditorNavigation {
                             self.last_bake = Some(info);
                             if request.write {
                                 if let Some(reference) = request.reference.as_deref() {
-                                    if let Err(error) = self
-                                        .runtime
-                                        .write_persisted(reference, request.overwrite)
+                                    if let Err(error) =
+                                        self.runtime.write_persisted(reference, request.overwrite)
                                     {
                                         self.set_panel_error(Some(error));
                                         return true;
@@ -440,10 +440,8 @@ impl EditorNavigation {
     }
 
     fn preview_from_data(&self, data: &NavDataSet) -> NavigationPanelPreview {
-        let document = NavProjectDocument::new(
-            data.clone(),
-            self.runtime.traffic().graph().clone(),
-        );
+        let document =
+            NavProjectDocument::new(data.clone(), self.runtime.traffic().graph().clone());
         NavigationPanelPreview {
             tiles: document.tiles(),
             polygons: document.polygons(),
@@ -504,6 +502,21 @@ impl EditorNavigation {
 
     /// Read-only projection consumed by the retained panel.
     pub fn panel_view(&self) -> NavigationRuntimeView {
+        self.panel_view_impl(None)
+    }
+
+    /// Same projection with scene paths resolved for bound crowd agents.
+    pub fn panel_view_with_scene(
+        &self,
+        scene: &raf_core::scene::SceneGraph,
+    ) -> NavigationRuntimeView {
+        self.panel_view_impl(Some(scene))
+    }
+
+    fn panel_view_impl(
+        &self,
+        scene: Option<&raf_core::scene::SceneGraph>,
+    ) -> NavigationRuntimeView {
         let snapshot = self.runtime.snapshot();
         let job = self.jobs.snapshot();
         let preview = self.panel_preview.as_ref();
@@ -521,6 +534,7 @@ impl EditorNavigation {
             .clone()
             .or_else(|| snapshot.asset_path.clone())
             .or_else(|| self.runtime.persisted_asset().map(str::to_string));
+        let (bound_agents, bound_agent_total) = self.bound_agent_rows(scene);
         NavigationRuntimeView {
             project_open: self.project_root.is_some(),
             status: job.status,
@@ -543,7 +557,48 @@ impl EditorNavigation {
             error: self.panel_error.clone().or(job.error),
             debug: self.debug,
             traffic: self.traffic_view(),
+            bound_agents,
+            bound_agent_total,
         }
+    }
+
+    /// Bound crowd agents for the panel, capped at the retained row budget.
+    /// Target/speed are quantized so continuous motion does not mark the
+    /// retained surface dirty on every sync; entity labels prefer the scene
+    /// path and fall back to the stable uuid.
+    fn bound_agent_rows(
+        &self,
+        scene: Option<&raf_core::scene::SceneGraph>,
+    ) -> (Vec<NavigationBoundAgentRow>, usize) {
+        let bound = self.runtime.crowd_bound_agents();
+        let total = bound.len();
+        let rows = bound
+            .iter()
+            .take(MAX_NAVIGATION_PANEL_ROWS)
+            .map(|bound| {
+                let entity = scene
+                    .and_then(|scene| {
+                        scene
+                            .iter()
+                            .find_map(|(id, node)| (node.uuid == bound.entity).then_some(id))
+                            .and_then(|id| scene.node_path(id))
+                    })
+                    .unwrap_or_else(|| bound.entity.to_string());
+                NavigationBoundAgentRow {
+                    agent: bound.agent,
+                    entity,
+                    state: bound.state.clone(),
+                    target: bound.target.map(|target| {
+                        [
+                            quantize_panel_value(target.x),
+                            quantize_panel_value(target.z),
+                        ]
+                    }),
+                    speed: quantize_panel_value(bound.speed),
+                }
+            })
+            .collect();
+        (rows, total)
     }
 
     /// Builds the transient overlay stream. Returned lines are already bounded
@@ -655,8 +710,8 @@ impl EditorNavigation {
                     if direction.length_squared() <= 1.0e-6 {
                         continue;
                     }
-                    let side = Vec3::new(-direction.z, 0.0, direction.x)
-                        * (lane.width * 0.5).max(0.25);
+                    let side =
+                        Vec3::new(-direction.z, 0.0, direction.x) * (lane.width * 0.5).max(0.25);
                     let position = lane.position_at(connection.stop_line);
                     if !push_line(
                         &mut static_lines,
@@ -792,6 +847,14 @@ impl EditorNavigation {
             agent_lines.truncate(remaining);
         }
         (static_lines, agent_lines)
+    }
+}
+
+fn quantize_panel_value(value: f32) -> f32 {
+    if value.is_finite() {
+        (value * 10.0).round() / 10.0
+    } else {
+        0.0
     }
 }
 
@@ -1152,6 +1215,21 @@ pub fn execute_editor_command(
                 .runtime()
                 .persisted_asset()
                 .map(str::to_string);
+            let bound_agents: Vec<serde_json::Value> = runtime
+                .navigation()
+                .runtime()
+                .crowd_bound_agents()
+                .iter()
+                .map(|bound| {
+                    serde_json::json!({
+                        "agent": bound.agent,
+                        "entity": bound.entity.to_string(),
+                        "state": bound.state,
+                        "target": bound.target.map(|target| [target.x, target.z]),
+                        "speed": bound.speed,
+                    })
+                })
+                .collect();
             let json = serde_json::json!({
                 "ok": true,
                 "baked": snapshot.baked,
@@ -1160,6 +1238,7 @@ pub fn execute_editor_command(
                 "tiles": snapshot.tiles,
                 "polygons": snapshot.polygons,
                 "crowd_agents": snapshot.crowd.agents,
+                "bound_agents": bound_agents,
                 "traffic_lanes": snapshot.traffic_lanes,
                 "traffic_signals": snapshot.traffic_signals,
                 "traffic_crossings": snapshot.traffic_crossings,

@@ -5,6 +5,7 @@ use glam::{Mat4, Quat, Vec3};
 use raf_core::scene::animation::{
     degrees, resolve_path, to_quat, AnimationChannel, AnimationRig, ImpactReaction,
 };
+use raf_core::scene::mesh_asset::MAX_MORPH_WEIGHT;
 use raf_core::scene::{ColliderType, SceneGraph, SceneNode, SceneNodeId, WorldTransformCache};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -12,6 +13,7 @@ use uuid::Uuid;
 
 mod actions;
 mod contacts;
+mod impact_layers;
 mod motion_matching;
 mod physics_follow;
 #[cfg(test)]
@@ -36,11 +38,13 @@ impl From<&SceneNode> for TransformChannels {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct AnimationPose {
     pub node: SceneNodeId,
     pub rig: SceneNodeId,
     pub transform: TransformChannels,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub morph_weights: Vec<f32>,
 }
 
 struct Target {
@@ -52,6 +56,8 @@ struct Target {
     position: bool,
     rotation: bool,
     scale: bool,
+    morph_rest: Vec<f32>,
+    morph_pose: Vec<f32>,
 }
 
 struct Reaction {
@@ -71,6 +77,8 @@ struct Rig {
     authored: AnimationRig,
     bindings: Vec<Vec<usize>>,
     reaction: Option<Reaction>,
+    pose_weights: Vec<f32>,
+    impact_layers: Vec<Option<impact_layers::ImpactLayer>>,
 }
 
 #[derive(Default)]
@@ -80,6 +88,11 @@ pub struct AnimationPlayback {
     bones: Vec<(SceneNodeId, Uuid)>,
     contacts: Vec<contacts::BoundContact>,
     followers: Vec<physics_follow::BoundFollower>,
+    preview_physics: Option<crate::physics::PhysicsWorld>,
+    preview_up: Vec3,
+    preview_disable_physics: bool,
+    impact_strengths: HashMap<Uuid, f32>,
+    has_impact_layers: bool,
 }
 
 impl AnimationPlayback {
@@ -108,11 +121,20 @@ impl AnimationPlayback {
         for (owner, node, rig) in rigs {
             rig.validate()
                 .map_err(|err| format!("{}: {err}", node.name))?;
+            let mut authored = rig.clone();
+            for layer in &mut authored.layers {
+                let mask = &layer.mask;
+                if !mask.is_empty() {
+                    layer
+                        .tracks
+                        .retain(|track| mask.iter().any(|prefix| track.path.starts_with(prefix)));
+                }
+            }
             let mut local = HashMap::new();
             let mut bind = |path: &[String], channel: AnimationChannel| -> Result<usize, String> {
                 let id = resolve_path(scene, owner, path)?;
                 let target = scene.get(id).ok_or("Missing animation target")?;
-                if protected.contains(&id) {
+                if protected.contains(&id) && !matches!(channel, AnimationChannel::MorphWeight(_)) {
                     return Err(format!(
                         "Animation target {:?} moves a physics body or collider",
                         target.name
@@ -138,6 +160,8 @@ impl AnimationPlayback {
                         position: false,
                         rotation: false,
                         scale: false,
+                        morph_rest: Vec::new(),
+                        morph_pose: Vec::new(),
                     });
                     local.insert(id, index);
                     index
@@ -147,11 +171,32 @@ impl AnimationPlayback {
                     AnimationChannel::Position => target.position = true,
                     AnimationChannel::Rotation => target.rotation = true,
                     AnimationChannel::Scale => target.scale = true,
+                    AnimationChannel::MorphWeight(slot) => {
+                        let binding = scene
+                            .get(id)
+                            .and_then(|node| node.skin.as_ref())
+                            .filter(|binding| binding.morphs.get(usize::from(slot)).is_some())
+                            .ok_or_else(|| {
+                                format!(
+                                    "Morph target {slot} is missing on {:?}",
+                                    scene.get(id).map(|node| &node.name)
+                                )
+                            })?;
+                        if target.morph_rest.is_empty() {
+                            if binding.morphs.iter().any(|target| {
+                                !(-MAX_MORPH_WEIGHT..=MAX_MORPH_WEIGHT).contains(&target.weight)
+                            }) {
+                                return Err("Invalid initial morph weight".into());
+                            }
+                            target.morph_rest =
+                                binding.morphs.iter().map(|target| target.weight).collect();
+                        }
+                    }
                 }
                 Ok(index)
             };
             let mut bindings = Vec::with_capacity(rig.layers.len());
-            for layer in &rig.layers {
+            for layer in &authored.layers {
                 track_count += layer.tracks.len();
                 if track_count > MAX_SCENE_TRACKS {
                     return Err("Scene exceeds the animation track budget".into());
@@ -180,7 +225,7 @@ impl AnimationPlayback {
                 .transpose()?;
             for contact in &rig.contacts {
                 let bound = contacts::BoundContact::bind(scene, owner, contact, &protected)?;
-                for path in &contact.chain[..2] {
+                for path in &contact.chain[..contact.chain.len() - 1] {
                     bind(path, AnimationChannel::Rotation)?;
                 }
                 playback.contacts.push(bound);
@@ -207,18 +252,35 @@ impl AnimationPlayback {
                     motion_matching::MotionSearch::prepare(&rig.layers[..motion_layers], profile)
                 })
                 .transpose()?;
+            let impact_layers: Vec<_> = rig
+                .layers
+                .iter()
+                .map(|layer| {
+                    layer
+                        .impact_pose
+                        .as_ref()
+                        .map(|trigger| impact_layers::ImpactLayer::bind(scene, owner, trigger))
+                        .transpose()
+                })
+                .collect::<Result<_, _>>()?;
+            playback.has_impact_layers |= impact_layers.iter().any(Option::is_some);
             playback.rigs.push(Rig {
                 owner,
                 motion_layers,
                 motion_match,
                 action: Default::default(),
-                authored: rig.clone(),
+                authored,
                 bindings,
                 reaction,
+                pose_weights: vec![0.0; rig.layers.len()],
+                impact_layers,
             });
         }
         let mut bones = HashSet::new();
         for target in &playback.targets {
+            if !(target.position || target.rotation || target.scale) {
+                continue;
+            }
             let mut cursor = Some(target.node);
             while let Some(id) = cursor.filter(|id| bones.insert(*id)) {
                 let Some(node) = scene.get(id) else { break };
@@ -229,11 +291,49 @@ impl AnimationPlayback {
                 cursor = node.parent;
             }
         }
+        // IK rotates only the first two joints, but the overlay also needs the last link.
+        for contact in &playback.contacts {
+            let tip = contact.tip();
+            if bones.insert(tip.0) {
+                playback.bones.push(tip);
+            }
+        }
         Ok(playback)
     }
 
     pub fn bone_nodes(&self) -> &[(SceneNodeId, Uuid)] {
         &self.bones
+    }
+
+    pub fn set_preview_gravity(&mut self, gravity: Option<Vec3>) {
+        self.preview_disable_physics = gravity.is_none();
+        self.preview_up = gravity
+            .and_then(|g| (-g).try_normalize())
+            .unwrap_or(Vec3::Y);
+    }
+
+    pub fn preview_contacts(&mut self, scene: &mut SceneGraph, owner: SceneNodeId) {
+        if self.contacts.is_empty() {
+            return;
+        }
+        let mut physics = (!self.preview_disable_physics).then(|| {
+            self.preview_physics
+                .get_or_insert_with(|| crate::physics::PhysicsWorld::for_animation_preview(scene))
+        });
+        for contact in &mut self.contacts {
+            contact.preview(
+                scene,
+                physics.as_deref_mut(),
+                owner,
+                self.preview_up.try_normalize().unwrap_or(Vec3::Y),
+            );
+        }
+    }
+
+    pub(crate) fn solve_unconstrained_contacts(&mut self, scene: &mut SceneGraph) {
+        for contact in &mut self.contacts {
+            contact.solve(scene, None, Vec3::Y);
+        }
     }
 
     pub(crate) fn solve_contacts(
@@ -247,7 +347,7 @@ impl AnimationPlayback {
         }
         let up = (-gravity).try_normalize().unwrap_or(Vec3::Y);
         for contact in &mut self.contacts {
-            contact.solve(scene, physics, up);
+            contact.solve(scene, Some(physics), up);
         }
     }
 
@@ -285,12 +385,14 @@ impl AnimationPlayback {
             node: target.node,
             rig: target.owner,
             transform: target.pose,
+            morph_weights: target.morph_pose.clone(),
         }))
     }
 
     fn evaluate(&mut self, seconds: f64, speed: impl Fn(SceneNodeId) -> f32, preview: bool) {
         for target in &mut self.targets {
             target.pose = target.rest;
+            target.morph_pose.clone_from(&target.morph_rest);
         }
         for rig in &self.rigs {
             if let Some(search) = &rig.motion_match {
@@ -306,16 +408,23 @@ impl AnimationPlayback {
                 .enumerate()
                 .skip(rig.motion_layers)
             {
-                let layer_sample = if !preview && layer.action.is_some() {
-                    rig.action.sample(index, layer)
-                } else {
-                    layer.sample_at(seconds)
-                };
+                let layer_sample =
+                    if let Some(impact) = rig.impact_layers[index].as_ref().filter(|_| !preview) {
+                        impact.sample(layer)
+                    } else if !preview && !layer.pose_inputs.is_empty() {
+                        let weight = rig.pose_weights[index];
+                        (weight > 0.0).then_some((layer.duration, weight))
+                    } else if !preview && layer.action.is_some() {
+                        rig.action.sample(index, layer)
+                    } else {
+                        layer.sample_at(seconds)
+                    };
                 let Some((time, weight)) = layer_sample else {
                     continue;
                 };
                 for (track, &idx) in layer.tracks.iter().zip(bindings) {
-                    let pose = &mut self.targets[idx].pose;
+                    let target = &mut self.targets[idx];
+                    let pose = &mut target.pose;
                     let value = track.sample(time);
                     match (track.channel, layer.additive) {
                         (AnimationChannel::Position, false) => {
@@ -338,6 +447,15 @@ impl AnimationPlayback {
                         (AnimationChannel::Scale, true) => {
                             pose.scale *= Vec3::ONE.lerp(value, weight)
                         }
+                        (AnimationChannel::MorphWeight(slot), additive) => {
+                            let current = &mut target.morph_pose[usize::from(slot)];
+                            let goal = if additive {
+                                *current + value.x * weight
+                            } else {
+                                *current + (value.x - *current) * weight
+                            };
+                            *current = goal.clamp(-MAX_MORPH_WEIGHT, MAX_MORPH_WEIGHT);
+                        }
                     }
                 }
             }
@@ -358,9 +476,49 @@ impl AnimationPlayback {
         let up = gravity
             .and_then(|g| (-g).try_normalize())
             .unwrap_or(Vec3::Y);
+        if self.has_impact_layers {
+            self.impact_strengths.clear();
+            for impact in impacts
+                .iter()
+                .filter(|hit| hit.normal_impulse.is_finite() && hit.normal_impulse > 0.0)
+            {
+                for id in [impact.body, impact.other] {
+                    let strength = self.impact_strengths.entry(id).or_default();
+                    *strength = (*strength).max(impact.normal_impulse);
+                }
+            }
+        }
         for rig in &mut self.rigs {
-            rig.action
-                .step(scene.get(rig.owner), &rig.authored.layers, dt);
+            let owner = scene.get(rig.owner);
+            rig.action.step(owner, &rig.authored.layers, dt);
+            for (layer, impact) in rig.authored.layers.iter().zip(&mut rig.impact_layers) {
+                if let Some(impact) = impact {
+                    impact.step(
+                        layer,
+                        self.impact_strengths
+                            .get(&impact.body)
+                            .copied()
+                            .unwrap_or(0.0),
+                        dt,
+                    );
+                }
+            }
+            for (layer, weight) in rig.authored.layers.iter().zip(&mut rig.pose_weights) {
+                if layer.pose_inputs.is_empty() {
+                    continue;
+                }
+                *weight = layer.pose_inputs.iter().fold(layer.weight, |weight, name| {
+                    let value = match owner.and_then(|node| node.get_variable(name)) {
+                        Some(raf_core::scene::VariableValue::Number(value))
+                            if value.is_finite() =>
+                        {
+                            value.clamp(0.0, 1.0)
+                        }
+                        _ => 0.0,
+                    };
+                    weight * value
+                });
+            }
             let Some(search) = &mut rig.motion_match else {
                 continue;
             };
@@ -444,40 +602,79 @@ impl AnimationPlayback {
                 reaction.displacement * (reaction.remaining / reaction.settings.duration).powi(2);
         }
         for target in &self.targets {
-            let Some(current) = scene.get(target.node).filter(|node| {
-                node.uuid == target.uuid
-                    && !node.name.is_empty()
-                    && !node.rigid_body.enabled
-                    && node.collider.collider_type == ColliderType::None
-            }) else {
+            let Some(current) = scene
+                .get(target.node)
+                .filter(|node| node.uuid == target.uuid && !node.name.is_empty())
+            else {
                 continue;
             };
+            let can_transform =
+                !current.rigid_body.enabled && current.collider.collider_type == ColliderType::None;
             let pose = target.pose;
-            let position = if target.position {
+            let position = if can_transform && target.position {
                 pose.position
             } else {
                 current.position
             };
-            let rotation = if target.rotation {
+            let rotation = if can_transform && target.rotation {
                 pose.rotation
             } else {
                 current.rotation
             };
-            let scale = if target.scale {
+            let scale = if can_transform && target.scale {
                 pose.scale
             } else {
                 current.scale
             };
-            if position.is_finite()
+            let transform_changed = position.is_finite()
                 && rotation.is_finite()
                 && scale.is_finite()
                 && [position, rotation, scale]
-                    != [current.position, current.rotation, current.scale]
-            {
+                    != [current.position, current.rotation, current.scale];
+            let morph_changed = !target.morph_pose.is_empty()
+                && current.skin.as_ref().is_some_and(|skin| {
+                    skin.morphs.len() == target.morph_pose.len()
+                        && skin
+                            .morphs
+                            .iter()
+                            .zip(&target.morph_pose)
+                            .any(|(morph, &weight)| morph.weight != weight)
+                });
+            if transform_changed || morph_changed {
                 if let Some(node) = scene.get_mut(target.node) {
-                    [node.position, node.rotation, node.scale] = [position, rotation, scale];
+                    if transform_changed {
+                        [node.position, node.rotation, node.scale] = [position, rotation, scale];
+                    }
+                    if morph_changed {
+                        apply_morph_weights(node, &target.morph_pose);
+                    }
                 }
             }
+        }
+    }
+}
+
+pub fn apply_morph_weights(node: &mut SceneNode, weights: &[f32]) {
+    if let Some(skin) = node
+        .skin
+        .as_mut()
+        .filter(|skin| skin.morphs.len() == weights.len())
+    {
+        for (morph, &weight) in skin.morphs.iter_mut().zip(weights) {
+            morph.weight = weight;
+        }
+    }
+}
+
+fn blend_value(target: &mut Target, channel: AnimationChannel, start: Vec3, end: Vec3, mix: f32) {
+    match channel {
+        AnimationChannel::Position => target.pose.position = start.lerp(end, mix),
+        AnimationChannel::Rotation => {
+            target.pose.rotation = degrees(to_quat(start).slerp(to_quat(end), mix));
+        }
+        AnimationChannel::Scale => target.pose.scale = start.lerp(end, mix),
+        AnimationChannel::MorphWeight(slot) => {
+            target.morph_pose[usize::from(slot)] = start.lerp(end, mix).x;
         }
     }
 }
@@ -498,15 +695,8 @@ fn sample_motion(rig: &Rig, seconds: f64, speed: f32, targets: &mut [Target]) {
     };
     let time = seconds.rem_euclid(f64::from(a.duration)) as f32;
     for ((a, b), &index) in a.tracks.iter().zip(&b.tracks).zip(&rig.bindings[lower]) {
-        let pose = &mut targets[index].pose;
         let start = a.sample(time);
         let end = if t == 0.0 { start } else { b.sample(time) };
-        match a.channel {
-            AnimationChannel::Position => pose.position = start.lerp(end, t),
-            AnimationChannel::Rotation => {
-                pose.rotation = degrees(to_quat(start).slerp(to_quat(end), t))
-            }
-            AnimationChannel::Scale => pose.scale = start.lerp(end, t),
-        }
+        blend_value(&mut targets[index], a.channel, start, end, t);
     }
 }

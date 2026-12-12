@@ -44,7 +44,8 @@ pub trait TerrainQuery {
     fn sample_at(&self, world_x: f32, world_z: f32) -> Option<TerrainSample>;
 
     fn height_at(&self, world_x: f32, world_z: f32) -> Option<f32> {
-        self.sample_at(world_x, world_z).map(|sample| sample.height_m)
+        self.sample_at(world_x, world_z)
+            .map(|sample| sample.height_m)
     }
 }
 
@@ -155,12 +156,8 @@ impl<'a> TerrainCollision<'a> {
     /// Vertical correction that moves a box out of the terrain, with the
     /// deepest corner sample that produced it.
     pub fn resolve_box_penetration(&self, bounds: Aabb) -> Option<(Vec3, TerrainSample)> {
-        self.box_penetration(bounds).map(|hit| {
-            (
-                Vec3::Y * (hit.depth_m + 1.0e-4),
-                hit.sample,
-            )
-        })
+        self.box_penetration(bounds)
+            .map(|hit| (Vec3::Y * (hit.depth_m + 1.0e-4), hit.sample))
     }
 }
 
@@ -342,13 +339,11 @@ impl RuntimeTerrainNode {
             f32::INFINITY
         };
         let boundary_x = |cell: i64| -> f32 {
-            let boundary =
-                (cell + if sign_x > 0 { 1i64 } else { 0 }) as f32 * step;
+            let boundary = (cell + if sign_x > 0 { 1i64 } else { 0 }) as f32 * step;
             (boundary - local_x) / ray.x
         };
         let boundary_z = |cell: i64| -> f32 {
-            let boundary =
-                (cell + if sign_z > 0 { 1i64 } else { 0 }) as f32 * step;
+            let boundary = (cell + if sign_z > 0 { 1i64 } else { 0 }) as f32 * step;
             (boundary - local_z) / ray.z
         };
         let mut next_x = if sign_x != 0 {
@@ -388,18 +383,9 @@ impl RuntimeTerrainNode {
                             let point = origin + world_direction * distance;
                             let local_point = local_origin + local_direction * distance;
                             let normal = self.placement.normal_to_world(local_normal);
-                            let slope = normal
-                                .y
-                                .clamp(-1.0, 1.0)
-                                .acos()
-                                .to_degrees();
-                            let local_slope = local_normal
-                                .y
-                                .clamp(-1.0, 1.0)
-                                .acos()
-                                .to_degrees();
-                            let (layer_index, _, _) =
-                                self.material_at(local_point.y, local_slope);
+                            let slope = normal.y.clamp(-1.0, 1.0).acos().to_degrees();
+                            let local_slope = local_normal.y.clamp(-1.0, 1.0).acos().to_degrees();
+                            let (layer_index, _, _) = self.material_at(local_point.y, local_slope);
                             return Some(TerrainRayHit {
                                 distance_m: distance,
                                 point,
@@ -456,9 +442,7 @@ pub(super) fn sample_page_surface(
     let iz = (gz.floor() as usize).min(resolution - 2);
     let fx = gx - ix as f32;
     let fz = gz - iz as f32;
-    let h00 = page
-        .height_m_at(ix, iz)
-        .unwrap_or(page.base_height_m);
+    let h00 = page.height_m_at(ix, iz).unwrap_or(page.base_height_m);
     let h10 = page.height_m_at(ix + 1, iz).unwrap_or(h00);
     let h01 = page.height_m_at(ix, iz + 1).unwrap_or(h00);
     let h11 = page.height_m_at(ix + 1, iz + 1).unwrap_or(h00);
@@ -468,11 +452,7 @@ pub(super) fn sample_page_surface(
         let d11 = h11 - h00;
         (
             height,
-            normalize3([
-                -d10 * step,
-                step * step,
-                step * (d10 - d11),
-            ]),
+            normalize3([-d10 * step, step * step, step * (d10 - d11)]),
         )
     } else {
         let height = h00 * (1.0 - fz) + h11 * fx + h01 * (fz - fx);
@@ -480,11 +460,7 @@ pub(super) fn sample_page_surface(
         let d01 = h01 - h00;
         (
             height,
-            normalize3([
-                step * (d01 - d11),
-                step * step,
-                -step * d01,
-            ]),
+            normalize3([step * (d01 - d11), step * step, -step * d01]),
         )
     };
     TerrainSurfaceSample {
@@ -520,10 +496,7 @@ fn intersect_page_cell(
         if let Some(distance) = ray_triangle(origin, direction, a, b, c) {
             let normal = (b - a).cross(c - a).try_normalize().unwrap_or(Vec3::Y);
             let normal = if normal.y < 0.0 { -normal } else { normal };
-            if best
-                .as_ref()
-                .is_none_or(|current| distance < current.0)
-            {
+            if best.as_ref().is_none_or(|current| distance < current.0) {
                 best = Some((distance, normal));
             }
         }

@@ -14,3 +14,24 @@ Use the native scene and script tools; do not spawn the CLI.
 7. Save an explicit checkpoint and report any remaining limitation.
 
 Prefer small, reversible transactions. Never invent an entity, result or image.
+
+## Detailed environments
+
+Read the world brief, available assets and their metadata before planning. Choose
+a coherent scale, visual style and palette. Establish ground, enclosure,
+entrances, circulation and focal elements before decoration. Use World Program
+grids/scatter for repetition, not for designing every hero object from cubes.
+Built-in kits are blockout. Replace focal blockout elements with an imported
+asset, Assembly or procedural mesh before claiming detailed quality.
+
+World Program entities and archetype parts accept `mesh_recipe`; operation
+`mesh` accepts `name`, `recipe`, stable key, parent and existing scene components.
+Programs share the normal recipe budgets and fail before committing excessive
+geometry. Save and reuse successful compositions with `scene_recipe` and
+Assemblies; do not introduce a second recipe store.
+
+Use authored materials rather than color alone. Inspect scalar and texture
+support through `capabilities_search`/`capabilities_call` for `game.material` and
+existing entity material components. Missing textures and unavailable assets
+remain explicit. Finish by capturing a contact sheet, requesting a structured
+visual review, repairing concrete findings and capturing the revised scene.

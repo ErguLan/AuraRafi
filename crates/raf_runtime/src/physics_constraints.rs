@@ -13,12 +13,10 @@ use crate::physics_joints::JointBreak;
 use crate::terrain::{TerrainSample, TERRAIN_DEFAULT_FRICTION};
 use glam::{Mat3, Quat, Vec3};
 use raf_core::scene::joint::{
-    JointKind, PhysicsJoint, VehicleConfig, MAX_JOINT_COUNT, MAX_JOINTS_PER_BODY,
+    JointKind, PhysicsJoint, VehicleConfig, MAX_JOINTS_PER_BODY, MAX_JOINT_COUNT,
     MAX_TIRE_FRICTION, MAX_VEHICLE_WHEELS,
 };
-use raf_core::scene::vehicle::{
-    VehicleControls, VehicleState, MAX_VEHICLE_TELEMETRY,
-};
+use raf_core::scene::vehicle::{VehicleControls, VehicleState, MAX_VEHICLE_TELEMETRY};
 use raf_core::scene::{Aabb, RigidBodyType, SceneGraph, SceneNodeId};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -44,8 +42,7 @@ const MAX_RAY_CANDIDATES: usize = 4096;
 /// One suspension ray may issue one terrain raycast plus one material sample.
 const MAX_TERRAIN_QUERIES_PER_WHEEL: usize = 2;
 /// Upper bound for one vehicle, independent of its wheel count.
-const MAX_TERRAIN_QUERIES_PER_VEHICLE: usize =
-    MAX_VEHICLE_WHEELS * MAX_TERRAIN_QUERIES_PER_WHEEL;
+const MAX_TERRAIN_QUERIES_PER_VEHICLE: usize = MAX_VEHICLE_WHEELS * MAX_TERRAIN_QUERIES_PER_WHEEL;
 /// Global terrain-query budget per fixed tick. At most 32 vehicles with eight
 /// wheels each receive terrain queries; the remainder keeps the AABB fallback.
 const MAX_TERRAIN_QUERIES_PER_TICK: usize = MAX_TERRAIN_QUERIES_PER_VEHICLE * 32;
@@ -152,12 +149,7 @@ struct Endpoint {
 }
 
 impl Endpoint {
-    fn new(
-        scene: &SceneGraph,
-        id: SceneNodeId,
-        local_anchor: Vec3,
-        mass: MassProperties,
-    ) -> Self {
+    fn new(scene: &SceneGraph, id: SceneNodeId, local_anchor: Vec3, mass: MassProperties) -> Self {
         let node = scene.get(id).unwrap();
         let matrix = scene.world_matrix(id);
         let (_, orientation, _) = matrix.to_scale_rotation_translation();
@@ -200,8 +192,7 @@ fn mass_properties(scene: &SceneGraph, id: SceneNodeId) -> MassProperties {
         };
     };
     let body = &node.rigid_body;
-    let dynamic =
-        body.enabled && body.body_type == RigidBodyType::Dynamic && !body.is_character;
+    let dynamic = body.enabled && body.body_type == RigidBodyType::Dynamic && !body.is_character;
     if !dynamic || !body.mass.is_finite() || body.mass <= 0.0 {
         return MassProperties {
             center: scene.world_matrix(id).w_axis.truncate(),
@@ -358,8 +349,7 @@ impl ConstraintSolver {
         // Warm start hard rows. Soft spring/rope rows start clean every step.
         for constraint in &self.constraints {
             if constraint.broken
-                || (constraint.warm_linear == Vec3::ZERO
-                    && constraint.warm_angular == Vec3::ZERO)
+                || (constraint.warm_linear == Vec3::ZERO && constraint.warm_angular == Vec3::ZERO)
             {
                 continue;
             }
@@ -422,8 +412,7 @@ impl ConstraintSolver {
                 }
                 let constraint = &mut self.constraints[index];
                 let mut accum = constraint.accum;
-                let (linear, angular) =
-                    solve_extended(&constraint.joint, &mut accum, &a, &b, dt);
+                let (linear, angular) = solve_extended(&constraint.joint, &mut accum, &a, &b, dt);
                 constraint.accum = accum;
                 if !linear.is_finite() || !angular.is_finite() {
                     return Err(format!(
@@ -453,8 +442,14 @@ impl ConstraintSolver {
         self.breaks.extend(pending_breaks);
         for constraint in &self.constraints {
             if constraint.broken {
-                self.broken
-                    .insert((constraint.owner_uuid, constraint.joint.target, constraint.index), constraint.joint.clone());
+                self.broken.insert(
+                    (
+                        constraint.owner_uuid,
+                        constraint.joint.target,
+                        constraint.index,
+                    ),
+                    constraint.joint.clone(),
+                );
             }
         }
         self.warm.clear();
@@ -539,17 +534,25 @@ impl ConstraintSolver {
             if !scale.is_finite() || !rotation.is_finite() || !origin.is_finite() {
                 return Err("Vehicle body transform is non-finite".into());
             }
-            (node.uuid, node.rigid_body.mass, origin, rotation.normalize())
+            (
+                node.uuid,
+                node.rigid_body.mass,
+                origin,
+                rotation.normalize(),
+            )
         };
-        let existing = self.vehicles.iter().position(|runtime| runtime.uuid == uuid);
+        let existing = self
+            .vehicles
+            .iter()
+            .position(|runtime| runtime.uuid == uuid);
         let runtime = match existing {
             Some(index) => index,
             None => {
                 if self.vehicles.len() >= MAX_VEHICLES {
                     self.vehicles.retain(|runtime| {
-                        scene.iter().any(|(id, node)| {
-                            scene.is_valid_node(id) && node.uuid == runtime.uuid
-                        })
+                        scene
+                            .iter()
+                            .any(|(id, node)| scene.is_valid_node(id) && node.uuid == runtime.uuid)
                     });
                     if self.vehicles.len() >= MAX_VEHICLES {
                         return Err("Vehicle simulation budget exceeded".into());
@@ -616,11 +619,7 @@ impl ConstraintSolver {
         } else {
             0.0
         };
-        state.steering = move_towards(
-            state.steering,
-            steer_target,
-            config.steer_speed * dt,
-        );
+        state.steering = move_towards(state.steering, steer_target, config.steer_speed * dt);
 
         // Reverse is automatic and driven only by the generic brake input:
         // holding the service brake at a standstill engages it, throttle (or
@@ -764,8 +763,8 @@ impl ConstraintSolver {
                 continue;
             };
             let node = scene.get(body).ok_or("Vehicle body disappeared")?;
-            let velocity = node.rigid_body.velocity
-                + node.rigid_body.angular_velocity.cross(contact - center);
+            let velocity =
+                node.rigid_body.velocity + node.rigid_body.angular_velocity.cross(contact - center);
             drive_speed += velocity.dot(samples[index].forward);
             drive_grounded += 1;
         }
@@ -795,8 +794,7 @@ impl ConstraintSolver {
             config.gears[state.gear.min(config.gears.len().saturating_sub(1))]
         };
         let reverse_factor = if reverse {
-            (1.0 - (-initial_forward_speed).max(0.0) / config.reverse_max_speed)
-                .clamp(0.0, 1.0)
+            (1.0 - (-initial_forward_speed).max(0.0) / config.reverse_max_speed).clamp(0.0, 1.0)
         } else {
             0.0
         };
@@ -806,8 +804,7 @@ impl ConstraintSolver {
             } else {
                 throttle
             };
-        let axle_torque = engine_torque * gear_ratio * config.final_drive
-            / drive_count
+        let axle_torque = engine_torque * gear_ratio * config.final_drive / drive_count
             * if reverse { -1.0 } else { 1.0 };
         state.engine_rpm = rpm;
 
@@ -818,8 +815,8 @@ impl ConstraintSolver {
         let long_accel = ((initial_forward_speed - state.forward_speed) / dt)
             .clamp(-MAX_LONG_ACCEL, MAX_LONG_ACCEL);
         let yaw_rate = body_angular_velocity.dot(up);
-        let lateral_accel = (yaw_rate * initial_forward_speed)
-            .clamp(-MAX_LATERAL_ACCEL, MAX_LATERAL_ACCEL);
+        let lateral_accel =
+            (yaw_rate * initial_forward_speed).clamp(-MAX_LATERAL_ACCEL, MAX_LATERAL_ACCEL);
         let track = config.track.max(0.1);
         let wheelbase = config.wheelbase.max(0.1);
         let lateral_shift = ((lateral_accel * config.center_of_mass_height / track)
@@ -854,29 +851,21 @@ impl ConstraintSolver {
             } else {
                 0.0
             };
-            let normal_force = (sample.suspension_force * load_factor)
-                .clamp(0.0, MAX_TIRE_NORMAL_FORCE);
+            let normal_force =
+                (sample.suspension_force * load_factor).clamp(0.0, MAX_TIRE_NORMAL_FORCE);
             state.wheel_normal_force[index] = normal_force;
             max_load_factor = max_load_factor.max(load_factor);
             let Some(contact) = sample.contact else {
                 continue;
             };
             let node = scene.get(body).ok_or("Vehicle body disappeared")?;
-            let velocity = node.rigid_body.velocity
-                + node.rigid_body.angular_velocity.cross(contact - center);
+            let velocity =
+                node.rigid_body.velocity + node.rigid_body.angular_velocity.cross(contact - center);
             let longitudinal = velocity.dot(sample.forward);
             let lateral = velocity.dot(sample.right);
             if sample.suspension_force > 0.0 {
                 let impulse = sample.normal * (sample.suspension_force * dt);
-                apply_vehicle_impulse(
-                    scene,
-                    body,
-                    center,
-                    inv_mass,
-                    inv_inertia,
-                    contact,
-                    impulse,
-                );
+                apply_vehicle_impulse(scene, body, center, inv_mass, inv_inertia, contact, impulse);
             }
             let surface_friction = sample.surface_friction.clamp(0.0, MAX_TIRE_FRICTION);
             let effective_friction = if sample.terrain {
@@ -895,12 +884,8 @@ impl ConstraintSolver {
             let slip_angle = lateral.atan2(longitudinal.abs().max(LOW_SPEED_REFERENCE));
             let normalized_slip = slip_angle.abs() / config.tire_peak_slip_angle.max(1.0e-3);
             let lateral_curve = tire_curve(normalized_slip, config.tire_slip_falloff);
-            let lateral_mass = contact_denominator(
-                inv_mass,
-                inv_inertia,
-                contact - center,
-                sample.right,
-            );
+            let lateral_mass =
+                contact_denominator(inv_mass, inv_inertia, contact - center, sample.right);
             let cancel_impulse = if lateral_mass > MIN_EFFECTIVE_MASS {
                 lateral.abs() / lateral_mass
             } else {
@@ -941,29 +926,18 @@ impl ConstraintSolver {
                 0.0
             };
             max_slip_ratio = max_slip_ratio.max(normalized_slip).max(longitudinal_slip);
-            let longitudinal_force = tire_force(
-                longitudinal_demand,
-                grip_force,
-                config.tire_slip_falloff,
-            );
-            let longitudinal_impulse = (longitudinal_force * dt)
-                .clamp(-MAX_TIRE_IMPULSE, MAX_TIRE_IMPULSE);
-            let mut impulse = sample.forward * longitudinal_impulse
-                + sample.right * lateral_impulse;
+            let longitudinal_force =
+                tire_force(longitudinal_demand, grip_force, config.tire_slip_falloff);
+            let longitudinal_impulse =
+                (longitudinal_force * dt).clamp(-MAX_TIRE_IMPULSE, MAX_TIRE_IMPULSE);
+            let mut impulse =
+                sample.forward * longitudinal_impulse + sample.right * lateral_impulse;
             let length = impulse.length();
             if length > grip_impulse && length > 0.0 {
                 impulse *= grip_impulse / length;
             }
             if impulse.length_squared() > 1.0e-16 {
-                apply_vehicle_impulse(
-                    scene,
-                    body,
-                    center,
-                    inv_mass,
-                    inv_inertia,
-                    contact,
-                    impulse,
-                );
+                apply_vehicle_impulse(scene, body, center, inv_mass, inv_inertia, contact, impulse);
             }
             total_drive_force += drive_force;
             state.wheel_angular_velocity[index] = longitudinal / wheel.radius.max(0.01);
@@ -1240,12 +1214,8 @@ fn warm_capable(kind: JointKind) -> bool {
 }
 
 fn exceeds_break_threshold(joint: &PhysicsJoint, impulse: f32, dt: f32) -> bool {
-    joint
-        .break_impulse
-        .is_some_and(|limit| impulse > limit)
-        || joint
-            .break_force
-            .is_some_and(|limit| impulse / dt > limit)
+    joint.break_impulse.is_some_and(|limit| impulse > limit)
+        || joint.break_force.is_some_and(|limit| impulse / dt > limit)
 }
 
 fn solve_extended(
@@ -1293,7 +1263,8 @@ fn solve_spring(
     let damping_force = joint.damping * separation;
     let damping_stop = separation.abs() / effective;
     let damping_impulse = (damping_force * dt).clamp(-damping_stop, damping_stop);
-    let impulse = (spring_force * dt + damping_impulse).clamp(-MAX_SPRING_IMPULSE, MAX_SPRING_IMPULSE);
+    let impulse =
+        (spring_force * dt + damping_impulse).clamp(-MAX_SPRING_IMPULSE, MAX_SPRING_IMPULSE);
     let impulse = axis * impulse;
     accum.linear += impulse;
     (impulse, Vec3::ZERO)
@@ -1393,12 +1364,8 @@ fn solve_motor(
     let tangent_a = a.orientation * joint.local_axis.normalize().any_orthonormal_vector();
     let binormal = axis_a.cross(tangent_a);
     let alignment = axis_a.cross(axis_b);
-    let mut angular = angular_impulse(
-        a,
-        b,
-        tangent_a,
-        bias(alignment.dot(tangent_a), dt),
-    ) + angular_impulse(a, b, binormal, bias(alignment.dot(binormal), dt));
+    let mut angular = angular_impulse(a, b, tangent_a, bias(alignment.dot(tangent_a), dt))
+        + angular_impulse(a, b, binormal, bias(alignment.dot(binormal), dt));
 
     let tangent_b = b.orientation * joint.target_axis.normalize().any_orthonormal_vector();
     let angle = twist_angle(axis_a, tangent_a, tangent_b);
@@ -1421,8 +1388,9 @@ fn solve_motor(
                     MAX_MOTOR_TARGET_SPEED
                 };
                 let target_speed = match joint.motor_target {
-                    Some(target) => ((target - angle) * MOTOR_TARGET_GAIN)
-                        .clamp(-speed_cap, speed_cap),
+                    Some(target) => {
+                        ((target - angle) * MOTOR_TARGET_GAIN).clamp(-speed_cap, speed_cap)
+                    }
                     None => motor.velocity.clamp(-speed_cap, speed_cap),
                 };
                 let raw = angular_impulse(a, b, axis_a, target_speed).dot(axis_a);
@@ -1494,8 +1462,7 @@ fn solve_cone_twist(
 fn twist_angle(axis_a: Vec3, tangent_a: Vec3, tangent_b: Vec3) -> f32 {
     let tangent_a = tangent_a - axis_a * tangent_a.dot(axis_a);
     let tangent_b = tangent_b - axis_a * tangent_b.dot(axis_a);
-    let (Some(tangent_a), Some(tangent_b)) =
-        (tangent_a.try_normalize(), tangent_b.try_normalize())
+    let (Some(tangent_a), Some(tangent_b)) = (tangent_a.try_normalize(), tangent_b.try_normalize())
     else {
         return 0.0;
     };
@@ -1570,12 +1537,7 @@ fn axis_mask(locked: [bool; 3]) -> Vec3 {
     Vec3::from_array(locked.map(|locked| if locked { 0.0 } else { 1.0 }))
 }
 
-fn contact_denominator(
-    inv_mass: f32,
-    inv_inertia: Mat3,
-    arm: Vec3,
-    axis: Vec3,
-) -> f32 {
+fn contact_denominator(inv_mass: f32, inv_inertia: Mat3, arm: Vec3, axis: Vec3) -> f32 {
     let angular = arm.cross(axis);
     inv_mass + angular.dot(inv_inertia * angular)
 }
@@ -1742,7 +1704,11 @@ fn ray_box(
         }
         let near = (-extent - origin_offset) / ray_speed;
         let far = (extent - origin_offset) / ray_speed;
-        let (near, far) = if near <= far { (near, far) } else { (far, near) };
+        let (near, far) = if near <= far {
+            (near, far)
+        } else {
+            (far, near)
+        };
         if near > enter {
             enter = near;
             normal = if ray_speed > 0.0 { -axis } else { axis };
@@ -1804,11 +1770,7 @@ mod tests {
     }
 
     fn add_joint(scene: &mut SceneGraph, owner: SceneNodeId, joint: PhysicsJoint) {
-        scene
-            .get_mut(owner)
-            .unwrap()
-            .physics_joints
-            .push(joint);
+        scene.get_mut(owner).unwrap().physics_joints.push(joint);
     }
 
     fn target_uuid(scene: &SceneGraph, id: SceneNodeId) -> Uuid {
@@ -1888,13 +1850,7 @@ mod tests {
         add_joint(
             &mut scene,
             rope,
-            PhysicsJoint::link(
-                anchor_uuid,
-                JointKind::Rope,
-                Vec3::ZERO,
-                Vec3::ZERO,
-                1.0,
-            ),
+            PhysicsJoint::link(anchor_uuid, JointKind::Rope, Vec3::ZERO, Vec3::ZERO, 1.0),
         );
         let mut physics = PhysicsWorld::prepare(&scene).unwrap();
         for _ in 0..600 {
@@ -1922,12 +1878,7 @@ mod tests {
         add_joint(
             &mut scene,
             body,
-            PhysicsJoint::new(
-                anchor_uuid,
-                JointKind::Weld,
-                Vec3::ZERO,
-                Vec3::ZERO,
-            ),
+            PhysicsJoint::new(anchor_uuid, JointKind::Weld, Vec3::ZERO, Vec3::ZERO),
         );
         let mut physics = PhysicsWorld::prepare(&scene).unwrap();
         for _ in 0..240 {
@@ -2021,8 +1972,7 @@ mod tests {
         joint.limits = Some([0.0, 0.15]);
         joint.twist_limits = Some([-0.10, 0.10]);
         add_joint(&mut scene, body, joint);
-        scene.get_mut(body).unwrap().rigid_body.angular_velocity =
-            Vec3::X * 1.5 + Vec3::Y * 1.5;
+        scene.get_mut(body).unwrap().rigid_body.angular_velocity = Vec3::X * 1.5 + Vec3::Y * 1.5;
         let mut physics = PhysicsWorld::prepare(&scene).unwrap();
         for _ in 0..240 {
             physics
@@ -2163,8 +2113,16 @@ mod tests {
         assert_eq!(state.wheel_count, config.wheels.len());
         assert_eq!(state.speed, report.speed);
         assert_eq!(state.forward_speed, report.forward_speed);
-        assert!(state.wheel_grounded.iter().take(4).all(|grounded| *grounded));
-        assert!(state.suspension_force.iter().take(4).all(|force| *force > 0.0));
+        assert!(state
+            .wheel_grounded
+            .iter()
+            .take(4)
+            .all(|grounded| *grounded));
+        assert!(state
+            .suspension_force
+            .iter()
+            .take(4)
+            .all(|force| *force > 0.0));
         let telemetry =
             raf_core::scene::vehicle::VehicleTelemetry::from_state(uuid, 1_200.0, state);
         assert!(telemetry.valid);
@@ -2265,12 +2223,9 @@ mod tests {
             let node_b = scene_b.get(b).unwrap();
             assert!((node_a.position - node_b.position).length() < 1e-6);
             assert!((node_a.rotation - node_b.rotation).length() < 1e-6);
+            assert!((node_a.rigid_body.velocity - node_b.rigid_body.velocity).length() < 1e-6);
             assert!(
-                (node_a.rigid_body.velocity - node_b.rigid_body.velocity).length() < 1e-6
-            );
-            assert!(
-                (node_a.rigid_body.angular_velocity - node_b.rigid_body.angular_velocity)
-                    .length()
+                (node_a.rigid_body.angular_velocity - node_b.rigid_body.angular_velocity).length()
                     < 1e-6
             );
         }
@@ -2451,10 +2406,7 @@ mod tests {
                     Some(&terrain as &dyn VehicleTerrainQuery),
                 )
                 .unwrap();
-            (
-                scene.get(body).unwrap().rigid_body.velocity.x,
-                report,
-            )
+            (scene.get(body).unwrap().rigid_body.velocity.x, report)
         }
 
         let (low, low_report) = lateral_after(0.05);
@@ -2514,7 +2466,11 @@ mod tests {
         let state = physics.vehicle_state(uuid).unwrap();
         assert!(state.reverse);
         assert!(
-            state.wheel_angular_velocity.iter().take(4).all(|speed| *speed < 0.0),
+            state
+                .wheel_angular_velocity
+                .iter()
+                .take(4)
+                .all(|speed| *speed < 0.0),
             "{state:?}"
         );
 
@@ -2531,7 +2487,10 @@ mod tests {
                 Vec3::new(0.0, -9.81, 0.0),
             )
             .unwrap();
-        assert!(!released.reverse, "throttle must leave reverse: {released:?}");
+        assert!(
+            !released.reverse,
+            "throttle must leave reverse: {released:?}"
+        );
     }
 
     #[test]
@@ -2584,7 +2543,10 @@ mod tests {
         }
 
         let (left_turn, report) = run(2.0);
-        assert!(report.max_load_factor <= MAX_LOAD_FACTOR + 1.0e-5, "{report:?}");
+        assert!(
+            report.max_load_factor <= MAX_LOAD_FACTOR + 1.0e-5,
+            "{report:?}"
+        );
         assert!(report.max_load_factor >= 1.0, "{report:?}");
         assert!(
             left_turn.wheel_normal_force[0] > left_turn.wheel_normal_force[1],
@@ -2601,7 +2563,10 @@ mod tests {
         }
 
         let (right_turn, report) = run(-2.0);
-        assert!(report.max_load_factor <= MAX_LOAD_FACTOR + 1.0e-5, "{report:?}");
+        assert!(
+            report.max_load_factor <= MAX_LOAD_FACTOR + 1.0e-5,
+            "{report:?}"
+        );
         assert!(
             right_turn.wheel_normal_force[0] < right_turn.wheel_normal_force[1],
             "{right_turn:?}"
@@ -2674,7 +2639,10 @@ mod tests {
         let second = run();
         assert_eq!(first.len(), second.len());
         for (index, (a, b)) in first.iter().zip(second.iter()).enumerate() {
-            assert!((a.0 - b.0).length() <= 1.0e-6, "velocity diverged at {index}");
+            assert!(
+                (a.0 - b.0).length() <= 1.0e-6,
+                "velocity diverged at {index}"
+            );
             assert!(
                 (a.1 - b.1).length() <= 1.0e-6,
                 "angular velocity diverged at {index}"
@@ -2742,6 +2710,4 @@ mod tests {
             vehicle_count - 2
         );
     }
-
 }
-

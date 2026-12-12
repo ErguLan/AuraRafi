@@ -11,6 +11,59 @@ impl NativeGameWorkbench {
             intents.push(NativeWorkbenchIntent::Command(name.clone()));
             return true;
         }
+        if let Some(rest) = name.strip_prefix("agent.model.provider.select:") {
+            let changed = rest
+                .split_once(':')
+                .and_then(|(provider_id, value)| {
+                    crate::native_workbench::ai_provider_from_id(provider_id)
+                        .map(|provider| (provider, value))
+                })
+                .is_some_and(|(provider, value)| {
+                    crate::panels::ai_model_options::apply_model_selection(
+                        &mut self.agent_settings,
+                        provider,
+                        value,
+                        true,
+                    )
+                });
+            let mut panel = self.agent_panel.borrow_mut();
+            panel.model_menu_open = false;
+            if changed {
+                panel.selected_model = crate::panels::ai_chat::MODEL_SENTINEL.to_string();
+                panel.settings_changed = true;
+            }
+            drop(panel);
+            if changed {
+                intents.push(NativeWorkbenchIntent::AgentSettingsChanged(
+                    self.agent_settings.clone(),
+                ));
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+            }
+            return true;
+        }
+        if let Some(rest) = name.strip_prefix("agent.model.provider.pin:") {
+            let changed = rest
+                .split_once(':')
+                .and_then(|(provider_id, value)| {
+                    crate::native_workbench::ai_provider_from_id(provider_id)
+                        .map(|provider| (provider, value))
+                })
+                .is_some_and(|(provider, value)| {
+                    crate::panels::ai_model_options::apply_model_pin(
+                        &mut self.agent_settings,
+                        provider,
+                        value,
+                    )
+                });
+            if changed {
+                self.agent_panel.borrow_mut().settings_changed = true;
+                intents.push(NativeWorkbenchIntent::AgentSettingsChanged(
+                    self.agent_settings.clone(),
+                ));
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+            }
+            return true;
+        }
         if name == crate::application_menu::command::SEARCH_OPEN {
             self.open_search();
             self.open_menu = None;
@@ -21,7 +74,12 @@ impl NativeGameWorkbench {
             self.toolbar_revision = self.toolbar_revision.wrapping_add(1);
             return true;
         }
-        if let Some(action) = parse_agent_action(name, self.agent_settings.language) {
+        if let Some(mut action) = parse_agent_action(name, self.agent_settings.language) {
+            if let AgentAction::InsertImageReference(_, selection) = &mut action {
+                let interaction = &mut self.host.session_mut().interaction;
+                *selection = Some(interaction.controls.text_edit("agent.input").selection());
+                interaction.focus.request_focus("agent.input");
+            }
             let reset_history = matches!(
                 &action,
                 AgentAction::NewChat

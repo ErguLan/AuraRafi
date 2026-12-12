@@ -497,12 +497,7 @@ pub fn build_terrain_surface(
                 grow: 1.0,
                 ..UiLayout::default()
             })
-            .with_child(sections::build_section(
-                palette,
-                view,
-                width,
-                height,
-            ))
+            .with_child(sections::build_section(palette, view, width, height))
             .with_child(error_line(palette, host, language)),
     );
     let mut surface = UiSurface::new("editor.bottom.terrain", palette, root);

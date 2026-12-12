@@ -4,9 +4,7 @@ use raf_render::api_graphic_basic::ui_surface::{
 };
 use raf_render::api_graphic_basic::NativeEditorCompositor;
 use raf_runtime::manifest::RuntimeHostSettings;
-use raf_runtime::wire::{
-    RuntimeDiagnostic, RuntimeDiagnosticSeverity, RuntimePacket, RuntimePeer,
-};
+use raf_runtime::wire::{RuntimeDiagnostic, RuntimeDiagnosticSeverity, RuntimePacket, RuntimePeer};
 use raf_runtime::RuntimeControl;
 use raf_ui::{UiResizeEdge, UiWindowCommand};
 use serde::{Deserialize, Serialize};
@@ -203,10 +201,7 @@ impl ApplicationHandler for PlayerApplication {
             }
         }
         let configured = self.launch.settings.runtime.window_size;
-        let initial = [
-            configured[0].max(800) as f64,
-            configured[1].max(520) as f64,
-        ];
+        let initial = [configured[0].max(800) as f64, configured[1].max(520) as f64];
         let attributes = Window::default_attributes()
             .with_title(format!("{} — Runtime", self.launch.project_name))
             .with_inner_size(LogicalSize::new(initial[0], initial[1]))
@@ -257,10 +252,7 @@ impl ApplicationHandler for PlayerApplication {
         } else {
             [9, 9, 10, 255]
         };
-        self.compositor = Some(NativeEditorCompositor::new(
-            &host.graphics_context(),
-            clear,
-        ));
+        self.compositor = Some(NativeEditorCompositor::new(&host.graphics_context(), clear));
         self.session = Some(PlayerSession::new(
             &host,
             PlayerSource::File(self.launch.manifest.clone()),

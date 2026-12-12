@@ -198,6 +198,19 @@ impl NativeGameWorkbench {
                 self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                 true
             }
+            "terrain.panel.remove-root" => {
+                if let Some(root) = self.terrain_root.clone() {
+                    intents.push(NativeWorkbenchIntent::Terrain(
+                        crate::terrain_panel::TerrainPanelAction::RemoveRoot {
+                            reference: root.asset,
+                            root_name: root.name,
+                            confirmed: true,
+                        },
+                    ));
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                true
+            }
             "terrain.panel.road.list" => {
                 let reference = self.terrain_reference();
                 intents.push(NativeWorkbenchIntent::Terrain(
@@ -832,9 +845,11 @@ fn sculpt_mode_for(tool: TerrainTool) -> TerrainBrushMode {
         TerrainTool::Erosion => TerrainBrushMode::Erode,
         TerrainTool::Terrace => TerrainBrushMode::Terrace,
         TerrainTool::PaintLayer => TerrainBrushMode::PaintLayer,
-        TerrainTool::Select | TerrainTool::Region | TerrainTool::Measure | TerrainTool::Raise => {
-            TerrainBrushMode::Raise
-        }
+        TerrainTool::Select
+        | TerrainTool::Region
+        | TerrainTool::Delete
+        | TerrainTool::Measure
+        | TerrainTool::Raise => TerrainBrushMode::Raise,
     }
 }
 

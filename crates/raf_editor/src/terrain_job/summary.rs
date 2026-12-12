@@ -83,18 +83,17 @@ impl TerrainSummaryState {
                 .spawn(move || {
                     while let Ok(request) = request_rx.recv() {
                         let started = Instant::now();
-                        let payload =
-                            crate::commands::terrain::describe_asset_projection(
-                                &request.project_root,
-                                &request.reference,
-                            )
-                            .map(|description| TerrainSummaryPayload {
-                                key: TerrainSummaryKey::read(&description.manifest_path),
-                                summary: description.summary,
-                                projection: crate::terrain_authoring::project_manifest(
-                                    &description.manifest,
-                                ),
-                            });
+                        let payload = crate::commands::terrain::describe_asset_projection(
+                            &request.project_root,
+                            &request.reference,
+                        )
+                        .map(|description| TerrainSummaryPayload {
+                            key: TerrainSummaryKey::read(&description.manifest_path),
+                            summary: description.summary,
+                            projection: crate::terrain_authoring::project_manifest(
+                                &description.manifest,
+                            ),
+                        });
                         let finished = TerrainSummaryFinished {
                             reference: request.reference,
                             payload,

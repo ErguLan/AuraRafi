@@ -8,7 +8,7 @@ description = "Asset importing and management for AuraRafi"
 [dependencies]
 raf_core = { workspace = true }
 image = { workspace = true }
-gltf = { workspace = true }
+gltf = { workspace = true, features = ["extras"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 ron = { workspace = true }

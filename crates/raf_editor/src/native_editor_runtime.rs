@@ -24,9 +24,9 @@ use crate::editor_layout::{
 use crate::lighting_bake_authoring::EditorLightingBake;
 use crate::navigation::EditorNavigation;
 use crate::nodes_history::NodeGraphHistory;
-use crate::terrain_authoring::EditorTerrainAuthoring;
 use crate::panels::viewport_controller::{NativeGameViewportController, NativeViewportUpdate};
 use crate::scene_history::SceneHistory;
+use crate::terrain_authoring::EditorTerrainAuthoring;
 
 fn canvas_requires_render(reasons: FrameInvalidation) -> bool {
     reasons.intersects(
@@ -805,6 +805,70 @@ impl NativeEditorRuntime {
         }
     }
 
+    /// Undo the active terrain journal when it has a record, otherwise the
+    /// scene history. Terrain pages live outside `SceneGraph`, so the normal
+    /// scene undo cannot restore a sculpt stroke.
+    pub(crate) fn undo_prefer_terrain(&mut self, scene: &mut SceneGraph) {
+        if !self.apply_terrain_history(scene, false) {
+            self.undo(scene);
+        }
+    }
+
+    /// Redo the active terrain journal when it has a record, otherwise the
+    /// scene history.
+    pub(crate) fn redo_prefer_terrain(&mut self, scene: &mut SceneGraph) {
+        if !self.apply_terrain_history(scene, true) {
+            self.redo(scene);
+        }
+    }
+
+    fn apply_terrain_history(&mut self, scene: &mut SceneGraph, forward: bool) -> bool {
+        let Some(root) = self.terrain().project_root().map(std::path::Path::to_path_buf) else {
+            return false;
+        };
+        let reference = self.terrain().reference().trim().to_string();
+        if reference.is_empty() {
+            return false;
+        }
+        let Ok(manifest_path) =
+            crate::terrain_authoring::manifest_path_for(root.as_path(), &reference)
+        else {
+            return false;
+        };
+        let available = if forward {
+            crate::commands::terrain::history_can_redo(Some(manifest_path.as_path()))
+        } else {
+            crate::commands::terrain::history_can_undo(Some(manifest_path.as_path()))
+        };
+        if !available {
+            return false;
+        }
+        let command = crate::commands::parser::ParsedCommand {
+            raw: format!("/terrain.{}", if forward { "redo" } else { "undo" }),
+            name: if forward { "terrain.redo" } else { "terrain.undo" }.to_string(),
+            args: std::collections::BTreeMap::from([(
+                "path".to_string(),
+                reference.clone(),
+            )]),
+            positional: Vec::new(),
+            structured_args: Some(serde_json::json!({"path": reference})),
+        };
+        let output = crate::commands::terrain::execute_with_scene(
+            &command,
+            Some(root.as_path()),
+            scene,
+        );
+        if !output.changed {
+            return false;
+        }
+        self.terrain_mut().set_reference(command.args["path"].clone());
+        let _ = self.terrain_mut().refresh();
+        crate::native_workbench::invalidate_terrain_hover_cache();
+        self.game_viewport_mut().invalidate_terrain_preview();
+        self.request_canvas_frame();
+        true
+    }
+
     pub fn copy_selected(&mut self) {
         self.clipboard = self.game_viewport.selected.clone();
     }
@@ -936,10 +1000,10 @@ impl NativeEditorRuntime {
             dispatched.push(envelope.id.clone());
             match envelope.id.as_str() {
                 crate::application_menu::command::EDIT_UNDO => {
-                    self.undo(scene);
+                    self.undo_prefer_terrain(scene);
                 }
                 crate::application_menu::command::EDIT_REDO => {
-                    self.redo(scene);
+                    self.redo_prefer_terrain(scene);
                 }
                 crate::application_menu::command::EDIT_DUPLICATE => {
                     self.duplicate_selection(scene);

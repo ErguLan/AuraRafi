@@ -117,7 +117,9 @@ impl ParsedCommandExecutor for AgentParsedExecutor<'_> {
                 );
             }
             let mut preview = command.clone();
-            preview.args.insert("dry_run".to_string(), "true".to_string());
+            preview
+                .args
+                .insert("dry_run".to_string(), "true".to_string());
             if let Some(Value::Object(args)) = preview.structured_args.as_mut() {
                 args.insert("dry_run".to_string(), Value::Bool(true));
             }

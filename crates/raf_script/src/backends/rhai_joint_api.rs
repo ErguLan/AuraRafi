@@ -96,6 +96,13 @@ pub(super) fn register(engine: &mut Engine) {
         },
     );
     engine.register_fn(
+        "remove_physics_joint",
+        |owner: &mut NodeHandle, index: i64| -> RhaiResult<i64> {
+            let index = usize::try_from(index).map_err(|_| invalid("Invalid joint index"))?;
+            with_ctx(|ctx| owner.remove_physics_joint(ctx, index).map(|_| index as i64))
+        },
+    );
+    engine.register_fn(
         "configure_joint_motion",
         |owner: &mut NodeHandle,
          index: i64,
@@ -164,13 +171,7 @@ pub(super) fn register(engine: &mut Engine) {
             let twist_limits = optional_pair(twist_limits, "Joint twist limits")?;
             let break_force = optional_number(break_force, "Joint break force")?;
             with_ctx(|ctx| {
-                owner.configure_joint_extended(
-                    ctx,
-                    index,
-                    motor_target,
-                    twist_limits,
-                    break_force,
-                )
+                owner.configure_joint_extended(ctx, index, motor_target, twist_limits, break_force)
             })
         },
     );
@@ -186,8 +187,7 @@ mod joint_script_tests {
     use raf_core::scene::joint::{JointKind, PhysicsJoint};
     use raf_core::scene::{Primitive, SceneGraph};
 
-    const ANCHORS: &str =
-        "[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]";
+    const ANCHORS: &str = "[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]";
 
     fn run_script(source: &str) -> (SceneGraph, Vec<PhysicsJoint>, Vec<String>) {
         let engine = create_engine(100_000);
@@ -276,7 +276,10 @@ mod joint_script_tests {
             "#
         );
         let (_, joints, errors) = run_script(&inverted);
-        assert!(errors.iter().any(|error| error.contains("ordered")), "{errors:?}");
+        assert!(
+            errors.iter().any(|error| error.contains("ordered")),
+            "{errors:?}"
+        );
         assert_eq!(joints[0].twist_limits, None);
 
         let negative = format!(
@@ -290,7 +293,10 @@ mod joint_script_tests {
             "#
         );
         let (_, _, errors) = run_script(&negative);
-        assert!(errors.iter().any(|error| error.contains("positive")), "{errors:?}");
+        assert!(
+            errors.iter().any(|error| error.contains("positive")),
+            "{errors:?}"
+        );
 
         let infinite = format!(
             r#"
@@ -304,7 +310,10 @@ mod joint_script_tests {
             "#
         );
         let (_, _, errors) = run_script(&infinite);
-        assert!(errors.iter().any(|error| error.contains("finite")), "{errors:?}");
+        assert!(
+            errors.iter().any(|error| error.contains("finite")),
+            "{errors:?}"
+        );
 
         let unknown = format!(
             r#"
@@ -316,7 +325,10 @@ mod joint_script_tests {
             "#
         );
         let (_, joints, errors) = run_script(&unknown);
-        assert!(errors.iter().any(|error| error.contains("Unknown")), "{errors:?}");
+        assert!(
+            errors.iter().any(|error| error.contains("Unknown")),
+            "{errors:?}"
+        );
         assert!(joints.is_empty());
     }
 }

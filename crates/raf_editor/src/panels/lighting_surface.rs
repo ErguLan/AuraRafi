@@ -29,6 +29,7 @@ pub fn value_key(path: &str) -> String {
 
 /// Transient interaction state that does not belong in the policy model.
 pub struct LightingUiState<'a> {
+    pub phase: Option<usize>,
     pub open_color: Option<&'a str>,
     pub eyedropper: Option<&'a str>,
     pub recent_colors: &'a [[u8; 3]],
@@ -39,6 +40,7 @@ impl Default for LightingUiState<'_> {
         Self {
             open_color: None,
             eyedropper: None,
+            phase: None,
             recent_colors: &[],
         }
     }
@@ -124,10 +126,9 @@ fn preset_block(palette: StudioUiPalette, env: &EnvironmentSettings) -> UiNode {
         });
         for preset in chunk {
             let sky = preset.settings.sky;
-            let is_active = *env == (EnvironmentSettings {
-                wind: env.wind,
-                ..preset.settings
-            });
+            let mut expected = preset.settings.clone();
+            expected.wind = env.wind;
+            let is_active = *env == expected;
             let mut button =
                 UiNode::new(format!("lighting.preset.{}", preset.id), UiNodeKind::Button)
                     .with_class(if is_active {
@@ -202,15 +203,33 @@ fn preset_block(palette: StudioUiPalette, env: &EnvironmentSettings) -> UiNode {
     block
 }
 
+fn selected_phase(env: &EnvironmentSettings, ui: &LightingUiState<'_>) -> usize {
+    ui.phase.filter(|i| *i < env.cycle.phases.len())
+        .unwrap_or_else(|| env.cycle_phase_info().phase_index)
+}
+
 fn sky_preview(
     palette: StudioUiPalette,
     env: &EnvironmentSettings,
     ui: &LightingUiState<'_>,
 ) -> UiNode {
-    let sky = env.sky;
+    let mut sky = env.sky;
+    let index = selected_phase(env, ui);
+    let phase = env.cycle.phases.get(index).filter(|_| env.cycle.enabled);
+    if let Some(phase) = phase {
+        sky.top_color = phase.sky_top_color;
+        sky.horizon_color = phase.sky_horizon_color;
+        sky.ground_color = phase.sky_ground_color;
+        sky.stars_density = phase.stars_density;
+    }
+    let edit_path = |path: &str| match phase {
+        Some(_) => format!("cycle.phases.{index}.{}", path.replace('.', "_")),
+        None => path.to_owned(),
+    };
     let strip = |id: &str, start: [u8; 3], end: [u8; 3], height: f32, edit: &str| {
+        let edit = edit_path(edit);
         let mut node = UiNode::new(id, UiNodeKind::Button)
-            .with_class(if ui.open_color == Some(edit) {
+            .with_class(if ui.open_color == Some(edit.as_str()) {
                 "lighting-sky-band lighting-sky-band-active"
             } else {
                 "lighting-sky-band"
@@ -303,9 +322,10 @@ fn sky_preview(
         if path != "sky.top_color" && sky.mode != SkyMode::Gradient {
             continue;
         }
+        let path = edit_path(path);
         swatches = swatches.with_child(
             UiNode::new(id, UiNodeKind::Button)
-                .with_class(if ui.open_color == Some(path) {
+                .with_class(if ui.open_color == Some(path.as_str()) {
                     "lighting-sky-chip lighting-sky-chip-active"
                 } else {
                     "lighting-sky-chip"
@@ -595,6 +615,110 @@ fn clock_position_row(
         "lighting.sun_readout",
         ReadoutValue::Text(format!("{} / {}", degrees(elevation), degrees(azimuth))),
     )
+}
+/// Sky phase controls use the same indexed patch paths as commands.
+fn cycle_block(
+    palette: StudioUiPalette,
+    env: &EnvironmentSettings,
+    ui: &LightingUiState<'_>,
+) -> UiNode {
+    let tokens = palette.tokens();
+    let mut block = UiNode::new("lighting.cycle", UiNodeKind::Panel).with_layout(UiLayout {
+        flow: UiFlow::Column,
+        gap: 6.0,
+        ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+    });
+    block = block.with_child(
+        UiNode::toggle(
+            "lighting.control.cycle.enabled",
+            UiToggle::new(value_key("cycle.enabled"), env.cycle.enabled),
+        )
+        .with_text_key("lighting.cycle_enabled")
+        .with_text_style(UiTextStyle::body(tokens.text))
+        .with_layout(UiLayout::fixed(0.0, 30.0).with_width_mode(UiSizeMode::Fill)),
+    );
+    if !env.cycle.enabled {
+        return block;
+    }
+    block = block.with_child(label(palette, "lighting.cycle.phases.title", "lighting.cycle_phases"));
+    let selected = selected_phase(env, ui);
+    for (index, phase) in env.cycle.phases.iter().enumerate() {
+        let mut row = UiNode::new(format!("lighting.cycle.phase.{index}"), UiNodeKind::Panel)
+            .with_layout(UiLayout {
+                flow: UiFlow::Row,
+                align_items: UiAlign::Center,
+                gap: 4.0,
+                ..UiLayout::fixed(0.0, 28.0).with_width_mode(UiSizeMode::Fill)
+            });
+        let mut select = button(
+            palette,
+            format!("lighting.cycle.phase.{index}.select"),
+            &phase.name_key,
+            format!("lighting.cycle.phase_select:{index}"),
+            index == selected,
+        );
+        select.text_key = None;
+        select = select.with_child(
+            UiNode::new(format!("lighting.cycle.phase.{index}.select.name"), UiNodeKind::Label)
+                .with_text_key(phase.name_key.clone())
+                .with_text_overflow(UiTextOverflow::Ellipsis)
+                .with_text_style(UiTextStyle::button(tokens.text))
+                .with_layout(UiLayout {
+                    grow: 1.0,
+                    ..UiLayout::fit_content()
+                }),
+        );
+        let hour = phase.at_hour.clamp(0.0, 24.0);
+        select = select.with_child(
+            UiNode::new(format!("lighting.cycle.phase.{index}.select.hour"), UiNodeKind::Label)
+                .with_text_value(format!(
+                    "{:02}:{:02}",
+                    hour as u32 % 24,
+                    (hour.fract() * 60.0).round() as u32 % 60
+                ))
+                .with_text_style(UiTextStyle::body(tokens.text_muted)),
+        );
+        row = row.with_child(select);
+        row = row.with_child(
+            button(
+                palette,
+                format!("lighting.cycle.phase.{index}.duplicate"),
+                "lighting.cycle_phase_duplicate",
+                format!("lighting.cycle.phase_duplicate:{index}"),
+                false,
+            )
+            .disabled(env.cycle.phases.len() >= 16)
+            .with_layout(UiLayout::fixed(76.0, 28.0))
+            .with_text_overflow(UiTextOverflow::Ellipsis),
+        );
+        row = row.with_child(
+            button(
+                palette,
+                format!("lighting.cycle.phase.{index}.remove"),
+                "lighting.cycle_phase_remove",
+                format!("lighting.cycle.phase_remove:{index}"),
+                false,
+            )
+            .with_layout(UiLayout::fixed(70.0, 28.0))
+            .with_text_overflow(UiTextOverflow::Ellipsis)
+            .disabled(env.cycle.phases.len() <= 1),
+        );
+        block = block.with_child(row);
+    }
+    block = block.with_child(button(
+        palette,
+        "lighting.cycle.phase.add",
+        "lighting.cycle_phase_add",
+        "lighting.cycle.phase_add",
+        false,
+    ).disabled(env.cycle.phases.len() >= 16));
+    if selected < env.cycle.phases.len() {
+        for def in raf_core::environment::PHASE_FIELDS {
+            let path = format!("cycle.phases.{selected}.{}", def.field);
+            block = block.with_child(property_field(palette, env, ui, &path));
+        }
+    }
+    block
 }
 fn performance_summary(palette: StudioUiPalette, env: &EnvironmentSettings) -> UiNode {
     let mut rows = UiNode::new("lighting.summary", UiNodeKind::Panel)
@@ -1116,6 +1240,7 @@ pub fn inspector_with_state(
     }
     if section == "sky" {
         root = root.with_child(sky_preview(palette, env, ui));
+        root = root.with_child(cycle_block(palette, env, ui));
     }
     if section == "overview" {
         root = root.with_child(preset_block(palette, env));
@@ -1190,16 +1315,16 @@ pub fn inspector_with_state(
     }
     if section == "bake" {
         root = root.with_child(super::lighting_bake_section::build_lighting_bake_section(
-            palette,
-            bake,
-            320.0,
-            language,
+            palette, bake, 320.0, language,
         ));
     }
     for property in ENVIRONMENT_PROPERTIES.iter().filter(|p| match section {
-        "sun" => p.path.starts_with("sun."),
+        "sun" => p.path.starts_with("sun.") || p.path.starts_with("cycle.moon_"),
         "sky" => {
             p.path.starts_with("sky.")
+                && !(env.cycle.enabled && matches!(p.path,
+                    "sky.top_color" | "sky.horizon_color" | "sky.ground_color" |
+                    "sky.haze" | "sky.stars_density" | "sky.stars_intensity"))
                 && !(env.sky.mode == SkyMode::Solid
                     && matches!(p.path, "sky.horizon_color" | "sky.ground_color"))
         }
@@ -1214,168 +1339,10 @@ pub fn inspector_with_state(
         _ => false,
     }) {
         let path = property.path;
-        let value = env.get_property(path).expect("Core property catalog");
-        let needs_improved = env.technology
-            == raf_core::environment::LightingTechnology::OptimizedCurrent
-            && matches!(path, "exposure" | "sun.toon_softness");
-        let disabled = needs_improved
-            || env.sun.control == SunControl::Clock
-                && matches!(path, "sun.azimuth" | "sun.elevation");
-        let modified = property_is_modified(env, path);
-        let mut field = UiNode::new(format!("lighting.field.{path}"), UiNodeKind::Panel)
-            .with_layout(UiLayout {
-                flow: UiFlow::Column,
-                gap: 3.0,
-                ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
-            });
-        match property.kind {
-            Kind::Bool => {
-                field = field.with_child(field_header(
-                    palette,
-                    path,
-                    property.label,
-                    modified,
-                    disabled,
-                ));
-                field = field.with_child(
-                    UiNode::toggle(
-                        format!("lighting.control.{path}"),
-                        UiToggle::new(value_key(path), value.as_bool().unwrap()),
-                    )
-                    .with_accessibility_label_key(property.label)
-                    .with_layout(UiLayout::fixed(32.0, 26.0)),
-                );
-            }
-            Kind::Choice(choices) => {
-                field = field.with_child(field_header(
-                    palette,
-                    path,
-                    property.label,
-                    modified,
-                    disabled,
-                ));
-                let mut group = UiNode::new(format!("lighting.choices.{path}"), UiNodeKind::Panel)
-                    .with_layout(UiLayout {
-                        flow: UiFlow::Row,
-                        gap: 4.0,
-                        ..UiLayout::fixed(0.0, 28.0).with_width_mode(UiSizeMode::Fill)
-                    });
-                for choice in choices {
-                    group = group.with_child(
-                        button(
-                            palette,
-                            format!("lighting.choice.{path}.{choice}"),
-                            &format!("lighting.choice_{choice}"),
-                            format!("lighting.choose:{path}:{choice}"),
-                            value.as_str() == Some(choice),
-                        )
-                        .with_layout(UiLayout {
-                            grow: 1.0,
-                            min_size: [48.0, 28.0],
-                            width_mode: UiSizeMode::Fill,
-                            ..UiLayout::fixed(0.0, 28.0)
-                        })
-                        .with_text_overflow(UiTextOverflow::Ellipsis)
-                        .disabled(disabled),
-                    );
-                }
-                field = field.with_child(group);
-            }
-            Kind::Number { .. } if path == "shadows.resolution" => {
-                field = field.with_child(field_header(
-                    palette,
-                    path,
-                    property.label,
-                    modified,
-                    disabled,
-                ));
-                let mut group = UiNode::new(format!("lighting.choices.{path}"), UiNodeKind::Panel)
-                    .with_layout(UiLayout {
-                        flow: UiFlow::Row,
-                        gap: 4.0,
-                        ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
-                    });
-                for resolution in [256, 512, 1024] {
-                    group = group.with_child(
-                        button(
-                            palette,
-                            format!("lighting.resolution.{resolution}"),
-                            &format!("lighting.choice_{resolution}"),
-                            format!("lighting.choose:{path}:{resolution}"),
-                            value.as_f64() == Some(resolution as f64),
-                        )
-                        .with_text_value(resolution.to_string())
-                        .with_text_overflow(UiTextOverflow::Ellipsis)
-                        .with_layout(UiLayout {
-                            grow: 1.0,
-                            min_size: [40.0, 28.0],
-                            width_mode: UiSizeMode::Fill,
-                            ..UiLayout::fixed(0.0, 28.0)
-                        })
-                        .disabled(disabled),
-                    );
-                }
-                field = field.with_child(group);
-            }
-            Kind::Number {
-                min,
-                max,
-                display_scale,
-                step,
-            } => {
-                let stored_step = (step / display_scale.max(f32::EPSILON)).max(1e-6);
-                let spec = UiNumberFieldSpec::new(
-                    format!("lighting.field.{path}"),
-                    property.label,
-                    path,
-                    value_key(path),
-                    value.as_f64().unwrap_or(min as f64) as f32,
-                    min,
-                    max,
-                    stored_step,
-                )
-                .with_modified(modified)
-                .with_disabled(disabled)
-                .with_hint_key(unit_hint_key(path))
-                .with_copy_text(display_value(env, path));
-                field = field.with_child(number_field(palette, &spec));
-            }
-            Kind::Color => {
-                let color = value_rgb(&value);
-                let spec = UiColorFieldSpec::new(
-                    format!("lighting.field.{path}"),
-                    property.label,
-                    path,
-                    color,
-                )
-                .with_open(ui.open_color == Some(path))
-                .with_modified(modified)
-                .with_recent(ui.recent_colors.to_vec())
-                .with_eyedropper_active(ui.eyedropper == Some(path));
-                field = field.with_child(color_field(palette, &spec));
-            }
+        if path == "cycle.moon_enabled" {
+            root = root.with_child(label(palette, "lighting.sun.moon.title", "lighting.moon_title"));
         }
-        if disabled {
-            field = field.with_child(label(
-                palette,
-                format!("lighting.driver.{path}"),
-                if needs_improved {
-                    "lighting.requires_improved"
-                } else {
-                    "lighting.clock_controls_angles"
-                },
-            ));
-        }
-        field = field.with_child(
-            UiNode::new(format!("lighting.divider.{path}"), UiNodeKind::Panel)
-                .with_style(UiStyle {
-                    fill: palette.tokens().border,
-                    opacity: 0.35,
-                    ..UiStyle::transparent()
-                })
-                .with_layout(UiLayout::fixed(0.0, 1.0).with_width_mode(UiSizeMode::Fill)),
-        );
-        root = root.with_child(field);
+        root = root.with_child(property_field(palette, env, ui, path));
     }
 
     let mut surface = UiSurface::new(
@@ -1435,6 +1402,177 @@ fn field_header(
     header
 }
 
+fn property_field(
+    palette: StudioUiPalette,
+    env: &EnvironmentSettings,
+    ui: &LightingUiState<'_>,
+    path: &str,
+) -> UiNode {
+    let property = raf_core::environment::environment_field(path).expect("Known lighting field");
+    let value = env.get_property(path).expect("Core property catalog");
+    let needs_improved = env.technology
+        == raf_core::environment::LightingTechnology::OptimizedCurrent
+        && matches!(property.path, "exposure" | "sun.toon_softness");
+    let disabled = needs_improved
+        || env.sun.control == SunControl::Clock
+            && matches!(path, "sun.azimuth" | "sun.elevation");
+    let modified = property_is_modified(env, path);
+    let mut field = UiNode::new(format!("lighting.field.{path}"), UiNodeKind::Panel)
+        .with_layout(UiLayout {
+            flow: UiFlow::Column,
+            gap: 3.0,
+            ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+        });
+    match property.kind {
+        Kind::Bool => {
+            field = field.with_child(field_header(
+                palette,
+                path,
+                property.label,
+                modified,
+                disabled,
+            ));
+            field = field.with_child(
+                UiNode::toggle(
+                    format!("lighting.control.{path}"),
+                    UiToggle::new(value_key(path), value.as_bool().unwrap()),
+                )
+                .with_accessibility_label_key(property.label)
+                .with_layout(UiLayout::fixed(32.0, 26.0)),
+            );
+        }
+        Kind::Choice(choices) => {
+            field = field.with_child(field_header(
+                palette,
+                path,
+                property.label,
+                modified,
+                disabled,
+            ));
+            let mut group = UiNode::new(format!("lighting.choices.{path}"), UiNodeKind::Panel)
+                .with_layout(UiLayout {
+                    flow: UiFlow::Row,
+                    gap: 4.0,
+                    ..UiLayout::fixed(0.0, 28.0).with_width_mode(UiSizeMode::Fill)
+                });
+            for choice in choices {
+                group = group.with_child(
+                    button(
+                        palette,
+                        format!("lighting.choice.{path}.{choice}"),
+                        &format!("lighting.choice_{choice}"),
+                        format!("lighting.choose:{path}:{choice}"),
+                        value.as_str() == Some(choice),
+                    )
+                    .with_layout(UiLayout {
+                        grow: 1.0,
+                        min_size: [48.0, 28.0],
+                        width_mode: UiSizeMode::Fill,
+                        ..UiLayout::fixed(0.0, 28.0)
+                    })
+                    .with_text_overflow(UiTextOverflow::Ellipsis)
+                    .disabled(disabled),
+                );
+            }
+            field = field.with_child(group);
+        }
+        Kind::Number { .. } if path == "shadows.resolution" => {
+            field = field.with_child(field_header(
+                palette,
+                path,
+                property.label,
+                modified,
+                disabled,
+            ));
+            let mut group = UiNode::new(format!("lighting.choices.{path}"), UiNodeKind::Panel)
+                .with_layout(UiLayout {
+                    flow: UiFlow::Row,
+                    gap: 4.0,
+                    ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+                });
+            for resolution in [256, 512, 1024] {
+                group = group.with_child(
+                    button(
+                        palette,
+                        format!("lighting.resolution.{resolution}"),
+                        &format!("lighting.choice_{resolution}"),
+                        format!("lighting.choose:{path}:{resolution}"),
+                        value.as_f64() == Some(resolution as f64),
+                    )
+                    .with_text_value(resolution.to_string())
+                    .with_text_overflow(UiTextOverflow::Ellipsis)
+                    .with_layout(UiLayout {
+                        grow: 1.0,
+                        min_size: [40.0, 28.0],
+                        width_mode: UiSizeMode::Fill,
+                        ..UiLayout::fixed(0.0, 28.0)
+                    })
+                    .disabled(disabled),
+                );
+            }
+            field = field.with_child(group);
+        }
+        Kind::Number {
+            min,
+            max,
+            display_scale,
+            step,
+        } => {
+            let stored_step = (step / display_scale.max(f32::EPSILON)).max(1e-6);
+            let spec = UiNumberFieldSpec::new(
+                format!("lighting.field.{path}"),
+                property.label,
+                path,
+                value_key(path),
+                value.as_f64().unwrap_or(min as f64) as f32,
+                min,
+                max,
+                stored_step,
+            )
+            .with_modified(modified)
+            .with_disabled(disabled)
+            .with_hint_key(unit_hint_key(path))
+            .with_copy_text(display_value(env, path));
+            field = field.with_child(number_field(palette, &spec));
+        }
+        Kind::Color => {
+            let color = value_rgb(&value);
+            let spec = UiColorFieldSpec::new(
+                format!("lighting.field.{path}"),
+                property.label,
+                path,
+                color,
+            )
+            .with_open(ui.open_color == Some(path))
+            .with_modified(modified)
+            .with_recent(ui.recent_colors.to_vec())
+            .with_eyedropper_active(ui.eyedropper == Some(path));
+            field = field.with_child(color_field(palette, &spec));
+        }
+    }
+    if disabled {
+        field = field.with_child(label(
+            palette,
+            format!("lighting.driver.{path}"),
+            if needs_improved {
+                "lighting.requires_improved"
+            } else {
+                "lighting.clock_controls_angles"
+            },
+        ));
+    }
+    field = field.with_child(
+        UiNode::new(format!("lighting.divider.{path}"), UiNodeKind::Panel)
+            .with_style(UiStyle {
+                fill: palette.tokens().border,
+                opacity: 0.35,
+                ..UiStyle::transparent()
+            })
+            .with_layout(UiLayout::fixed(0.0, 1.0).with_width_mode(UiSizeMode::Fill)),
+    );
+    field
+}
+
 fn property_is_modified(env: &EnvironmentSettings, path: &str) -> bool {
     let Ok(current) = env.get_property(path) else {
         return false;
@@ -1460,9 +1598,11 @@ fn unit_hint_key(path: &str) -> &'static str {
         || path.contains("elevation")
         || path.contains("radius")
         || path.contains("offset")
+        || path.contains("moon_tilt")
+        || path.contains("moon_size")
     {
         "lighting.unit_degrees"
-    } else if path == "clock.time_seconds" {
+    } else if path == "clock.time_seconds" || path.ends_with(".at_hour") {
         "lighting.unit_hours"
     } else if path == "clock.day_duration" {
         "lighting.unit_seconds"
@@ -1491,9 +1631,7 @@ pub fn color_popover_surface(
 ) -> Option<UiSurface> {
     let value = env.get_property(path).ok()?;
     let color = value_rgb(&value);
-    let label_key = raf_core::environment::environment_property(path)
-        .ok()?
-        .label;
+    let label_key = raf_core::environment::environment_field(path).ok()?.label;
     let spec = UiColorFieldSpec::new(format!("lighting.field.{path}"), label_key, path, color)
         .with_open(true)
         .with_recent(recent.to_vec())
@@ -1508,8 +1646,8 @@ pub fn color_popover_surface(
 }
 
 pub fn display_value(env: &EnvironmentSettings, path: &str) -> String {
-    let value = env.get_property(path).expect("Property catalog");
-    match raf_core::environment::environment_property(path)
+    let Ok(value) = env.get_property(path) else { return String::new() };
+    match raf_core::environment::environment_field(path)
         .unwrap()
         .kind
     {
@@ -1559,8 +1697,8 @@ pub fn parse_value_clamped(path: &str, text: &str) -> Result<serde_json::Value, 
 
 fn parse_value_with_mode(path: &str, text: &str, clamp: bool) -> Result<serde_json::Value, String> {
     use serde_json::json;
-    let property = raf_core::environment::environment_property(path)?;
-    match property.kind {
+    let kind = raf_core::environment::environment_field(path)?.kind;
+    match kind {
         Kind::Color => {
             let s = text.trim().trim_start_matches('#');
             if (s.len() != 6 && s.len() != 8) || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
@@ -2228,6 +2366,7 @@ mod tests {
         let ui = LightingUiState {
             open_color: None,
             eyedropper: Some("sun.color"),
+            phase: None,
             recent_colors: &[],
         };
         let surface = inspector_with_state(
@@ -2303,5 +2442,32 @@ mod tests {
             &binding.action,
             raf_ui::UiAction::Command { name } if name == "lighting.sky.edit:sky.top_color"
         )));
+    }
+
+    #[test]
+    fn lighting_sky_selects_a_phase_without_moving_time_and_sun_owns_moon() {
+        assert!(!SECTIONS.contains(&"cycle"));
+        let mut env = EnvironmentSettings::default();
+        env.cycle.enabled = true;
+        env.sun.control = SunControl::Clock;
+        let draw = |section| inspector_with_state(
+            StudioUiPalette::IndustrialDark, &env, section, false, false,
+            &LightingUiState { phase: Some(2), ..Default::default() },
+            &crate::panels::lighting_bake_section::LightingBakePanelHost::default(),
+            Language::English,
+        );
+        let sky = draw("sky");
+        let sun = draw("sun");
+        let time = draw("time");
+        assert!(collect_exact(&sky).iter().any(|n| n.id == "lighting.control.cycle.enabled"));
+        assert!(collect_exact(&sky).iter().any(|n| n.id.starts_with("lighting.field.cycle.phases.2.")));
+        assert!(!collect_exact(&sky).iter().any(|n| n.id == "lighting.field.sky.top_color"));
+        assert!(collect_exact(&sky).iter().any(|n| n.id == "lighting.skyview.edit.top.swatch"
+            && n.style.fill[..3] == env.cycle.phases[2].sky_top_color));
+        assert!(!collect_exact(&sky).iter().any(|n| n.id.contains("moon_")));
+        assert!(collect_exact(&sun).iter().any(|n| n.id == "lighting.field.cycle.moon_enabled"));
+        assert!(collect_exact(&time).iter().any(|n| n.id == "lighting.field.clock.running"));
+        assert_eq!(display_value(&env,"cycle.phases.2.at_hour"),"18");
+        assert_eq!(env.clock.time_seconds,43200.);
     }
 }

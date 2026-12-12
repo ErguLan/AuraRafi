@@ -2,6 +2,7 @@
 
 use super::kits::*;
 use super::*;
+use serde_json::json;
 
 pub(super) struct CompiledWorld {
     pub(super) groups: Vec<Value>,
@@ -140,6 +141,20 @@ pub(super) fn compile_world_program(value: &Value) -> Result<CompiledWorld, Stri
             .trim()
             .to_ascii_lowercase();
         match kind.as_str() {
+            "mesh" => {
+                let recipe = operation.get("recipe").ok_or_else(|| format!("operations[{index}].recipe is required."))?;
+                let raw_name = archetype_text(operation.get("name"), &format!("operations[{index}].name"))?;
+                let mut entity=operation.clone();
+                entity.remove("op"); entity.remove("recipe");
+                entity.insert("name".into(), json!(unique_name(&raw_name,&mut used_names)));
+                let key=operation.get("key").or_else(||operation.get("stable_key")).and_then(Value::as_str).unwrap_or(&raw_name);
+                entity.remove("key");
+                entity.insert("stable_key".into(),json!(unique_key(key,&mut used_keys)));
+                entity.insert("kind".into(),json!("empty"));
+                entity.insert("mesh_recipe".into(),recipe.clone());
+                if !entity.contains_key("parent") {if let Some(parent)=&parent {entity.insert("parent".into(),json!(parent));}}
+                compiled.entities.push(Value::Object(entity));
+            }
             "group" | "folder" => {
                 let raw_name = archetype_text(operation.get("name"), &format!("operations[{index}].name"))?;
                 let name = unique_name(&raw_name, &mut used_names);
@@ -564,7 +579,7 @@ pub(super) fn compile_world_program(value: &Value) -> Result<CompiledWorld, Stri
             }
             other => {
                 return Err(format!(
-                    "operations[{index}] has unsupported op '{other}'. Use group, place, grid, along, scatter, camera, script, mirror, variant, update, delete or assert."
+                    "operations[{index}] has unsupported op '{other}'. Use group, place, mesh, grid, along, scatter, camera, script, mirror, variant, update, delete or assert."
                 ))
             }
         }
@@ -586,6 +601,21 @@ pub(super) fn compile_world_program(value: &Value) -> Result<CompiledWorld, Stri
                 compiled.entities.len(),
                 max_entities
             ));
+        }
+    }
+    let mut vertices = 0usize;
+    let mut triangles = 0usize;
+    for entity in compiled.entities.iter().chain(compiled.updates.iter()) {
+        if let Some(value) = entity.get("mesh_recipe") {
+            let recipe: raf_core::scene::editable::procedural::MeshRecipe =
+                serde_json::from_value(value.clone())
+                    .map_err(|e| format!("Invalid world mesh recipe: {e}"))?;
+            let mesh = recipe.generate()?;
+            vertices += mesh.vertices.len();
+            triangles += mesh.triangle_count();
+            if vertices > 262_144 || triangles > 524_288 {
+                return Err("World recipe geometry exceeds 262144 vertices or 524288 triangles; reduce segments or generated objects.".into());
+            }
         }
     }
     Ok(compiled)

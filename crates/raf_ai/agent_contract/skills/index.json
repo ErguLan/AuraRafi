@@ -7,6 +7,16 @@
   },
   "skills": [
     {
+      "id":"raf-model-authoring",
+      "description":"Detailed 3D objects, deterministic mesh recipes, asset decisions, material finishing and current-revision visual acceptance.",
+      "path":"skills/raf-model-authoring.md",
+      "project_types":["game"],
+      "intents":["author","model","design"],
+      "priority":110,
+      "budget_tokens":1400,
+      "triggers":["model","modelo","modelado","malla","mesh","3d","objeto","object","herramienta","tool","bottle","botella","taladro","robot","car","vehiculo","vehículo","asset","detailed","detallad"]
+    },
+    {
       "id": "raf-game-authoring",
       "description": "Inspect, build and validate Game scenes, entities, lights and Rhai gameplay with the native tools.",
       "path": "skills/raf-game-authoring.md",

@@ -60,9 +60,15 @@ fn the_active_tool_is_the_only_marked_tool() {
     let state = state_with(TerrainTool::Flatten);
     let surface = build_terrain_overlay_surface(StudioUiPalette::IndustrialDark, &state);
     let active = find_node(&surface.root, "terrain.tool.button.flatten").unwrap();
-    assert!(active.classes.iter().any(|class| class == "terrain-tool-active"));
+    assert!(active
+        .classes
+        .iter()
+        .any(|class| class == "terrain-tool-active"));
     let other = find_node(&surface.root, "terrain.tool.button.raise").unwrap();
-    assert!(!other.classes.iter().any(|class| class == "terrain-tool-active"));
+    assert!(!other
+        .classes
+        .iter()
+        .any(|class| class == "terrain-tool-active"));
 }
 
 #[test]
@@ -77,8 +83,11 @@ fn every_tool_button_has_a_click_binding() {
         TerrainTool::Region,
         TerrainTool::Measure,
     ] {
-        let button =
-            find_node(&surface.root, &format!("terrain.tool.button.{}", tool.slug())).unwrap();
+        let button = find_node(
+            &surface.root,
+            &format!("terrain.tool.button.{}", tool.slug()),
+        )
+        .unwrap();
         assert!(
             !button.event_handlers.is_empty(),
             "{tool:?} must be actionable"
@@ -115,11 +124,7 @@ fn the_brush_bar_renders_the_falloff_curve_and_the_brush_controls() {
     assert!(find_node(&surface.root, "terrain.brush.save").is_some());
     for falloff in ["linear", "smooth", "sharp"] {
         assert!(
-            find_node(
-                &surface.root,
-                &format!("terrain.brush.falloff.{falloff}")
-            )
-            .is_some(),
+            find_node(&surface.root, &format!("terrain.brush.falloff.{falloff}")).is_some(),
             "missing falloff {falloff}"
         );
     }
@@ -159,8 +164,7 @@ fn the_cursor_layer_paints_only_the_projected_hit() {
         language,
     );
     assert!(find_node(&surface.root, "terrain.brush.cursor.group").is_some());
-    let empty =
-        build_terrain_cursor_surface(StudioUiPalette::IndustrialDark, None, language);
+    let empty = build_terrain_cursor_surface(StudioUiPalette::IndustrialDark, None, language);
     assert!(find_node(&empty.root, "terrain.brush.cursor.group").is_none());
 }
 
@@ -179,11 +183,8 @@ fn the_surface_cursor_draws_a_projected_footprint() {
     cursor.inner_footprint[2] = [137.0, 90.0];
     cursor.inner_footprint[3] = [101.0, 89.0];
     cursor.stamp_preset = Some("mountain");
-    let surface = build_terrain_cursor_surface(
-        StudioUiPalette::IndustrialDark,
-        Some(&cursor),
-        language,
-    );
+    let surface =
+        build_terrain_cursor_surface(StudioUiPalette::IndustrialDark, Some(&cursor), language);
     assert!(find_node(&surface.root, "terrain.brush.cursor.footprint.0.0").is_some());
     assert!(find_node(&surface.root, "terrain.brush.cursor.falloff.0.0").is_some());
     // The surface outline replaces the filled flat ring; it does not stack on

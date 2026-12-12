@@ -75,23 +75,44 @@ pub(crate) fn hub_body_style(palette: StudioUiPalette) -> UiStyle {
 }
 
 pub(crate) const HUB_CREATE_ROW_HEIGHT: f32 = 52.0;
+pub(crate) const HUB_CREATE_BRIEF_ROW_HEIGHT: f32 = 88.0;
+pub(crate) const HUB_CREATE_AI_HINT_HEIGHT: f32 = 30.0;
+pub(crate) const HUB_CREATE_BRIEF_MAX_LENGTH: usize = 4096;
 pub(crate) const HUB_CREATE_GAP: f32 = 6.0;
 pub(crate) const HUB_ADVANCED_TOGGLE_HEIGHT: f32 = 24.0;
+pub(crate) const HUB_ADVANCED_NAME_HEIGHT: f32 = 30.0;
+pub(crate) const HUB_ADVANCED_GAP: f32 = 4.0;
 pub(crate) const HUB_ADVANCED_VIEW_HEIGHT: f32 = 54.0;
 pub(crate) const HUB_ADVANCED_NOTE_HEIGHT: f32 = 26.0;
 pub(crate) const HUB_CREATE_STATUS_HEIGHT: f32 = 44.0;
 
+pub(crate) fn hub_advanced_height(model: &HubSurfaceModel) -> f32 {
+    let mut height = if model.create_project_type == ProjectType::Game {
+        HUB_ADVANCED_VIEW_HEIGHT
+    } else {
+        HUB_ADVANCED_NOTE_HEIGHT
+    };
+    if model.create_with_agent {
+        height += HUB_ADVANCED_GAP + HUB_ADVANCED_NAME_HEIGHT;
+    }
+    height
+}
+
 pub(crate) fn hub_create_height(model: &HubSurfaceModel) -> f32 {
-    let mut height = HUB_CREATE_ROW_HEIGHT;
+    let mut height = if model.create_with_agent {
+        HUB_CREATE_BRIEF_ROW_HEIGHT
+    } else {
+        HUB_CREATE_ROW_HEIGHT
+    };
     if !model.create_path_is_project {
         height += HUB_CREATE_GAP + HUB_ADVANCED_TOGGLE_HEIGHT;
         if model.create_advanced_open {
-            height += HUB_CREATE_GAP
-                + if model.create_project_type == ProjectType::Game {
-                    HUB_ADVANCED_VIEW_HEIGHT
-                } else {
-                    HUB_ADVANCED_NOTE_HEIGHT
-                };
+            height += HUB_CREATE_GAP + hub_advanced_height(model);
+        }
+        if model.create_with_agent && !model.create_ai_ready {
+            height += HUB_CREATE_GAP + HUB_CREATE_AI_HINT_HEIGHT;
+        } else if model.create_with_agent && !model.create_ai_label.is_empty() {
+            height += HUB_CREATE_GAP + HUB_CREATE_AI_HINT_HEIGHT;
         }
     }
     if model.create_error.is_some() || model.create_path_is_project {

@@ -472,12 +472,13 @@ fn vehicle_runtime_settings() -> raf_core::project::ProjectSettings {
     };
     settings.runtime.advanced_physics = true;
     settings.runtime.fixed_hz = 60;
-    settings.runtime.input_actions.push(
-        raf_core::runtime_config::RuntimeInputAction {
+    settings
+        .runtime
+        .input_actions
+        .push(raf_core::runtime_config::RuntimeInputAction {
             name: "wheeled.throttle".into(),
             keys: vec!["w".into()],
-        },
-    );
+        });
     settings
 }
 
@@ -585,7 +586,11 @@ fn physics_vehicle_auto_step_is_deterministic_and_exposes_telemetry() {
     assert!(vehicle.forward_speed.abs() > 0.1, "{vehicle:?}");
     assert!(vehicle.engine_rpm >= 800.0, "{vehicle:?}");
     assert!(vehicle.contact_count() > 0, "{vehicle:?}");
-    assert!(first.2.z.abs() > 0.01, "vehicle did not move: {:?}", first.2);
+    assert!(
+        first.2.z.abs() > 0.01,
+        "vehicle did not move: {:?}",
+        first.2
+    );
 }
 
 #[test]

@@ -106,7 +106,7 @@ impl ScriptContext<'_> {
         }
         script_value(
             self.view
-                .environment(*self.scene.environment())
+                .environment(self.scene.environment().clone())
                 .get_property(path)
                 .map_err(invalid)?,
         )
@@ -118,7 +118,9 @@ impl ScriptContext<'_> {
         }
         // The view is a presentation override, not another clock or source of shared time.
         if path.starts_with("clock.") || path.starts_with("wind.") {
-            return Err(invalid("View overrides cannot change simulation clock or wind"));
+            return Err(invalid(
+                "View overrides cannot change simulation clock or wind",
+            ));
         }
         let mut patch = self.view.environment_overrides.clone();
         patch.insert(path.into(), json_value(value)?);
@@ -198,7 +200,7 @@ mod tests {
         assert!(ctx.scene.environment().shadows.enabled);
         assert_eq!(
             ctx.view
-                .environment(*ctx.scene.environment())
+                .environment(ctx.scene.environment().clone())
                 .shadows
                 .distance,
             12.0
@@ -230,7 +232,7 @@ mod tests {
         assert!(ctx.scene.get(id).unwrap().casts_shadows);
         assert!(!ctx.scene.get(id).unwrap().receives_shadows);
         assert_eq!(
-            ctx.view.environment(*ctx.scene.environment()).sun.color,
+            ctx.view.environment(ctx.scene.environment().clone()).sun.color,
             [255, 64, 32]
         );
         assert_ne!(ctx.scene.environment().sun.color, [255, 64, 32]);
@@ -251,8 +253,8 @@ mod tests {
         ctx.clear_view_environment(None).unwrap();
         assert_eq!(ctx.view.environment_revision(), cleared_revision);
         assert_eq!(
-            ctx.view.environment(*ctx.scene.environment()),
-            *ctx.scene.environment()
+            ctx.view.environment(ctx.scene.environment().clone()),
+            ctx.scene.environment().clone()
         );
         for slug in [
             "environment-set-number",
@@ -278,13 +280,13 @@ mod tests {
             let result = rhai::call_hook(&engine, &script, &mut ctx, &mut scope, "on_start", 0.0);
             assert!(result.success, "{slug}: {:?}", result.errors);
         }
-        let before = *ctx.scene.environment();
+        let before = ctx.scene.environment().clone();
         assert!(ctx
             .set_environment("shadows.resolution", ScriptValue::Float(768.0))
             .is_err());
         assert!(ctx
             .set_environment("sun.intensity", ScriptValue::Float(f32::NAN))
             .is_err());
-        assert_eq!(*ctx.scene.environment(), before);
+        assert_eq!(ctx.scene.environment().clone(), before);
     }
 }

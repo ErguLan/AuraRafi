@@ -224,18 +224,17 @@ impl NavigationWorker {
                             profile,
                         } => {
                             job.progress.set_phase(NavigationJobPhase::Baking);
-                            let mut navigation = RuntimeNavigation::new(NavigationRuntimeSettings {
-                                profile,
-                                ..Default::default()
-                            });
+                            let mut navigation =
+                                RuntimeNavigation::new(NavigationRuntimeSettings {
+                                    profile,
+                                    ..Default::default()
+                                });
                             let result = navigation.bake_with_progress(
                                 &geometry,
                                 settings,
                                 &mut |progress| job.progress.update(progress),
                             );
-                            result.map(|_| {
-                                NavigationJobOutcome::Baked(navigation.data().clone())
-                            })
+                            result.map(|_| NavigationJobOutcome::Baked(navigation.data().clone()))
                         }
                         WorkerJobPayload::Load { root, reference } => {
                             job.progress.set_phase(NavigationJobPhase::Reading);

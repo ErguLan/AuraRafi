@@ -92,12 +92,7 @@ impl FramePlan {
     /// HDR plans render scene geometry into a linear `Rgba16Float` target and
     /// run one fullscreen tonemap pass into the presentation/capture color.
     /// Overlays always draw after the tonemap and stay display-referred.
-    pub fn new_with_hdr(
-        extent: [u32; 2],
-        output: Output,
-        budget: u64,
-        hdr: bool,
-    ) -> Result<Self> {
+    pub fn new_with_hdr(extent: [u32; 2], output: Output, budget: u64, hdr: bool) -> Result<Self> {
         let [w, h] = extent;
         if w == 0 || h == 0 {
             return Err(Error::Invalid("zero-sized target"));
@@ -974,11 +969,9 @@ impl<B: Backend> Device<B> {
             }
         }
         self.patched_bytes = self.patched_bytes.saturating_add(bytes);
-        // The executor keeps the recorded batch open. It is submitted and
-        // fenced exactly once at the next backend boundary: the frame draw,
-        // `begin`, `capture`, `release` or `wait`. Nothing else can reuse the
-        // command buffer or the staging allocation before that fence, so the
-        // frame pays one submission instead of one per range.
+        // An executor may keep copies queued until the next frame draw or
+        // explicit synchronization boundary. It owns staging and must retain
+        // it until the submission containing those copies completes.
         let report = PatchReport {
             accepted,
             deferred: items.len() - accepted,

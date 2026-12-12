@@ -180,6 +180,9 @@ pub struct SceneNode {
     pub physics_joints: Vec<crate::scene::joint::PhysicsJoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animation: Option<crate::scene::animation::AnimationRig>,
+    /// Per-chain runtime inputs are never part of the saved rig or scene.
+    #[serde(skip)]
+    pub ik_overrides: Vec<crate::scene::animation::IkOverride>,
     /// Project-relative file under assets, resolved when preparing playback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animation_asset: Option<String>,
@@ -214,6 +217,12 @@ pub struct SceneNode {
     /// height pages; editor UI and render ribbons are separate integrations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub road: Option<crate::terrain::RoadComponent>,
+    /// Optional inventory item instance carried by this entity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<crate::scene::inventory::ItemInstance>,
+    /// Optional inventory container owned by this entity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<crate::scene::inventory::Container>,
     /// Optional vehicle authoring data. Runtime input is not serialized here;
     /// `PhysicsWorld::step_vehicle` consumes this configuration per fixed step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -271,6 +280,8 @@ impl SceneNode {
             terrain_region: None,
             road: None,
             vehicle: None,
+            item: None,
+            container: None,
             parent: None,
             children: Vec::new(),
             visible: true,
@@ -287,6 +298,7 @@ impl SceneNode {
             character_controller: None,
             physics_joints: Vec::new(),
             animation: None,
+            ik_overrides: Vec::new(),
             animation_asset: None,
             skin: None,
             game_camera: None,
@@ -325,6 +337,8 @@ impl SceneNode {
             terrain_region: None,
             road: None,
             vehicle: None,
+            item: None,
+            container: None,
             parent: None,
             children: Vec::new(),
             visible: true,
@@ -341,6 +355,7 @@ impl SceneNode {
             character_controller: None,
             physics_joints: Vec::new(),
             animation: None,
+            ik_overrides: Vec::new(),
             animation_asset: None,
             skin: None,
             game_camera: None,

@@ -129,8 +129,7 @@ fn build_mip_chain(rgba: &[u8], size: [u32; 2]) -> (Vec<u8>, Vec<([u32; 2], u64)
                 let target = (y * next_width + x) * 4;
                 let samples = samples.max(1);
                 for channel in 0..4 {
-                    next[target + channel] =
-                        ((sums[channel] + samples / 2) / samples) as u8;
+                    next[target + channel] = ((sums[channel] + samples / 2) / samples) as u8;
                 }
             }
         }
@@ -208,7 +207,8 @@ pub struct Resident {
     textures: Vec<Rc<Image>>,
     texture_keys: Vec<TextureCacheKey>,
     _material_buffer: Buffer,
-    geometry: Buffer,    instance_offset: u64,
+    geometry: Buffer,
+    instance_offset: u64,
     index_offset: Option<u64>,
     batches: Vec<Batch>,
     shadow_batches: Vec<Batch>,
@@ -236,8 +236,16 @@ impl Vulkan {
             vk::BufferUsageFlags::UNIFORM_BUFFER,
         )?;
         let cluster = ClusterBuffers {
-            lights: Buffer::host(&gpu, CLUSTER_LIGHT_BYTES, vk::BufferUsageFlags::STORAGE_BUFFER)?,
-            counts: Buffer::host(&gpu, CLUSTER_COUNT_BYTES, vk::BufferUsageFlags::STORAGE_BUFFER)?,
+            lights: Buffer::host(
+                &gpu,
+                CLUSTER_LIGHT_BYTES,
+                vk::BufferUsageFlags::STORAGE_BUFFER,
+            )?,
+            counts: Buffer::host(
+                &gpu,
+                CLUSTER_COUNT_BYTES,
+                vk::BufferUsageFlags::STORAGE_BUFFER,
+            )?,
             indices: Buffer::host(
                 &gpu,
                 CLUSTER_INDEX_BYTES,
@@ -249,11 +257,7 @@ impl Vulkan {
         {
             let cmd = submit.begin()?;
             unsafe {
-                local_shadow::transition_to_sample(
-                    &gpu.device,
-                    cmd,
-                    local_shadow_atlas.image.raw,
-                );
+                local_shadow::transition_to_sample(&gpu.device, cmd, local_shadow_atlas.image.raw);
             }
             submit.submit(None)?;
             submit.wait(u64::MAX)?;
@@ -393,8 +397,7 @@ impl Backend for Vulkan {
     }
 
     fn supports_hdr_output(&self) -> bool {
-        self.gpu
-            .supports_hdr_color(vk::Format::R16G16B16A16_SFLOAT)
+        self.gpu.supports_hdr_color(vk::Format::R16G16B16A16_SFLOAT)
     }
 
     fn shadow_bytes(&self) -> u64 {
@@ -644,11 +647,7 @@ impl Backend for Vulkan {
         self.submit.submit(None)?;
         self.wait_render()?;
         for pending in changed {
-            self.insert_texture_cache(
-                pending.key,
-                pending.image,
-                pending.data.len() as u64,
-            );
+            self.insert_texture_cache(pending.key, pending.image, pending.data.len() as u64);
         }
         Ok(Resident {
             descriptors,
@@ -768,9 +767,8 @@ impl Backend for Vulkan {
         if layers.is_empty() {
             return Err(Error::Invalid("layered draw needs at least one layer"));
         }
-        // Frame patches are visible to this draw because they share the queue;
-        // complete their batch before the draw buffer starts.
-        patch::flush(self)?;
+        // The previous submission owns the command pool and mapped buffers.
+        // An open patch batch already acquired them and is still recording.
         self.complete_render(if plan.output == Output::Present {
             0
         } else {
@@ -847,12 +845,7 @@ impl Backend for Vulkan {
                 .is_none_or(|shadow| shadow.side != side)
             {
                 self.shadow = None;
-                self.shadow = Some(shadow::ShadowPass::new(
-                    &self.gpu,
-                    pipelines,
-                    side,
-                    hdr,
-                )?);
+                self.shadow = Some(shadow::ShadowPass::new(&self.gpu, pipelines, side, hdr)?);
             }
             self.shadow.as_mut().unwrap().prepare(parameters)
         } else {
@@ -868,10 +861,12 @@ impl Backend for Vulkan {
                 &self.local_shadow_atlas,
             )?);
         }
-        let local_shadow_upload =
-            self.local_shadow_atlas.prepare(&frame.local_shadow_records);
+        let local_shadow_upload = self.local_shadow_atlas.prepare(&frame.local_shadow_records);
         let (index, signal) = target.acquire(self.submit.available)?;
-        let cmd = self.submit.begin()?;
+        let cmd = match self.patch_batch.take_command() {
+            Some(patches) => patches,
+            None => self.submit.begin()?,
+        };
         let gpu = &self.gpu.device;
         let uniforms = frame.uniforms(plan.extent);
         let changed = self.last_camera != Some(uniforms);
@@ -883,11 +878,12 @@ impl Backend for Vulkan {
         let mut shadow_draws = 0;
         let mut local_shadow_draws = 0;
         unsafe {
-            if let (Some(active), Some(pass), Some(resident)) =
-                (frame.local_shadows, self.local_shadow.as_mut(), scene_resident)
-            {
-                local_shadow_draws =
-                    pass.record(cmd, resident, active.count, active.content_key);
+            if let (Some(active), Some(pass), Some(resident)) = (
+                frame.local_shadows,
+                self.local_shadow.as_mut(),
+                scene_resident,
+            ) {
+                local_shadow_draws = pass.record(cmd, resident, active.count, active.content_key);
             }
             if self.submit.timestamps != vk::QueryPool::null() {
                 gpu.cmd_reset_query_pool(cmd, self.submit.timestamps, 0, 2);
@@ -938,12 +934,7 @@ impl Backend for Vulkan {
                         None,
                     );
                     if let Some(image) = target.hdr_image() {
-                        memory::transition(
-                            gpu,
-                            cmd,
-                            image,
-                            memory::LayoutTransition::FilterSample,
-                        );
+                        memory::transition(gpu, cmd, image, memory::LayoutTransition::FilterSample);
                     }
                 }
                 if let Some(tonemap) = self.tonemap.as_mut() {
@@ -1261,4 +1252,3 @@ fn vk_error(code: vk::Result) -> Error {
         code => Error::Backend(format!("Vulkan error ({})", code.as_raw())),
     }
 }
-

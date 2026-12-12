@@ -90,7 +90,7 @@ pub(super) fn message_card_with_language(
         .sum::<f32>()
         .max(1.0);
     let chrome = message_chrome_height(variant);
-    let card_height = chrome + body_height;
+    let card_height = chrome + body_height + media_height(message);
     let has_copy = matches!(message.role, MessageRole::Assistant | MessageRole::Tool);
     let mut card = UiNode::new(format!("agent.message.{index}.card"), UiNodeKind::Panel)
         .with_class(class)
@@ -148,6 +148,9 @@ pub(super) fn message_card_with_language(
         viewport,
         chrome,
     ));
+    if let Some(media) = media_row(palette, message, index, language) {
+        card = card.with_child(media);
+    }
     UiNode::new(format!("agent.message.{index}.row"), UiNodeKind::Toolbar)
         .with_layout(UiLayout {
             flow: UiFlow::Column,
@@ -372,8 +375,8 @@ pub(super) fn dock_tool_entry(
         .sum::<f32>()
         .max(1.0);
     let chrome = message_chrome_height(AgentSurfaceVariant::Dock);
-    let card_height = chrome + body_height;
-    let card = UiNode::new(format!("agent.message.{index}.card"), UiNodeKind::Panel)
+    let card_height = chrome + body_height + media_height(message);
+    let mut card = UiNode::new(format!("agent.message.{index}.card"), UiNodeKind::Panel)
         .with_class("agent-message-tool")
         .with_layout(UiLayout {
             flow: UiFlow::Column,
@@ -420,6 +423,9 @@ pub(super) fn dock_tool_entry(
             viewport,
             chrome + DOCK_TOOL_ROW_HEIGHT + DOCK_TOOL_ROW_GAP,
         ));
+    if let Some(media) = media_row(palette, message, index, language) {
+        card = card.with_child(media);
+    }
     UiNode::new(format!("agent.message.{index}.wrap"), UiNodeKind::Toolbar)
         .with_layout(UiLayout {
             flow: UiFlow::Column,
@@ -431,6 +437,52 @@ pub(super) fn dock_tool_entry(
         })
         .with_child(toggle_row)
         .with_child(card)
+}
+
+pub(super) fn media_height(message: &ChatMessage) -> f32 {
+    if message.image_delivery.is_empty() { 0.0 } else { 82.0 }
+}
+
+fn media_row(palette: StudioUiPalette, message: &ChatMessage, index: usize, language: Language) -> Option<UiNode> {
+    use raf_ai::chat_media::ImageDeliveryState;
+    if message.image_delivery.is_empty() {
+        return None;
+    }
+    let tokens = crate::agent_workspace_surface::workspace_tokens(palette);
+    let mut row = UiNode::scroll_view(format!("agent.message.{index}.images"), raf_ui::UiScrollAxis::Horizontal)
+        .with_layout(UiLayout {
+            flow: UiFlow::Row,
+            gap: 6.0,
+            ..UiLayout::fixed(0.0, 78.0).with_width_mode(UiSizeMode::Fill)
+        });
+    for (i, receipt) in message.image_delivery.iter().enumerate() {
+        let id = format!("agent.message.{index}.image.{i}");
+        let key = match receipt.state {
+            ImageDeliveryState::Sent => "agent.media.sent",
+            ImageDeliveryState::TextOnly => "agent.media.text_only",
+            ImageDeliveryState::Rejected => "agent.media.rejected",
+            ImageDeliveryState::Unreadable => "agent.media.unreadable",
+            ImageDeliveryState::Limited => "agent.media.limited",
+        };
+        let mut thumb = UiNode::new(format!("{id}.pixels"), UiNodeKind::Image)
+            .with_layout(UiLayout::fixed(118.0, 54.0));
+        raf_ui::components::set_thumbnail_image(
+            &mut thumb,
+            crate::agent_workspace_surface::evidence_image_key(&receipt.image.file),
+            raf_ui::UiImageFit::Contain,
+            4.0,
+        );
+        row = row.with_child(UiNode::new(id.clone(), UiNodeKind::Panel)
+            .with_layout(UiLayout { flow: UiFlow::Column, gap: 2.0, ..UiLayout::fixed(118.0, 76.0) })
+            .with_child(thumb)
+            .with_child(UiNode::new(format!("{id}.status"), UiNodeKind::Label)
+                .with_text_key(key)
+                .with_tooltip_value(format!("{} · {}", t(key, language), receipt.image.file))
+                .with_text_style(UiTextStyle::body(tokens.text_muted).with_size(11.0))
+                .with_text_overflow(UiTextOverflow::Ellipsis)
+                .with_layout(UiLayout::fixed(118.0, 18.0))));
+    }
+    Some(row)
 }
 
 pub(super) fn tool_status(
@@ -731,7 +783,7 @@ pub(super) fn display_message_content_localized(
 ) -> String {
     if message.role != MessageRole::Tool {
         let mut content = message.content.clone();
-        for image in message.images.iter().take(raf_ai::chat_media::MAX_IMAGES) {
+        for image in message.images.iter().filter(|_| message.image_delivery.is_empty()).take(4) {
             if !content.is_empty() {
                 content.push('\n');
             }
@@ -743,6 +795,29 @@ pub(super) fn display_message_content_localized(
         return message.content.clone();
     };
     let mut lines = vec![result.summary];
+    if result.data.pointer("/persistence/saved").and_then(serde_json::Value::as_bool) == Some(true) {
+        lines.push(t("agent.result.saved", language));
+    }
+    if result.data["fixed_ticks"].as_u64().is_some() || result.data["mode"] == "headless" {
+        let status = match (
+            result.ok && result.data["evidence_current"].as_bool() != Some(false),
+            result.data.pointer("/assertions/passed").and_then(serde_json::Value::as_bool),
+        ) {
+            (false, _) | (_, Some(false)) => "agent.result.playtest_failed",
+            (_, Some(true)) => "agent.result.playtest_passed",
+            _ => "agent.result.playtest_recorded",
+        };
+        lines.push(t(status, language));
+    }
+    if let Some(verdict) = result.data.get("verdict").and_then(serde_json::Value::as_str)
+        .filter(|_| result.data.get("status").and_then(serde_json::Value::as_str) == Some("reviewed"))
+    {
+        lines.push(t(if verdict == "pass" && result.data["coverage"] != "partial" {
+            "agent.result.visual_passed"
+        } else {
+            "agent.result.visual_pending"
+        }, language));
+    }
     if let Some(revision) = result.revision {
         lines.push(format!(
             "{} {revision}",

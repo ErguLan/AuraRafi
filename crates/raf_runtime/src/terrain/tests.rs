@@ -201,8 +201,7 @@ fn runtime_terrain_height_sampling_matches_page_triangles_and_is_deterministic()
         .generate_chunk(ChunkCoord::new(0, 0), 64.0, 1.0, TERRAIN_PAGE_HALO)
         .unwrap();
     let page =
-        TerrainHeightPage::from_field(ChunkCoord::new(0, 0), 0, TERRAIN_PAGE_HALO, &field)
-            .unwrap();
+        TerrainHeightPage::from_field(ChunkCoord::new(0, 0), 0, TERRAIN_PAGE_HALO, &field).unwrap();
     let field = page.to_height_field().unwrap();
     let points = [
         (0.5f32, 0.5f32),
@@ -275,8 +274,7 @@ fn runtime_terrain_height_exaggeration_is_baked_into_pages() {
     for (x, z) in [(4.0f32, 6.0f32), (32.0, 32.0), (60.0, 20.0)] {
         let plain_height = plain.height_at(x, z).expect("plain page");
         let doubled = stretched.height_at(x, z).expect("stretched page");
-        let expected = manifest.base_height_m
-            + (plain_height - manifest.base_height_m) * 2.0;
+        let expected = manifest.base_height_m + (plain_height - manifest.base_height_m) * 2.0;
         assert!(
             (doubled - expected).abs() < 0.02,
             "exaggeration mismatch: {doubled} vs {expected}"
@@ -301,21 +299,15 @@ fn runtime_terrain_raycast_hits_and_misses_are_bounded() {
     assert!(down.normal.y > 0.5);
     assert_eq!(down.chunk, ChunkCoord::new(0, 0));
 
-    assert!(
-        terrain
-            .raycast(Vec3::new(32.0, 100.0, 32.0), Vec3::Y, 200.0)
-            .is_none()
-    );
-    assert!(
-        terrain
-            .raycast(Vec3::new(400.0, 100.0, 400.0), Vec3::NEG_Y, 200.0)
-            .is_none()
-    );
-    assert!(
-        terrain
-            .raycast(Vec3::new(32.0, 100.0, 32.0), Vec3::NEG_Y, 10.0)
-            .is_none()
-    );
+    assert!(terrain
+        .raycast(Vec3::new(32.0, 100.0, 32.0), Vec3::Y, 200.0)
+        .is_none());
+    assert!(terrain
+        .raycast(Vec3::new(400.0, 100.0, 400.0), Vec3::NEG_Y, 200.0)
+        .is_none());
+    assert!(terrain
+        .raycast(Vec3::new(32.0, 100.0, 32.0), Vec3::NEG_Y, 10.0)
+        .is_none());
 }
 
 #[test]
@@ -330,11 +322,9 @@ fn runtime_terrain_missing_page_is_a_none_result_not_a_flat_plane() {
     }
     assert!(terrain.height_at(200.0, 200.0).is_none());
     assert!(terrain.sample_at(200.0, 200.0).is_none());
-    assert!(
-        terrain
-            .raycast(Vec3::new(200.0, 100.0, 200.0), Vec3::NEG_Y, 200.0)
-            .is_none()
-    );
+    assert!(terrain
+        .raycast(Vec3::new(200.0, 100.0, 200.0), Vec3::NEG_Y, 200.0)
+        .is_none());
 }
 
 #[test]
@@ -471,8 +461,7 @@ fn runtime_terrain_global_build_budget_is_shared_between_nodes() {
 
 #[test]
 fn runtime_terrain_respects_asset_and_component_collision_flags() {
-    for (manifest_collision, component_collision) in
-        [(true, false), (false, true), (false, false)]
+    for (manifest_collision, component_collision) in [(true, false), (false, true), (false, false)]
     {
         let mut manifest = test_manifest(128.0, 64.0);
         manifest.collision = manifest_collision;
@@ -486,10 +475,7 @@ fn runtime_terrain_respects_asset_and_component_collision_flags() {
 }
 
 fn resident_render_pages(terrain: &RuntimeTerrainSet) -> usize {
-    terrain
-        .render_nodes()
-        .map(|node| node.page_count())
-        .sum()
+    terrain.render_nodes().map(|node| node.page_count()).sum()
 }
 
 #[test]
@@ -628,7 +614,9 @@ fn runtime_terrain_transform_matches_page_sampling_and_raycast() {
         .unwrap();
     let local = field.sample_surface(32.0, 32.0);
     let expected_y = position.y + scale.y * local.height_m;
-    let actual = terrain.height_at(focus.x, focus.z).expect("transformed page");
+    let actual = terrain
+        .height_at(focus.x, focus.z)
+        .expect("transformed page");
     assert!(
         (actual - expected_y).abs() < 0.02,
         "transformed sampling mismatch: {actual} vs {expected_y}"
@@ -652,7 +640,10 @@ fn runtime_terrain_transform_matches_page_sampling_and_raycast() {
 
     let mut second = RuntimeTerrainSet::default();
     second.prepare(&scene, project.root(), focus);
-    assert_eq!(terrain.height_at(focus.x, focus.z), second.height_at(focus.x, focus.z));
+    assert_eq!(
+        terrain.height_at(focus.x, focus.z),
+        second.height_at(focus.x, focus.z)
+    );
 }
 
 #[test]
@@ -737,7 +728,10 @@ fn runtime_terrain_road_carve_applies_to_critical_and_render_pages() {
     // The carve function is continuous across the chunk edge.
     let left = carved.height_at(63.999, 128.0).expect("left edge");
     let right = carved.height_at(64.001, 128.0).expect("right edge");
-    assert!((left - right).abs() < 0.01, "edge discontinuity {left} vs {right}");
+    assert!(
+        (left - right).abs() < 0.01,
+        "edge discontinuity {left} vs {right}"
+    );
 }
 
 #[test]
@@ -762,14 +756,19 @@ fn runtime_terrain_invalid_and_orphan_roads_are_reported() {
     }));
     let mut terrain = RuntimeTerrainSet::default();
     let messages = terrain.prepare(&scene, project.root(), Vec3::new(32.0, 0.0, 32.0));
-    assert!(terrain.has_nodes(), "invalid roads must not remove the terrain");
+    assert!(
+        terrain.has_nodes(),
+        "invalid roads must not remove the terrain"
+    );
     assert_eq!(terrain.snapshot().nodes[0].roads, 0);
     assert!(
         messages.iter().any(|message| message.contains("invalid")),
         "{messages:?}"
     );
     assert!(
-        messages.iter().any(|message| message.contains("not parented")),
+        messages
+            .iter()
+            .any(|message| message.contains("not parented")),
         "{messages:?}"
     );
     assert!(terrain.height_at(32.0, 32.0).is_some());
@@ -794,7 +793,9 @@ fn runtime_terrain_generates_layer_pages_beside_height_pages() {
         .layer_page(ChunkCoord::new(0, 0))
         .expect("layer page for chunk 0");
     assert_eq!(page.layer_count as usize, manifest.layers.len());
-    let weights = page.weights_at(page.halo as usize, page.halo as usize).unwrap();
+    let weights = page
+        .weights_at(page.halo as usize, page.halo as usize)
+        .unwrap();
     assert!((weights.iter().sum::<f32>() - 1.0).abs() < 1.0e-4);
 }
 
@@ -906,6 +907,7 @@ fn empty_region_streams_zero_pages_render_and_collision() {
     assert_eq!(node.critical_pages, 0);
     assert!(node.render_chunks.is_empty());
     assert!(set.height_at(32.0, 32.0).is_none());
-    assert!(set.raycast(Vec3::new(32.0, 100.0, 32.0), Vec3::NEG_Y, 200.0).is_none());
+    assert!(set
+        .raycast(Vec3::new(32.0, 100.0, 32.0), Vec3::NEG_Y, 200.0)
+        .is_none());
 }
-

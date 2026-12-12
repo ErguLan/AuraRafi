@@ -77,9 +77,7 @@ pub fn write_height_page(
     write_bytes(path.as_ref(), &bytes)
 }
 
-pub fn read_height_page(
-    path: impl AsRef<Path>,
-) -> Result<TerrainHeightPage, TerrainPageIoError> {
+pub fn read_height_page(path: impl AsRef<Path>) -> Result<TerrainHeightPage, TerrainPageIoError> {
     let bytes = read_bytes(path.as_ref(), TERRAIN_HEIGHT_PAGE_HEADER_BYTES)?;
     TerrainHeightPage::from_bytes(&bytes).map_err(TerrainPageIoError::Page)
 }
@@ -92,9 +90,7 @@ pub fn write_layer_page(
     write_bytes(path.as_ref(), &bytes)
 }
 
-pub fn read_layer_page(
-    path: impl AsRef<Path>,
-) -> Result<TerrainLayerPage, TerrainPageIoError> {
+pub fn read_layer_page(path: impl AsRef<Path>) -> Result<TerrainLayerPage, TerrainPageIoError> {
     let bytes = read_bytes(path.as_ref(), TERRAIN_LAYER_PAGE_HEADER_BYTES)?;
     TerrainLayerPage::from_bytes(&bytes).map_err(TerrainPageIoError::Page)
 }

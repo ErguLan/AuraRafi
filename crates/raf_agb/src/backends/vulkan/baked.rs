@@ -135,9 +135,8 @@ impl BakedPass {
     ) -> super::Result<u64> {
         let mut uploaded = 0u64;
         self.slots.write(0, bytemuck::cast_slice(&baked.slots));
-        let probe_stride = (MAX_BAKED_PROBE_RECORDS
-            * BAKED_PROBE_VECS
-            * std::mem::size_of::<[f32; 4]>()) as u64;
+        let probe_stride =
+            (MAX_BAKED_PROBE_RECORDS * BAKED_PROBE_VECS * std::mem::size_of::<[f32; 4]>()) as u64;
         for (index, volume) in baked.probes.iter().enumerate() {
             let Some(volume) = volume else {
                 continue;

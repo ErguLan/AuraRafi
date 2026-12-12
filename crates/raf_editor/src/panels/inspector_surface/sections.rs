@@ -1,6 +1,7 @@
 //! Inspector content composition and read-only metadata/debug sections.
 
 use super::behavior::build_behavior_sections;
+use super::inventory_section::inventory_section;
 use super::components::{
     metadata_key_line, metadata_line, node_info, session_context_bar, sessions_content, status_row,
 };
@@ -377,6 +378,7 @@ pub(super) fn content(
                 display_unit,
             ));
         }
+        scroll = scroll.with_child(inventory_section(palette, id, node));
     }
 
     scroll = scroll.with_child(section_title(

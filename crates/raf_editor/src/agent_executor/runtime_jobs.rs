@@ -22,11 +22,12 @@ struct PendingCapture {
 #[derive(Default)]
 pub(crate) struct AgentRuntimeCaptures {
     pending: HashMap<String, PendingCapture>,
+    images: HashMap<String, std::sync::mpsc::Receiver<Result<raf_ai::chat_media::ChatImage, String>>>,
 }
 
 impl AgentRuntimeCaptures {
-    pub(super) fn is_pending(&self, id: &str) -> bool {
-        self.pending.contains_key(id)
+    pub(crate) fn is_pending(&self, id: &str) -> bool {
+        self.pending.contains_key(id) || self.images.contains_key(id)
     }
 
     pub(crate) fn retain_pending(&mut self, calls: &[raf_ai::agent_runtime::PendingToolCall]) {
@@ -35,6 +36,7 @@ impl AgentRuntimeCaptures {
                 .iter()
                 .any(|call| &call.id == id && call.result.is_none())
         });
+        self.images.retain(|id, _| calls.iter().any(|call| &call.id == id && call.result.is_none()));
     }
 
     pub(super) fn poll(
@@ -42,7 +44,24 @@ impl AgentRuntimeCaptures {
         id: &str,
         revision: u64,
         scene_revision: u64,
+        language: raf_core::Language,
     ) -> Option<Result<AgentToolResult, String>> {
+        if let Some(image) = self.images.get(id) {
+            let result = match image.try_recv() {
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => Err("Image worker disconnected.".into()),
+                Ok(result) => result,
+            };
+            self.images.remove(id);
+            return Some(result.map(|image| {
+                let mut result = AgentToolResult::success(
+                    raf_core::i18n::t("agent.media.project_image_opened", language),
+                    json!({"visual_evidence": [image]}),
+                );
+                result.revision = Some(revision);
+                result
+            }));
+        }
         let response = self.pending.get(id)?.ticket.receiver.try_recv();
         let response = match response {
             Err(TryRecvError::Empty) => return None,
@@ -56,6 +75,15 @@ impl AgentRuntimeCaptures {
 }
 
 impl AgentToolExecutor<'_> {
+    pub(super) fn queue_image_open(&mut self, id: &str, path: &str) -> Result<AgentToolResult, String> {
+        let project = self.project.as_ref().ok_or("An active project is required.")?;
+        self.runtime_captures.images.insert(id.to_string(),
+            crate::agent_media::open_project_image_job(project.root.clone(), path.to_string(), self.language));
+        Ok(AgentToolResult::success(
+            raf_core::i18n::t("agent.media.preparing", self.language),
+            json!({"status": "queued"}),
+        ))
+    }
     pub(super) fn queue_runtime_capture(
         &mut self,
         id: &str,

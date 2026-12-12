@@ -4,7 +4,7 @@
 //! the document and interaction state, while Winit owns the window and the
 //! application boundary executes project creation/opening.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use raf_core::config::Language;
@@ -26,7 +26,7 @@ use crate::studio_surface::{
     build_hub_surface_with_model, clamp_context_menu_position, clamp_menu_position,
     hub_visible_featured, hub_visible_projects, hub_visible_recent, HubPendingAdopt,
     HubProjectCreateError, HubSurfaceFilter, HubSurfaceModel, HubSurfaceProject,
-    HUB_CONTEXT_MENU_SIZE, HUB_GET_IN_MENU_SIZE,
+    HUB_CONTEXT_MENU_SIZE, HUB_CREATE_BRIEF_MAX_LENGTH, HUB_GET_IN_MENU_SIZE,
 };
 use raf_ui::UiWindowCommand;
 
@@ -56,6 +56,9 @@ pub enum NativeStudioIntent {
         project_type: ProjectType,
         initial_view: EditorViewMode,
         with_agent: bool,
+        /// Agent brief captured by the Hub. `None` means a normal project or a
+        /// blank Agent build with no written brief.
+        brief: Option<String>,
     },
 }
 
@@ -134,19 +137,26 @@ impl NativeStudioSurface {
         }
         self.rect = layout.window;
         self.model.window_size = [layout.window.width, layout.window.height];
-        let name_focused =
-            self.host.session().interaction.focus.active.as_deref() == Some("hub.create.name");
-        if self.model.create_name_focused != name_focused {
+        let active = self.host.session().interaction.focus.active.as_deref();
+        let name_focused = active == Some("hub.create.name");
+        let brief_focused = active == Some("hub.create.brief");
+        if self.model.create_name_focused != name_focused
+            || self.model.create_brief_focused != brief_focused
+        {
             self.model.create_name_focused = name_focused;
+            self.model.create_brief_focused = brief_focused;
             self.last_model = None;
         }
         let hovered = self.host.session().interaction.focus.hovered.as_deref();
         let name_hovered = hovered == Some("hub.create.name");
+        let brief_hovered = hovered == Some("hub.create.brief");
         let path_hovered = hovered == Some("hub.create.path");
         if self.model.create_name_hovered != name_hovered
+            || self.model.create_brief_hovered != brief_hovered
             || self.model.create_path_hovered != path_hovered
         {
             self.model.create_name_hovered = name_hovered;
+            self.model.create_brief_hovered = brief_hovered;
             self.model.create_path_hovered = path_hovered;
             self.last_model = None;
         }
@@ -168,11 +178,20 @@ impl NativeStudioSurface {
         }
         let surface = build_hub_surface_with_model(palette, &self.model);
         self.host.set_surface(surface);
-        self.host.session_mut().interaction.controls.set_text(
-            "hub.create.name",
-            &self.model.create_name,
-            MAX_TEXT_LENGTH,
-        );
+        if !self.model.create_with_agent || self.model.create_advanced_open {
+            self.host.session_mut().interaction.controls.set_text(
+                "hub.create.name",
+                &self.model.create_name,
+                MAX_TEXT_LENGTH,
+            );
+        }
+        if self.model.create_with_agent {
+            self.host.session_mut().interaction.controls.set_text(
+                "hub.create.brief",
+                &self.model.create_brief,
+                HUB_CREATE_BRIEF_MAX_LENGTH,
+            );
+        }
         self.host.session_mut().interaction.controls.set_text(
             "hub.create.path",
             &path_display,
@@ -212,6 +231,64 @@ impl NativeStudioSurface {
         }
         self.language = language;
         self.last_model = None;
+    }
+
+    /// Mirrors the Agent readiness computed from the committed engine
+    /// settings. It only gates the Agent Build path; creating without the
+    /// Agent keeps working with no AI provider configured.
+    pub fn set_agent_build_available(&mut self, available: bool) {
+        if self.model.create_ai_ready == available {
+            return;
+        }
+        self.model.create_ai_ready = available;
+        self.last_model = None;
+    }
+
+    pub fn set_agent_build_label(&mut self, label: String) {
+        if self.model.create_ai_label == label {
+            return;
+        }
+        self.model.create_ai_label = label;
+        self.last_model = None;
+    }
+
+    /// Creates the project without an Agent run after the user confirms that
+    /// no model is configured. The brief remains available for a later Build.
+    fn create_without_agent(&mut self, intents: &mut Vec<NativeStudioIntent>) {
+        self.model.create_ai_confirm = false;
+        let parent = PathBuf::from(self.model.create_path.trim());
+        let brief = self.model.create_brief.trim().to_string();
+        let mut name = if self.model.create_name.trim().is_empty() {
+            derive_project_name(&brief)
+        } else {
+            self.model.create_name.trim().to_string()
+        };
+        if name.is_empty() {
+            name = fallback_project_name();
+        }
+        if !valid_project_name(&name) {
+            self.model.create_error = Some(HubProjectCreateError::NameInvalid);
+            return;
+        }
+        if parent.as_os_str().is_empty() {
+            self.model.create_error = Some(HubProjectCreateError::LocationRequired);
+            return;
+        }
+        if parent.join(&name).exists() {
+            self.model.create_name = unique_project_name(&parent, &name);
+            self.model.create_name_auto = false;
+            self.model.create_error = Some(HubProjectCreateError::NameInUseSuggested);
+            return;
+        }
+        self.model.create_error = None;
+        intents.push(NativeStudioIntent::Create {
+            name,
+            parent,
+            project_type: ProjectType::Game,
+            initial_view: self.model.create_initial_view,
+            with_agent: false,
+            brief: None,
+        });
     }
 
     pub fn set_create_error(&mut self, detail: impl Into<String>) {
@@ -605,7 +682,15 @@ impl NativeStudioSurface {
         match dispatched.action {
             UiAction::SetText { key, value } => match key.as_str() {
                 "hub.create.name" => {
+                    self.model.create_name_auto = value.trim().is_empty();
                     self.model.create_name = value;
+                    self.model.create_error = None;
+                }
+                "hub.create.brief" => {
+                    self.model.create_brief = value.clone();
+                    if self.model.create_name_auto {
+                        self.model.create_name = derive_project_name(&value);
+                    }
                     self.model.create_error = None;
                 }
                 "hub.create.path" => {
@@ -636,12 +721,48 @@ impl NativeStudioSurface {
                         section: SettingsSection::Appearance,
                     });
                 }
+                "hub.create.ai-settings" | "hub.create.ai-configure" => {
+                    self.model.create_ai_confirm = false;
+                    self.close_get_in_menu();
+                    intents.push(NativeStudioIntent::OpenSettings {
+                        section: SettingsSection::Ai,
+                    });
+                }
+                "hub.create.ai-cancel" => {
+                    self.model.create_ai_confirm = false;
+                }
+                "hub.create.ai-continue" => {
+                    self.create_without_agent(intents);
+                }
                 "hub.agents" => {
                     self.close_get_in_menu();
                     intents.push(NativeStudioIntent::OpenAgents(None));
                 }
                 "hub.create.agent-toggle" => {
-                    self.model.create_with_agent = !self.model.create_with_agent
+                    self.model.create_with_agent = !self.model.create_with_agent;
+                    self.model.create_ai_confirm = false;
+                    self.model.create_error = None;
+                    if self.model.create_with_agent {
+                        // Build only targets Game projects. Keeping the stale
+                        // Electronics selection would make the brief lie.
+                        self.model.create_project_type = ProjectType::Game;
+                        self.model.create_type_menu_open = false;
+                        if self.model.create_name.trim().is_empty() {
+                            self.model.create_name = derive_project_name(&self.model.create_brief);
+                            self.model.create_name_auto = true;
+                        }
+                        self.host
+                            .session_mut()
+                            .interaction
+                            .focus
+                            .request_focus("hub.create.brief");
+                    } else {
+                        self.host
+                            .session_mut()
+                            .interaction
+                            .focus
+                            .request_focus("hub.create.name");
+                    }
                 }
                 "hub.new" => {
                     if self.model.get_in_menu_open {
@@ -668,7 +789,11 @@ impl NativeStudioSurface {
                         .session_mut()
                         .interaction
                         .focus
-                        .request_focus("hub.create.name");
+                        .request_focus(if self.model.create_with_agent {
+                            "hub.create.brief"
+                        } else {
+                            "hub.create.name"
+                        });
                 }
                 "hub.getin.open-folder" => {
                     self.close_get_in_menu();
@@ -693,6 +818,7 @@ impl NativeStudioSurface {
                 "hub.new-electronics" => {
                     self.model.create_active = true;
                     self.model.create_project_type = ProjectType::Electronics;
+                    self.model.create_with_agent = false;
                     self.model.create_type_menu_open = false;
                     self.model.create_error = None;
                 }
@@ -740,6 +866,7 @@ impl NativeStudioSurface {
                 }
                 "hub.create.electronics" => {
                     self.model.create_project_type = ProjectType::Electronics;
+                    self.model.create_with_agent = false;
                     self.model.create_type_menu_open = false;
                 }
                 "hub.create.advanced-toggle" => {
@@ -776,6 +903,45 @@ impl NativeStudioSurface {
                     if self.model.create_path_is_project {
                         self.model.create_error = None;
                         intents.push(NativeStudioIntent::Open(parent));
+                    } else if self.model.create_with_agent {
+                        if !self.model.create_ai_ready {
+                            self.model.create_ai_confirm = true;
+                            return;
+                        }
+                        let brief = self.model.create_brief.trim().to_string();
+                        let explicit = self.model.create_name.trim().to_string();
+                        let mut name = if explicit.is_empty() {
+                            derive_project_name(&brief)
+                        } else {
+                            explicit
+                        };
+                        if name.is_empty() {
+                            name = fallback_project_name();
+                        }
+                        if !valid_project_name(&name) {
+                            self.model.create_error = Some(HubProjectCreateError::NameInvalid);
+                        } else if parent.as_os_str().is_empty() {
+                            self.model.create_error = Some(HubProjectCreateError::LocationRequired);
+                        } else if parent.join(&name).exists() {
+                            // Do not silently create a sibling with a different
+                            // name: show the variant in the Advanced chip and
+                            // wait for the user to accept it.
+                            self.model.create_name = unique_project_name(&parent, &name);
+                            self.model.create_name_auto = false;
+                            self.model.create_error =
+                                Some(HubProjectCreateError::NameInUseSuggested);
+                        } else {
+                            self.model.create_name = name.clone();
+                            self.model.create_error = None;
+                            intents.push(NativeStudioIntent::Create {
+                                name,
+                                parent,
+                                project_type: ProjectType::Game,
+                                initial_view: self.model.create_initial_view,
+                                with_agent: true,
+                                brief: (!brief.is_empty()).then_some(brief),
+                            });
+                        }
                     } else {
                         let name = self.model.create_name.trim().to_string();
                         if name.is_empty() {
@@ -791,7 +957,8 @@ impl NativeStudioSurface {
                                 parent,
                                 project_type: self.model.create_project_type,
                                 initial_view: self.model.create_initial_view,
-                                with_agent: self.model.create_with_agent,
+                                with_agent: false,
+                                brief: None,
                             });
                         }
                     }
@@ -1064,6 +1231,149 @@ fn discover_hub_projects(root: &std::path::Path) -> Vec<HubSurfaceProject> {
     projects
 }
 
+
+const DERIVED_NAME_MAX_CHARS: usize = 48;
+const DERIVED_WORD_MAX_CHARS: usize = 18;
+
+fn fallback_project_name() -> String {
+    "Untitled Game".to_string()
+}
+
+/// Derive a short, ASCII-safe folder name from an Agent brief. The full
+/// sentence is never reused as a folder name: at most three meaningful words
+/// survive, and a single word grows into "<word> Game" so the result still
+/// reads as a project name.
+fn derive_project_name(brief: &str) -> String {
+    let mut words: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for character in brief.chars() {
+        match ascii_fold(character) {
+            Some(' ') => push_name_word(&mut current, &mut words),
+            Some(character) => current.push(character),
+            None => push_name_word(&mut current, &mut words),
+        }
+    }
+    push_name_word(&mut current, &mut words);
+    if words.is_empty() {
+        return String::new();
+    }
+    if words.len() == 1 {
+        words.push("game".to_string());
+    }
+    let mut name = String::new();
+    for word in words.into_iter().take(2) {
+        let mut chars = word.chars();
+        let Some(first) = chars.next() else {
+            continue;
+        };
+        let piece = format!(
+            "{}{}",
+            first.to_ascii_uppercase(),
+            chars.as_str().to_string()
+        );
+        let separator = usize::from(!name.is_empty());
+        if name.chars().count() + separator + piece.chars().count() > DERIVED_NAME_MAX_CHARS {
+            break;
+        }
+        if !name.is_empty() {
+            name.push(' ');
+        }
+        name.push_str(&piece);
+    }
+    if name.is_empty() {
+        return String::new();
+    }
+    if is_reserved_windows_name(&name) {
+        name.push_str(" Game");
+    }
+    name
+}
+
+fn push_name_word(current: &mut String, words: &mut Vec<String>) {
+    if current.is_empty() || words.len() >= 2 {
+        current.clear();
+        return;
+    }
+    let mut word = std::mem::take(current);
+    if word.chars().count() < 2 {
+        return;
+    }
+    let keep = word
+        .char_indices()
+        .nth(DERIVED_WORD_MAX_CHARS)
+        .map(|(index, _)| index)
+        .unwrap_or(word.len());
+    word.truncate(keep);
+    if matches!(
+        word.as_str(),
+        "a" | "an" | "the" | "of" | "and" | "or" | "to" | "in" | "on" | "at" | "for"
+            | "with" | "where" | "that" | "this" | "my" | "your" | "our" | "un" | "una"
+            | "el" | "la" | "los" | "las" | "de" | "del" | "y" | "o" | "en" | "con"
+            | "para" | "que" | "este" | "esta" | "mi" | "tu" | "su" | "por" | "como"
+            | "sobre" | "over" | "under" | "through" | "into" | "from" | "juego" | "partida"
+    ) {
+        return;
+    }
+    if words
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(&word))
+    {
+        return;
+    }
+    words.push(word);
+}
+
+/// Folds the common Latin accents used in EN/ES briefs so derived folder
+/// names stay ASCII-safe. Unknown scripts are treated as word separators and
+/// fall back to the untitled name instead of producing a broken path.
+fn ascii_fold(character: char) -> Option<char> {
+    let lower = character.to_lowercase().next().unwrap_or(character);
+    if lower.is_ascii_alphanumeric() {
+        return Some(lower);
+    }
+    match lower {
+        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => Some('a'),
+        'é' | 'è' | 'ê' | 'ë' => Some('e'),
+        'í' | 'ì' | 'î' | 'ï' => Some('i'),
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' => Some('o'),
+        'ú' | 'ù' | 'û' | 'ü' => Some('u'),
+        'ñ' => Some('n'),
+        'ç' => Some('c'),
+        'ß' => Some('s'),
+        'æ' => Some('a'),
+        'œ' => Some('o'),
+        '-' | '_' | '\'' | '’' => Some(' '),
+        character if character.is_whitespace() => Some(' '),
+        _ => None,
+    }
+}
+
+fn is_reserved_windows_name(name: &str) -> bool {
+    let upper = name.trim().to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+    ) || upper
+        .strip_prefix("COM")
+        .or_else(|| upper.strip_prefix("LPT"))
+        .is_some_and(|suffix| {
+            suffix.len() == 1 && matches!(suffix.as_bytes().first().copied(), Some(b'1'..=b'9'))
+        })
+}
+
+/// Suggest a sibling name instead of creating a project under a different
+/// name without confirmation. The Hub fills the suggestion in the Advanced
+/// project-name chip.
+fn unique_project_name(parent: &Path, base: &str) -> String {
+    for suffix in 2..=999 {
+        let candidate = format!("{base} {suffix}");
+        if !parent.join(&candidate).exists() {
+            return candidate;
+        }
+    }
+    base.to_string()
+}
+
 fn valid_project_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_TEXT_LENGTH
@@ -1080,6 +1390,20 @@ fn valid_project_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod project_name_regressions {
+    #[test]
+    fn brief_derives_a_short_ascii_name() {
+        assert_eq!(
+            super::derive_project_name("A dragon flight over the old kingdom"),
+            "Dragon Flight"
+        );
+        assert_eq!(
+            super::derive_project_name("Acción y aventura en el espacio"),
+            "Accion Aventura"
+        );
+        assert_eq!(super::derive_project_name("Racing"), "Racing Game");
+        assert!(super::derive_project_name("").is_empty());
+    }
+
     #[test]
     fn invisible_controls_are_rejected_before_filesystem_creation() {
         assert!(super::valid_project_name("Soak_ElectronicCodex"));
@@ -1180,6 +1504,10 @@ fn load_hub_images(store: &mut UiSurfaceImageStore) {
             include_bytes!("../../../editor/assets/ui_icons/sparkle.png").as_slice(),
         ),
         (
+            "editor.hub.sparkle-rainbow",
+            include_bytes!("../../../editor/assets/ui_icons/sparkle_rainbow.png").as_slice(),
+        ),
+        (
             "editor.hub.submit-arrow",
             include_bytes!("../../../editor/assets/ui_icons/submit_arrow.png").as_slice(),
         ),
@@ -1252,6 +1580,9 @@ pub fn resolve_hub_text(key: &str, model: &HubSurfaceModel, language: Language) 
             }
             Some(HubProjectCreateError::LocationRequired) => {
                 t("app.project_create_location_required", language)
+            }
+            Some(HubProjectCreateError::NameInUseSuggested) => {
+                t("app.project_create_name_in_use", language)
             }
             Some(HubProjectCreateError::CreationFailed(detail)) => {
                 format!("{} {detail}", t("app.project_create_failed", language))

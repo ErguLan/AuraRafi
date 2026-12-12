@@ -58,6 +58,49 @@ pub struct UiLinearGradient {
     pub direction: [f32; 2],
 }
 
+/// Builds a two-stop rainbow gradient for an Agent identity accent.
+///
+/// `phase` is measured in turns. Passing elapsed time directly wraps here, so
+/// hosts can animate the hue without keeping a separate normalized clock.
+/// The result still uses the renderer's single linear gradient primitive.
+pub fn rainbow_gradient(phase: f32) -> UiLinearGradient {
+    let phase = phase.rem_euclid(1.0);
+    UiLinearGradient {
+        start: rainbow_color(phase),
+        end: rainbow_color(phase + 0.25),
+        direction: [1.0, 0.35],
+    }
+}
+
+/// A saturated rainbow color at `phase` turns. Alpha stays opaque; callers
+/// that need a fade apply it to the gradient stops they build.
+pub fn rainbow_color(phase: f32) -> [u8; 4] {
+    let (r, g, b) = hsv_to_rgb(phase.rem_euclid(1.0), 0.72, 1.0);
+    [r, g, b, 255]
+}
+
+fn hsv_to_rgb(hue: f32, saturation: f32, value: f32) -> (u8, u8, u8) {
+    let h = hue.rem_euclid(1.0) * 6.0;
+    let sector = h.floor();
+    let fraction = h - sector;
+    let p = value * (1.0 - saturation);
+    let q = value * (1.0 - saturation * fraction);
+    let t = value * (1.0 - saturation * (1.0 - fraction));
+    let (r, g, b) = match sector as i32 % 6 {
+        0 => (value, t, p),
+        1 => (q, value, p),
+        2 => (p, value, t),
+        3 => (p, q, value),
+        4 => (t, p, value),
+        _ => (value, p, q),
+    };
+    (
+        (r * 255.0).round() as u8,
+        (g * 255.0).round() as u8,
+        (b * 255.0).round() as u8,
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct UiShadow {
     pub offset: [f32; 2],

@@ -51,8 +51,12 @@ pub fn render_and_cache_preview(
         preview.hash
     );
     let png_path = cache_dir.join(file);
-    crate::asset_paths::write_atomic(&png_path, &png_bytes)
-        .map_err(|error| format!("Cannot write terrain preview '{}': {error}", png_path.display()))?;
+    crate::asset_paths::write_atomic(&png_path, &png_bytes).map_err(|error| {
+        format!(
+            "Cannot write terrain preview '{}': {error}",
+            png_path.display()
+        )
+    })?;
     Ok(TerrainEncodedPreview {
         preview,
         png_bytes,

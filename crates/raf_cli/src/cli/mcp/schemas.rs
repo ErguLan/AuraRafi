@@ -4,6 +4,54 @@ use serde_json::{json, Value};
 
 pub(super) fn mcp_semantic_tools() -> Vec<Value> {
     vec![
+        mcp_tool("raf_mesh_generate", "Generate a real editable mesh using extrude, revolve, sweep or rounded_box. Name a new entity or target an existing one. Validate assets and verify captures; this is procedural modeling, not a remote text-to-3D model.", modeling_schema("generate", true)),
+        mcp_tool("raf_mesh_bevel", "Bevel geometric edges of a closed oriented manifold mesh. Offset and topology budgets are validated before committing.",modeling_schema("bevel",true)),
+        mcp_tool("raf_mesh_material", "Assign a persisted MaterialRef to a face region, or restore the entity material with null.",modeling_schema("material",true)),
+        mcp_tool("raf_material_create", "Create a .rafmat material document from a project texture, optionally with billboard/highlight settings. Never overwrites unless overwrite=true.", schema(vec![
+            ("texture", json!({"type":"string","minLength":1,"maxLength":512})),
+            ("path", json!({"type":"string","maxLength":512})),
+            ("name", json!({"type":"string","maxLength":128})),
+            ("billboard_mode", json!({"type":"string","enum":["none","camera","camera_yaw"]})),
+            ("alpha_mode", json!({"type":"string","enum":["opaque","mask","blend"]})),
+            ("highlight", json!({"type":"boolean"})),
+            ("highlight_mode", json!({"type":"string","enum":["emissive","rim","hull"]})),
+            ("highlight_intensity", json!({"type":"number","minimum":0,"maximum":8})),
+            ("highlight_pulse_speed", json!({"type":"number","minimum":0,"maximum":16})),
+            ("overwrite", json!({"type":"boolean"})),
+        ], &["texture"], true)),
+        mcp_tool("raf_material_assign", "Assign a .rafmat document (path) or an inline material asset to an entity.", schema(vec![
+            ("target", json!({"type":"string","minLength":1})),
+            ("path", json!({"type":"string","maxLength":512})),
+            ("asset", json!({"type":"object"})),
+        ], &["target"], true)),
+        mcp_tool("raf_sprite_create", "Create a billboard sprite entity (camera_yaw by default) with an optional texture. Set path to write the resulting .rafmat document.", schema(vec![
+            ("name", json!({"type":"string","maxLength":128})),
+            ("texture", json!({"type":"string","maxLength":512})),
+            ("path", json!({"type":"string","maxLength":512})),
+            ("billboard_mode", json!({"type":"string","enum":["none","camera","camera_yaw"]})),
+            ("x", json!({"type":"number"})), ("y", json!({"type":"number"})), ("z", json!({"type":"number"})),
+            ("width", json!({"type":"number","exclusiveMinimum":0})), ("height", json!({"type":"number","exclusiveMinimum":0})),
+            ("highlight", json!({"type":"boolean"})),
+            ("highlight_mode", json!({"type":"string","enum":["emissive","rim","hull"]})),
+            ("highlight_intensity", json!({"type":"number","minimum":0,"maximum":8})),
+            ("highlight_pulse_speed", json!({"type":"number","minimum":0,"maximum":16})),
+            ("overwrite", json!({"type":"boolean"})),
+        ], &[], true)),
+        mcp_tool("raf_mesh_select", "Read current mesh face groups using a local normal, angle and centroid bounds selector.", modeling_schema("select", false)),
+        mcp_tool("raf_mesh_inspect","Inspect face groups, bounds, UV channels and material slots. Request topology only for small meshes.", modeling_schema("inspect",false)),
+        mcp_tool("raf_mesh_revert","Discard the editable override and restore the original shape or static mesh reference.",modeling_schema("revert",true)),
+        mcp_tool("raf_mesh_enter","Create an editable override of a primitive or a referenced static GLB/GLTF. Keeps the source for revert; animated or oversized sources are rejected.",modeling_schema("enter",true)),
+        mcp_tool("raf_mesh_export", "Export reusable GLB with UVs, normals, face materials and embedded project textures. No overwrites or baked instance transforms.", modeling_schema("export", true)),
+        mcp_tool("raf_model_generate_external", "Request a static GLB through the configured local studio or HTTP service. Poll raf_asset_job_status with the returned job. Only use an approved transport. Remote work may incur charges.", schema(vec![
+            ("prompt", json!({"type":"string","minLength":1,"maxLength":16384})),
+            ("name", json!({"type":"string","minLength":1,"maxLength":128})),
+            ("transport",json!({"type":"string","enum":["local","http"]})),
+        ], &["prompt", "name"], true)),
+        mcp_tool("raf_model_import_source", "Convert an authoring document with the configured application and import its validated GLB, materials and metadata. The original remains unchanged.",schema(vec![
+            ("source",json!({"type":"string","maxLength":4096})),("name",json!({"type":"string","minLength":1,"maxLength":128}))
+        ],&["source","name"],true)),
+        mcp_tool("raf_asset_job_status","Read a model, conversion or image job without waiting inside a tool call.",schema(vec![("job",json!({"type":"string"}))],&["job"],false)),
+        mcp_tool("raf_asset_job_cancel","Cancel a pending asset operation. An already submitted remote provider job may continue remotely.",schema(vec![("job",json!({"type":"string"}))],&["job"],true)),
         mcp_tool(
             "raf_project_snapshot",
             "Read the compact project snapshot: active session, revision, scene identity, workspace and asset counts. Use this before authoring.",
@@ -66,8 +114,8 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
                     ("design_profile", json!({"type":"string","enum":["generic","real_world","building","supermarket","parking","outdoor"]})),
                     ("archetypes", json!({"type":"object"})),
                     ("groups", json!({"type":"array","maxItems":512,"items":{"type":"object"}})),
-                    ("entities", json!({"type":"array","maxItems":4096,"items":{"type":"object"}})),
-                    ("operations", json!({"type":"array","maxItems":2048,"items":{"type":"object"}})),
+                    ("entities", json!({"type":"array","maxItems":4096,"items":raf_core::scene::editable::procedural::schemas::world_entity_schema()})),
+                    ("operations", json!({"type":"array","maxItems":2048,"items":raf_core::scene::editable::procedural::schemas::world_operation_schema()})),
                 ],
                 &[],
                 false,
@@ -88,8 +136,8 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
                     ("design_profile", json!({"type":"string","enum":["generic","real_world","building","supermarket","parking","outdoor"]})),
                     ("archetypes", json!({"type":"object"})),
                     ("groups", json!({"type":"array","maxItems":512,"items":{"type":"object"}})),
-                    ("entities", json!({"type":"array","maxItems":4096,"items":{"type":"object"}})),
-                    ("operations", json!({"type":"array","maxItems":2048,"items":{"type":"object"}})),
+                    ("entities", json!({"type":"array","maxItems":4096,"items":raf_core::scene::editable::procedural::schemas::world_entity_schema()})),
+                    ("operations", json!({"type":"array","maxItems":2048,"items":raf_core::scene::editable::procedural::schemas::world_operation_schema()})),
                 ],
                 &[],
                 false,
@@ -347,6 +395,13 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
             "Rank imported project assets for an authoring intent and explain every match.",
             schema(
                 vec![
+                    ("dimensions", json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","exclusiveMinimum":0}})),
+                    ("style", json!({"type":"string"})),
+                    ("max_triangles", json!({"type":"integer","minimum":1,"maximum":1_000_000})),
+                    ("up",json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}})),
+                    ("forward",json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}})),
+                    ("surface_normal",json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}})),
+                    ("with_previews",json!({"type":"boolean"})),
                     ("intent", json!({"type":"string","minLength":1})),
                     ("kind", json!({"type":"string","enum":["image","model","audio","script","data","file"]})),
                     ("limit", json!({"type":"integer","minimum":1,"maximum":24})),
@@ -967,23 +1022,73 @@ pub(super) fn budget_schema() -> Value {
     })
 }
 
+fn modeling_schema(action: &str, controls: bool) -> Value {
+    let mut value = raf_core::scene::editable::procedural::schemas::modeling_tool_schema(action);
+    let control_schema = schema(Vec::new(), &[], controls);
+    if let (Some(properties), Some(extra)) = (
+        value.get_mut("properties").and_then(Value::as_object_mut),
+        control_schema.get("properties").and_then(Value::as_object),
+    ) {
+        properties.extend(extra.clone());
+    }
+    value
+}
+
 pub(super) fn mcp_tool(name: &str, description: &str, input_schema: Value) -> Value {
     let read_only = [
-        "_status", "_context", "_info", "_path", "_list", "_outline", "_digest", "_query",
-        "_snapshot", "_spatial", "_overlaps", "_diff", "_audit", "_inspect", "_selection",
-        "_capture", "_get", "_events", "_preview", "_plan", "_program", "_verify", "_health",
-        "_review", "_map",
-        "_capabilities", "_doctor", "_assets", "_scripts", "_task_get", "_task_events",
-        "_lighting_inspect", "_performance", "_compare",
+        "_status",
+        "_context",
+        "_info",
+        "_path",
+        "_list",
+        "_outline",
+        "_digest",
+        "_query",
+        "_snapshot",
+        "_spatial",
+        "_overlaps",
+        "_diff",
+        "_audit",
+        "_inspect",
+        "_selection",
+        "_capture",
+        "_get",
+        "_events",
+        "_preview",
+        "_plan",
+        "_program",
+        "_verify",
+        "_health",
+        "_review",
+        "_map",
+        "_capabilities",
+        "_doctor",
+        "_assets",
+        "_scripts",
+        "_task_get",
+        "_task_events",
+        "_lighting_inspect",
+        "_performance",
+        "_compare",
+    ]
+    .iter()
+    .any(|suffix| name.contains(suffix))
+        || name == "raf_mesh_select";
+    let destructive = [
+        "_delete", "_revert", "_undo", "_commit", "_repair", "_close", "_cancel",
     ]
     .iter()
     .any(|suffix| name.contains(suffix));
-    let destructive = ["_delete", "_undo", "_commit", "_repair", "_close", "_cancel"]
-        .iter()
-        .any(|suffix| name.contains(suffix));
-    let idempotent = ["_plan", "_program", "_save", "_reconcile", "_commit", "_verify"]
-        .iter()
-        .any(|suffix| name.contains(suffix));
+    let idempotent = [
+        "_plan",
+        "_program",
+        "_save",
+        "_reconcile",
+        "_commit",
+        "_verify",
+    ]
+    .iter()
+    .any(|suffix| name.contains(suffix));
     json!({
         "name": name,
         "description": description,
@@ -1006,7 +1111,7 @@ pub(super) fn mcp_tool(name: &str, description: &str, input_schema: Value) -> Va
             "readOnlyHint": read_only && !destructive,
             "destructiveHint": destructive,
             "idempotentHint": idempotent,
-            "openWorldHint": false
+            "openWorldHint": matches!(name,"raf_model_generate_external"|"raf_model_import_source")
         }
     })
 }

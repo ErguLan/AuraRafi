@@ -281,6 +281,19 @@ impl CrowdSim {
         true
     }
 
+    /// Changes the cruise speed cap of one agent. Finite positive values
+    /// only; the caller owns any gameplay-side bounds.
+    pub fn set_max_speed(&mut self, id: CrowdAgentId, max_speed: f32) -> bool {
+        if !max_speed.is_finite() || max_speed <= 0.0 {
+            return false;
+        }
+        let Some(agent) = self.agent_mut(id) else {
+            return false;
+        };
+        agent.max_speed = max_speed;
+        true
+    }
+
     fn agent_mut(&mut self, id: CrowdAgentId) -> Option<&mut Agent> {
         let index = *self.index.get(&id)?;
         self.agents.get_mut(index).filter(|agent| agent.alive)

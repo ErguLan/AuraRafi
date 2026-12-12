@@ -237,10 +237,7 @@ mod tests {
         assert!(loading.history.is_empty());
         assert_eq!(loading.progress, 0.0);
         assert!(loading.count.is_empty());
-        assert_eq!(
-            loading.detail,
-            t("runtime.cancel_hint", Language::English)
-        );
+        assert_eq!(loading.detail, t("runtime.cancel_hint", Language::English));
     }
 
     #[test]

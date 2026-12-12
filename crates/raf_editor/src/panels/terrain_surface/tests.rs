@@ -252,13 +252,7 @@ fn terrain_preset_cards_show_a_loading_state_until_the_preview_is_ready() {
     cache.request("mountain");
     let measure = TerrainMeasureState::default();
     let sculpt = TerrainSculptSettings::default();
-    let view = view(
-        &host,
-        TerrainTool::Select,
-        &cache,
-        &measure,
-        &sculpt,
-    );
+    let view = view(&host, TerrainTool::Select, &cache, &measure, &sculpt);
     let surface = build_terrain_surface(StudioUiPalette::IndustrialDark, &view, 900.0, 320.0);
     assert!(find_node(&surface.root, "terrain.preset.loading.mountain").is_some());
     assert!(find_node(&surface.root, "terrain.preset.image.mountain").is_none());
@@ -275,13 +269,7 @@ fn terrain_preset_cards_show_the_generated_preview() {
     );
     let measure = TerrainMeasureState::default();
     let sculpt = TerrainSculptSettings::default();
-    let view = view(
-        &host,
-        TerrainTool::Select,
-        &cache,
-        &measure,
-        &sculpt,
-    );
+    let view = view(&host, TerrainTool::Select, &cache, &measure, &sculpt);
     let surface = build_terrain_surface(StudioUiPalette::IndustrialDark, &view, 900.0, 320.0);
     assert!(find_node(&surface.root, "terrain.preset.image.mountain").is_some());
 }

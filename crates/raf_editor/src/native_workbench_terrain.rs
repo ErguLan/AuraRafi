@@ -214,7 +214,9 @@ impl NativeGameWorkbench {
 
     /// True while the dedicated terrain brush cursor is drawable.
     pub(crate) fn terrain_cursor_visible(&self) -> bool {
-        self.terrain_cursor.is_some_and(|cursor| cursor.is_drawable()) && !self.assets_modal_open()
+        self.terrain_cursor
+            .is_some_and(|cursor| cursor.is_drawable())
+            && !self.assets_modal_open()
     }
 
     pub(crate) fn terrain_brush_hover_position(
@@ -278,7 +280,8 @@ impl NativeGameWorkbench {
         self.terrain_cursor_host.sync(
             self.palette,
             layout.canvas,
-            self.terrain_cursor.filter(|cursor| !cursor.has_surface_footprint()),
+            self.terrain_cursor
+                .filter(|cursor| !cursor.has_surface_footprint()),
             self.agent_panel.borrow().language,
             enabled,
         );
@@ -694,7 +697,10 @@ impl NativeGameWorkbench {
             return;
         }
         let (can_undo, can_redo) = self.terrain_history_state();
-        if self.terrain_workspace.set_stroke_history(can_undo, can_redo) {
+        if self
+            .terrain_workspace
+            .set_stroke_history(can_undo, can_redo)
+        {
             self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
         }
     }

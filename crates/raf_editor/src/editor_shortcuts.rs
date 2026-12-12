@@ -457,7 +457,10 @@ mod tests {
             viewport_command(&input, context()),
             Some("viewport.edit_mode")
         );
-        assert_ne!(global_command(&input, context()), Some("terrain.sculpt.toggle"));
+        assert_ne!(
+            global_command(&input, context()),
+            Some("terrain.sculpt.toggle")
+        );
     }
 
     #[test]

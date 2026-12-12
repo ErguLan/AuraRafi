@@ -195,16 +195,17 @@ impl RuntimeViewState {
         if self.environment_overrides.is_empty() {
             return world;
         }
-        if let Some((source, revision, resolved)) = *self.environment_cache.borrow() {
-            if source == world && revision == self.environment_revision {
-                return resolved;
+        if let Some((source, revision, resolved)) = &*self.environment_cache.borrow() {
+            if *source == world && *revision == self.environment_revision {
+                return resolved.clone();
             }
         }
         // Bounded to the core property catalog; unchanged views reuse the cached value.
         let resolved = world
             .with_view_overrides(&self.environment_overrides)
             .expect("Validated bounded view overrides");
-        *self.environment_cache.borrow_mut() = Some((world, self.environment_revision, resolved));
+        *self.environment_cache.borrow_mut() =
+            Some((world, self.environment_revision, resolved.clone()));
         resolved
     }
 

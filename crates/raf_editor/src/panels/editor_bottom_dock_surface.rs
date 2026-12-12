@@ -11,6 +11,7 @@ use raf_render::api_graphic_basic::ui_surface::{
 };
 
 use crate::panels::editor_bottom_dock_styles::bottom_style_sheet;
+use raf_core::environment::EnvironmentSettings;
 use raf_ui::{DockTab, DockTabGroup};
 
 /// Non-persistent visual state shown while a bottom tab is being dragged.
@@ -189,6 +190,91 @@ pub fn build_tab_strip_surface_sized(
     surface
 }
 
+/// Paint-only world-clock chip for the status/downbar area: digital time,
+/// sun/sky icon, clock play-pause and a speed readout. It only builds a
+/// retained node from the current environment, so the host can repaint it
+/// on its frequent diagnostic pass without rebuilding the workbench; the
+/// toggle/speed commands are emitted for the host handler to apply through
+/// the regular lighting patch (clock.running / clock.day_duration).
+pub fn build_clock_chip_surface(
+    palette: StudioUiPalette,
+    env: &EnvironmentSettings,
+) -> UiSurface {
+    let tokens = palette.tokens();
+    let elevation = env.sun_direction().y;
+    let hours = env.clock.time_seconds / 3600.0;
+    let clock_time = format!(
+        "{:02}:{:02}",
+        hours as u32 as i64 % 24,
+        (hours.fract() * 60.0).round() as u32 % 60
+    );
+    let speed = (86400.0 / env.clock.day_duration.max(1.0)).round() as i64;
+    let root = UiNode::new("editor.clock.chip", UiNodeKind::Toolbar)
+        .with_class("editor-clock-chip")
+        .with_layout(UiLayout {
+            flow: UiFlow::Row,
+            align_items: UiAlign::Center,
+            gap: 4.0,
+            padding: UiSpacing::xy(6.0, 0.0),
+            ..UiLayout::fixed(0.0, 28.0).with_width_mode(UiSizeMode::Fill)
+        })
+        .with_style(UiStyle {
+            fill: tokens.surface_alt,
+            border: tokens.border,
+            text: tokens.text,
+            border_width: 0.0,
+            radius: 0.0,
+            opacity: 1.0,
+        })
+        .with_child(
+            // No Moon glyph exists in the icon catalog yet; Sky marks night.
+            UiNode::new("editor.clock.chip.icon", UiNodeKind::Label)
+                .with_icon(UiIcon::new(if elevation > 0.0 {
+                    UiIconId::Sun
+                } else {
+                    UiIconId::Sky
+                }))
+                .with_layout(UiLayout::fixed(18.0, 18.0)),
+        )
+        .with_child(
+            UiNode::new("editor.clock.chip.time", UiNodeKind::Label)
+                .with_text_value(clock_time)
+                .with_text_style(UiTextStyle::body(tokens.text))
+                .with_accessibility_label_key("editor.clock_chip"),
+        )
+        .with_child(
+            UiNode::new("editor.clock.chip.toggle", UiNodeKind::Button)
+                .with_class("bottom-tab")
+                .with_icon(UiIcon::new(if env.clock.running {
+                    UiIconId::Pause
+                } else {
+                    UiIconId::Play
+                }))
+                .with_layout(UiLayout::fixed(28.0, 28.0))
+                .with_accessibility_label_key("editor.clock_toggle")
+                .with_tooltip_key("editor.clock_toggle")
+                .focusable()
+                .with_event(UiEventBinding::command(
+                    UiEventKind::Click,
+                    "editor.clock.toggle",
+                )),
+        )
+        .with_child(
+            UiNode::new("editor.clock.chip.speed", UiNodeKind::Button)
+                .with_class("bottom-tab")
+                .with_text_value(format!("\u{d7}{speed}"))
+                .with_text_style(UiTextStyle::button(tokens.text))
+                .with_layout(UiLayout::fixed(44.0, 28.0))
+                .with_accessibility_label_key("editor.clock_speed")
+                .with_tooltip_key("editor.clock_speed")
+                .focusable()
+                .with_event(UiEventBinding::command(
+                    UiEventKind::Click,
+                    "editor.clock.speed",
+                )),
+        );
+    UiSurface::new("editor.clock.chip.surface", palette, root)
+}
 fn drag_preview_tab(preview: &BottomTabDragPreview) -> UiNode {
     let pulse = preview.pulse.clamp(0.0, 1.0);
     let transition = preview.transition.clamp(0.0, 1.0);

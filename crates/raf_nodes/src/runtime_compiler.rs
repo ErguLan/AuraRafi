@@ -145,6 +145,12 @@ impl Generator<'_> {
             return self.output(source, &output, depth + 1);
         }
         let value = property(node, key, default);
+        if key == "tint" {
+            let channels = value.split(',').map(|part| part.trim().parse::<u8>())
+                .collect::<Result<Vec<_>, _>>().map_err(|_| "Expected RGBA bytes")?;
+            let rgba: [u8; 4] = channels.try_into().map_err(|_| "Expected four RGBA channels")?;
+            return Ok(format!("{rgba:?}"));
+        }
         let kind = input.map(|p| p.data_type).unwrap_or(T::String);
         match kind {
             T::Float => number(value),
@@ -199,6 +205,15 @@ impl Generator<'_> {
                 self.input(index, "Fallback", "fallback", "", depth + 1)?
             ),
             "progress-status" | "session-status" => format!("{}()", slug.replace('-', "_")),
+            "inv-count" => format!(
+                "inv_count({},{})",
+                self.entity_input(index, "Container", "inv_container", depth + 1)?,
+                self.input(index, "Definition", "inv_definition", "", depth + 1)?
+            ),
+            "inv-scan" => format!(
+                "inv_scan({})",
+                self.input(index, "Barcode", "inv_barcode", "", depth + 1)?
+            ),
             "runtime-field" => format!(
                 "runtime_field({},{},{})",
                 self.input(index, "Record", "record", "", depth + 1)?,
@@ -415,6 +430,11 @@ impl Generator<'_> {
             "progress-remove" => code = format!("progress_remove({});",self.input(i,"Key","progress_key","",0)?),
             "progress-clear"|"progress-discard"|"progress-apply-loaded" => code = format!("{}();",slug.replace('-',"_")),
             "request-session" => code = format!("request_session({});",self.input(i,"Session","session_id","",0)?),
+            "inv-add" => code = format!("inv_add({},{},{});", self.entity_input(i, "Container", "inv_container", 0)?, self.input(i, "Definition", "inv_definition", "", 0)?, self.input(i, "Count", "inv_count", "1", 0)?),
+            "inv-remove" => code = format!("inv_remove({},{},{});", self.entity_input(i, "Container", "inv_container", 0)?, self.input(i, "Definition", "inv_definition", "", 0)?, self.input(i, "Count", "inv_count", "1", 0)?),
+            "inv-transfer" => code = format!("inv_transfer({},{},{},{});", self.entity_input(i, "Source", "inv_src", 0)?, self.entity_input(i, "Destination", "inv_dst", 0)?, self.input(i, "Definition", "inv_definition", "", 0)?, self.input(i, "Count", "inv_count", "1", 0)?),
+            "grab-attach" => code = format!("grab_attach({},{},{});", self.entity_input(i, "Holder", "grab_holder", 0)?, self.input(i, "Socket", "grab_socket", "right_hand", 0)?, self.entity_input(i, "Item", "grab_item", 0)?),
+            "grab-release" => code = format!("grab_release({});", self.entity_input(i, "Item", "grab_item", 0)?),
             slug if crate::service_nodes::is_service(slug) => return Err(format!("Data-only node {} cannot be in a flow chain",n.name)),
             "environment-get" => return Err("Get Environment is data-only".into()),
             "environment-clear-view" => code = "clear_view_environment();".into(),
@@ -431,7 +451,7 @@ impl Generator<'_> {
                 code = format!("let h={entity}; h.{}({});", slug.replace('-', "_"), self.input(i, pin, key, "0,0,0", 0)?);
             }
             "particles-play" | "particles-pause" | "particles-stop" | "particles-freeze" => {
-                code = format!("let h={entity}; {}(h);", slug.replace('-', "_"));
+                code = format!("let h={entity}; particle_{}(h);", slug.trim_start_matches("particles-"));
             }
             "particles-emit" => {
                 code = format!("let h={entity}; particle_emit(h, {});", self.input(i, "Count", "count", "16", 0)?);
@@ -441,6 +461,9 @@ impl Generator<'_> {
             }
             "particles-set-time-scale" => {
                 code = format!("let h={entity}; particle_set_time_scale(h, {});", self.input(i, "Scale", "scale", "1", 0)?);
+            }
+            "particles-set-tint" => {
+                code = format!("let h={entity}; particle_set_tint(h, {});", self.input(i, "Tint", "tint", "255,255,255,255", 0)?);
             }
             "configure-body" => code = format!("let h={entity}; h.configure_body({},{},{},{},{});",
                 self.input(i,"Body Type","body_type","dynamic",0)?, self.input(i,"Gravity","gravity","true",0)?,
@@ -660,6 +683,41 @@ mod tests {
         assert!(event_record(r#"{"invalid":""}"#).is_ok());
         assert!(event_record("[]").is_err());
     }
+    #[test]
+    fn inventory_grab_and_particle_nodes_emit_host_signatures() {
+        let mut graph = NodeGraph::new("Inventory");
+        for slug in ["grab-attach", "grab-release", "inv-add", "particles-play",
+                     "particles-pause", "particles-freeze", "particles-stop", "particles-set-tint"] {
+            let mut node = crate::catalog::create(slug).unwrap();
+            for property in &mut node.properties {
+                let value = match property.key.as_str() {
+                    "grab_holder" => "Actor",
+                    "grab_item" => "Cup",
+                    "grab_socket" => "left_hand",
+                    "inv_container" => "Bag",
+                    "inv_definition" => "Water",
+                    "tint" => "10,20,30,255",
+                    _ => continue,
+                };
+                property.value = value.into();
+            }
+            graph.add_node(node);
+        }
+        let code = to_rhai(&graph).unwrap();
+        for call in [
+            r#"grab_attach(entity("Actor"),"left_hand",entity("Cup"))"#,
+            r#"grab_release(entity("Cup"))"#,
+            r#"inv_add(entity("Bag"),"Water",1)"#,
+            "particle_play(h)", "particle_pause(h)", "particle_freeze(h)", "particle_stop(h)",
+            "particle_set_tint(h, [10, 20, 30, 255])",
+        ] {
+            assert!(code.contains(call), "missing {call} in {code}");
+        }
+        graph.nodes.last_mut().unwrap().properties.iter_mut()
+            .find(|p| p.key == "tint").unwrap().value = "255,0,0,300".into();
+        assert!(to_rhai(&graph).is_err());
+    }
+
     #[test]
     fn physics_catalog_compiles_all_operations_and_has_bilingual_labels() {
         for &(slug, _, _) in crate::scene_nodes::SCENE_NODES {

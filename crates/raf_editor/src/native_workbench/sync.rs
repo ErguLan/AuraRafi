@@ -587,6 +587,9 @@ impl NativeGameWorkbench {
         let catalog_changed = self.project_catalog.poll();
         self.verify_assets_operation(now_seconds);
         self.bottom_dock.sync_project_layout(project);
+        if self.sync_agent_transition(layout, delta as f32) {
+            self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+        }
         self.sync_search_surface(layout, scene, project);
         let environment_fingerprint = scene.environment().render_fingerprint();
         let selected_fingerprint = selected_render_fingerprint(scene, selected);
@@ -619,8 +622,13 @@ impl NativeGameWorkbench {
             .as_ref()
             .is_some_and(|status_text| status_text != &self.last_status_text);
         let electronics_revision = electronics.map_or(0, NativeElectronicsEditor::ui_revision);
-        let agent_revision = self.agent_panel.borrow_mut().visual_revision();
-        let surface_changed = selection_changed
+        let agent_panel = self.agent_panel.borrow();
+        let agent_revision = agent_panel.visual_revision();
+        let media_context = project.filter(|_| self.agent_dock_active)
+            .map(|project| (project.path.as_path(), &*agent_panel));
+        let media_changed = self.agent_thumbnails.sync(&mut self.host, media_context);
+        drop(agent_panel);
+        let surface_changed = media_changed || selection_changed
             || layout_changed
             || self.toolbar_revision != self.last_toolbar_revision
             || self.last_hierarchy_fingerprint != hierarchy_fingerprint
@@ -662,6 +670,10 @@ impl NativeGameWorkbench {
             }
         }
         if !surface_changed {
+            if self.agent_transition.needs_paint() {
+                self.paint_agent_transition();
+                self.agent_transition.mark_painted();
+            }
             if status_fps_changed && self.project_type == ProjectType::Game {
                 self.host
                     .patch_text_value("editor.status.item.4", status_text.clone().unwrap());
@@ -726,6 +738,13 @@ impl NativeGameWorkbench {
             validate_fields(&mut surface.root, &state.focus, &state.controls);
         }
         self.host.set_surface(surface);
+        if self.agent_transition.needs_paint() {
+            self.agent_transition_paint.clear();
+            self.paint_agent_transition();
+            self.agent_transition.mark_painted();
+        } else {
+            self.agent_transition_paint.clear();
+        }
         if self.project_type == ProjectType::Electronics {
             fn rule_fields(node: &UiNode, fields: &mut Vec<(String, String)>) {
                 if node.kind == UiNodeKind::TextInput
@@ -952,6 +971,11 @@ impl NativeGameWorkbench {
             "agent.input",
             &self.agent_panel.borrow_mut().input_text,
             16_384,
+        );
+        self.host.session_mut().interaction.controls.set_text(
+            "agent.image.crop",
+            &self.agent_panel.borrow().crop_spec,
+            64,
         );
         self.host.session_mut().interaction.controls.set_text(
             "agent.new-model.id",
@@ -1245,6 +1269,18 @@ impl NativeGameWorkbench {
         };
         let focused = self.host.session().interaction.focus.focused.clone();
         let controls = &mut self.host.session_mut().interaction.controls;
+        if let Some(item) = &node.item {
+            for (field, value) in [
+                ("definition", item.definition.clone()),
+                ("count", item.count.to_string()),
+                ("price", item.definition_data.as_ref().map(|d| d.price.to_string()).unwrap_or_default()),
+            ] {
+                let key = format!("inspector.inventory.{field}.text");
+                if focused.as_deref() != Some(key.as_str()) || !controls.has_text(&key) {
+                    controls.set_text(key, value, 512);
+                }
+            }
+        }
         for (field, value) in [
             ("mass", node.rigid_body.mass.to_string()),
             ("friction", node.rigid_body.friction.to_string()),

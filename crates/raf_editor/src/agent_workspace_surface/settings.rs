@@ -25,10 +25,19 @@ pub(super) fn workspace_header(
     editor_open: &EditorOpenFeedback,
     language: Language,
 ) -> UiNode {
-    let back_key = if is_lab { "lab.back" } else { "agent_workspace.go_back" };
-    let mut back = button("agent.workspace.back", back_key, "agent.workspace.back", tokens)
-        .with_icon(UiIcon::new(UiIconId::ChevronLeft).with_tint(tokens.text))
-        .with_tooltip_key(back_key);
+    let back_key = if is_lab {
+        "lab.back"
+    } else {
+        "agent_workspace.go_back"
+    };
+    let mut back = button(
+        "agent.workspace.back",
+        back_key,
+        "agent.workspace.back",
+        tokens,
+    )
+    .with_icon(UiIcon::new(UiIconId::ChevronLeft).with_tint(tokens.text))
+    .with_tooltip_key(back_key);
     back.text_key = None;
     back.layout = UiLayout::fixed(34.0, 32.0);
     let mut header = UiNode::new("agent.workspace.header", UiNodeKind::Toolbar)
@@ -80,7 +89,12 @@ pub(super) fn workspace_header(
             "agent.workspace.settings",
             tokens,
         ))
-        .with_child(editor_open_button(tokens, ready.is_some(), editor_open, language))
+        .with_child(editor_open_button(
+            tokens,
+            ready.is_some(),
+            editor_open,
+            language,
+        ))
         .with_child({
             let mut preview = button(
                 "agent.workspace.preview",
@@ -102,12 +116,15 @@ pub(super) fn workspace_header(
             )
         });
     } else {
-        header.children.insert(2, button(
-            "agent.workspace.projects",
-            "agent_workspace.projects",
-            "agent.workspace.projects",
-            tokens,
-        ));
+        header.children.insert(
+            2,
+            button(
+                "agent.workspace.projects",
+                "agent_workspace.projects",
+                "agent.workspace.projects",
+                tokens,
+            ),
+        );
     }
     header = header
         .with_child(window_button(
@@ -147,10 +164,26 @@ fn editor_open_button(
     language: Language,
 ) -> UiNode {
     let (label, command, disabled) = match feedback {
-        EditorOpenFeedback::Idle => ("agent_workspace.open_editor", "agent.workspace.editor", !ready),
-        EditorOpenFeedback::Saving => ("agent_workspace.editor_saving", "agent.workspace.editor", true),
-        EditorOpenFeedback::Opening => ("agent_workspace.editor_opening", "agent.workspace.editor", true),
-        EditorOpenFeedback::Failed(_) => ("agent_workspace.editor_retry", "agent.workspace.editor.retry", false),
+        EditorOpenFeedback::Idle => (
+            "agent_workspace.open_editor",
+            "agent.workspace.editor",
+            !ready,
+        ),
+        EditorOpenFeedback::Saving => (
+            "agent_workspace.editor_saving",
+            "agent.workspace.editor",
+            true,
+        ),
+        EditorOpenFeedback::Opening => (
+            "agent_workspace.editor_opening",
+            "agent.workspace.editor",
+            true,
+        ),
+        EditorOpenFeedback::Failed(_) => (
+            "agent_workspace.editor_retry",
+            "agent.workspace.editor.retry",
+            false,
+        ),
     };
     let control = button("agent.workspace.editor", label, command, tokens).disabled(disabled);
     if let EditorOpenFeedback::Failed(error) = feedback {

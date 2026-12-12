@@ -760,13 +760,13 @@ impl RuntimeWorld {
                                         == raf_core::scene::ParticlePlayback::Playing
                             })
                     }))
-                || self.scene.environment().advanced(1.0) != *self.scene.environment())
+                || self.scene.environment().advanced(1.0) != self.scene.environment().clone())
     }
     pub fn presentation_environment(&self) -> raf_core::environment::EnvironmentSettings {
         self.scripts
             .as_ref()
-            .map(|scripts| scripts.view.environment(*self.scene.environment()))
-            .unwrap_or(*self.scene.environment())
+            .map(|scripts| scripts.view.environment(self.scene.environment().clone()))
+            .unwrap_or(self.scene.environment().clone())
     }
     /// Effective graphics quality for this instance, including local script overrides.
     pub fn presentation_quality(&self) -> RuntimeQuality {
@@ -1060,10 +1060,21 @@ impl RuntimeWorld {
             if self.settings.runtime.advanced_physics {
                 self.animation.blend_physics(&mut self.scene);
             }
+        } else {
+            self.animation.solve_unconstrained_contacts(&mut self.scene);
         }
         // Navigation runs once per fixed tick after physics/animation. Its
         // budgets are work-unit based, so catch-up ticks stay reproducible.
-        self.navigation_mut().tick(dt);
+        {
+            let navigation = std::sync::Arc::clone(&self.navigation);
+            let mut navigation = navigation
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            navigation.tick(dt);
+            // Bound crowd agents drive their scene entities in the same
+            // fixed tick, before late_update scripts read transforms.
+            navigation.sync_bound_entities(&mut self.scene);
+        }
         if self.settings.enable_physics {
             if let Some(scripts) = &mut self.scripts {
                 let report = scripts.dispatch_physics_events(
@@ -1579,11 +1590,11 @@ fn on_update(dt) {
     fn lighting_clock_respects_pause_step_and_does_not_invent_a_camera() {
         let fixture = Fixture::new("");
         let mut scene = SceneGraph::new();
-        let mut env = *scene.environment();
+        let mut env = scene.environment().clone();
         env.mode = raf_core::environment::EnvironmentMode::Scene;
         env.sun.control = raf_core::environment::SunControl::Clock;
         env.clock.running = true;
-        scene.set_environment(env);
+        scene.set_environment(env.clone());
         let source = scene.clone();
         let mut world = fixture.world(scene);
         world.start();
@@ -1591,10 +1602,10 @@ fn on_update(dt) {
         assert!(world.camera_pose().is_none());
         world.control(RuntimeControl::Pause);
         world.advance(1.0, &InputSnapshot::default());
-        assert_eq!(*world.scene.environment(), env);
+        assert_eq!(world.scene.environment().clone(), env);
         world.control(RuntimeControl::Step);
-        assert_ne!(*world.scene.environment(), env);
-        assert_eq!(*source.environment(), env);
+        assert_ne!(world.scene.environment().clone(), env);
+        assert_eq!(source.environment().clone(), env);
         assert_eq!(world.scene.geometry_revision(), source.geometry_revision());
     }
     #[test]

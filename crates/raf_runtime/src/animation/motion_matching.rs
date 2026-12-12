@@ -2,9 +2,7 @@
 
 use super::{Rig, Target};
 use glam::{Quat, Vec3};
-use raf_core::scene::animation::{
-    degrees, to_quat, AnimationChannel, AnimationLayer, MotionMatching,
-};
+use raf_core::scene::animation::{AnimationChannel, AnimationLayer, MotionMatching};
 
 const FEATURE_HZ: f32 = 12.0;
 const SEARCH_INTERVAL: f32 = 1.0 / FEATURE_HZ;
@@ -158,19 +156,12 @@ pub(super) fn apply(
         .zip(&active.tracks)
         .zip(&rig.bindings[current.clip])
     {
-        let pose = &mut targets[index].pose;
         let end = b.sample(current.time);
         let start = if mix == 1.0 {
             end
         } else {
             a.sample(previous.time)
         };
-        match b.channel {
-            AnimationChannel::Position => pose.position = start.lerp(end, mix),
-            AnimationChannel::Rotation => {
-                pose.rotation = degrees(to_quat(start).slerp(to_quat(end), mix))
-            }
-            AnimationChannel::Scale => pose.scale = start.lerp(end, mix),
-        }
+        super::blend_value(&mut targets[index], b.channel, start, end, mix);
     }
 }

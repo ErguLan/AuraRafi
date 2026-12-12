@@ -5,80 +5,137 @@ use std::{
     sync::mpsc::{self, Receiver},
 };
 
+mod thumbnails;
+pub(crate) use thumbnails::AgentThumbnails;
+
 pub(crate) type MediaReceiver = Receiver<Vec<Result<ChatImage, String>>>;
 
-pub(crate) fn clipboard_job(root: PathBuf) -> MediaReceiver {
+pub(crate) fn crop_job(root: PathBuf, file: String, rect: [u32; 4]) -> MediaReceiver {
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
-        let _ = tx.send(vec![save_clipboard(root)]);
+        let result = (|| {
+            let path = raf_ai::chat_media::project_image_path(&root, &file)
+                .map_err(|_| "agent.media.invalid_file")?;
+            let reader = image::ImageReader::open(path).map_err(|_| "agent.media.invalid_file")?;
+            let source = decode_attachment(reader)?;
+            let [x, y, width, height] = rect;
+            if width == 0 || height == 0 || x.saturating_add(width) > source.width()
+                || y.saturating_add(height) > source.height()
+            {
+                return Err("agent.media.crop_invalid".into());
+            }
+            save_image(&root, source.crop_imm(x, y, width, height), 0)
+        })();
+        let _ = tx.send(vec![result]);
     });
     rx
 }
 
-pub(crate) fn files_job(root: PathBuf, files: Vec<PathBuf>) -> MediaReceiver {
+pub(crate) fn open_project_image_job(root: PathBuf, path: String, language: raf_core::Language)
+    -> Receiver<Result<ChatImage, String>>
+{
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let _ = tx.send(open_project_image(&root, &path, language));
+    });
+    rx
+}
+
+pub(crate) fn open_project_image(root: &Path, path: &str, language: raf_core::Language) -> Result<ChatImage, String> {
+    let relative = path.replace('\\', "/");
+    if let Ok(file) = raf_ai::chat_media::project_image_path(root, &relative) {
+        let (width, height) = image::image_dimensions(file).map_err(|error| error.to_string())?;
+        return Ok(ChatImage { file: relative, width, height });
+    }
+    if !Path::new(&relative).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+        matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp")
+    }) {
+        return Err(raf_core::i18n::t("agent.media.invalid_file", language));
+    }
+    let path = raf_core::project_store::confined_path(root, Path::new(&relative))?;
+    import_file(root, &path, 0).map_err(|key| raf_core::i18n::t(&key, language))
+}
+
+pub(crate) fn clipboard_job(root: PathBuf, edge: u32) -> MediaReceiver {
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let _ = tx.send(vec![save_clipboard(root, edge)]);
+    });
+    rx
+}
+
+pub(crate) fn files_job(root: PathBuf, files: Vec<PathBuf>, edge: u32) -> MediaReceiver {
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let results = files
             .iter()
-            .take(raf_ai::chat_media::MAX_IMAGES)
-            .map(|path| import_file(&root, path))
+            .map(|path| import_file(&root, path, edge))
             .collect();
         let _ = tx.send(results);
     });
     rx
 }
 
-fn import_file(root: &Path, source: &Path) -> Result<ChatImage, String> {
+fn import_file(root: &Path, source: &Path, edge: u32) -> Result<ChatImage, String> {
     use std::io::Read;
     // User-authorized local file reads only; normalized copies are project-owned.
     let mut bytes = Vec::new();
-    let file = std::fs::File::open(source).map_err(|_| "agent.media.invalid_image")?;
+    let file = std::fs::File::open(source).map_err(|_| "agent.media.invalid_file")?;
     if !file
         .metadata()
-        .map_err(|_| "agent.media.invalid_image")?
+        .map_err(|_| "agent.media.invalid_file")?
         .is_file()
     {
-        return Err("agent.media.invalid_image".into());
+        return Err("agent.media.invalid_file".into());
     }
     file.take(16 * 1024 * 1024 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| "agent.media.invalid_image")?;
+        .map_err(|_| "agent.media.invalid_file")?;
     if bytes.len() > 16 * 1024 * 1024 {
         return Err("agent.media.too_large".into());
     }
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
-        .map_err(|_| "agent.media.invalid_image")?;
+        .map_err(|_| "agent.media.invalid_file")?;
+    save_image(root, decode_attachment(reader)?, edge)
+}
+
+fn decode_attachment<R: std::io::BufRead + std::io::Seek>(
+    mut reader: image::ImageReader<R>,
+) -> Result<image::DynamicImage, String> {
     if !matches!(
         reader.format(),
         Some(image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP)
     ) {
-        return Err("agent.media.invalid_image".into());
+        return Err("agent.media.invalid_file".into());
     }
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
-    limits.max_alloc = Some(64 * 1024 * 1024);
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(256 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader.decode().map_err(|_| "agent.media.invalid_image")?;
-    save_image(root, image)
+    reader.decode().map_err(|_| "agent.media.invalid_file".into())
 }
 
-fn save_clipboard(root: PathBuf) -> Result<ChatImage, String> {
+fn save_clipboard(root: PathBuf, edge: u32) -> Result<ChatImage, String> {
     use raf_render::api_graphic_basic::ui_surface::NativeUiInputBridge;
     let (width, height, rgba) =
         NativeUiInputBridge::read_clipboard_rgba().ok_or("agent.media.no_image")?;
     let source =
-        image::RgbaImage::from_raw(width, height, rgba).ok_or("agent.media.invalid_image")?;
-    save_image(&root, image::DynamicImage::ImageRgba8(source))
+        image::RgbaImage::from_raw(width, height, rgba).ok_or("agent.media.invalid_file")?;
+    save_image(&root, image::DynamicImage::ImageRgba8(source), edge)
 }
 
-fn save_image(root: &Path, source: image::DynamicImage) -> Result<ChatImage, String> {
-    let normalized = source.thumbnail(1024, 1024);
+fn save_image(root: &Path, source: image::DynamicImage, edge: u32) -> Result<ChatImage, String> {
+    let normalized = if edge > 0 && source.width().max(source.height()) > edge {
+        source.thumbnail(edge, edge)
+    } else {
+        source
+    };
     let mut buffer = std::io::Cursor::new(Vec::new());
     normalized
         .write_to(&mut buffer, image::ImageFormat::Png)
-        .map_err(|_| "agent.media.invalid_image")?;
+        .map_err(|_| "agent.media.invalid_file")?;
     if buffer.get_ref().len() as u64 > MAX_IMAGE_BYTES {
         return Err("agent.media.too_large".into());
     }
@@ -152,7 +209,16 @@ mod tests {
         image::DynamicImage::new_rgba8(2048, 512)
             .save(&source)
             .unwrap();
-        let attachment = import_file(&directory, &source).unwrap();
+        let original = import_file(&directory, &source, 0).unwrap();
+        assert_eq!((original.width, original.height), (2048, 512));
+        let crop = crop_job(directory.clone(), original.file, [4, 8, 90, 36])
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+            .pop()
+            .unwrap()
+            .unwrap();
+        assert_eq!((crop.width, crop.height), (90, 36));
+        let attachment = import_file(&directory, &source, 1024).unwrap();
         assert_eq!((attachment.width, attachment.height), (1024, 256));
         assert!(source.exists(), "import must not move the original");
         let stored = directory.join(".ai/agent_media").join(&attachment.file);
@@ -164,7 +230,7 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("data:image/png;base64,iVBOR"));
-        assert!(import_file(&directory, &directory).is_err());
+        assert!(import_file(&directory, &directory, 1024).is_err());
         assert!(raf_ai::chat_media::image_part(
             &directory,
             &ChatImage {

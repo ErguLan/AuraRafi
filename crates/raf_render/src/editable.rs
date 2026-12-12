@@ -147,6 +147,8 @@ pub struct EditableMesh {
     /// Whether this mesh is in edit mode.
     #[serde(skip)]
     pub edit_mode: bool,
+    #[serde(skip)]
+    pub source_attributes: Option<EditableMeshData>,
 }
 
 impl EditableMesh {
@@ -175,6 +177,7 @@ impl EditableMesh {
                 .collect(),
             selection: MeshSelection::default(),
             edit_mode: true,
+            source_attributes: None,
         };
         // Render meshes duplicate positions per UV/normal. Authored topology
         // needs shared corners so moving a vertex moves every adjacent face.
@@ -206,6 +209,7 @@ impl EditableMesh {
                 .collect(),
             selection: MeshSelection::default(),
             edit_mode: true,
+            source_attributes: Some(data.clone()),
         };
         editable.recalculate_normals();
         editable
@@ -244,7 +248,7 @@ impl EditableMesh {
 
     /// Persistable payload for the scene node.
     pub fn to_scene_data(&self) -> EditableMeshData {
-        EditableMeshData {
+        let mut data = EditableMeshData {
             vertices: self
                 .vertices
                 .iter()
@@ -256,7 +260,22 @@ impl EditableMesh {
                 .flat_map(|face| face.indices.map(|index| index as u32))
                 .collect(),
             revision: 1,
+            ..EditableMeshData::default()
+        };
+        if let Some(source)=&self.source_attributes {
+            data.material_slots=source.material_slots.clone();
+            if self.faces.len()==source.face_count(){data.face_materials=source.face_materials.clone();}
+            else if !source.face_materials.is_empty(){
+                let slots:std::collections::BTreeMap<[u32;3],u16>=source.indices.chunks_exact(3).enumerate().map(|(i,t)|([t[0],t[1],t[2]],source.face_material_slot(i))).collect();
+                data.face_materials=self.faces.iter().map(|f|slots.get(&f.indices.map(|i|i as u32)).copied().unwrap_or(raf_core::scene::editable::materials::DEFAULT_SLOT)).collect();
+            }
+            if source.vertices.len()==data.vertices.len() && source.indices==data.indices {
+                data.material_slots=source.material_slots.clone();data.face_materials=source.face_materials.clone();
+                data.uvs=source.uvs.clone(); data.uv1s=source.uv1s.clone();data.face_groups=source.face_groups.clone();
+                if source.vertices==data.vertices {data.normals=source.normals.clone();data.recipe=source.recipe.clone();}
+            }
         }
+        data
     }
 
     /// Render mesh with flat per-face normals and planar box-projected UVs.
@@ -286,6 +305,19 @@ impl EditableMesh {
             mesh.push_vertex_uv(c, normal, uv(c));
             mesh.push_triangle(base, base + 1, base + 2);
         }
+        if let Some(source)=&self.source_attributes {
+            let same_topology=source.vertices.len()==self.vertices.len()
+                && source.indices.len()==self.faces.len()*3
+                && source.indices.iter().copied().eq(self.faces.iter().flat_map(|f|f.indices.map(|i|i as u32)));
+            if same_topology {
+                let same_positions=source.vertices.iter().zip(&self.vertices).all(|(a,b)|*a==b.position.to_array());
+                for (corner,index) in source.indices.iter().enumerate() {
+                    if let Some(uv)=source.uvs.get(*index as usize){mesh.uvs[corner]=*uv;}
+                    if let Some(uv)=source.uv1s.get(*index as usize){mesh.uv1s[corner]=*uv;}
+                    if same_positions {if let Some(normal)=source.normals.get(*index as usize){mesh.normals[corner]=Vec3::from_array(*normal).normalize_or_zero();}}
+                }
+            }
+        }
         mesh
     }
 
@@ -301,6 +333,7 @@ impl EditableMesh {
             faces: Vec::new(),
             selection: MeshSelection::default(),
             edit_mode: false,
+            source_attributes: None,
         }
     }
 
@@ -342,6 +375,7 @@ impl EditableMesh {
             faces,
             selection: MeshSelection::default(),
             edit_mode: false,
+            source_attributes: None,
         };
         mesh.recalculate_normals();
         mesh
@@ -362,6 +396,7 @@ impl EditableMesh {
             faces,
             selection: MeshSelection::default(),
             edit_mode: false,
+            source_attributes: None,
         }
     }
 
@@ -409,6 +444,7 @@ impl EditableMesh {
             faces,
             selection: MeshSelection::default(),
             edit_mode: false,
+            source_attributes: None,
         };
         mesh.recalculate_normals();
         mesh
@@ -453,6 +489,7 @@ impl EditableMesh {
             faces,
             selection: MeshSelection::default(),
             edit_mode: false,
+            source_attributes: None,
         };
         mesh.recalculate_normals();
         mesh
@@ -701,6 +738,31 @@ impl Default for EditableMesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn modeling_attributes_survive_renderer_round_trip_and_invalidate_after_edit() {
+        let source = raf_core::scene::editable::procedural::MeshRecipe::RoundedBox {
+            size: [1.0, 2.0, 1.0], radius: 0.1, segments: 3,
+        }.generate().unwrap();
+        let mut editable = EditableMesh::from_scene_data(&source);
+        let saved = editable.to_scene_data();
+        assert_eq!(saved.uvs, source.uvs);
+        assert_eq!(saved.normals, source.normals);
+        assert_eq!(saved.face_groups, source.face_groups);
+        assert_eq!(saved.recipe, source.recipe);
+        let rendered = editable.to_mesh_data_uv();
+        for (corner, index) in source.indices.iter().enumerate() {
+            assert_eq!(rendered.uvs[corner], source.uvs[*index as usize]);
+            assert!(rendered.normals[corner].dot(Vec3::from_array(source.normals[*index as usize])) > 0.999);
+        }
+        editable.selection.vertices = vec![0];
+        editable.move_selected(Vec3::Y * 0.05);
+        let saved = editable.to_scene_data();
+        assert_eq!(saved.uvs, source.uvs);
+        assert!(saved.normals.is_empty());
+        assert!(saved.recipe.is_none());
+        saved.validate().unwrap();
+    }
 
     #[test]
     fn cube_has_correct_counts() {

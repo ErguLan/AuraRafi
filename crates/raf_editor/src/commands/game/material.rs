@@ -6,7 +6,10 @@ use raf_assets::material_document::{
     validate_material_texture_for_slot, MaterialDocument, MaterialResolutionSource,
     MaterialTextureSlot,
 };
-use raf_core::scene::{MaterialAsset, MaterialRef};
+use raf_core::scene::{
+    HighlightMode, HighlightSettings, MaterialAlphaMode, MaterialAsset, MaterialBillboardMode,
+    MaterialRef,
+};
 
 use super::query::{node_detail_lines, parse_json_argument, resolve_target, select_ids};
 use super::*;
@@ -58,14 +61,28 @@ pub(crate) fn save_material_for_node(
     Ok((normalized, saved.asset))
 }
 
+fn persist_material(
+    root: &Path,
+    reference: &str,
+    asset: &MaterialAsset,
+    create_only: bool,
+    preview: bool,
+) -> Result<(String, MaterialAsset), String> {
+    if !preview {
+        return save_material_for_node(root, reference, asset, create_only);
+    }
+    let path = bounded_document_reference(reference)?;
+    if create_only && root.join("assets").join(&path).exists() {
+        return Err(format!("Material already exists: {path}"));
+    }
+    let mut asset = asset.clone();
+    normalize_material_asset(&mut asset)?;
+    Ok((path, asset))
+}
+
 /// Parse a texture slot label used by commands and the Inspector.
 pub(crate) fn material_texture_slot_from_label(label: &str) -> Option<MaterialTextureSlot> {
-    match label
-        .trim()
-        .to_ascii_lowercase()
-        .replace('-', "_")
-        .as_str()
-    {
+    match label.trim().to_ascii_lowercase().replace('-', "_").as_str() {
         "base_color" | "basecolor" | "albedo" | "base" => Some(MaterialTextureSlot::BaseColor),
         "metallic_roughness" | "metallicroughness" | "metal_rough" => {
             Some(MaterialTextureSlot::MetallicRoughness)
@@ -88,6 +105,16 @@ pub(crate) fn set_material_texture_slot(
     slot: MaterialTextureSlot,
     reference: Option<&str>,
 ) -> Result<MaterialResolutionSource, String> {
+    edit_texture_slot(project_root, material, slot, reference, false)
+}
+
+fn edit_texture_slot(
+    project_root: &Path,
+    material: &mut MaterialRef,
+    slot: MaterialTextureSlot,
+    reference: Option<&str>,
+    preview: bool,
+) -> Result<MaterialResolutionSource, String> {
     let reference = match reference.map(str::trim).filter(|value| !value.is_empty()) {
         Some(value) => {
             let image = validate_material_texture_for_slot(project_root, slot, value)?;
@@ -100,8 +127,11 @@ pub(crate) fn set_material_texture_slot(
         let mut document = load_material_document(project_root, &path)?;
         slot.set_reference(&mut document.asset, reference);
         normalize_material_asset(&mut document.asset)?;
-        let saved = save_material_document(project_root, &path, &document)?;
-        material.asset = saved.asset;
+        material.asset = if preview {
+            document.asset
+        } else {
+            save_material_document(project_root, &path, &document)?.asset
+        };
         Ok(MaterialResolutionSource::Document)
     } else {
         let mut asset = material.asset.clone();
@@ -314,7 +344,7 @@ fn assign_material(
     with_resolution_output(id, None, &asset, MaterialResolutionSource::Inline, ctx)
 }
 
-fn save_material(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>) -> CommandOutput {
+fn save_material(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>, preview: bool) -> CommandOutput {
     let id = match material_target(command, ctx) {
         Ok(id) => id,
         Err(error) => return CommandOutput::error("game.material save", error),
@@ -359,9 +389,9 @@ fn save_material(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>) -> C
             )
         }
     };
-    let create_only = material_bool_arg(command, "create_only")
-        || material_bool_arg(command, "no_overwrite");
-    let (path, asset) = match save_material_for_node(&root, &reference, &asset, create_only) {
+    let create_only =
+        material_bool_arg(command, "create_only") || material_bool_arg(command, "no_overwrite");
+    let (path, asset) = match persist_material(&root, &reference, &asset, create_only, preview) {
         Ok(result) => result,
         Err(error) => return CommandOutput::error("game.material save", error),
     };
@@ -421,7 +451,11 @@ fn clear_material(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>) -> 
     )
 }
 
-fn set_material_texture(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>) -> CommandOutput {
+fn set_material_texture(
+    command: &ParsedCommand,
+    ctx: &mut GameCommandContext<'_>,
+    preview: bool,
+) -> CommandOutput {
     let id = match material_target(command, ctx) {
         Ok(id) => id,
         Err(error) => return CommandOutput::error("game.material texture", error),
@@ -443,13 +477,17 @@ fn set_material_texture(command: &ParsedCommand, ctx: &mut GameCommandContext<'_
         Err(error) => return CommandOutput::error("game.material texture", error),
     };
     let reference = material_string_arg(command, &["path", "texture", "value"]);
-    let Some(material) = ctx.scene.get_mut(id).and_then(|node| node.material.as_mut()) else {
+    let Some(material) = ctx
+        .scene
+        .get_mut(id)
+        .and_then(|node| node.material.as_mut())
+    else {
         return CommandOutput::error(
             "game.material texture",
             "Attach a material before editing texture slots.",
         );
     };
-    let source = match set_material_texture_slot(&root, material, slot, reference.as_deref()) {
+    let source = match edit_texture_slot(&root, material, slot, reference.as_deref(), preview) {
         Ok(source) => source,
         Err(error) => return CommandOutput::error("game.material texture", error),
     };
@@ -458,26 +496,305 @@ fn set_material_texture(command: &ParsedCommand, ctx: &mut GameCommandContext<'_
     with_resolution_output(id, path, &asset, source, ctx)
 }
 
+fn material_f32_arg(command: &ParsedCommand, names: &[&str]) -> Result<Option<f32>, String> {
+    match material_string_arg(command, names) {
+        None => Ok(None),
+        Some(raw) => raw
+            .trim()
+            .parse::<f32>()
+            .map(Some)
+            .map_err(|_| format!("Expected a numeric value for {}; got '{raw}'.", names[0])),
+    }
+}
+
+fn parse_highlight_params(
+    command: &ParsedCommand,
+    base: &mut HighlightSettings,
+) -> Result<(), String> {
+    if command.structured_arg("highlight_enabled").is_some()
+        || command.arg("highlight_enabled").is_some()
+    {
+        base.enabled = material_bool_arg(command, "highlight_enabled");
+    } else if command.structured_arg("highlight").is_some() || command.arg("highlight").is_some() {
+        base.enabled = material_bool_arg(command, "highlight");
+    }
+    if let Some(raw) = material_string_arg(command, &["highlight_color", "highlight_rgb"]) {
+        let parts: Vec<&str> = raw.split(',').collect();
+        if parts.len() != 3 {
+            return Err("highlight_color must be r,g,b with values in 0..1.".to_string());
+        }
+        for (index, part) in parts.iter().enumerate() {
+            base.color[index] = part
+                .trim()
+                .parse::<f32>()
+                .map_err(|_| format!("highlight_color component '{part}' is not numeric."))?;
+        }
+    }
+    if let Some(value) = material_f32_arg(command, &["highlight_intensity", "highlight_strength"])? {
+        base.intensity = value;
+    }
+    if let Some(value) = material_f32_arg(command, &["highlight_pulse_speed", "highlight_pulse"])? {
+        base.pulse_speed = value;
+    }
+    if let Some(raw) = material_string_arg(command, &["highlight_mode"]) {
+        base.mode = HighlightMode::from_slug(&raw).ok_or_else(|| {
+            format!("Unknown highlight mode '{raw}'; use emissive, rim or hull.")
+        })?;
+    }
+    base.validate()
+}
+
+fn parse_billboard_arg(
+    command: &ParsedCommand,
+    default: MaterialBillboardMode,
+) -> Result<MaterialBillboardMode, String> {
+    match material_string_arg(command, &["billboard_mode", "billboard"]) {
+        None => Ok(default),
+        Some(raw) => MaterialBillboardMode::from_slug(&raw).ok_or_else(|| {
+            format!("Unknown billboard mode '{raw}'; use none, camera or camera_yaw.")
+        }),
+    }
+}
+
+fn parse_alpha_mode_arg(
+    command: &ParsedCommand,
+    detected: Option<bool>,
+) -> Result<MaterialAlphaMode, String> {
+    if let Some(raw) = material_string_arg(command, &["alpha_mode"]) {
+        return match raw.trim().to_ascii_lowercase().as_str() {
+            "opaque" => Ok(MaterialAlphaMode::Opaque),
+            "mask" => Ok(MaterialAlphaMode::Mask),
+            "blend" => Ok(MaterialAlphaMode::Blend),
+            other => Err(format!("Unknown alpha mode '{other}'; use opaque, mask or blend.")),
+        };
+    }
+    Ok(if detected == Some(true) {
+        // PNG color types 4/6 carry an alpha channel; Mask keeps the
+        // silhouette without paying for straight-alpha sorting.
+        MaterialAlphaMode::Mask
+    } else {
+        MaterialAlphaMode::Opaque
+    })
+}
+
+/// Report whether a PNG header declares an alpha channel (color type 4/6).
+///
+/// Only the IHDR color-type byte is inspected; other formats report
+/// None so callers fall back to opaque unless alpha_mode is explicit.
+fn png_alpha_present(project_root: &Path, reference: &str) -> Option<bool> {
+    let bytes = std::fs::read(project_root.join("assets").join(reference)).ok()?;
+    if bytes.len() < 26 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    Some(matches!(bytes[25], 4 | 6))
+}
+
+fn create_material_from_texture(
+    command: &ParsedCommand,
+    _ctx: &mut GameCommandContext<'_>,
+    preview: bool,
+) -> CommandOutput {
+    let root = match material_project_root() {
+        Ok(root) => root,
+        Err(error) => return CommandOutput::error("game.material create", error),
+    };
+    let Some(texture_raw) = material_string_arg(command, &["texture", "texture_path", "source", "image"]) else {
+        return CommandOutput::error(
+            "game.material create",
+            "texture=<project-relative image under assets/> is required.",
+        );
+    };
+    let image = match validate_material_texture_for_slot(&root, MaterialTextureSlot::BaseColor, &texture_raw) {
+        Ok(image) => image,
+        Err(error) => return CommandOutput::error("game.material create", error),
+    };
+    let texture = image.path.clone();
+    let alpha_detected = png_alpha_present(&root, &texture);
+    let alpha_mode = match parse_alpha_mode_arg(command, alpha_detected) {
+        Ok(mode) => mode,
+        Err(error) => return CommandOutput::error("game.material create", error),
+    };
+    let stem = Path::new(&texture)
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("material");
+    let name = material_string_arg(command, &["name"])
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| stem.to_string());
+    let mut asset = MaterialAsset::new(name);
+    asset.base_color_texture = Some(texture.clone());
+    asset.alpha_mode = alpha_mode;
+    asset.double_sided = material_bool_arg(command, "double_sided");
+    match parse_billboard_arg(command, MaterialBillboardMode::None) {
+        Ok(mode) => asset.billboard_mode = mode,
+        Err(error) => return CommandOutput::error("game.material create", error),
+    }
+    if let Err(error) = parse_highlight_params(command, &mut asset.highlight) {
+        return CommandOutput::error("game.material create", error);
+    }
+    if let Err(error) = asset.validate() {
+        return CommandOutput::error("game.material create", error);
+    }
+    let reference = material_string_arg(command, &["document", "document_path", "output", "destination", "path"])
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| format!("materials/{stem}.rafmat"));
+    let create_only = !material_bool_arg(command, "overwrite");
+    let (path, saved) = match persist_material(&root, &reference, &asset, create_only, preview) {
+        Ok(result) => result,
+        Err(error) => return CommandOutput::error("game.material create", error),
+    };
+    CommandOutput::changed(
+        format!("Material created {path}"),
+        vec![
+            format!("texture: {texture}"),
+            format!("alpha_mode: {}", saved.alpha_mode.gltf_label()),
+            format!("billboard_mode: {}", saved.billboard_mode.slug()),
+        ],
+        serde_json::json!({
+            "ok": true,
+            "path": path,
+            "texture": texture,
+            "alpha_detected": alpha_detected,
+            "asset": saved,
+        }),
+    )
+}
+
+fn create_sprite(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>, preview: bool) -> CommandOutput {
+    let name = material_string_arg(command, &["name"])
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "Sprite".to_string());
+    let width = match material_f32_arg(command, &["width", "w"]) {
+        Ok(Some(value)) if value.is_finite() && value > 0.0 => value,
+        Ok(Some(_)) => {
+            return CommandOutput::error("game.material sprite", "width must be finite and positive.");
+        }
+        Ok(None) => 1.0,
+        Err(error) => return CommandOutput::error("game.material sprite", error),
+    };
+    let height = match material_f32_arg(command, &["height", "h"]) {
+        Ok(Some(value)) if value.is_finite() && value > 0.0 => value,
+        Ok(Some(_)) => {
+            return CommandOutput::error("game.material sprite", "height must be finite and positive.");
+        }
+        Ok(None) => 1.0,
+        Err(error) => return CommandOutput::error("game.material sprite", error),
+    };
+    let axis = |names: &[&str]| -> Result<f64, String> {
+        Ok(material_f32_arg(command, names)?.map_or(0.0, f64::from))
+    };
+    let (x, y, z) = match (axis(&["x"]), axis(&["y"]), axis(&["z"])) {
+        (Ok(x), Ok(y), Ok(z)) if x.is_finite() && y.is_finite() && z.is_finite() => (x as f32, y as f32, z as f32),
+        _ => {
+            return CommandOutput::error("game.material sprite", "position components x/y/z must be finite.");
+        }
+    };
+    let billboard = match parse_billboard_arg(command, MaterialBillboardMode::CameraYaw) {
+        Ok(mode) => mode,
+        Err(error) => return CommandOutput::error("game.material sprite", error),
+    };
+    let texture_raw = material_string_arg(command, &["texture", "texture_path", "source", "image"]);
+    let document_raw = material_string_arg(command, &["document", "document_path", "output", "destination", "path"])
+        .filter(|value| !value.trim().is_empty());
+    let mut asset = MaterialAsset::new(name.clone());
+    asset.billboard_mode = billboard;
+    asset.double_sided = true;
+    let mut material_path: Option<String> = None;
+    if let Err(error) = parse_highlight_params(command, &mut asset.highlight) {
+        return CommandOutput::error("game.material sprite", error);
+    }
+    if let Err(error) = asset.validate() {
+        return CommandOutput::error("game.material sprite", error);
+    }
+    if texture_raw.is_some() || document_raw.is_some() {
+        let root = match material_project_root() {
+            Ok(root) => root,
+            Err(error) => return CommandOutput::error("game.material sprite", error),
+        };
+        let mut alpha_detected = None;
+        if let Some(texture_ref) = texture_raw.as_deref() {
+            match validate_material_texture_for_slot(&root, MaterialTextureSlot::BaseColor, texture_ref) {
+                Ok(image) => {
+                    alpha_detected = png_alpha_present(&root, &image.path);
+                    asset.base_color_texture = Some(image.path);
+                }
+                Err(error) => return CommandOutput::error("game.material sprite", error),
+            }
+        }
+        asset.alpha_mode = match parse_alpha_mode_arg(command, alpha_detected) {
+            Ok(mode) => mode,
+            Err(error) => return CommandOutput::error("game.material sprite", error),
+        };
+        if let Some(reference) = document_raw {
+            let create_only = !material_bool_arg(command, "overwrite");
+            match persist_material(&root, &reference, &asset, create_only, preview) {
+                Ok((path, saved)) => {
+                    material_path = Some(path);
+                    asset = saved;
+                }
+                Err(error) => return CommandOutput::error("game.material sprite", error),
+            }
+        }
+    }
+    // Sphere2D is the camera-facing disc primitive. The billboard rotation
+    // is composed around the node origin, so lifting the origin by half
+    // the height puts the sprite pivot at bottom-center on the ground.
+    let id = ctx.scene.add_root_with_primitive(&name, Primitive::Sphere2D);
+    if let Some(node) = ctx.scene.get_mut(id) {
+        node.position = glam::Vec3::new(x, y + height * 0.5, z);
+        node.scale = glam::Vec3::new(width, height, 1.0);
+        node.material = Some(match material_path {
+            Some(path) => MaterialRef { path: Some(path), asset },
+            None => MaterialRef::inline(asset),
+        });
+    }
+    select_ids(ctx, vec![id]);
+    let node = ctx.scene.get(id).expect("created sprite");
+    CommandOutput::changed(
+        format!("Sprite created {}", node.name),
+        vec![format!("billboard_mode: {}", billboard.slug())],
+        serde_json::json!({
+            "ok": true,
+            "target": node.uuid.to_string(),
+            "name": node.name,
+            "position": [x, y, z],
+            "material": node.material.as_ref().map(|material| serde_json::json!({
+                "path": material.path,
+                "asset": material.asset,
+            })),
+        }),
+    )
+}
+
 /// Bounded .rafmat material document pipeline command.
-pub(super) fn execute(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>) -> CommandOutput {
+pub(super) fn execute(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>, preview: bool) -> CommandOutput {
+    let action_from_name = match command.name.as_str() {
+        "material.create" => Some("create"),
+        "material.assign" => Some("assign"),
+        "sprite.create" => Some("sprite"),
+        _ => None,
+    };
     let Some(action) = material_string_arg(command, &["action", "op"])
         .map(|value| value.trim().to_ascii_lowercase())
         .filter(|value| !value.is_empty())
+        .or_else(|| action_from_name.map(str::to_string))
     else {
         return CommandOutput::error(
             "game.material",
-            "action=load|assign|save|write|clear|texture is required.",
+            "action=load|assign|save|write|clear|texture|create|sprite is required.",
         );
     };
     match action.as_str() {
         "load" => assign_material(command, ctx, true),
         "assign" => assign_material(command, ctx, false),
-        "save" | "write" => save_material(command, ctx),
+        "save" | "write" => save_material(command, ctx, preview),
         "clear" | "remove" => clear_material(command, ctx),
-        "texture" | "slot" => set_material_texture(command, ctx),
+        "texture" | "slot" => set_material_texture(command, ctx, preview),
+        "create" | "create_from_texture" | "new" => create_material_from_texture(command, ctx, preview),
+        "sprite" | "create_sprite" | "billboard" => create_sprite(command, ctx, preview),
         other => CommandOutput::error(
             "game.material",
-            format!("Unknown material action '{other}'; use load, assign, save, write, clear or texture."),
+            format!("Unknown material action '{other}'; use load, assign, save, write, clear, texture, create or sprite."),
         ),
     }
 }
@@ -782,6 +1099,33 @@ mod tests {
             viewport: &mut viewport,
         };
         crate::commands::game::execute("game.material", &command, &mut context)
+    }
+
+    #[test]
+    fn sprite_preview_keeps_document_unwritten_and_commit_preserves_highlight() {
+        let root = temp_project();
+        let _guard = bind_project_root(Some(root.clone()));
+        let command = parsed_command("sprite.create", serde_json::json!({
+            "path": "materials/sign.rafmat",
+            "highlight_enabled": true, "highlight_mode": "rim",
+            "highlight_intensity": 0.75
+        }));
+        for preview in [true, false] {
+            let mut scene = SceneGraph::new();
+            let mut selection = SceneSelectionState::default();
+            let mut viewport = HeadlessGameViewportPort::default();
+            let mut ctx = GameCommandContext {
+                scene: &mut scene, selection: &mut selection, viewport: &mut viewport,
+            };
+            let output = execute_with_mode("sprite.create", &command, &mut ctx, preview);
+            assert!(output.changed);
+            assert_eq!(root.join("assets/materials/sign.rafmat").exists(), !preview);
+        }
+        let asset = load_material_document(&root, "materials/sign.rafmat").unwrap().asset;
+        assert!(asset.highlight.enabled);
+        assert_eq!(asset.highlight.mode, HighlightMode::Rim);
+        assert_eq!(asset.highlight.intensity, 0.75);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1199,10 +1543,8 @@ mod tests {
 
     #[test]
     fn agent_harness_texture_asset_prefix_is_normalized_once_and_must_exist() {
-        let root = std::env::temp_dir().join(format!(
-            "raf-texture-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("raf-texture-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(root.join("assets/generated")).unwrap();
         std::fs::write(root.join("assets/generated/wall.png"), b"png").unwrap();
         let _guard = crate::commands::game::bind_project_root(Some(root.clone()));

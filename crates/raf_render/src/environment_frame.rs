@@ -4,9 +4,11 @@ use crate::{
     texture::{linear_to_srgb, srgb_to_linear},
 };
 use glam::{Mat4, Vec3};
-use raf_core::environment::{EnvironmentMode, EnvironmentSettings, SkyMode};
+use raf_core::environment::{
+    night_factor, EnvironmentMode, EnvironmentSettings, ResolvedSky, SkyMode,
+};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct EnvironmentFrame {
     pub settings: EnvironmentSettings,
     pub inverse_view_projection: Mat4,
@@ -19,6 +21,18 @@ pub struct EnvironmentFrame {
     /// Sky-only glow around the solar disk; additive, never lights bodies.
     pub halo_strength: f32,
     pub halo_cos: f32,
+    /// Lunar direction (antipode of the Sun inclined by the moon tilt).
+    pub moon_direction: Vec3,
+    /// Linear moon color times intensity; zero when the moon is disabled.
+    pub moon: Vec3,
+    pub moon_cos: f32,
+    /// 0 in full day to 1 deep in the night, from the sun elevation.
+    pub night_factor: f32,
+    /// Cycle blend used for this frame; None keeps authored values.
+    pub resolved: Option<ResolvedSky>,
+    pub haze: f32,
+    pub stars_density: f32,
+    pub stars_intensity: f32,
 }
 pub fn linear_color(color: [u8; 3]) -> Vec3 {
     Vec3::from_array(color.map(srgb_to_linear))
@@ -29,7 +43,10 @@ impl EnvironmentFrame {
     }
     pub fn exposure(&self) -> f32 {
         if self.improved() {
-            self.settings.exposure
+            self.resolved
+                .as_ref()
+                .map(|resolved| resolved.exposure)
+                .unwrap_or(self.settings.exposure)
         } else {
             0.0
         }
@@ -46,21 +63,77 @@ impl EnvironmentFrame {
             return None;
         }
         let sun_direction = settings.sun_direction();
+        let elevation = sun_direction.y.clamp(-1.0, 1.0).asin();
+        let resolved = settings.resolved_environment(elevation);
+        let night = night_factor(elevation);
+        let (sun_color, sun_intensity, ambient_rgb, ambient_intensity, sky_top_rgb, sky_horizon_rgb, sky_ground_rgb, haze, stars_density, stars_intensity) =
+            match &resolved {
+                Some(blend) => (
+                    blend.sun_color,
+                    blend.sun_intensity,
+                    blend.ambient_color,
+                    blend.ambient_intensity,
+                    blend.sky_top_color,
+                    blend.sky_horizon_color,
+                    blend.sky_ground_color,
+                    blend.haze,
+                    blend.stars_density,
+                    blend.stars_intensity,
+                ),
+                None => (
+                    settings.sun.color,
+                    settings.sun.intensity,
+                    settings.ambient_color,
+                    settings.ambient_intensity,
+                    settings.sky.top_color,
+                    settings.sky.horizon_color,
+                    settings.sky.ground_color,
+                    settings.sky.haze,
+                    settings.sky.stars_density,
+                    settings.sky.stars_intensity,
+                ),
+            };
         let direct = if settings.sun.enabled && sun_direction.y > 0.0 {
-            settings.sun.intensity
+            sun_intensity
         } else {
             0.0
         };
+        // The shared light uniforms carry a single toward-light direction
+        // (GPU and CPU paths alike), so moonlight is composed into ambient
+        // below instead of a second shadowless directional term.
+        let moon_direction = settings.moon_direction();
+        let moon_up = if settings.cycle.moon_enabled {
+            moon_direction.y.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let moon_disk = if settings.cycle.moon_enabled {
+            linear_color(settings.cycle.moon_color) * settings.cycle.moon_intensity
+        } else {
+            Vec3::ZERO
+        };
+        let moon_ambient = moon_disk * night * (0.25 + 0.75 * moon_up);
+        let moon_cos = (settings.cycle.moon_size_deg.max(0.01) * 0.5)
+            .to_radians()
+            .cos();
         let halo_angle = settings.sun.angular_radius.max(0.00465) * 24.0;
         Some(Self {
-            settings,
+            settings: settings.clone(),
             inverse_view_projection: view_projection.inverse(),
             sun_direction,
-            sun: linear_color(settings.sun.color) * direct,
-            ambient: linear_color(settings.ambient_color) * settings.ambient_intensity,
-            sky_top: linear_color(settings.sky.top_color) * settings.sky.intensity,
-            sky_horizon: linear_color(settings.sky.horizon_color) * settings.sky.intensity,
-            sky_ground: linear_color(settings.sky.ground_color) * settings.sky.intensity,
+            sun: linear_color(sun_color) * direct,
+            ambient: linear_color(ambient_rgb) * ambient_intensity + moon_ambient,
+            sky_top: linear_color(sky_top_rgb) * settings.sky.intensity,
+            sky_horizon: linear_color(sky_horizon_rgb) * settings.sky.intensity,
+            sky_ground: linear_color(sky_ground_rgb) * settings.sky.intensity,
+            moon_direction,
+            moon: moon_disk,
+            moon_cos,
+            night_factor: night,
+            resolved,
+            haze,
+            stars_density,
+            stars_intensity,
             halo_strength: if direct > 0.0 {
                 settings.sun.halo.clamp(0.0, 1.0)
             } else {
@@ -84,7 +157,7 @@ impl EnvironmentFrame {
         } else {
             let vertical = direction.y.abs().clamp(0.0, 1.0);
             let eased = if self.improved() {
-                vertical.powf(1.0 + 2.0 * sky.haze.clamp(0.0, 1.0))
+                vertical.powf(1.0 + 2.0 * self.haze.clamp(0.0, 1.0))
             } else {
                 vertical
             };
@@ -94,18 +167,27 @@ impl EnvironmentFrame {
                 horizon.lerp(ground, eased)
             }
         };
-        if sky.stars_enabled && sky.stars_density > 0.0 && sky.stars_intensity > 0.0 {
-            let brightness = if self.improved() {
-                crate::sky_stars::brightness_filtered(direction, sky.stars_density, footprint)
+        if sky.stars_enabled && self.stars_density > 0.0 && self.stars_intensity > 0.0 {
+            // Linked stars fade out with the daylight; unlinked keep the
+            // legacy always-visible behaviour.
+            let star_factor = if sky.stars_link_night {
+                self.night_factor
             } else {
-                crate::sky_stars::brightness(direction, sky.stars_density)
+                1.0
             };
-            let chroma = if self.improved() {
-                crate::sky_stars::star_tint(direction, sky.stars_density)
-            } else {
-                Vec3::new(0.72, 0.86, 1.0)
-            };
-            color += chroma * brightness * sky.stars_intensity;
+            if star_factor > 0.0 {
+                let brightness = if self.improved() {
+                    crate::sky_stars::brightness_filtered(direction, self.stars_density, footprint)
+                } else {
+                    crate::sky_stars::brightness(direction, self.stars_density)
+                };
+                let chroma = if self.improved() {
+                    crate::sky_stars::star_tint(direction, self.stars_density)
+                } else {
+                    Vec3::new(0.72, 0.86, 1.0)
+                };
+                color += chroma * brightness * self.stars_intensity * star_factor;
+            }
         }
         if self.improved() && self.halo_strength > 0.0 {
             let glow = ((direction.dot(self.sun_direction) - self.halo_cos)
@@ -125,8 +207,22 @@ impl EnvironmentFrame {
             };
             color = color.lerp(self.sun, amount);
         }
+        if self.settings.cycle.moon_enabled
+            && self.moon_direction.y > 0.0
+            && self.moon.length_squared() > 0.0
+        {
+            let edge = self.moon_cos;
+            let amount = ((direction.dot(self.moon_direction) - edge) / (1.0 - edge).max(1e-7))
+                .clamp(0.0, 1.0);
+            let amount = if self.improved() {
+                amount * amount * (3.0 - 2.0 * amount)
+            } else {
+                amount
+            };
+            color = color.lerp(self.moon, amount);
+        }
         if self.improved() {
-            crate::optimized_lighting::expose(color, self.settings.exposure)
+            crate::optimized_lighting::expose(color, self.exposure())
         } else {
             color
         }
@@ -192,15 +288,15 @@ mod tests {
                 &[],
                 SCENE_BACKGROUND,
                 SCENE_LIGHT_DIRECTION,
-                options,
+                options.clone(),
                 None,
             )
             .to_vec();
-        let mut env = *scene.environment();
+        let mut env = scene.environment().clone();
         env.mode = EnvironmentMode::Scene;
         env.sun.color = [255, 20, 20];
         env.ambient_intensity = 0.1;
-        scene.set_environment(env);
+        scene.set_environment(env.clone());
         let lit = renderer
             .render(
                 &scene,
@@ -210,7 +306,7 @@ mod tests {
                 &[],
                 SCENE_BACKGROUND,
                 SCENE_LIGHT_DIRECTION,
-                options,
+                options.clone(),
                 None,
             )
             .to_vec();
@@ -234,15 +330,15 @@ mod tests {
                 None
             )
         );
-        assert_eq!(*scene.environment(), env);
+        assert_eq!(scene.environment().clone(), env);
     }
     #[test]
     fn neutral_has_no_lighting_work_and_sun_off_preserves_ambient() {
         let mut settings = EnvironmentSettings::default();
-        assert!(EnvironmentFrame::new(settings, Mat4::IDENTITY).is_none());
+        assert!(EnvironmentFrame::new(settings.clone(), Mat4::IDENTITY).is_none());
         settings.mode = EnvironmentMode::Scene;
         settings.sun.enabled = false;
-        let frame = EnvironmentFrame::new(settings, Mat4::IDENTITY).unwrap();
+        let frame = EnvironmentFrame::new(settings.clone(), Mat4::IDENTITY).unwrap();
         assert_eq!(frame.sun, Vec3::ZERO);
         assert!(frame.ambient.length() > 0.0);
         assert_ne!(frame.sky_color(Vec3::Y), frame.sky_color(-Vec3::Y));
@@ -253,10 +349,10 @@ mod tests {
         let mut settings = EnvironmentSettings::default();
         settings.mode = EnvironmentMode::Scene;
         settings.technology = LightingTechnology::OptimizedCurrent;
-        let mut improved = settings;
+        let mut improved = settings.clone();
         improved.technology = LightingTechnology::OptimizedImproved;
-        let current = EnvironmentFrame::new(settings, Mat4::IDENTITY).unwrap();
-        let refined = EnvironmentFrame::new(improved, Mat4::IDENTITY).unwrap();
+        let current = EnvironmentFrame::new(settings.clone(), Mat4::IDENTITY).unwrap();
+        let refined = EnvironmentFrame::new(improved.clone(), Mat4::IDENTITY).unwrap();
         // Legacy stays transparent to haze and halo no matter their values.
         let mut loud = settings;
         loud.sky.haze = 1.0;

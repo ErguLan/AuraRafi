@@ -9,10 +9,10 @@ use std::path::Path;
 
 use raf_ai::agent_runtime::AgentToolResult;
 use raf_core::agent_context::{
-    asset_inspect as core_asset_inspect, assets_catalog as core_assets_catalog,
-    assets_recommend as core_assets_recommend, display_name, display_path,
-    resolve_target as resolve_core_target, scene_check_overlaps as core_scene_check_overlaps,
-    scripts_catalog as core_scripts_catalog, world_bounds, AgentObservationResult,
+    asset_inspect as core_asset_inspect, assets_catalog as core_assets_catalog, display_name,
+    display_path, resolve_target as resolve_core_target,
+    scene_check_overlaps as core_scene_check_overlaps, scripts_catalog as core_scripts_catalog,
+    world_bounds, AgentObservationResult,
 };
 use raf_core::project::{Project, ProjectType};
 use raf_core::scene::graph::{Primitive, SceneGraph, SceneNode, SceneNodeId};
@@ -364,12 +364,17 @@ impl AgentObservationContext<'_> {
     }
 
     fn assets_recommend(&self, arguments: &Value) -> AgentToolResult {
-        observation_to_tool_result(core_assets_recommend(
+        let metadata = self
+            .project
+            .map(|p| raf_assets::recommendation::recommendation_metadata(&p.path, self.assets))
+            .unwrap_or_default();
+        observation_to_tool_result(raf_core::agent_context::assets_recommend_with_metadata(
             self.scene,
             self.assets,
             arguments,
             self.catalog_pending,
             self.catalog_error,
+            &metadata,
         ))
     }
 
@@ -790,6 +795,9 @@ fn parse_skill_index(source: &str) -> Vec<SkillIndexEntry> {
 
 fn builtin_skill_body(id: &str) -> Option<&'static str> {
     match id {
+        "raf-model-authoring" => Some(include_str!(
+            "../../raf_ai/agent_contract/skills/raf-model-authoring.md"
+        )),
         "raf-game-authoring" => Some(include_str!(
             "../../raf_ai/agent_contract/skills/raf-game-authoring.md"
         )),

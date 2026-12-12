@@ -1109,7 +1109,7 @@ mod tests {
             &[],
             [20, 20, 20, 255],
             Vec3::Y,
-            options,
+            options.clone(),
             false,
         );
         assert_eq!(without.stats.triangles_rendered, 0);

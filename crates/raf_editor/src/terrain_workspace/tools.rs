@@ -64,11 +64,12 @@ pub enum TerrainTool {
     Terrace,
     PaintLayer,
     Region,
+    Delete,
     Measure,
 }
 
 impl TerrainTool {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Select,
         Self::Raise,
         Self::Lower,
@@ -79,6 +80,7 @@ impl TerrainTool {
         Self::Terrace,
         Self::PaintLayer,
         Self::Region,
+        Self::Delete,
         Self::Measure,
     ];
 
@@ -94,6 +96,7 @@ impl TerrainTool {
             Self::Terrace => "terrace",
             Self::PaintLayer => "paint-layer",
             Self::Region => "region",
+            Self::Delete => "delete",
             Self::Measure => "measure",
         }
     }
@@ -111,6 +114,7 @@ impl TerrainTool {
             Self::Terrace => "terrain.tool.terrace",
             Self::PaintLayer => "terrain.tool.paint_layer",
             Self::Region => "terrain.tool.region",
+            Self::Delete => "terrain.tool.delete",
             Self::Measure => "terrain.tool.measure",
         }
     }
@@ -128,6 +132,7 @@ impl TerrainTool {
             Self::Terrace => "terrain.tool.desc.terrace",
             Self::PaintLayer => "terrain.tool.desc.paint_layer",
             Self::Region => "terrain.tool.desc.region",
+            Self::Delete => "terrain.tool.desc.delete",
             Self::Measure => "terrain.tool.desc.measure",
         }
     }
@@ -145,6 +150,7 @@ impl TerrainTool {
             Self::Terrace => "terrain.tool.terrace",
             Self::PaintLayer => "terrain.tool.paint_layer",
             Self::Region => "terrain.tool.region",
+            Self::Delete => "terrain.tool.delete",
             Self::Measure => "terrain.tool.measure",
         }
     }
@@ -162,6 +168,7 @@ impl TerrainTool {
             Self::Terrace => "editor.terrain.tool.terrace",
             Self::PaintLayer => "editor.terrain.tool.paint",
             Self::Region => "editor.terrain.tool.region",
+            Self::Delete => "editor.terrain.tool.delete",
             Self::Measure => "editor.terrain.tool.measure",
         }
     }
@@ -177,7 +184,7 @@ impl TerrainTool {
             | Self::Erosion
             | Self::Terrace => TerrainToolGroup::Sculpting,
             Self::PaintLayer => TerrainToolGroup::Surfacing,
-            Self::Region => TerrainToolGroup::Regions,
+            Self::Region | Self::Delete => TerrainToolGroup::Regions,
             Self::Measure => TerrainToolGroup::Analysis,
         }
     }
@@ -199,7 +206,8 @@ impl TerrainTool {
             | Self::Erosion
             | Self::Terrace
             | Self::PaintLayer
-            | Self::Region => TerrainToolAvailability::Ready,
+            | Self::Region
+            | Self::Delete => TerrainToolAvailability::Ready,
         }
     }
 
@@ -249,7 +257,7 @@ impl TerrainTool {
             Self::Erosion => Some("erode"),
             Self::Terrace => Some("terrace"),
             Self::PaintLayer => Some("paint_layer"),
-            Self::Select | Self::Region | Self::Measure => None,
+            Self::Select | Self::Region | Self::Delete | Self::Measure => None,
         }
     }
 

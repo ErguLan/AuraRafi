@@ -8,6 +8,7 @@ mod args;
 mod attach;
 pub(crate) mod commands;
 mod mcp;
+mod integration;
 mod output;
 #[cfg(test)]
 mod tests;

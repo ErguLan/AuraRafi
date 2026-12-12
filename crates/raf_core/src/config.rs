@@ -17,7 +17,9 @@ mod runtime;
 #[cfg(test)]
 mod tests;
 
-pub use editor::{Language, ScriptExecutionMode, ScriptLanguage, ScriptLanguageFlags, Theme};
+pub use editor::{
+    AgentTransitionStyle, Language, ScriptExecutionMode, ScriptLanguage, ScriptLanguageFlags, Theme,
+};
 pub use graphics::{RenderExecutionPolicy, RenderPreset, RenderQuality, ViewportRenderMode};
 pub use runtime::TargetPlatform;
 
@@ -99,6 +101,10 @@ fn default_agent_streaming_enabled() -> bool {
 
 fn default_agent_show_reasoning() -> bool {
     true
+}
+
+fn default_agent_transition_style() -> AgentTransitionStyle {
+    AgentTransitionStyle::Soft
 }
 
 fn default_ai_persist_credentials() -> bool {
@@ -374,6 +380,11 @@ pub struct EngineSettings {
     #[serde(default = "default_agent_streaming_enabled")]
     pub agent_streaming_enabled: bool,
 
+    /// One-shot entrance motion for the native Agent surface. Reduced motion
+    /// always resolves this to the immediate state.
+    #[serde(default = "default_agent_transition_style")]
+    pub agent_transition_style: AgentTransitionStyle,
+
     /// Maximum number of output tokens requested from the configured provider
     /// for each Agent response.
     #[serde(default = "default_agent_max_response_tokens")]
@@ -390,6 +401,12 @@ pub struct EngineSettings {
     /// User confirmation that the selected model supports image input.
     #[serde(default)]
     pub agent_vision_enabled: bool,
+    /// Zero delegates the image count to the selected model/provider.
+    #[serde(default)]
+    pub agent_max_image_attachments: u32,
+    /// Zero preserves the resolution of newly imported images.
+    #[serde(default)]
+    pub agent_attachment_image_edge: u32,
 
     /// Whether the native Agent should enforce `agent_max_tool_calls` for a
     /// single run. Disabled by default for large, iterative workflows.

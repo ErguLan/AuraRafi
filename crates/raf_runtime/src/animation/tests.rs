@@ -1,6 +1,69 @@
 use super::*;
 
 #[test]
+fn animation_blends_named_expressions_and_recovers_from_an_optional_impact() {
+    use raf_core::scene::{
+        mesh_asset::{MorphBinding, SkinBinding},
+        VariableValue,
+    };
+
+    let mut scene = SceneGraph::new();
+    let actor = scene.add_root("Actor");
+    let face = scene.add_child(actor, "Face");
+    let arm = scene.add_child(actor, "Arm");
+    let collider = scene.add_child(actor, "Physics");
+    let body = scene.get_mut(collider).unwrap();
+    body.collider.collider_type = ColliderType::Aabb;
+    let hit = PhysicsImpact {
+        body: body.uuid,
+        other: Uuid::new_v4(),
+        point: Vec3::ZERO,
+        normal: Vec3::X,
+        normal_impulse: 7.0,
+    };
+    scene.get_mut(face).unwrap().skin = Some(SkinBinding {
+        joints: vec![],
+        morphs: vec![MorphBinding {
+            name: "Smile".into(),
+            weight: 0.2,
+        }],
+    });
+    let rig = serde_json::from_value(serde_json::json!({"layers":[
+        {"name":"Smile and blink corrective","duration":1.0,"additive":true,
+         "pose_inputs":["smile","blink"],"mask":[["Face"]],"tracks":[
+            {"path":["Arm"],"channel":"position","keys":[{"time":0.0,"value":[10,0,0]}]},
+            {"path":["Face"],"channel":{"morph_weight":0},"keys":[{"time":0.0,"value":[0,0,0]},{"time":1.0,"value":[1,0,0]}]}
+         ]},
+        {"name":"Impact","duration":0.5,"fade_out":0.25,"additive":true,
+         "impact_pose":{"body_path":["Physics"],"minimum_impulse":2.0,"full_impulse":12.0},"tracks":[
+            {"path":["Face"],"channel":{"morph_weight":0},"keys":[{"time":0.0,"value":[1,0,0]}]}
+         ]}
+    ]})).unwrap();
+    let owner = scene.get_mut(actor).unwrap();
+    owner.animation = Some(rig);
+    owner.set_variable("smile", VariableValue::Number(0.5));
+    owner.set_variable("blink", VariableValue::Number(0.8));
+    let fingerprint = scene.render_fingerprint();
+    let mut playback = AnimationPlayback::prepare(&scene).unwrap();
+    let weight =
+        |scene: &SceneGraph| scene.get(face).unwrap().skin.as_ref().unwrap().morphs[0].weight;
+    playback.tick(&mut scene, 0.0, 0.0, &[], None);
+    assert!((weight(&scene) - 0.6).abs() < 1e-6);
+    assert_eq!(scene.get(arm).unwrap().position, Vec3::ZERO);
+    assert_ne!(scene.render_fingerprint(), fingerprint);
+    playback.tick(&mut scene, 0.01, 0.01, &[hit], None);
+    assert!((weight(&scene) - 1.1).abs() < 1e-6);
+    playback.tick(&mut scene, 0.51, 0.5, &[], None);
+    assert!((weight(&scene) - 0.6).abs() < 1e-6);
+    scene
+        .get_mut(actor)
+        .unwrap()
+        .set_variable("blink", VariableValue::Number(0.0));
+    playback.tick(&mut scene, 0.52, 0.01, &[], None);
+    assert!((weight(&scene) - 0.2).abs() < 1e-6);
+}
+
+#[test]
 fn animation_action_uses_an_available_variant_and_keeps_held_items() {
     let (mut scene, owner, head) = rig();
     let cup = scene.add_root("Cup");
@@ -69,6 +132,9 @@ fn animation_contact_does_not_cross_a_wall_on_the_first_step() {
         "pole":[0,1,0],"radius":0.03
     }]})).unwrap());
     let mut playback = AnimationPlayback::prepare(&scene).unwrap();
+    let mut preview = scene.clone();
+    playback.preview_contacts(&mut preview, actor);
+    assert!((0.46..0.471).contains(&preview.world_matrix(tip).w_axis.x));
     let mut physics = crate::physics::PhysicsWorld::prepare(&scene).unwrap();
     physics.step(&mut scene, 1.0 / 60.0).unwrap();
     playback.solve_contacts(&mut scene, &mut physics, -Vec3::Y);
@@ -480,4 +546,145 @@ fn animation_asset_links_resolve_the_current_file_for_each_play_snapshot() {
     std::fs::remove_file(root.join("assets").join(format!(".{path}.previous"))).unwrap();
     std::fs::remove_dir(root.join("assets")).unwrap();
     std::fs::remove_dir(root).unwrap();
+}
+
+#[test]
+fn animation_script_ik_keeps_both_hands_independent_and_matches_preview() {
+    use raf_script::backends::rhai_backend::{call_on_start, compile_source, create_engine};
+    use raf_script::host_api::{
+        AudioCommandQueue, InputSnapshot, ScriptContext, ScriptEventQueue, TimeInfo,
+    };
+    use raf_script::view::RuntimeViewState;
+    let mut scene = SceneGraph::new();
+    let actor = scene.add_root("Rig");
+    let mut contacts = Vec::new();
+    let hands = ["Left", "Right"].map(|name| {
+        let root = scene.add_child(actor, name);
+        let mid = scene.add_child(root, "Elbow");
+        let tip = scene.add_child(mid, "Hand");
+        scene.get_mut(mid).unwrap().position = Vec3::X;
+        scene.get_mut(tip).unwrap().position = Vec3::X;
+        contacts.push(serde_json::json!({
+            "chain":[[name],[name,"Elbow"],[name,"Elbow","Hand"]],
+            "goal":{"ground":{"above":0.1,"below":0.35,"minimum_alignment":0.5}},
+            "pole":[0,0,1],"radius":0.03,"weight":0
+        }));
+        tip
+    });
+    scene.get_mut(actor).unwrap().animation =
+        Some(serde_json::from_value(serde_json::json!({"layers":[],"contacts":contacts})).unwrap());
+    let target = scene.add_root("Glass");
+    scene.get_mut(target).unwrap().position = Vec3::new(1., 1., 0.);
+    let mut playback = AnimationPlayback::prepare(&scene).unwrap();
+    assert!(hands
+        .iter()
+        .all(|hand| playback.bone_nodes().iter().any(|(id, _)| id == hand)));
+    let engine = create_engine(100_000);
+    let run = |scene: &mut SceneGraph, code: &str| {
+        let script = compile_source(&engine, "ik.rhai", code).unwrap();
+        let mut ctx = ScriptContext {
+            scene,
+            view: &mut RuntimeViewState::default(),
+            input: &InputSnapshot::default(),
+            audio: &mut AudioCommandQueue::default(),
+            events: &mut ScriptEventQueue::default(),
+            time: TimeInfo::default(),
+            instance_id: 1,
+            owner: None,
+            behavior_source: None,
+            entity_limit: 100,
+            cancellation: None,
+            deadline: None,
+            navigation: None,
+        };
+        let errors = call_on_start(&engine, &script, &mut ctx).errors;
+        assert!(errors.is_empty(), "{errors:?}");
+    };
+    run(
+        &mut scene,
+        r#"fn on_start() {
+        let rig = get_node("Rig");
+        set_ik_goal(rig, "Left", get_node("Glass"), 1.0);
+        set_ik_goal(rig, 1, [1.0,-1.0,0.0], 0.5);
+    }"#,
+    );
+    assert_eq!(scene.world_matrix(hands[1]).w_axis.x, 2.);
+    let mut preview = scene.clone();
+    playback.preview_contacts(&mut preview, actor);
+    let mut without_physics = scene.clone();
+    playback.solve_unconstrained_contacts(&mut without_physics);
+    let mut physics = crate::physics::PhysicsWorld::prepare(&scene).unwrap();
+    physics.step(&mut scene, 1.0 / 60.0).unwrap();
+    playback.solve_contacts(&mut scene, &mut physics, -Vec3::Y);
+    for (id, goal) in hands
+        .into_iter()
+        .zip([Vec3::new(1., 1., 0.), Vec3::new(1.5, -0.5, 0.)])
+    {
+        for graph in [&scene, &preview, &without_physics] {
+            let point = graph.world_matrix(id).w_axis.truncate();
+            assert!(point.abs_diff_eq(goal, 0.001), "{point:?} != {goal:?}");
+        }
+    }
+    run(
+        &mut scene,
+        r#"fn on_start() { set_ik_goal(get_node("Rig"), 1, [0.0,0.0,0.0], 0.0); }"#,
+    );
+    assert_eq!(scene.get(actor).unwrap().ik_overrides.len(), 1);
+    scene.get_mut(target).unwrap().position = Vec3::new(0.5, 1., 0.);
+    playback.tick(&mut scene, 0.1, 1. / 60., &[], None);
+    playback.solve_unconstrained_contacts(&mut scene);
+    assert!(scene
+        .world_matrix(hands[0])
+        .w_axis
+        .truncate()
+        .abs_diff_eq(Vec3::new(0.5, 1., 0.), 0.001));
+    assert!(scene
+        .world_matrix(hands[1])
+        .w_axis
+        .truncate()
+        .abs_diff_eq(Vec3::X * 2., 0.001));
+    run(
+        &mut scene,
+        r#"fn on_start() { clear_ik_goal(get_node("Rig")); }"#,
+    );
+    assert!(scene.get(actor).unwrap().ik_overrides.is_empty());
+}
+
+#[test]
+fn animation_fabrik_reaches_inward_from_straight_chain_and_limits_reach() {
+    let mut scene = SceneGraph::new();
+    let owner = scene.add_root("Character");
+    let root = scene.add_child(owner, "Spine");
+    let mut joints = vec![root];
+    for name in ["A", "B", "C", "Tip"] {
+        let id = scene.add_child(*joints.last().unwrap(), name);
+        scene.get_mut(id).unwrap().position = Vec3::X;
+        joints.push(id);
+    }
+    let handle = scene.add_root("Handle");
+    let uuid = scene.get(handle).unwrap().uuid;
+    scene.get_mut(owner).unwrap().animation = Some(serde_json::from_value(serde_json::json!({
+        "layers":[], "contacts":[{
+            "chain":[["Spine"],["Spine","A"],["Spine","A","B"],["Spine","A","B","C"],["Spine","A","B","C","Tip"]],
+            "goal":{"target":{"entity":uuid,"offset":[0,0,0]}},"pole":[0,1,0],"radius":0.02
+        }]
+    })).unwrap());
+    let mut playback = AnimationPlayback::prepare(&scene).unwrap();
+    for goal in [Vec3::X * 2.5, Vec3::new(1., 1., 1.), Vec3::Y * 8.] {
+        scene.get_mut(handle).unwrap().position = goal;
+        playback.tick(&mut scene, 0.1, 1. / 60., &[], None);
+        playback.solve_unconstrained_contacts(&mut scene);
+        let points: Vec<_> = joints
+            .iter()
+            .map(|&id| scene.world_matrix(id).w_axis.truncate())
+            .collect();
+        assert!(
+            points[4].abs_diff_eq(goal.clamp_length_max(4.), 0.002),
+            "{points:?}"
+        );
+        assert!(points
+            .windows(2)
+            .all(|p| (p[0].distance(p[1]) - 1.).abs() < 0.001));
+        assert_eq!(points[0], Vec3::ZERO);
+    }
 }

@@ -10,9 +10,7 @@ use std::path::{Path, PathBuf};
 use raf_core::project::{Project, ProjectType};
 use raf_core::scene::SceneGraph;
 use raf_core::session::ProjectSessionRegistry;
-use raf_core::terrain::{
-    TerrainAssetRef, TerrainComponent, TerrainRegionComponent,
-};
+use raf_core::terrain::{TerrainAssetRef, TerrainComponent, TerrainRegionComponent};
 use uuid::Uuid;
 
 use crate::terrain::TerrainManifest;
@@ -73,9 +71,7 @@ pub fn scene_has_terrain(scene: &SceneGraph) -> bool {
 ///
 /// This is intentionally scene-only: callers decide when to persist the graph.
 pub fn seed_scene(project_root: &Path, scene: &mut SceneGraph) -> Result<SeededTerrain, String> {
-    let asset_path = project_root
-        .join("assets")
-        .join(DEFAULT_TERRAIN_REFERENCE);
+    let asset_path = project_root.join("assets").join(DEFAULT_TERRAIN_REFERENCE);
     if let Some(parent) = asset_path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
             format!(
@@ -99,9 +95,12 @@ pub fn seed_scene(project_root: &Path, scene: &mut SceneGraph) -> Result<SeededT
         .validate()
         .map_err(|error| format!("invalid default terrain manifest: {error}"))?;
     super::surface_palette::install_starter_surfaces(project_root)?;
-    manifest
-        .save_json(&asset_path)
-        .map_err(|error| format!("cannot write terrain asset '{}': {error}", asset_path.display()))?;
+    manifest.save_json(&asset_path).map_err(|error| {
+        format!(
+            "cannot write terrain asset '{}': {error}",
+            asset_path.display()
+        )
+    })?;
 
     let region = manifest
         .region(region_uuid)
@@ -167,7 +166,10 @@ mod tests {
             let texture = material.asset.base_color_texture.unwrap();
             assert!(root.join("assets").join(texture).is_file());
         }
-        let (_, root_node) = scene.iter().find(|(_, node)| node.terrain_root).expect("root");
+        let (_, root_node) = scene
+            .iter()
+            .find(|(_, node)| node.terrain_root)
+            .expect("root");
         assert!(root_node.locked);
         assert_eq!(root_node.name, DEFAULT_TERRAIN_ROOT_NAME);
         assert_eq!(root_node.position, glam::Vec3::new(-256.0, 0.0, -256.0));
@@ -210,7 +212,9 @@ mod tests {
                 .count(),
             1
         );
-        assert!(seed_project_terrain(&project).expect("second seed").is_none());
+        assert!(seed_project_terrain(&project)
+            .expect("second seed")
+            .is_none());
         std::fs::remove_dir_all(&parent).ok();
     }
 }

@@ -53,7 +53,11 @@ fn surface_inspector_exposes_render_controls() {
 fn terrain_inspector_exposes_attach_remove_and_json_commit() {
     let mut scene = SceneGraph::new();
     let part = scene.add_root_with_primitive("Ground", Primitive::Cube);
-    let section = terrain_section(StudioUiPalette::IndustrialDark, part, scene.get(part).unwrap());
+    let section = terrain_section(
+        StudioUiPalette::IndustrialDark,
+        part,
+        scene.get(part).unwrap(),
+    );
 
     let attach = find_node(&section, "inspector.terrain.attach").unwrap();
     assert!(matches!(
@@ -80,7 +84,11 @@ fn terrain_inspector_exposes_attach_remove_and_json_commit() {
     scene.get_mut(part).unwrap().terrain = Some(raf_core::terrain::TerrainComponent::new(
         raf_core::terrain::TerrainAssetRef::new("terrain/hills.rterrain"),
     ));
-    let section = terrain_section(StudioUiPalette::IndustrialDark, part, scene.get(part).unwrap());
+    let section = terrain_section(
+        StudioUiPalette::IndustrialDark,
+        part,
+        scene.get(part).unwrap(),
+    );
     assert!(
         find_node(&section, "inspector.metadata.app.terrain_asset").is_some(),
         "the attached asset path must be visible"
@@ -154,15 +162,14 @@ fn material_inspector_exposes_attach_remove_and_json_commit() {
     assert!(find_node(&section, "inspector.material.status").is_some());
     assert!(find_node(&section, "inspector.metadata.app.material_metallic").is_none());
 
-    scene.get_mut(part).unwrap().material =
-        Some(raf_core::scene::MaterialRef::inline(
-            raf_core::scene::MaterialAsset {
-                metallic: 0.75,
-                roughness: 0.15,
-                alpha_mode: raf_core::scene::MaterialAlphaMode::Mask,
-                ..raf_core::scene::MaterialAsset::default()
-            },
-        ));
+    scene.get_mut(part).unwrap().material = Some(raf_core::scene::MaterialRef::inline(
+        raf_core::scene::MaterialAsset {
+            metallic: 0.75,
+            roughness: 0.15,
+            alpha_mode: raf_core::scene::MaterialAlphaMode::Mask,
+            ..raf_core::scene::MaterialAsset::default()
+        },
+    ));
     let section = material_section(
         StudioUiPalette::IndustrialDark,
         part,
@@ -181,9 +188,11 @@ fn material_inspector_exposes_attach_remove_and_json_commit() {
     assert!(find_node(&section, "inspector.material.detach-document").is_some());
     assert!(find_node(&section, "inspector.material.texture.base_color.trigger").is_some());
     assert!(find_node(&section, "inspector.material.texture.occlusion.trigger").is_some());
-    let source =
-        find_node(&section, "inspector.metadata.app.material_source.value").unwrap();
-    assert_eq!(source.text_key.as_deref(), Some("app.material_source_inline"));
+    let source = find_node(&section, "inspector.metadata.app.material_source.value").unwrap();
+    assert_eq!(
+        source.text_key.as_deref(),
+        Some("app.material_source_inline")
+    );
 }
 
 #[test]
@@ -221,9 +230,19 @@ fn material_inspector_reports_document_source_and_document_picker() {
     );
 
     let source = find_node(&section, "inspector.metadata.app.material_source.value").unwrap();
-    assert_eq!(source.text_key.as_deref(), Some("app.material_source_document"));
-    let document = find_node(&section, "inspector.metadata.app.material_document_path.value").unwrap();
-    assert_eq!(document.text_value.as_deref(), Some("materials/steel.rafmat"));
+    assert_eq!(
+        source.text_key.as_deref(),
+        Some("app.material_source_document")
+    );
+    let document = find_node(
+        &section,
+        "inspector.metadata.app.material_document_path.value",
+    )
+    .unwrap();
+    assert_eq!(
+        document.text_value.as_deref(),
+        Some("materials/steel.rafmat")
+    );
     let metallic = find_node(&section, "inspector.metadata.app.material_metallic.value").unwrap();
     assert_eq!(metallic.text_value.as_deref(), Some("0.90"));
     assert!(find_node(
@@ -305,11 +324,7 @@ fn material_inspector_texture_slots_filter_images_and_show_embedded_provenance()
         Some(InspectorDropdown::MaterialBaseColor),
     );
 
-    assert!(find_node(
-        &section,
-        "inspector.material.texture.base_color.option."
-    )
-    .is_some());
+    assert!(find_node(&section, "inspector.material.texture.base_color.option.").is_some());
     assert!(find_node(
         &section,
         "inspector.material.texture.base_color.option.textures/wall.png"
@@ -335,16 +350,8 @@ fn material_inspector_texture_slots_filter_images_and_show_embedded_provenance()
     )
     .is_none());
     assert!(find_node(&section, "inspector.material.texture.embedded-hint").is_some());
-    assert!(find_node(
-        &section,
-        "inspector.material.texture.normal.trigger"
-    )
-    .is_some());
-    assert!(find_node(
-        &section,
-        "inspector.material.texture.emissive.trigger"
-    )
-    .is_some());
+    assert!(find_node(&section, "inspector.material.texture.normal.trigger").is_some());
+    assert!(find_node(&section, "inspector.material.texture.emissive.trigger").is_some());
 }
 
 #[test]
@@ -381,11 +388,7 @@ fn vehicle_inspector_removes_mass_json_and_shows_read_only_telemetry() {
         "inspector.metadata.runtime.vehicle_wheels_count"
     )
     .is_some());
-    assert!(find_node(
-        &surface.root,
-        "inspector.metadata.runtime.vehicle_velocity"
-    )
-    .is_some());
+    assert!(find_node(&surface.root, "inspector.metadata.runtime.vehicle_velocity").is_some());
     assert!(
         !vehicle_json.contains("\"mass\""),
         "duplicate mass in vehicle JSON: {vehicle_json}"

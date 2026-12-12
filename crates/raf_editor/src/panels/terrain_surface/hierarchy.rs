@@ -62,7 +62,11 @@ pub fn build_terrain_hierarchy(
         );
     }
     for entry in rows {
-        block = block.with_child(root_row(palette, entry, selected == Some(entry.node_id.as_str())));
+        block = block.with_child(root_row(
+            palette,
+            entry,
+            selected == Some(entry.node_id.as_str()),
+        ));
         for region in &entry.regions {
             block = block.with_child(region_row(palette, region));
         }
@@ -70,11 +74,7 @@ pub fn build_terrain_hierarchy(
     block
 }
 
-fn root_row(
-    palette: StudioUiPalette,
-    entry: &TerrainHierarchyRow,
-    selected: bool,
-) -> UiNode {
+fn root_row(palette: StudioUiPalette, entry: &TerrainHierarchyRow, selected: bool) -> UiNode {
     let tokens = palette.tokens();
     let mut line = UiNode::new(
         format!("terrain.hierarchy.root.{}", entry.node_id),
@@ -98,9 +98,17 @@ fn root_row(
         } else {
             [0, 0, 0, 0]
         },
-        border: if selected { tokens.accent } else { [0, 0, 0, 0] },
+        border: if selected {
+            tokens.accent
+        } else {
+            [0, 0, 0, 0]
+        },
         border_width: if selected { 1.0 } else { 0.0 },
-        text: if selected { tokens.text } else { tokens.text_muted },
+        text: if selected {
+            tokens.text
+        } else {
+            tokens.text_muted
+        },
         radius: 4.0,
         opacity: 1.0,
     })
@@ -212,4 +220,3 @@ fn region_row(palette: StudioUiPalette, region: &TerrainHierarchyRegion) -> UiNo
     }
     line
 }
-

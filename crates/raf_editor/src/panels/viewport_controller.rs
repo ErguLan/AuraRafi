@@ -9,13 +9,9 @@ use raf_core::config::EngineSettings;
 use raf_core::project::{EditorViewMode, GeometryDetailMode, ProjectSettings, TextureQualityMode};
 use raf_core::scene::vehicle::VehicleTelemetry;
 use raf_core::scene::{SceneGraph, SceneNodeId};
-use raf_core::{InputKey, InputOwner, InputRouter, InputSnapshot, PointerButton};
 use raf_core::terrain::ChunkCoord;
+use raf_core::{InputKey, InputOwner, InputRouter, InputSnapshot, PointerButton};
 use raf_player::terrain_frame::TerrainFrameCache;
-use raf_runtime::terrain::{RuntimeTerrainPageEdit, RuntimeTerrainSet, TerrainAssetRaycast};
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
-use std::time::{Duration, Instant};
 use raf_render::api_graphic_basic::command_list::{BasicLine, BasicScreenTriangle};
 use raf_render::api_graphic_basic::device::SceneFrameOutput;
 use raf_render::bridge::{
@@ -28,7 +24,11 @@ use raf_render::particles::ParticleRenderOptions;
 use raf_render::render_config::RenderConfig;
 use raf_render::scene_renderer::{RenderOptions, SceneRenderFrame, GRID_Y};
 use raf_render::WorldStreamConfig;
+use raf_runtime::terrain::{RuntimeTerrainPageEdit, RuntimeTerrainSet, TerrainAssetRaycast};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::building_mode::{self, Aabb};
 use crate::commands::game::GameViewportPort;
@@ -2669,7 +2669,10 @@ fn append_terrain_brush(
     viewport: [f32; 2],
 ) {
     let outer = cursor.outer_footprint();
-    let scale = [frame.width as f32 / viewport[0], frame.height as f32 / viewport[1]];
+    let scale = [
+        frame.width as f32 / viewport[0],
+        frame.height as f32 / viewport[1],
+    ];
     let project = |p: [f32; 2]| [p[0] * scale[0], p[1] * scale[1]];
     let (fill, edge) = if cursor.off_region {
         ([239, 164, 62, 55], [255, 205, 112, 255])
@@ -3166,8 +3169,7 @@ mod tests {
             let project = Self::new();
             let mut manifest =
                 raf_assets::terrain::TerrainManifest::load(&project.manifest_path).unwrap();
-            let builder =
-                raf_assets::terrain::TerrainPageBuilder::new(manifest.clone()).unwrap();
+            let builder = raf_assets::terrain::TerrainPageBuilder::new(manifest.clone()).unwrap();
             let chunks_dir = raf_assets::terrain::terrain_chunks_dir(&project.manifest_path);
             let side = manifest.chunks_per_side() as i32;
             for z in 0..side {
@@ -3215,9 +3217,7 @@ mod tests {
     fn scene_with_terrain_region(
         project: &TerrainPreviewProject,
     ) -> (SceneGraph, raf_core::scene::SceneNodeId) {
-        use raf_core::terrain::{
-            TerrainAssetRef, TerrainComponent, TerrainRegionComponent,
-        };
+        use raf_core::terrain::{TerrainAssetRef, TerrainComponent, TerrainRegionComponent};
 
         let mut scene = SceneGraph::default();
         let id = scene.add_root("Terrain");
@@ -3289,7 +3289,10 @@ mod tests {
                 .view_distance_m = 2048.0;
             preview.update(&scene, focus);
             let changed = cache.frame(&preview).map(|frame| frame.len()).unwrap_or(0);
-            assert_ne!(changed, first, "a reloaded terrain node must rebuild the frame");
+            assert_ne!(
+                changed, first,
+                "a reloaded terrain node must rebuild the frame"
+            );
             first
         };
         assert!(first_chunks > 0);
@@ -3307,9 +3310,7 @@ mod tests {
         }
         assert!(preview.has_nodes());
         assert!(
-            preview
-                .render_nodes()
-                .all(|node| node.page_count() == 0),
+            preview.render_nodes().all(|node| node.page_count() == 0),
             "an empty region must not stream procedural pages"
         );
         assert!(preview.height_at(32.0, 32.0).is_none());
@@ -3317,7 +3318,11 @@ mod tests {
         let frame = cache
             .frame(&preview)
             .expect("the terrain node exists even without pages");
-        assert_eq!(frame.len(), 0, "an empty region must not build chunk meshes");
+        assert_eq!(
+            frame.len(),
+            0,
+            "an empty region must not build chunk meshes"
+        );
     }
 
     #[test]
@@ -3327,7 +3332,9 @@ mod tests {
         let focus = Vec3::new(32.0, 0.0, 32.0);
         let mut controller = NativeGameViewportController::default();
         controller.set_project_asset_root(Some(&project.root));
-        controller.terrain_preview.prepare(&scene, &project.root, focus);
+        controller
+            .terrain_preview
+            .prepare(&scene, &project.root, focus);
         wait_for_render_pages(&mut controller.terrain_preview, &scene, focus, 1);
         assert!(
             controller

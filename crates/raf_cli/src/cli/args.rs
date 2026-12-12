@@ -282,11 +282,21 @@ fn parse_budget_u64(options: &Options, name: &str, current: Option<u64>) -> CliR
         .map(|value| value.or(current))
 }
 
+pub(super) fn cli_text(key:&str)->String {
+    let locale=std::env::var("RAF_LANG").or_else(|_|std::env::var("LANG")).unwrap_or_default();
+    let lang=[raf_core::Language::English,raf_core::Language::Spanish].into_iter()
+        .find(|l|locale.split(['_', '-', '.']).next().is_some_and(|v|v.eq_ignore_ascii_case(l.locale_id())))
+        .unwrap_or_default();
+    raf_core::i18n::t(key,lang)
+}
+
 pub(super) fn print_help() {
     println!(
         "{PROGRAM} - lightweight AuraRafi command and MCP surface\n\n\
 Usage:\n  raf doctor [--json]\n  raf editors [--json]                 list known projects and live editors\n  raf status [--project PATH] [--json]\n  raf attach [ACTION] [--project PATH]  PATH is optional when one editor is live\n  raf open PATH                   launch the editor and wait for its live endpoint\n  raf project create --name NAME [--parent PATH] [--type game|electronics] --confirm\n  raf project open PATH\n  raf project close [--confirm]\n  raf project info [PATH]\n  raf project path [PATH]               print the explicit or attached project root\n  raf capabilities [search QUERY]\n  raf session list [--project PATH]\n  raf session use ID|NAME [--confirm]\n  raf undo | raf redo\n  raf workspace describe [PATH]\n  raf command NAME [--params JSON|@FILE|-] [--params-file FILE|-] [--dry-run] [--confirm]\n  raf mcp serve [--attach PATH [--launch]]   no path: starts unattached; use raf_editors/raf_attach\n  raf serve [--project PATH]            JSONL command endpoint\n\nGlobal output: --json, --ndjson, --format human|json"
     );
+    println!("  raf mcp config --format json|toml|bundle|servers-json [--attach PATH] [--url URL] [--token-env NAME]  {}",cli_text("cli.mcp_config_help"));
+    println!("  raf mcp http [--attach PATH] [--port N] [--origin URL] [--token-env NAME]  {}",cli_text("cli.mcp_http_help"));
     println!("Project persistence: raf project save|checkpoint [--wait] --confirm");
     println!("Budgets: --budget JSON or --max-tool-calls N --max-milliseconds N --max-scene-operations N --max-scene-entities N --max-result-bytes N --budget-profile NAME");
     println!("Additional inspection: raf context [--project PATH]");

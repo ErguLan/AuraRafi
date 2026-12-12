@@ -80,6 +80,8 @@ impl<E: ParsedCommandExecutor> CommandEndpoint for CommandGateway<E> {
             || matches!(
                 name.as_str(),
                 "lighting.set" | "lighting.reset" | "lighting.bake"
+                    | "particles.generate" | "particles.update" | "particles.attach"
+                    | "material.create" | "material.assign" | "sprite.create" | "game.material"
             )
             || name.starts_with("terrain."))
             && !request.dry_run
@@ -93,6 +95,15 @@ impl<E: ParsedCommandExecutor> CommandEndpoint for CommandGateway<E> {
                 id,
                 "Confirmation required",
                 "World authoring requires confirm=true; use dry_run for preview.",
+            );
+            response.revision = self.ledger.revision();
+            return response;
+        }
+        if name == "particles.update" && !request.dry_run && request.expected_revision.is_none()
+            && !matches!(request.source, CommandSource::RafUi | CommandSource::Console)
+        {
+            let mut response = EngineCommandResponse::error(
+                id, "Revision required", "Set expected_revision before replacing a particle asset."
             );
             response.revision = self.ledger.revision();
             return response;
@@ -146,7 +157,7 @@ impl<E: ParsedCommandExecutor> CommandEndpoint for CommandGateway<E> {
                 return response;
             }
         };
-        let command = ParsedCommand {
+        let mut command = ParsedCommand {
             raw: format!("/{}", request.name),
             name: request.name.trim_start_matches('/').to_ascii_lowercase(),
             args,
@@ -154,6 +165,7 @@ impl<E: ParsedCommandExecutor> CommandEndpoint for CommandGateway<E> {
             structured_args: Some(structured_args),
         };
         if request.dry_run {
+            command.args.insert("dry_run".into(), "true".into());
             let started = Instant::now();
             let output = self.executor.preview_parsed(&command);
             let would_change = output.changed;
@@ -316,6 +328,12 @@ fn validate_execution_budget(
 
 fn requested_scene_entities(name: &str, params: &Value) -> usize {
     match name {
+        "particles.attach" => usize::from(params.get("target").is_none_or(Value::is_null)),
+        "sprite.create" => 1,
+        "game.material" => usize::from(matches!(
+            params.get("action").or_else(|| params.get("op")).and_then(Value::as_str),
+            Some("sprite" | "create_sprite" | "billboard")
+        )),
         "prefab.instantiate" => raf_core::scene::prefab::MAX_PREFAB_NODES,
         "assembly.revert" | "assembly.update" => raf_core::scene::prefab::MAX_PREFAB_NODES,
         "game.camera" => {
@@ -325,8 +343,12 @@ fn requested_scene_entities(name: &str, params: &Value) -> usize {
         | "scene.create_group" => 1,
         "terrain.root.create" => 2,
         "terrain.region.create" | "terrain.region.duplicate" | "terrain.region.split" => 1,
-        "terrain.region.merge" | "terrain.region.resize" | "terrain.region.move"
-        | "terrain.region.remove" | "terrain.root.remove" | "terrain.root.update"
+        "terrain.region.merge"
+        | "terrain.region.resize"
+        | "terrain.region.move"
+        | "terrain.region.remove"
+        | "terrain.root.remove"
+        | "terrain.root.update"
         | "terrain.region.update" => 0,
         "game.duplicate"
         | "scene.duplicate"
@@ -618,6 +640,19 @@ mod tests {
                 "scale": [2, 1, 1]
             }))
         );
+    }
+
+    #[test]
+    fn particle_overwrite_requires_revision_and_attachment_counts_only_new_entities() {
+        let mut gateway = CommandGateway::new(SceneCountingRecording { executed: false });
+        let mut request = EngineCommandRequest::new(
+            "particles.update", serde_json::json!({}), CommandSource::Agent,
+        );
+        request.confirm = true;
+        assert_eq!(gateway.execute(request).title, "Revision required");
+        assert!(!gateway.executor.executed);
+        assert_eq!(requested_scene_entities("particles.attach", &serde_json::json!({})), 1);
+        assert_eq!(requested_scene_entities("particles.attach", &serde_json::json!({"target":"Torch"})), 0);
     }
 
     #[test]

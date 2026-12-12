@@ -159,6 +159,11 @@ pub struct NativeEditorApplication {
     pending_editor_project: Option<std::path::PathBuf>,
     pending_editor_document: Option<SessionId>,
     editor_project_error: Option<String>,
+    /// A Hub-created project waiting for its Agent workspace to load before
+    /// the first Build prompt is queued.
+    pending_agent_build: Option<studio::PendingAgentBuild>,
+    /// User-visible reason shown once the fallback editor project is mounted.
+    pending_agent_build_notice: Option<(std::path::PathBuf, String)>,
     pending_agents_open: bool,
     pending_lab_open: Option<&'static str>,
     last_live_agent_poll: Instant,
@@ -242,6 +247,8 @@ impl Default for NativeEditorApplication {
             pending_editor_project: None,
             pending_editor_document: None,
             editor_project_error: None,
+            pending_agent_build: None,
+            pending_agent_build_notice: None,
             pending_agents_open: false,
             pending_lab_open: None,
             last_live_agent_poll: Instant::now(),

@@ -110,6 +110,15 @@ impl Drop for AgentHistoryWriter {
 }
 
 /// A saved Agent conversation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentPrompt {
+    pub text: String,
+    pub images: Vec<crate::chat_media::ChatImage>,
+    pub selection: Option<serde_json::Value>,
+    pub mode: raf_core::ai::AgentMode,
+    pub steer: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentSession {
     /// Stable session id (UUID v4 as string).
@@ -133,6 +142,16 @@ pub struct AgentSession {
     pub draft: String,
     #[serde(default)]
     pub draft_images: Vec<crate::chat_media::ChatImage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_mode: Option<raf_core::ai::AgentMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_selection: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued_prompts: Vec<AgentPrompt>,
+    #[serde(default)]
+    pub queue_paused: bool,
+    #[serde(default)]
+    pub build_contract: raf_core::agent_contract::BuildContractState,
 }
 
 impl AgentSession {
@@ -148,6 +167,11 @@ impl AgentSession {
             saved_revision: None,
             draft: String::new(),
             draft_images: Vec::new(),
+            draft_mode: None,
+            draft_selection: None,
+            queued_prompts: Vec::new(),
+            queue_paused: false,
+            build_contract: Default::default(),
         }
     }
 

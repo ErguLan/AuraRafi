@@ -741,8 +741,8 @@ fn overlay(vertex: Vertex) -> Paint {
     if vertex.raster_kind == 3u {
         return Paint(vec4<f32>(vertex.position, 1.0), vertex.uv, vertex.rgba,
             sky_ray(vertex.position.xy), vertex.model_x, vertex.model_y, vertex.model_z,
-            vertex.model_w, vertex.tint, vec3<f32>(0.0), vec3<f32>(0.0), vertex.uv1, 0u, 0u,
-            vec4<f32>(0.0));
+            vertex.model_w, vertex.tint, vertex.normal, vec3<f32>(0.0), vertex.uv1, 0u, 0u,
+            vertex.layers);
     }
     if vertex.raster_kind != 0u {
         return world_line(vertex);
@@ -861,6 +861,12 @@ fn shade_sky_linear(input: Paint) -> vec3<f32> {
         if frame.lighting.y > 0.5 { disk = smoothstep(0.0, 1.0, disk); }
         color = mix(color, frame.light_color.xyz, disk);
     }
+    let moon = input.layers;
+    if input.normal.y > 0.0 && moon.w < 1.0 && dot(moon.rgb, moon.rgb) > 0.0 {
+        var amount = clamp((dot(ray, input.normal) - moon.w) / max(1.0 - moon.w, 0.0000001), 0.0, 1.0);
+        if frame.lighting.y > 0.5 { amount = smoothstep(0.0, 1.0, amount); }
+        color = mix(color, moon.rgb, amount);
+    }
     return color;
 }
 
@@ -899,6 +905,40 @@ fn shade_material(input: Paint) -> vec4<f32> {
 fn shade_material_with_visibility(input: Paint, sun_visibility: f32) -> vec4<f32> {
     let linear = shade_material_linear(input, sun_visibility);
     return vec4<f32>(linear_to_srgb(expose_scene(linear.rgb)), linear.a);
+}
+
+/// Packed highlight term for non-terrain material rows. The terrain vec4
+/// carries color in xyz and a bit-packed word in w: mode in bits 0..2,
+/// intensity in bits 2..18 (0..=8) and pulse speed in bits 18..32
+/// (0..=16 cycles/s). Mode 1 is an emissive pulse, mode 2 a fresnel rim.
+/// Mode 3 (Hull) has no expanded-backface pass in the current pipeline, so
+/// it evaluates a rim term with a soft pulse instead of a second draw; see
+/// the material data core. The pulse phase reads frame.light_counts.y,
+/// the frame time uniform, so animation never enters the material row.
+fn highlight_addition(material: Material, texture_flags: u32, n: vec3<f32>, view: vec3<f32>) -> vec3<f32> {
+    if (texture_flags & 256u) != 0u {
+        return vec3<f32>(0.0);
+    }
+    let packed = bitcast<u32>(material.terrain.w);
+    let mode = packed & 3u;
+    if mode == 0u {
+        return vec3<f32>(0.0);
+    }
+    let intensity = f32((packed >> 2u) & 65535u) / 65535.0 * 8.0;
+    let pulse_speed = f32(packed >> 18u) / 16383.0 * 16.0;
+    let time = frame.light_counts.y;
+    let color = material.terrain.xyz;
+    if mode == 1u {
+        let pulse = 0.5 + 0.5 * sin(time * pulse_speed * 6.2831853);
+        return color * intensity * pulse;
+    }
+    let ndv = clamp(dot(n, view), 0.0, 1.0);
+    let rim = pow(1.0 - ndv, 3.0);
+    if mode == 2u {
+        return color * intensity * rim;
+    }
+    let pulse = 0.75 + 0.25 * sin(time * pulse_speed * 6.2831853);
+    return color * intensity * (rim * pulse + 0.15 * pulse);
 }
 
 /// Linear-radiance material shading for the HDR scene pass. Exposure and the
@@ -1016,6 +1056,7 @@ fn shade_material_linear(input: Paint, sun_visibility: f32) -> vec4<f32> {
             (pow(max(dot(n, half_vector), 0.0), shininess) * specular_strength);
         color = diffuse + specular + emissive;
     }
+    color += highlight_addition(material, texture_flags, n, view);
     let exposed = color;
     // Opaque and Mask ignore the sampled alpha after the discard test. Blend
     // keeps straight alpha and relies on the transparent pipeline state.

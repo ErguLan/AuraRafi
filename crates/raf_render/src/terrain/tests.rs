@@ -21,7 +21,7 @@ use crate::math::frustum::Frustum;
 use crate::scene_renderer::{FrameStats, RenderOptions, SceneRenderFrame, SceneRenderer};
 use crate::terrain::{
     build_chunk_mesh, chunk_capacity, resolve_layer_materials, TerrainAsset, TerrainChunkPage,
-    TerrainRoad, TerrainRenderFrame, TERRAIN_ROAD_UV_TILE_M, TERRAIN_SKIRT_HEIGHT_FRACTION,
+    TerrainRenderFrame, TerrainRoad, TERRAIN_ROAD_UV_TILE_M, TERRAIN_SKIRT_HEIGHT_FRACTION,
     TERRAIN_SKIRT_MIN_DROP_M,
 };
 
@@ -91,13 +91,7 @@ fn make_page(
 }
 
 fn flat_page(lod: u8, height_m: f32) -> TerrainHeightPage {
-    make_page(
-        ChunkCoord::new(0, 0),
-        lod,
-        0.0,
-        64.0,
-        move |_, _| height_m,
-    )
+    make_page(ChunkCoord::new(0, 0), lod, 0.0, 64.0, move |_, _| height_m)
 }
 
 fn asset(node: Uuid, layers: Vec<TerrainLayerDef>) -> TerrainAsset {
@@ -184,7 +178,10 @@ fn terrain_chunk_skirts_extend_the_aabb() {
     let low = flat_page(0, 10.0);
     let built = build_chunk_mesh(&asset, &low, None).expect("low chunk mesh");
     let top_vertices = low.samples as usize * low.samples as usize;
-    assert_eq!(built.mesh.vertices.len(), top_vertices + (low.samples as usize) * 4);
+    assert_eq!(
+        built.mesh.vertices.len(),
+        top_vertices + (low.samples as usize) * 4
+    );
     let drop = (10.0f32 * TERRAIN_SKIRT_HEIGHT_FRACTION).max(TERRAIN_SKIRT_MIN_DROP_M);
     assert!((built.local_bounds.min[1] - (10.0 - drop)).abs() < 0.02);
     assert!((built.local_bounds.max[1] - 10.0).abs() < 0.02);
@@ -221,15 +218,17 @@ fn terrain_vertex_colors_blend_layer_previews() {
         max_height_m: 64.0,
         feather: 0.0,
     }];
-    let layer_page = TerrainLayerPage::from_height_page(&page, &layers, &rules)
-        .expect("layer page");
+    let layer_page =
+        TerrainLayerPage::from_height_page(&page, &layers, &rules).expect("layer page");
     let built = build_chunk_mesh(&asset, &page, Some(&layer_page)).expect("chunk mesh");
     let expected = [0usize, 1, 2, 3].map(|channel| {
-        (preview(layers[0].preview_color)[channel]
-            + preview(layers[1].preview_color)[channel])
+        (preview(layers[0].preview_color)[channel] + preview(layers[1].preview_color)[channel])
             * 0.5
     });
-    assert_eq!(built.mesh.colors.as_ref().unwrap().len(), built.mesh.vertices.len());
+    assert_eq!(
+        built.mesh.colors.as_ref().unwrap().len(),
+        built.mesh.vertices.len()
+    );
     let actual = built.mesh.colors.as_ref().unwrap()[0];
     for channel in [0usize, 1, 2, 3] {
         assert!(
@@ -285,10 +284,16 @@ fn terrain_frame_sorts_and_culls_chunks_against_world_aabbs() {
 
     let mut replacement = TerrainRenderFrame::builder(&asset);
     replacement
-        .push_page(&make_page(ChunkCoord::new(0, 0), 0, 0.0, 64.0, |_, _| 0.0), None)
+        .push_page(
+            &make_page(ChunkCoord::new(0, 0), 0, 0.0, 64.0, |_, _| 0.0),
+            None,
+        )
         .expect("first page");
     replacement
-        .push_page(&make_page(ChunkCoord::new(0, 0), 1, 0.0, 64.0, |_, _| 0.0), None)
+        .push_page(
+            &make_page(ChunkCoord::new(0, 0), 1, 0.0, 64.0, |_, _| 0.0),
+            None,
+        )
         .expect("replacement page");
     let replacement = replacement.build();
     assert_eq!(replacement.len(), 1, "a newer LOD replaces the chunk entry");
@@ -309,11 +314,8 @@ fn terrain_frame_applies_the_node_transform() {
         Vec::new(),
     );
     let page = make_page(ChunkCoord::new(0, 0), 0, 0.0, 64.0, |_, _| 0.0);
-    let frame = TerrainRenderFrame::from_pages(
-        &asset,
-        &[TerrainChunkPage::new(&page, None)],
-    )
-    .expect("terrain frame");
+    let frame = TerrainRenderFrame::from_pages(&asset, &[TerrainChunkPage::new(&page, None)])
+        .expect("terrain frame");
     let entry = &frame.chunks()[0];
     assert_eq!(entry.model, transform);
     assert!((entry.world_origin[0] - 10.0).abs() < 1e-4);
@@ -412,7 +414,7 @@ fn terrain_nodes_without_a_frame_emit_no_terrain_jobs() {
         &[],
         [20, 20, 20, 255],
         Vec3::Y,
-        options,
+        options.clone(),
         None,
     );
     assert!(
@@ -501,12 +503,12 @@ fn terrain_visible_node_emits_one_opaque_white_chunk_job() {
     assert_eq!(material, None);
     assert_eq!(texture_id, None);
     assert_eq!(color, [255, 255, 255, 255]);
-    let mesh = built.commands.mesh(mesh_id).expect("registered terrain mesh");
+    let mesh = built
+        .commands
+        .mesh(mesh_id)
+        .expect("registered terrain mesh");
     assert!(mesh.has_vertex_colors());
-    assert_eq!(
-        mesh.indices.len() / 3,
-        frame.total_triangles() as usize
-    );
+    assert_eq!(mesh.indices.len() / 3, frame.total_triangles() as usize);
     assert_eq!(built.stats.triangles_rendered, frame.total_triangles());
 }
 
@@ -564,7 +566,7 @@ fn terrain_pass_preserves_material_v2_meshes() {
         &[],
         [20, 20, 20, 255],
         Vec3::Y,
-        options,
+        options.clone(),
         None,
     );
     let with_terrain = renderer.build_frame_with_terrain(
@@ -722,11 +724,11 @@ fn terrain_slot_geometry_updates_keep_the_retained_structure_hash() {
 
 #[test]
 fn terrain_mesh_slot_patch_updates_geometry_without_a_packet_rebuild() {
+    use raf_agb::product::FrameUniforms;
     use raf_agb::product::{
         Command, Material, MeshSlot, MeshSlotPatch, PacketKey, Pipeline, ProductDevice,
         ProductPacket,
     };
-    use raf_agb::product::FrameUniforms;
     use raf_agb::{AdapterInfo, Backend, Frame, FrameMetrics, FramePlan, Instance};
 
     struct SlotRecorder {
@@ -754,12 +756,7 @@ fn terrain_mesh_slot_patch_updates_geometry_without_a_packet_rebuild() {
         fn upload(&mut self, _: &raf_agb::Workload) -> raf_agb::Result<u32> {
             Ok(0)
         }
-        fn draw(
-            &mut self,
-            _: &u32,
-            _: &FramePlan,
-            _: &Frame,
-        ) -> raf_agb::Result<FrameMetrics> {
+        fn draw(&mut self, _: &u32, _: &FramePlan, _: &Frame) -> raf_agb::Result<FrameMetrics> {
             Ok(FrameMetrics::default())
         }
         fn wait(&mut self) -> raf_agb::Result<()> {
@@ -793,7 +790,9 @@ fn terrain_mesh_slot_patch_updates_geometry_without_a_packet_rebuild() {
         raf_agb::capabilities::GraphicsMemoryBudget::potato(),
     )
     .unwrap();
-    device.configure([64, 64], raf_agb::Output::Capture).unwrap();
+    device
+        .configure([64, 64], raf_agb::Output::Capture)
+        .unwrap();
     let packet = ProductPacket {
         mesh_slots: vec![MeshSlot {
             key: 7,
@@ -828,7 +827,9 @@ fn terrain_mesh_slot_patch_updates_geometry_without_a_packet_rebuild() {
         )
         .unwrap_or_else(|error| panic!("slot patch failed: {error:?}"));
     assert_eq!(
-        device.prepare(key, 1, || panic!("slot updates must keep the packet")).unwrap(),
+        device
+            .prepare(key, 1, || panic!("slot updates must keep the packet"))
+            .unwrap(),
         handle
     );
     let metrics = device.draw(handle, &FrameUniforms::default()).unwrap();
@@ -942,8 +943,8 @@ fn terrain_layer_weights_are_normalized_and_bounded_to_four_layers() {
     // keeps the vertex-color preview path.
     let wide_layers: Vec<TerrainLayerDef> = (0..5).map(layer).collect();
     let wide_asset = asset(node, wide_layers.clone());
-    let wide_page = TerrainLayerPage::from_height_page(&page, &wide_layers, &[])
-        .expect("wide layer page");
+    let wide_page =
+        TerrainLayerPage::from_height_page(&page, &wide_layers, &[]).expect("wide layer page");
     let wide = build_chunk_mesh(&wide_asset, &page, Some(&wide_page)).expect("wide chunk mesh");
     assert!(!wide.has_layer_weights);
     assert!(wide.mesh.layer_weights.is_none());
@@ -1025,10 +1026,8 @@ fn terrain_road_ribbon_adds_arc_length_uvs_and_flat_weights() {
     let layers = vec![layer(0)];
     let asset = asset(node, layers.clone()).with_roads(vec![straight_road()]);
     let page = flat_page(0, 0.0);
-    let layer_page = TerrainLayerPage::from_height_page(&page, &layers, &[])
-        .expect("layer page");
-    let built = build_chunk_mesh(&asset, &page, Some(&layer_page))
-        .expect("chunk mesh with road");
+    let layer_page = TerrainLayerPage::from_height_page(&page, &layers, &[]).expect("layer page");
+    let built = build_chunk_mesh(&asset, &page, Some(&layer_page)).expect("chunk mesh with road");
     assert!(built.road_quads > 0, "the road must reach the chunk mesh");
     let surface = page.samples as usize * page.samples as usize;
     let road_start = surface + page.samples as usize * 4;
@@ -1066,13 +1065,11 @@ fn terrain_road_ribbon_adds_arc_length_uvs_and_flat_weights() {
     // The final quad is a road quad; both triangles must wind +Y.
     let offset = built.mesh.indices.len() - 6;
     assert!(triangle_normal(&built.mesh.vertices, &built.mesh.indices, offset).y > 0.9);
-    assert!(
-        built
-            .mesh
-            .indices
-            .iter()
-            .all(|index| (*index as usize) < built.mesh.vertices.len())
-    );
+    assert!(built
+        .mesh
+        .indices
+        .iter()
+        .all(|index| (*index as usize) < built.mesh.vertices.len()));
 }
 
 #[test]
@@ -1094,7 +1091,10 @@ fn terrain_road_junctions_skip_interior_quads_and_warn() {
     let page = flat_page(0, 0.0);
     let built = build_chunk_mesh(&asset, &page, None).expect("junction chunk mesh");
     assert!(
-        built.warnings.iter().any(|warning| warning.contains("junction")),
+        built
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("junction")),
         "skipped junction quads must be reported: {:?}",
         built.warnings
     );
@@ -1104,8 +1104,7 @@ fn terrain_road_junctions_skip_interior_quads_and_warn() {
 #[test]
 fn terrain_slot_capacity_covers_every_lod_with_the_road_budget() {
     let node = Uuid::new_v4();
-    let asset = asset(node, vec![layer(0)])
-        .with_roads(vec![straight_road(), crossing_road()]);
+    let asset = asset(node, vec![layer(0)]).with_roads(vec![straight_road(), crossing_road()]);
     for lod in 0..=3u8 {
         let page = flat_page(lod, 2.0);
         let built = build_chunk_mesh(&asset, &page, None).expect("chunk mesh");
@@ -1127,7 +1126,7 @@ fn terrain_slot_capacity_covers_every_lod_with_the_road_budget() {
 
 fn terrain_shadow_scene(node: Uuid) -> (SceneGraph, raf_core::scene::SceneNodeId) {
     let (mut scene, id) = terrain_scene(node);
-    let mut environment = *scene.environment();
+    let mut environment = scene.environment().clone();
     environment.mode = raf_core::environment::EnvironmentMode::Scene;
     environment.shadows.enabled = true;
     environment.sun.enabled = true;
@@ -1165,7 +1164,7 @@ fn terrain_lod0_chunks_join_shadows_only_when_the_node_allows_it() {
         &[],
         [20, 20, 20, 255],
         Vec3::Y,
-        options,
+        options.clone(),
         None,
         Some(&frame),
     );
@@ -1181,7 +1180,7 @@ fn terrain_lod0_chunks_join_shadows_only_when_the_node_allows_it() {
         &[],
         [20, 20, 20, 255],
         Vec3::Y,
-        options,
+        options.clone(),
         None,
         Some(&frame),
     );
@@ -1193,9 +1192,8 @@ fn terrain_lod0_chunks_join_shadows_only_when_the_node_allows_it() {
     scene.get_mut(id).expect("terrain node").casts_shadows = true;
     let asset = asset(node, vec![layer(0)]);
     let lod1 = flat_page(1, 2.0);
-    let only_lod1 =
-        TerrainRenderFrame::from_pages(&asset, &[TerrainChunkPage::new(&lod1, None)])
-            .expect("lod1 frame");
+    let only_lod1 = TerrainRenderFrame::from_pages(&asset, &[TerrainChunkPage::new(&lod1, None)])
+        .expect("lod1 frame");
     let built_lod1 = renderer.build_frame_with_terrain(
         &scene,
         &camera,
@@ -1220,9 +1218,8 @@ fn terrain_slots_predeclare_81_entries_and_patch_without_a_rebuild() {
     let (scene, _) = terrain_scene(node);
     let asset = asset(node, vec![layer(0)]);
     let page = flat_page(0, 2.0);
-    let with_chunk =
-        TerrainRenderFrame::from_pages(&asset, &[TerrainChunkPage::new(&page, None)])
-            .expect("resident frame");
+    let with_chunk = TerrainRenderFrame::from_pages(&asset, &[TerrainChunkPage::new(&page, None)])
+        .expect("resident frame");
     let empty = TerrainRenderFrame::builder(&asset).build();
     let camera = terrain_camera();
     let options = RenderOptions {
@@ -1239,7 +1236,7 @@ fn terrain_slots_predeclare_81_entries_and_patch_without_a_rebuild() {
         &[],
         [20, 20, 20, 255],
         Vec3::Y,
-        options,
+        options.clone(),
         None,
         Some(&with_chunk),
     );
@@ -1277,7 +1274,10 @@ fn terrain_slots_predeclare_81_entries_and_patch_without_a_rebuild() {
         unloaded.commands.structure_hash(),
         "a chunk unload must not change packet topology:\n{first_diff}"
     );
-    assert_ne!(loaded.commands.content_hash(), unloaded.commands.content_hash());
+    assert_ne!(
+        loaded.commands.content_hash(),
+        unloaded.commands.content_hash()
+    );
 
     let mut builder = ProductFrameBuilder::new(raf_agb::product::PacketKey(31));
     builder.append_scene(&loaded, 1).expect("product packet");
@@ -1312,7 +1312,8 @@ fn terrain_slot_patch_rejects_geometry_above_its_declared_capacity() {
     commands.clear([0, 0, 0, 255]);
     commands.set_pipeline(BasicPipelineKind::PbrLit);
     commands.declare_mesh_slot(11, 3, 3);
-    let mesh_id = commands.register_slot_mesh(11, Arc::new(BasicMesh::new(vertices, vec![0, 1, 2])));
+    let mesh_id =
+        commands.register_slot_mesh(11, Arc::new(BasicMesh::new(vertices, vec![0, 1, 2])));
     commands.draw_mesh_slot(mesh_id, Mat4::IDENTITY, [255; 4], None, 11);
     let frame = SceneRenderFrame {
         commands,
@@ -1376,13 +1377,12 @@ fn terrain_layer_material_encodes_textures_tiling_and_baked_slot() {
     ];
     let ids = layer_names.map(|name| commands.register_texture(layer_texture(name)));
     commands.set_terrain_layers(ids.map(Some));
-    let material = commands.register_material(
-        crate::api_graphic_basic::mesh_material::MeshMaterial {
+    let material =
+        commands.register_material(crate::api_graphic_basic::mesh_material::MeshMaterial {
             terrain_layers: true,
             terrain_tiling: [2.0, 4.0, 8.0, 16.0],
             ..Default::default()
-        },
-    );
+        });
     let mesh_id = commands.register_slot_mesh(21, mesh);
     let index = commands.next_command_index();
     commands.draw_mesh_slot(mesh_id, Mat4::IDENTITY, [255; 4], Some(material), 21);
@@ -1397,7 +1397,9 @@ fn terrain_layer_material_encodes_textures_tiling_and_baked_slot() {
         stats: FrameStats::default(),
     };
     let mut builder = ProductFrameBuilder::new(raf_agb::product::PacketKey(33));
-    builder.append_scene(&frame, 1).expect("terrain layer packet");
+    builder
+        .append_scene(&frame, 1)
+        .expect("terrain layer packet");
     let packet = builder.packet();
     assert!(packet.terrain_layers.is_some());
     let material = packet

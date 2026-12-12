@@ -5,10 +5,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
+mod cycle;
 mod presets;
 mod wind;
-pub use wind::{WindSettings, MAX_WIND_AREA_M2, MAX_WIND_GUST_HZ, MAX_WIND_SPEED_MPS};
+pub use cycle::{
+    clock_elevation_at_hour, default_cycle_phases, night_factor, parse_phase_path,
+    phase_field_value, CycleSettings, PhaseFieldDef, PhaseInfo, ResolvedSky, SkyPhase,
+    PHASE_FIELDS,
+};
 pub use presets::{environment_presets, EnvironmentPreset};
+pub use wind::{WindSettings, MAX_WIND_AREA_M2, MAX_WIND_GUST_HZ, MAX_WIND_SPEED_MPS};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -97,6 +103,9 @@ pub struct SkySettings {
     pub stars_enabled: bool,
     pub stars_density: f32,
     pub stars_intensity: f32,
+    /// Waste no stars by day: brightness scales with the night factor
+    /// derived from the Sun elevation when this toggle is on.
+    pub stars_link_night: bool,
 }
 impl Default for SkySettings {
     fn default() -> Self {
@@ -110,6 +119,7 @@ impl Default for SkySettings {
             stars_enabled: false,
             stars_density: 0.35,
             stars_intensity: 2.0,
+            stars_link_night: false,
         }
     }
 }
@@ -156,7 +166,7 @@ impl Default for ShadowSettings {
         }
     }
 }
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EnvironmentSettings {
     pub version: u32,
@@ -170,6 +180,7 @@ pub struct EnvironmentSettings {
     pub clock: EnvironmentClock,
     pub shadows: ShadowSettings,
     pub wind: WindSettings,
+    pub cycle: CycleSettings,
 }
 impl Default for EnvironmentSettings {
     fn default() -> Self {
@@ -185,6 +196,7 @@ impl Default for EnvironmentSettings {
             clock: Default::default(),
             shadows: Default::default(),
             wind: WindSettings::default(),
+            cycle: CycleSettings::default(),
         }
     }
 }
@@ -549,6 +561,56 @@ pub const ENVIRONMENT_PROPERTIES: &[EnvironmentProperty] = &[
             step: 1.0,
         },
     },
+    EnvironmentProperty {
+        path: "cycle.enabled",
+        label: "lighting.cycle_enabled",
+        kind: Bool,
+    },
+    EnvironmentProperty {
+        path: "cycle.moon_enabled",
+        label: "lighting.moon_enabled",
+        kind: Bool,
+    },
+    EnvironmentProperty {
+        path: "cycle.moon_color",
+        label: "lighting.moon_color",
+        kind: Color,
+    },
+    EnvironmentProperty {
+        path: "cycle.moon_intensity",
+        label: "lighting.moon_intensity",
+        kind: Number {
+            min: 0.0,
+            max: 4.0,
+            display_scale: 1.0,
+            step: 0.05,
+        },
+    },
+    EnvironmentProperty {
+        path: "cycle.moon_size_deg",
+        label: "lighting.moon_size",
+        kind: Number {
+            min: 0.0,
+            max: 10.0,
+            display_scale: 1.0,
+            step: 0.05,
+        },
+    },
+    EnvironmentProperty {
+        path: "cycle.moon_tilt_deg",
+        label: "lighting.moon_tilt",
+        kind: Number {
+            min: -90.0,
+            max: 90.0,
+            display_scale: 1.0,
+            step: 1.0,
+        },
+    },
+    EnvironmentProperty {
+        path: "sky.stars_link_night",
+        label: "lighting.cycle_stars_link_night",
+        kind: Bool,
+    },
 ];
 
 pub fn environment_property(path: &str) -> Result<&'static EnvironmentProperty, String> {
@@ -556,6 +618,13 @@ pub fn environment_property(path: &str) -> Result<&'static EnvironmentProperty, 
         .iter()
         .find(|p| p.path == path)
         .ok_or_else(|| format!("Unknown environment property: {path}"))
+}
+/// Metadata for a UI field, including indexed phase controls.
+pub fn environment_field(path: &str) -> Result<EnvironmentProperty, String> {
+    if let Some((_, field)) = parse_phase_path(path) {
+        return Ok(EnvironmentProperty { path: field.field, label: field.label, kind: field.kind });
+    }
+    environment_property(path).copied()
 }
 fn pointer(path: &str) -> String {
     format!("/{}", path.replace('.', "/"))
@@ -600,6 +669,36 @@ impl EnvironmentSettings {
         mix(self.shadows.bias.to_bits());
         mix(self.shadows.strength.to_bits());
         mix(self.sky.mode as u32);
+        mix(self.sky.stars_link_night as u32);
+        mix(self.cycle.enabled as u32);
+        mix(self.cycle.moon_enabled as u32);
+        mix(self.cycle.moon_intensity.to_bits());
+        mix(self.cycle.moon_size_deg.to_bits());
+        mix(self.cycle.moon_tilt_deg.to_bits());
+        mix(self.cycle.phases.len() as u32);
+        for phase in &self.cycle.phases {
+            mix(phase.at_hour.to_bits());
+            mix(phase.sun_intensity.to_bits());
+            mix(phase.ambient_intensity.to_bits());
+            mix(phase.exposure.to_bits());
+            mix(phase.haze.to_bits());
+            mix(phase.stars_density.to_bits());
+            mix(phase.stars_intensity.to_bits());
+            for color in [
+                phase.sun_color,
+                phase.sky_top_color,
+                phase.sky_horizon_color,
+                phase.sky_ground_color,
+                phase.ambient_color,
+            ] {
+                for channel in color {
+                    mix(channel as u32);
+                }
+            }
+        }
+        for channel in self.cycle.moon_color {
+            mix(channel as u32);
+        }
         for color in [
             self.sun.color,
             self.ambient_color,
@@ -656,11 +755,24 @@ impl EnvironmentSettings {
             "sky.ground_color" => json!(self.sky.ground_color),
             "sky.intensity" => json!(self.sky.intensity),
             "sky.haze" => json!(self.sky.haze),
+            "sky.stars_link_night" => json!(self.sky.stars_link_night),
+            "cycle.enabled" => json!(self.cycle.enabled),
+            "cycle.moon_enabled" => json!(self.cycle.moon_enabled),
+            "cycle.moon_color" => json!(self.cycle.moon_color),
+            "cycle.moon_intensity" => json!(self.cycle.moon_intensity),
+            "cycle.moon_size_deg" => json!(self.cycle.moon_size_deg),
+            "cycle.moon_tilt_deg" => json!(self.cycle.moon_tilt_deg),
             "clock.running" => json!(self.clock.running),
             "clock.time_seconds" => json!(self.clock.time_seconds),
             "clock.day_duration" => json!(self.clock.day_duration),
             "clock.north_offset" => json!(self.clock.north_offset),
-            _ => return Err(format!("Unknown environment property: {path}")),
+            _ => match cycle::parse_phase_path(path) {
+                Some((index, def)) => {
+                    cycle::phase_field_value(&self.cycle.phases, index, def.field)
+                        .ok_or_else(|| format!("Unknown environment property: {path}"))?
+                }
+                None => return Err(format!("Unknown environment property: {path}")),
+            },
         })
     }
     /// Validate a bounded batch atomically. Unknown fields and invalid values never partially apply.
@@ -685,6 +797,37 @@ impl EnvironmentSettings {
         }
         let mut data = serde_json::to_value(self).map_err(|e| e.to_string())?;
         for (path, value) in patch {
+            // Whole-phase replacement (presets) and indexed per-phase fields
+            // (Inspector phase editor) are not single catalog entries: the
+            // phase count is authored data, so they validate here instead.
+            if path.as_str() == "cycle.phases" {
+                if !value.is_array() {
+                    return Err("cycle.phases expects an array of phases".into());
+                }
+                let phases: Vec<cycle::SkyPhase> =
+                    serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                data["cycle"]["phases"] =
+                    serde_json::to_value(phases).map_err(|e| e.to_string())?;
+                continue;
+            }
+            if let Some((_index, def)) = cycle::parse_phase_path(path) {
+                let valid = match def.kind {
+                    Number { min, max, .. } => value
+                        .as_f64()
+                        .is_some_and(|n| n.is_finite() && n >= min as f64 && n <= max as f64),
+                    Color => value.as_array().is_some_and(|v| {
+                        v.len() == 3 && v.iter().all(|c| c.as_u64().is_some_and(|n| n <= 255))
+                    }),
+                    _ => false,
+                };
+                if !valid {
+                    return Err(format!("Invalid value for {path}"));
+                }
+                *data
+                    .pointer_mut(&pointer(path))
+                    .ok_or("Missing environment field")? = value.clone();
+                continue;
+            }
             let property = environment_property(path)?;
             let valid = match property.kind {
                 Bool => value.is_boolean(),
@@ -723,6 +866,7 @@ impl EnvironmentSettings {
         if self.version != 1 {
             return Err("Unsupported environment version".into());
         }
+        self.cycle.validate()?;
         for p in ENVIRONMENT_PROPERTIES {
             if let Number { min, max, .. } = p.kind {
                 let n = self
@@ -753,7 +897,7 @@ impl EnvironmentSettings {
     }
     /// No clock job runs in neutral mode or for a stopped/manual clock.
     pub fn advanced(&self, dt: f32) -> Self {
-        let mut next = *self;
+        let mut next = self.clone();
         if self.mode == EnvironmentMode::Scene
             && self.sun.control == SunControl::Clock
             && self.clock.running
@@ -774,7 +918,7 @@ mod tests {
     #[test]
     fn optimized_technology_migrates_roundtrips_and_rejects_invalid_patches_atomically() {
         let env = EnvironmentSettings::default();
-        let mut legacy = serde_json::to_value(env).unwrap();
+        let mut legacy = serde_json::to_value(&env).unwrap();
         legacy.as_object_mut().unwrap().remove("technology");
         legacy.as_object_mut().unwrap().remove("exposure");
         legacy.as_object_mut().unwrap().remove("wind");
@@ -812,7 +956,7 @@ mod tests {
     #[test]
     fn stylized_environment_migrates_bounds_and_invalidates_frame_keys() {
         let env = EnvironmentSettings::default();
-        let mut legacy = serde_json::to_value(env).unwrap();
+        let mut legacy = serde_json::to_value(&env).unwrap();
         for key in ["toon_enabled", "toon_steps", "halo"] {
             legacy["sun"].as_object_mut().unwrap().remove(key);
         }
@@ -906,7 +1050,7 @@ mod tests {
     #[test]
     fn lighting_defaults_preserve_legacy_and_patch_is_atomic() {
         let env = EnvironmentSettings::default();
-        let serialized = serde_json::to_value(env).unwrap();
+        let serialized = serde_json::to_value(&env).unwrap();
         for property in ENVIRONMENT_PROPERTIES {
             assert_eq!(
                 env.get_property(property.path).unwrap(),

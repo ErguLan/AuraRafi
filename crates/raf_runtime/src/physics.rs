@@ -66,6 +66,12 @@ pub struct PhysicsWorld {
     impacts: Vec<PhysicsImpact>,
 }
 impl PhysicsWorld {
+    pub(crate) fn for_animation_preview(scene: &SceneGraph) -> Self {
+        let (mut world, _) = Self::prepare_lenient(scene);
+        world.spatial.rebuild(scene, &world.colliders);
+        world
+    }
+
     /// Earliest contact of an axis-aligned probe with a solid oriented collider.
     pub(crate) fn animation_cast(
         &mut self,

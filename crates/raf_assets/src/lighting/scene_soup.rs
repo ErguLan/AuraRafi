@@ -805,7 +805,7 @@ pub(crate) mod tests {
             control: &control,
         };
         let first = build_soup(&scene, &options).unwrap();
-        let mut environment = *scene.environment();
+        let mut environment = scene.environment().clone();
         environment.ambient_color = [1, 2, 3];
         environment.sun.color = [4, 5, 6];
         environment.sun.intensity = 9.0;

@@ -13,8 +13,8 @@ use raf_runtime::navigation_asset::normalize_nav_reference;
 use serde::Deserialize;
 
 use crate::commands::output::CommandOutput;
-use crate::navigation::MAX_NAV_DEBUG_SEGMENTS;
 use crate::native_editor_runtime::NativeEditorRuntime;
+use crate::navigation::MAX_NAV_DEBUG_SEGMENTS;
 
 /// Hard cap for one JSON authoring batch.
 pub const MAX_TRAFFIC_OPERATIONS: usize = 64;
@@ -47,6 +47,19 @@ pub struct NavigationCrossingRow {
     pub width: f32,
     pub length: f32,
     pub signal: Option<u32>,
+}
+
+/// One bound crowd agent row rendered by the read-only agents section.
+/// Values are quantized by the projection builder so a moving agent does
+/// not dirty the retained panel every sync.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NavigationBoundAgentRow {
+    pub agent: u64,
+    /// Scene path when the builder had a scene, stable uuid otherwise.
+    pub entity: String,
+    pub state: String,
+    pub target: Option<[f32; 2]>,
+    pub speed: f32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -84,6 +97,8 @@ pub struct NavigationRuntimeView {
     pub error: Option<String>,
     pub debug: crate::navigation::NavigationDebugFlags,
     pub traffic: NavigationTrafficView,
+    pub bound_agents: Vec<NavigationBoundAgentRow>,
+    pub bound_agent_total: usize,
 }
 
 impl NavigationRuntimeView {
@@ -128,10 +143,7 @@ impl NavigationDebugLayer {
     }
 
     pub fn from_slug(slug: &str) -> Option<Self> {
-        Self::ALL
-            .iter()
-            .copied()
-            .find(|layer| layer.slug() == slug)
+        Self::ALL.iter().copied().find(|layer| layer.slug() == slug)
     }
 
     pub const fn label_key(self) -> &'static str {
@@ -260,7 +272,9 @@ fn lane_points(points: &[[f32; 2]]) -> Vec<Vec3> {
 
 fn panel_error(runtime: &mut NativeEditorRuntime, error: impl Into<String>) -> CommandOutput {
     let error = error.into();
-    runtime.navigation_mut().set_panel_error(Some(error.clone()));
+    runtime
+        .navigation_mut()
+        .set_panel_error(Some(error.clone()));
     CommandOutput::error(t("navigation.tab", runtime.ui_language), error)
 }
 
@@ -272,10 +286,7 @@ pub fn apply_panel_action(
     action: NavigationPanelAction,
 ) -> CommandOutput {
     match action {
-        NavigationPanelAction::Bake {
-            reference,
-            dry_run,
-        } => {
+        NavigationPanelAction::Bake { reference, dry_run } => {
             let bake = runtime.navigation().runtime().settings().bake.clone();
             let settings = raf_script::navigation_api::NavBakeSettings {
                 cell_size: bake.cell_size,
@@ -312,10 +323,7 @@ pub fn apply_panel_action(
                 Err(error) => panel_error(runtime, error),
             }
         }
-        NavigationPanelAction::Rebuild {
-            reference,
-            dry_run,
-        } => {
+        NavigationPanelAction::Rebuild { reference, dry_run } => {
             let bake = runtime.navigation().runtime().settings().bake.clone();
             let settings = raf_script::navigation_api::NavBakeSettings {
                 cell_size: bake.cell_size,
@@ -370,12 +378,7 @@ pub fn apply_panel_action(
             )
         }
         NavigationPanelAction::ApplyTraffic { json } => {
-            let mut graph = runtime
-                .navigation()
-                .runtime()
-                .traffic()
-                .graph()
-                .clone();
+            let mut graph = runtime.navigation().runtime().traffic().graph().clone();
             match apply_traffic_operations(&mut graph, &json, runtime.ui_language) {
                 Ok(report) => {
                     *runtime
@@ -493,12 +496,10 @@ fn apply_traffic_operation(
             points,
             width,
             speed_limit,
-        } => {
-            graph
-                .try_add_lane(lane_points(points), *width, *speed_limit)
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
+        } => graph
+            .try_add_lane(lane_points(points), *width, *speed_limit)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
         TrafficOperation::LaneUpdate {
             id,
             points,
@@ -518,7 +519,11 @@ fn apply_traffic_operation(
                 Err(format!("lane {id} does not exist"))
             }
         }
-        TrafficOperation::LaneConnect { from, to, stop_line } => {
+        TrafficOperation::LaneConnect {
+            from,
+            to,
+            stop_line,
+        } => {
             let changed = graph
                 .try_connect(LaneId(*from), LaneId(*to), None, *stop_line)
                 .map_err(|error| error.to_string())?;
@@ -608,17 +613,15 @@ fn apply_traffic_operation(
             width,
             length,
             signal,
-        } => {
-            graph
-                .try_add_crossing(
-                    Vec3::new(position[0], 0.0, position[1]),
-                    *width,
-                    *length,
-                    signal.map(SignalId),
-                )
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
+        } => graph
+            .try_add_crossing(
+                Vec3::new(position[0], 0.0, position[1]),
+                *width,
+                *length,
+                signal.map(SignalId),
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
         TrafficOperation::CrossingSetSignal { id, signal } => {
             let changed = graph
                 .try_set_crossing_signal(CrossingId(*id), signal.map(SignalId))
@@ -744,7 +747,10 @@ mod tests {
         assert!(runtime.navigation().panel_error().is_some());
         let view = runtime.navigation().panel_view();
         assert!(view.error.is_some());
-        assert_eq!(view.status, crate::navigation_job::NavigationJobStatus::Error);
+        assert_eq!(
+            view.status,
+            crate::navigation_job::NavigationJobStatus::Error
+        );
     }
 
     #[test]

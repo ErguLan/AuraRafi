@@ -22,7 +22,10 @@ const TERRAIN_COMMIT_IDLE_POLL: Duration = Duration::from_secs(1);
 
 enum CommitRequest {
     /// Extend the stroke deadline; the worker commits when it expires.
-    Schedule { stroke_id: String, deadline: Instant },
+    Schedule {
+        stroke_id: String,
+        deadline: Instant,
+    },
     /// Commit one stroke (or every open stroke when `None`) now. `ack` lets a
     /// caller that must observe the files (bake ordering) wait for completion.
     Commit {
@@ -147,10 +150,7 @@ impl Drop for TerrainStrokeCommitState {
     }
 }
 
-fn run_committer(
-    requests: Receiver<CommitRequest>,
-    finished: Sender<TerrainStrokeCommitFinished>,
-) {
+fn run_committer(requests: Receiver<CommitRequest>, finished: Sender<TerrainStrokeCommitFinished>) {
     let mut pending: Option<(String, Instant)> = None;
     loop {
         let timeout = pending
@@ -159,7 +159,10 @@ fn run_committer(
             .unwrap_or(TERRAIN_COMMIT_IDLE_POLL)
             .max(Duration::from_millis(1));
         match requests.recv_timeout(timeout) {
-            Ok(CommitRequest::Schedule { stroke_id, deadline }) => {
+            Ok(CommitRequest::Schedule {
+                stroke_id,
+                deadline,
+            }) => {
                 let different = pending
                     .as_ref()
                     .is_some_and(|(pending_id, _)| pending_id != &stroke_id);

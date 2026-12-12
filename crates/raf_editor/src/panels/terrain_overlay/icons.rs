@@ -50,6 +50,10 @@ pub(crate) fn register_terrain_images(store: &mut UiSurfaceImageStore) {
             include_bytes!("../../../../../editor/assets/ui_icons/terrain/region.png").as_slice(),
         ),
         (
+            "editor.terrain.tool.delete",
+            include_bytes!("../../../../../editor/assets/ui_icons/terrain/delete.png").as_slice(),
+        ),
+        (
             "editor.terrain.tool.measure",
             include_bytes!("../../../../../editor/assets/ui_icons/terrain/measure.png").as_slice(),
         ),

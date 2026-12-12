@@ -2,6 +2,7 @@
 
 use raf_core::ai::{AgentMode, AiProvider};
 use raf_core::config::EngineSettings;
+use raf_core::i18n::t;
 use raf_render::api_graphic_basic::ui_surface::{
     StudioUiPalette, UiAccessibilityRole, UiAction, UiAlign, UiEventBinding, UiEventKind, UiFlow,
     UiLayout, UiNode, UiNodeKind, UiScrollAxis, UiSelectOption, UiSizeMode, UiSpacing, UiStyle,
@@ -23,22 +24,20 @@ pub(super) fn ai(
     model_filter: &str,
 ) -> UiNode {
     let tokens = palette.tokens();
-    let provider_options = settings
-        .ai_providers
-        .iter()
-        .map(|config| {
-            UiSelectOption::new(
-                provider_id(config.provider),
-                format!("settings.value.{}", provider_id(config.provider)),
-            )
-        })
-        .collect::<Vec<_>>();
-    let default_provider_index = settings
-        .ai_providers
-        .iter()
-        .position(|config| config.provider == settings.default_ai_provider)
-        .unwrap_or(0);
     let mut root = card(palette, "settings.ai_providers")
+        .with_child(agent_model_picker_row(
+            palette,
+            settings,
+            open_select,
+            model_filter,
+        ))
+        .with_child(
+            UiNode::new("settings.agent-model.desc", UiNodeKind::Label)
+                .with_text_key("settings.agent_model_desc")
+                .with_text_style(UiTextStyle::body(tokens.text_muted))
+                .with_text_overflow(UiTextOverflow::Wrap)
+                .with_layout(UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)),
+        )
         .with_child(group_label(palette, "settings.group.providers"))
         .with_child(toggle_row_with_description(
             palette,
@@ -46,108 +45,22 @@ pub(super) fn ai(
             "settings.ai_persist_credentials",
             settings.ai_persist_credentials,
             "settings.ai_persist_credentials_desc",
-        ))
-        .with_child(select_row_with_description(
-            palette,
-            "settings.ai-provider-default",
-            "settings.ai_provider_default",
-            "settings.default_ai_provider",
-            provider_options,
-            default_provider_index,
-            open_select,
-            "settings.ai_provider_default_desc",
         ));
 
-    // One focused provider editor instead of five credential forms at once.
-    // The selector above is also the switch to another provider's editor.
-    for config in settings
-        .ai_providers
-        .iter()
-        .filter(|config| config.provider == settings.default_ai_provider)
-    {
-        let provider = config.provider;
-        let id = provider_id(provider);
-        let card_id = format!("settings.ai-provider.{id}");
-        let has_catalog = matches!(
-            provider,
-            AiProvider::OpenRouter
-                | AiProvider::OpenAI
-                | AiProvider::OpenCode
-                | AiProvider::OpenCodeGo
-        );
-        root = root.with_child(
-            UiNode::new(card_id.clone(), UiNodeKind::Panel)
-                .with_class("settings-ai-provider-card")
-                .with_layout(UiLayout {
-                    flow: UiFlow::Column,
-                    gap: 6.0,
-                    padding: UiSpacing::same(10.0),
-                    ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
-                })
-                .with_child(
-                    UiNode::new(format!("{card_id}.title"), UiNodeKind::Label)
-                        .with_text_value(provider.display_name())
-                        .with_text_style(UiTextStyle::panel_title(tokens.text))
-                        .with_layout(UiLayout::fit_content()),
-                )
-                .with_child(
-                    UiNode::new(format!("{card_id}.status"), UiNodeKind::Label)
-                        .with_text_key(
-                            if provider == AiProvider::OpenAI && settings.agent_openai_use_plan {
-                                "settings.account.plan_selected"
-                            } else if !matches!(
-                                provider,
-                                AiProvider::OpenAI
-                                    | AiProvider::OpenRouter
-                                    | AiProvider::OpenCode
-                                    | AiProvider::OpenCodeGo
-                                    | AiProvider::Puerto
-                            ) {
-                                "settings.ai_provider_status_unsupported"
-                            } else if !config.enabled {
-                                "settings.ai_provider_status_disabled"
-                            } else if config.base_url.trim().is_empty()
-                                || config.model.trim().is_empty()
-                                || (provider != AiProvider::Puerto
-                                    && config.api_key.trim().is_empty())
-                            {
-                                "settings.ai_provider_status_incomplete"
-                            } else {
-                                "settings.ai_provider_status_configured"
-                            },
-                        )
-                        .with_text_overflow(UiTextOverflow::Wrap)
-                        .with_text_style(UiTextStyle::body(tokens.text_muted))
-                        .with_layout(UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)),
-                )
-                .with_child(toggle_row_with_key(
-                    palette,
-                    format!("{card_id}.enabled"),
-                    "settings.ai_provider_enabled",
-                    format!("settings.ai_provider.{id}"),
-                    config.enabled,
-                ))
-                .with_child(ai_model_picker_row(
-                    palette,
-                    settings,
-                    &card_id,
-                    config,
-                    has_catalog,
-                    open_select,
-                    model_filter,
-                ))
-                .with_child(
-                    if provider == AiProvider::OpenAI && settings.agent_openai_use_plan {
-                        UiNode::new(format!("{card_id}.plan-note"), UiNodeKind::Label)
-                            .with_text_key("ai_models.plan_only")
-                            .with_text_overflow(UiTextOverflow::Wrap)
-                            .with_text_style(UiTextStyle::body(tokens.text_muted))
-                            .with_layout(UiLayout::fit_content().with_width_mode(UiSizeMode::Fill))
-                    } else {
-                        ai_api_credentials(palette, config, revealed_api_keys)
-                    },
-                ),
-        );
+    // Every persisted provider keeps its own card. `default_ai_provider` is a
+    // preference for menu ordering and the Agent's starting provider, never a
+    // filter for this surface.
+    let mut providers = settings.ai_providers.iter().collect::<Vec<_>>();
+    providers.sort_by_key(|config| config.provider != settings.default_ai_provider);
+    for config in providers {
+        root = root.with_child(ai_provider_card(
+            palette,
+            settings,
+            config,
+            open_select,
+            revealed_api_keys,
+            model_filter,
+        ));
     }
 
     root = root
@@ -159,7 +72,7 @@ pub(super) fn ai(
             settings.external_asset_studio.enabled,
             "settings.external_studio.description",
         ));
-    for field in ["repository_url", "directory", "program", "entry_point"] {
+    for field in ["repository_url", "directory", "program", "entry_point", "model_http_config", "source_program", "source_directory"] {
         if !settings.external_asset_studio.enabled {
             break;
         }
@@ -203,6 +116,18 @@ pub(super) fn ai(
             "settings.agent-streaming",
             "settings.agent_streaming_enabled",
             settings.agent_streaming_enabled,
+        ))
+        .with_child(range_row_disabled_with_description(
+            palette, "settings.agent-image-count", "settings.agent_max_image_attachments",
+            settings.agent_max_image_attachments as f32, 0.0, 128.0, 1.0,
+            settings.agent_max_image_attachments.to_string(), false,
+            "settings.agent_max_image_attachments_desc",
+        ))
+        .with_child(range_row_disabled_with_description(
+            palette, "settings.agent-image-edge", "settings.agent_attachment_image_edge",
+            settings.agent_attachment_image_edge as f32, 0.0, 8192.0, 256.0,
+            settings.agent_attachment_image_edge.to_string(), false,
+            "settings.agent_attachment_image_edge_desc",
         ))
         .with_child(toggle_row_with_description(
             palette,
@@ -287,8 +212,335 @@ pub(super) fn ai(
     root
 }
 
+fn agent_model_picker_row(
+    palette: StudioUiPalette,
+    settings: &EngineSettings,
+    open_select: Option<&str>,
+    model_filter: &str,
+) -> UiNode {
+    let tokens = palette.tokens();
+    let language = settings.language;
+    let trigger_id = "settings.agent-model.trigger".to_string();
+    let is_open = open_select == Some(trigger_id.as_str());
+    let current = crate::panels::ai_model_options::agent_model_label(settings)
+        .unwrap_or_else(|| t("settings.agent_model_unset", language).to_string());
+    let paint = crate::panels::ai_model_options::ModelRowPaint {
+        text: tokens.text,
+        muted: tokens.text_muted,
+        accent_hot: tokens.accent_hot,
+    };
+    let mut rows = Vec::new();
+    rows.push(
+        UiNode::text_input(
+            "settings.agent-model.filter",
+            UiTextInput {
+                value_key: "settings.ai.model.filter".to_string(),
+                placeholder_key: Some("ai_models.search_placeholder".to_string()),
+                max_length: 256,
+                multiline: false,
+                password: false,
+                submit_command: None,
+            },
+        )
+        .with_class("settings-text-input")
+        .with_accessibility_label_key("ai_models.search_placeholder")
+        .with_layout(UiLayout::fixed(0.0, 30.0).with_width_mode(UiSizeMode::Fill)),
+    );
+    let mut has_items = false;
+    for config in settings.ai_providers.iter().filter(|config| config.enabled) {
+        let provider_key = provider_id(config.provider);
+        rows.push(
+            UiNode::new(
+                format!("settings.agent-model.provider.{provider_key}"),
+                UiNodeKind::Label,
+            )
+            .with_class("settings-model-section")
+            .with_layout(
+                UiLayout::fixed(0.0, 26.0)
+                    .with_width_mode(UiSizeMode::Fill)
+                    .padding_xy(10.0, 4.0),
+            )
+            .with_text_value(config.provider.display_name())
+            .with_text_overflow(UiTextOverflow::Ellipsis)
+            .with_text_style(UiTextStyle::button(tokens.text_muted)),
+        );
+        let (_, items) = crate::panels::ai_model_options::collect_items(
+            settings,
+            config.provider,
+            model_filter,
+        );
+        if items.is_empty() {
+            rows.push(
+                UiNode::new(
+                    format!("settings.agent-model.provider.{provider_key}.empty"),
+                    UiNodeKind::Label,
+                )
+                .with_layout(
+                    UiLayout::fixed(0.0, 28.0)
+                        .with_width_mode(UiSizeMode::Fill)
+                        .padding_xy(10.0, 4.0),
+                )
+                .with_text_key("ai_models.empty")
+                .with_text_overflow(UiTextOverflow::Ellipsis)
+                .with_text_style(UiTextStyle::button(tokens.text_muted)),
+            );
+            continue;
+        }
+        has_items = true;
+        let actions = crate::panels::ai_model_options::ModelRowActions {
+            node_prefix: format!("settings.agent-model.{provider_key}."),
+            select_key: "settings.agent.model".to_string(),
+            select_command_prefix: Some(format!(
+                "settings.ai_provider.model.select:{provider_key}:"
+            )),
+            pin_command_prefix: format!(
+                "settings.ai_provider.model.pin:{provider_key}:"
+            ),
+            close_select_id: Some(trigger_id.clone()),
+        };
+        for item in &items {
+            rows.push(crate::panels::ai_model_options::model_option_row(
+                item,
+                &paint,
+                &actions,
+                "settings-select-option",
+            ));
+        }
+    }
+    if !has_items {
+        rows.push(
+            UiNode::new("settings.agent-model.empty", UiNodeKind::Label)
+                .with_layout(
+                    UiLayout::fixed(0.0, 40.0)
+                        .with_width_mode(UiSizeMode::Fill)
+                        .padding_xy(10.0, 6.0),
+                )
+                .with_text_key("settings.agent_model_empty")
+                .with_text_overflow(UiTextOverflow::Wrap)
+                .with_text_style(UiTextStyle::body(tokens.text_muted)),
+        );
+    }
+    let menu_height = (rows.len() as f32 * 30.0).max(80.0).min(420.0);
+    let mut menu = UiNode::new("settings.agent-model.menu", UiNodeKind::Menu)
+        .with_class("settings-select-menu settings-model-menu")
+        .with_material(UiSurfaceMaterial::TranslucentRaised)
+        .with_layout(UiLayout {
+            flow: UiFlow::Column,
+            ..UiLayout::absolute(UiRect::new(0.0, 36.0, CONTROL_WIDTH, menu_height))
+                .with_z_index(30)
+        })
+        .with_style(UiStyle {
+            fill: tokens.surface_raised,
+            border: tokens.border,
+            text: tokens.text,
+            border_width: 1.0,
+            radius: 6.0,
+            opacity: 1.0,
+        });
+    let mut scroll = UiNode::scroll_view("settings.agent-model.scroll", UiScrollAxis::Vertical)
+        .with_layout(UiLayout::fill(UiFlow::Column));
+    for row_node in rows {
+        scroll = scroll.with_child(row_node);
+    }
+    menu = menu.with_child(scroll);
+    let mut trigger = UiNode::new(trigger_id.clone(), UiNodeKind::Button)
+        .with_class("settings-select-trigger settings-model-trigger")
+        .with_layout(UiLayout {
+            grow: 1.0,
+            min_size: [SETTINGS_CONTROL_MIN_WIDTH, 32.0],
+            max_size: [CONTROL_WIDTH, 32.0],
+            ..UiLayout::fixed(0.0, 32.0).with_width_mode(UiSizeMode::Fill)
+        })
+        .with_icon(
+            raf_ui::UiIcon::new(raf_ui::UiIconId::ChevronDown)
+                .with_size(raf_ui::UiIconSize::Small),
+        )
+        .with_accessibility_label_key("settings.agent_model")
+        .with_accessibility_role(raf_ui::UiAccessibilityRole::Combobox)
+        .with_accessibility_expanded(is_open)
+        .focusable()
+        .with_event(UiEventBinding {
+            event: UiEventKind::Click,
+            action: UiAction::SetSelectOpen {
+                id: trigger_id.clone(),
+                open: !is_open,
+            },
+        });
+    if current.is_empty() {
+        trigger = trigger.with_text_key("settings.agent_model_unset");
+    } else {
+        trigger = trigger.with_text_value(current);
+    }
+    trigger = trigger.with_text_overflow(UiTextOverflow::Ellipsis);
+    if !is_open {
+        return row(
+            palette,
+            "settings.agent-model".to_string(),
+            "settings.agent_model".to_string(),
+            None,
+            trigger,
+        );
+    }
+    let control = UiNode::new("settings.agent-model.wrap", UiNodeKind::Panel)
+        .with_class("settings-select-wrap")
+        .with_layout(UiLayout {
+            grow: 1.0,
+            min_size: [SETTINGS_CONTROL_MIN_WIDTH, 32.0],
+            max_size: [CONTROL_WIDTH, 32.0],
+            ..UiLayout::fixed(0.0, 32.0).with_width_mode(UiSizeMode::Fill)
+        })
+        .with_child(trigger)
+        .with_child(menu);
+    row(
+        palette,
+        "settings.agent-model".to_string(),
+        "settings.agent_model".to_string(),
+        None,
+        control,
+    )
+}
+
+fn ai_provider_card(
+    palette: StudioUiPalette,
+    settings: &EngineSettings,
+    config: &raf_core::ai::AiProviderConfig,
+    open_select: Option<&str>,
+    revealed_api_keys: &[AiProvider],
+    model_filter: &str,
+) -> UiNode {
+    let tokens = palette.tokens();
+    let provider = config.provider;
+    let id = provider_id(provider);
+    let card_id = format!("settings.ai-provider.{id}");
+    let has_catalog = provider.is_editor_supported();
+    let plan_owns_models = provider == AiProvider::OpenAI && settings.agent_openai_use_plan;
+    let api_catalog = has_catalog && !plan_owns_models;
+    let mut card = UiNode::new(card_id.clone(), UiNodeKind::Panel)
+        .with_class("settings-ai-provider-card")
+        .with_layout(UiLayout {
+            flow: UiFlow::Column,
+            gap: 6.0,
+            padding: UiSpacing::same(10.0),
+            ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+        })
+        .with_child(
+            UiNode::new(format!("{card_id}.title"), UiNodeKind::Label)
+                .with_text_value(if provider == settings.default_ai_provider {
+                    format!(
+                        "{} · {}",
+                        provider.display_name(),
+                        t("settings.ai_agent_preferred", settings.language)
+                    )
+                } else {
+                    provider.display_name().to_string()
+                })
+                .with_text_style(UiTextStyle::panel_title(tokens.text))
+                .with_layout(UiLayout::fit_content()),
+        )
+        .with_child(
+            UiNode::new(format!("{card_id}.status"), UiNodeKind::Label)
+                .with_text_key(provider_status_key(settings, config))
+                .with_text_overflow(UiTextOverflow::Wrap)
+                .with_text_style(UiTextStyle::body(tokens.text_muted))
+                .with_layout(UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)),
+        )
+        .with_child(toggle_row_with_key(
+            palette,
+            format!("{card_id}.enabled"),
+            "settings.ai_provider_enabled",
+            format!("settings.ai_provider.{id}"),
+            config.enabled,
+        ))
+        .with_child(ai_model_picker_row(
+            palette,
+            settings,
+            &card_id,
+            config,
+            has_catalog,
+            open_select,
+            model_filter,
+        ));
+    if plan_owns_models {
+        card = card.with_child(
+            UiNode::new(format!("{card_id}.plan-note"), UiNodeKind::Label)
+                .with_text_key("ai_models.plan_only")
+                .with_text_overflow(UiTextOverflow::Wrap)
+                .with_text_style(UiTextStyle::body(tokens.text_muted))
+                .with_layout(UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)),
+        );
+    }
+    if api_catalog {
+        let catalog = raf_ai::provider_catalog::snapshot_for(
+            provider,
+            &config.base_url,
+            &config.api_key,
+        );
+        // The settings card consumes the provider catalog snapshot; the
+        // picker status helper takes the UI projection, so adapt the fields
+        // the status line reads.
+        let picker = crate::panels::ai_model_options::PickerCatalog {
+            loading: catalog.loading,
+            error: catalog.error.clone(),
+            fetched: catalog.models.len(),
+            interleaved_curated: 0,
+            plan: 0,
+            authoritative: catalog.fetched,
+        };
+        let status =
+            crate::panels::ai_model_options::model_status_text(&picker, settings.language);
+        if !status.is_empty() {
+            card = card.with_child(
+                UiNode::new(format!("{card_id}.catalog-status"), UiNodeKind::Label)
+                    .with_text_value(status)
+                    .with_text_overflow(UiTextOverflow::Wrap)
+                    .with_text_style(UiTextStyle::body(tokens.text_muted))
+                    .with_layout(UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)),
+            );
+        }
+        card = card.with_child(command_button(
+            palette,
+            &format!("{card_id}.catalog-refresh"),
+            "settings.ai_provider_refresh_models",
+            &format!("settings.ai_provider.refresh_catalog.{id}"),
+            "settings-secondary-button",
+            168.0,
+        ));
+    }
+    card.with_child(ai_api_credentials(palette, config, revealed_api_keys))
+}
+
+fn provider_status_key(
+    settings: &EngineSettings,
+    config: &raf_core::ai::AiProviderConfig,
+) -> &'static str {
+    let provider = config.provider;
+    if !config.enabled {
+        return "settings.ai_provider_status_disabled";
+    }
+    if provider == AiProvider::OpenAI && settings.agent_openai_use_plan {
+        return "settings.account.plan_selected";
+    }
+    if !matches!(
+        provider,
+        AiProvider::OpenAI
+            | AiProvider::OpenRouter
+            | AiProvider::OpenCode
+            | AiProvider::OpenCodeGo
+            | AiProvider::Puerto
+    ) {
+        return "settings.ai_provider_status_unsupported";
+    }
+    if config.base_url.trim().is_empty()
+        || config.model.trim().is_empty()
+        || (provider != AiProvider::Puerto && config.api_key.trim().is_empty())
+    {
+        return "settings.ai_provider_status_incomplete";
+    }
+    "settings.ai_provider_status_configured"
+}
+
 /// The provider card model picker: a trigger with the active model id and a
-/// searchable popup built from the shared picker data. Сustom ids stay in the
+/// searchable popup built from the shared picker data. Custom ids stay in the
 /// advanced text row beneath it.
 fn ai_api_credentials(
     palette: StudioUiPalette,
@@ -304,7 +556,13 @@ fn ai_api_credentials(
             gap: 6.0,
             ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
         })
-        .with_child(group_label(palette, "settings.ai_advanced"));
+        .with_child(
+            UiNode::new(format!("{card}.advanced-label"), UiNodeKind::Label)
+                .with_class("settings-group-label")
+                .with_layout(UiLayout::fixed(0.0, 22.0).with_width_mode(UiSizeMode::Fill))
+                .with_text_key("settings.ai_advanced")
+                .with_text_style(UiTextStyle::panel_title(palette.tokens().text_muted)),
+        );
     for (field, key) in [
         ("base-url", "base_url"),
         ("custom-model", "model"),
@@ -343,9 +601,16 @@ fn ai_model_picker_row(
         accent_hot: tokens.accent_hot,
     };
     let actions = crate::panels::ai_model_options::ModelRowActions {
-        node_prefix: "settings.ai-model.".to_string(),
+        node_prefix: format!("settings.ai-model.{}.", provider_id(config.provider)),
         select_key: "settings.ai.model".to_string(),
-        pin_command_prefix: "settings.ai_model.pin:".to_string(),
+        select_command_prefix: Some(format!(
+            "settings.ai_provider.model.select:{}:",
+            provider_id(config.provider)
+        )),
+        pin_command_prefix: format!(
+            "settings.ai_provider.model.pin:{}:",
+            provider_id(config.provider)
+        ),
         close_select_id: Some(trigger_id.clone()),
     };
     let current = config.model.trim().to_string();
@@ -392,22 +657,6 @@ fn ai_model_picker_row(
         crate::panels::ai_model_options::collect_items(settings, config.provider, model_filter);
     let mut rows = Vec::new();
     if has_catalog {
-        rows.push(
-            UiNode::new(format!("{card_id}.model.refresh"), UiNodeKind::Button)
-                .with_class("settings-select-option settings-model-refresh")
-                .with_layout(UiLayout::fixed(0.0, 30.0).with_width_mode(UiSizeMode::Fill))
-                .with_text_key("settings.ai_provider_refresh_models")
-                .with_text_style(UiTextStyle::button(tokens.accent_hot))
-                .with_accessibility_role(raf_ui::UiAccessibilityRole::MenuItem)
-                .focusable()
-                .with_event(UiEventBinding::command(
-                    UiEventKind::Click,
-                    format!(
-                        "settings.ai_provider.refresh_catalog.{}",
-                        provider_id(config.provider)
-                    ),
-                )),
-        );
         let status = crate::panels::ai_model_options::model_status_text(&state, language);
         if !status.is_empty() {
             rows.push(
@@ -478,7 +727,7 @@ fn ai_model_picker_row(
             "settings-select-option",
         ));
     }
-    let menu_height = (rows.len() as f32 * 30.0).max(60.0).min(340.0);
+    let menu_height = (rows.len() as f32 * 30.0).max(60.0).min(420.0);
     let mut menu = UiNode::new(format!("{card_id}.model.menu"), UiNodeKind::Menu)
         .with_class("settings-select-menu settings-model-menu")
         .with_material(UiSurfaceMaterial::TranslucentRaised)

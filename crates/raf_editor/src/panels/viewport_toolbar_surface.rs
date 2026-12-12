@@ -88,7 +88,12 @@ const RAIL_HEIGHT: f32 = 308.0;
 
 pub(crate) fn agent_selection_button(palette: StudioUiPalette) -> UiNode {
     UiNode::new("viewport.toolbar.agent-context", UiNodeKind::Toolbar)
-        .with_layout(UiLayout::absolute(UiRect::new(RAIL_WIDTH + 6.0, RAIL_TOP, 34.0, 34.0)))
+        .with_layout(UiLayout::absolute(UiRect::new(
+            RAIL_WIDTH + 6.0,
+            RAIL_TOP,
+            34.0,
+            34.0,
+        )))
         .with_child(toolbar_button(
             palette,
             "viewport.toolbar.agent",

@@ -1457,15 +1457,35 @@ mod tests {
             None,
         );
         let toolbar = child(&surface.root, "console.toolbar");
-        let fixed_width: f32 = toolbar
-            .children
-            .iter()
-            .map(|node| node.layout.basis[0])
-            .sum();
-        let gaps = toolbar.layout.gap * toolbar.children.len().saturating_sub(1) as f32;
         let padding = toolbar.layout.padding.left + toolbar.layout.padding.right;
 
-        assert!(fixed_width + gaps + padding <= 460.0);
+        // The toolbar wraps at 460 px. Measure the widest wrapped row rather
+        // than pretending every fixed control must share one line.
+        let wrap_width = 460.0;
+        let mut row_width = padding;
+        let mut widest_row = 0.0_f32;
+        for (index, child) in toolbar.children.iter().enumerate() {
+            let width = child.layout.basis[0];
+            if index > 0 {
+                row_width += toolbar.layout.gap;
+            }
+            if row_width + width > wrap_width && row_width > padding {
+                widest_row = widest_row.max(row_width - toolbar.layout.gap);
+                row_width = padding + width;
+            } else {
+                row_width += width;
+            }
+        }
+        widest_row = widest_row.max(row_width);
+        assert!(widest_row <= wrap_width, "widest row {widest_row} exceeds {wrap_width}");
+        assert!(
+            toolbar
+                .layout
+                .responsive
+                .iter()
+                .any(|rule| rule.max_width == 460.0),
+            "toolbar must keep its wrap rule"
+        );
         assert_eq!(child(toolbar, "console.clear").layout.basis, [60.0, 24.0]);
         assert_eq!(
             child(toolbar, "console.auto-scroll").layout.basis,

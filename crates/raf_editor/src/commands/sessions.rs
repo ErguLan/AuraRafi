@@ -217,11 +217,11 @@ fn mount_ui(command: &ParsedCommand, ctx: &mut SessionCommandContext<'_>) -> Com
     if let Err(error) = session.ensure_storage(&project.path) {
         return CommandOutput::error("Mount session UI", format!("Session storage: {error}"));
     }
-    let target = match crate::ui_document_store::document_path(&project.path, &session.ui_document_file)
-    {
-        Ok(path) => path,
-        Err(error) => return CommandOutput::error("Mount session UI", error),
-    };
+    let target =
+        match crate::ui_document_store::document_path(&project.path, &session.ui_document_file) {
+            Ok(path) => path,
+            Err(error) => return CommandOutput::error("Mount session UI", error),
+        };
     let source = text_arg(command, "path").or_else(|| text_arg(command, "source"));
     let name = text_arg(command, "name").unwrap_or(session.name.as_str());
     let document = match source {
@@ -264,7 +264,10 @@ fn mount_ui(command: &ParsedCommand, ctx: &mut SessionCommandContext<'_>) -> Com
         }
     }
     let revision = crate::ui_document_store::revision(&document);
-    let relative = session.ui_document_file.to_string_lossy().replace('\\', "/");
+    let relative = session
+        .ui_document_file
+        .to_string_lossy()
+        .replace('\\', "/");
     if changed {
         CommandOutput::changed(
             "Mount session UI",
@@ -385,10 +388,8 @@ mod tests {
     use raf_core::project::ProjectType;
 
     fn test_project(name: &str) -> Project {
-        let root = std::env::temp_dir().join(format!(
-            "raf-session-{name}-{}",
-            Uuid::new_v4().simple()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("raf-session-{name}-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&root).unwrap();
         Project::create(name, ProjectType::Game, &root).unwrap()
     }
@@ -421,7 +422,10 @@ mod tests {
         assert!(created.changed);
         let renamed = execute(
             "session.rename",
-            &structured("session.rename", json!({"session":"Forest","name":"Forest Night"})),
+            &structured(
+                "session.rename",
+                json!({"session":"Forest","name":"Forest Night"}),
+            ),
             &mut ctx,
         );
         assert!(renamed.changed);
@@ -460,7 +464,10 @@ mod tests {
         };
         let output = execute(
             "session.mount_ui",
-            &structured("session.mount_ui", json!({"session":active.id.0.to_string()})),
+            &structured(
+                "session.mount_ui",
+                json!({"session":active.id.0.to_string()}),
+            ),
             &mut ctx,
         );
         assert!(

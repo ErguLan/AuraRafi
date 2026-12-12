@@ -63,7 +63,7 @@ pub(crate) fn capture_request(arguments: &Value, view: &str) -> SceneCaptureRequ
 }
 
 impl AgentToolExecutor<'_> {
-    pub(super) fn execute_viewport_capture(
+    pub(crate) fn execute_viewport_capture(
         &mut self,
         arguments: Value,
     ) -> Result<AgentToolResult, String> {

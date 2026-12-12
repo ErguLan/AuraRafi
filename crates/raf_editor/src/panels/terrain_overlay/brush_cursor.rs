@@ -69,7 +69,9 @@ pub fn build_brush_cursor_node(
         format!("{:.2} m", cursor.radius_m * 2.0)
     };
     let label_height = 18.0;
-    let group_width = diameter.max(72.0).max(label.chars().count() as f32 * 7.0 + 16.0);
+    let group_width = diameter
+        .max(72.0)
+        .max(label.chars().count() as f32 * 7.0 + 16.0);
     let group_height = diameter + label_height + 6.0;
     let left = cursor.center[0] - group_width * 0.5;
     let top = cursor.center[1] - diameter * 0.5;
@@ -106,10 +108,7 @@ pub fn build_brush_cursor_node(
     ring_stack = ring_stack.with_child(
         UiNode::new("terrain.brush.cursor.falloff", UiNodeKind::Panel)
             .with_layout(UiLayout::absolute(UiRect::new(
-                inner_left,
-                inner_left,
-                inner,
-                inner,
+                inner_left, inner_left, inner, inner,
             )))
             .with_style(UiStyle {
                 fill: [color[0], color[1], color[2], 12],
@@ -123,10 +122,7 @@ pub fn build_brush_cursor_node(
     ring_stack = ring_stack.with_child(
         UiNode::new("terrain.brush.cursor.center", UiNodeKind::Panel)
             .with_layout(UiLayout::absolute(UiRect::new(
-                dot_left,
-                dot_left,
-                dot,
-                dot,
+                dot_left, dot_left, dot, dot,
             )))
             .with_style(UiStyle {
                 fill: [255, 255, 255, 235],
@@ -203,8 +199,7 @@ fn build_surface_cursor(
     let tokens = palette.tokens();
     let mut min_y = f32::INFINITY;
     for (index, point) in cursor.outer_footprint().iter().enumerate() {
-        let next = cursor.outer_footprint()
-            [(index + 1) % cursor.outer_footprint().len().max(1)];
+        let next = cursor.outer_footprint()[(index + 1) % cursor.outer_footprint().len().max(1)];
         let dx = next[0] - point[0];
         let dy = next[1] - point[1];
         let distance = (dx * dx + dy * dy).sqrt();
@@ -223,8 +218,7 @@ fn build_surface_cursor(
         }
     }
     for (index, point) in cursor.inner_footprint().iter().enumerate() {
-        let next = cursor.inner_footprint()
-            [(index + 1) % cursor.inner_footprint().len().max(1)];
+        let next = cursor.inner_footprint()[(index + 1) % cursor.inner_footprint().len().max(1)];
         let dx = next[0] - point[0];
         let dy = next[1] - point[1];
         let distance = (dx * dx + dy * dy).sqrt();
@@ -295,12 +289,7 @@ fn build_surface_cursor(
     root
 }
 
-fn cursor_dot(
-    id: String,
-    center: [f32; 2],
-    size: f32,
-    color: [u8; 4],
-) -> UiNode {
+fn cursor_dot(id: String, center: [f32; 2], size: f32, color: [u8; 4]) -> UiNode {
     UiNode::new(id, UiNodeKind::Panel)
         .with_layout(UiLayout::absolute(UiRect::new(
             center[0] - size * 0.5,
@@ -330,6 +319,6 @@ pub fn tool_color(palette: StudioUiPalette, tool: TerrainTool) -> [u8; 4] {
         | TerrainTool::Erosion
         | TerrainTool::Terrace => tokens.focus,
         TerrainTool::PaintLayer => tokens.positive,
-        TerrainTool::Measure | TerrainTool::Region => tokens.warning,
+        TerrainTool::Measure | TerrainTool::Region | TerrainTool::Delete => tokens.warning,
     }
 }

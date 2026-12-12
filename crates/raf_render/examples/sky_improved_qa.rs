@@ -29,7 +29,7 @@ fn main() {
             };
         });
     }
-    let mut env = *scene.environment();
+    let mut env = scene.environment().clone();
     env.mode = raf_core::environment::EnvironmentMode::Scene;
     env.technology = raf_core::environment::LightingTechnology::OptimizedImproved;
     env.sun.azimuth = 0.5;

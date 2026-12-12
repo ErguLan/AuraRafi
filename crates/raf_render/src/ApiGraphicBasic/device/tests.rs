@@ -229,10 +229,10 @@ fn optimized_modes_restore_pixels_release_filter_resize_and_report_denied_admiss
         device.last_frame_metrics().optimized_filter_resident_bytes,
         0
     );
-    let mut env = *scene.environment();
+    let mut env = scene.environment().clone();
     env.technology = LightingTechnology::OptimizedImproved;
     env.shadows.soft_filter = true;
-    scene.set_environment(env);
+    scene.set_environment(env.clone());
     let improved = crate::shadow_frame::tests::frame(&mut renderer, &scene);
     device.execute_scene_frame(&improved);
     let upgraded = device.capture_last_scene_rgba().unwrap().rgba8;
@@ -289,7 +289,7 @@ fn stylized_stars_and_toon_change_real_pixels_on_cpu() {
     };
     let mut device = cpu_device();
     let mut scene = raf_core::SceneGraph::new();
-    let mut env = *scene.environment();
+    let mut env = scene.environment().clone();
     env.mode = raf_core::environment::EnvironmentMode::Scene;
     env.sun.disk_visible = false;
     env.sky.stars_density = 1.0;
@@ -310,16 +310,16 @@ fn stylized_stars_and_toon_change_real_pixels_on_cpu() {
                 &[],
                 SCENE_BACKGROUND,
                 SCENE_LIGHT_DIRECTION,
-                options,
+                options.clone(),
                 None,
             );
             device.execute_scene_frame(&frame);
             device.capture_last_scene_rgba().unwrap().rgba8
         };
-    scene.set_environment(env);
+    scene.set_environment(env.clone());
     let no_stars = render(&mut device, &scene, &sky_camera);
     env.sky.stars_enabled = true;
-    scene.set_environment(env);
+    scene.set_environment(env.clone());
     let stars = render(&mut device, &scene, &sky_camera);
     let count = no_stars
         .chunks_exact(4)
@@ -330,7 +330,7 @@ fn stylized_stars_and_toon_change_real_pixels_on_cpu() {
     assert_eq!(device.last_frame_metrics().shadow_resident_bytes, 0);
     assert_eq!(stars, render(&mut device, &scene, &sky_camera));
     env.sky.stars_enabled = false;
-    scene.set_environment(env);
+    scene.set_environment(env.clone());
     assert_eq!(no_stars, render(&mut device, &scene, &sky_camera));
     scene.add_root_with_primitive("Sphere", raf_core::scene::Primitive::Sphere);
     let camera = Camera {
@@ -340,7 +340,7 @@ fn stylized_stars_and_toon_change_real_pixels_on_cpu() {
     let smooth = render(&mut device, &scene, &camera);
     env.sun.toon_enabled = true;
     env.sun.toon_steps = 2.0;
-    scene.set_environment(env);
+    scene.set_environment(env.clone());
     let toon = render(&mut device, &scene, &camera);
     assert!(
         smooth
@@ -352,7 +352,7 @@ fn stylized_stars_and_toon_change_real_pixels_on_cpu() {
         "toon must affect actual geometry"
     );
     env.sun.toon_enabled = false;
-    scene.set_environment(env);
+    scene.set_environment(env.clone());
     assert_eq!(smooth, render(&mut device, &scene, &camera));
     eprintln!(
         "Stylized CPU acceptance: {count} star pixels, toon changes geometry, disabled restores pixels."
@@ -375,9 +375,9 @@ fn shadows_render_real_pixels_reuse_depth_and_respect_receiver_flags_on_cpu() {
     let second = device.last_frame_metrics();
     assert_eq!(second.shadow_map_rebuilds, 0);
     assert_eq!(second.shadow_cache_hits, 1);
-    let mut env = *scene.environment();
+    let mut env = scene.environment().clone();
     env.shadows.enabled = false;
-    scene.set_environment(env);
+    scene.set_environment(env.clone());
     let disabled = crate::shadow_frame::tests::frame(&mut renderer, &scene);
     device.execute_scene_frame(&disabled);
     let lit = device.capture_last_scene_rgba().unwrap().rgba8;
@@ -402,14 +402,14 @@ fn shadows_render_real_pixels_reuse_depth_and_respect_receiver_flags_on_cpu() {
     scene.get_mut(floor).unwrap().receives_shadows = false;
     scene.get_mut(cube).unwrap().receives_shadows = false;
     env.shadows.enabled = true;
-    scene.set_environment(env);
+    scene.set_environment(env.clone());
     let non_receivers = crate::shadow_frame::tests::frame(&mut renderer, &scene);
     device.execute_scene_frame(&non_receivers);
     assert_eq!(lit, device.capture_last_scene_rgba().unwrap().rgba8);
     scene.get_mut(floor).unwrap().receives_shadows = true;
     env.shadows.soft_filter = true;
     env.shadows.bias = 0.03;
-    scene.set_environment(env);
+    scene.set_environment(env.clone());
     let filtered = crate::shadow_frame::tests::frame(&mut renderer, &scene);
     device.execute_scene_frame(&filtered);
     assert_eq!(device.last_frame_metrics().shadow_map_rebuilds, 0);

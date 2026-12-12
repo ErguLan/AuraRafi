@@ -343,7 +343,7 @@ pub(crate) mod tests {
             g.normalized_texel_bias(512) * 2.0
         );
         let (mut scene, _, _) = fixture();
-        let mut env = *scene.environment();
+        let mut env = scene.environment().clone();
         env.technology = raf_core::environment::LightingTechnology::OptimizedImproved;
         env.shadows.soft_filter = true;
         scene.set_environment(env);
@@ -418,7 +418,7 @@ pub(crate) mod tests {
         let cube = scene.add_root_with_primitive("Cube", Primitive::Cube);
         scene.get_mut(cube).unwrap().position.y = 1.0;
         scene.get_mut(cube).unwrap().scale = Vec3::splat(2.0);
-        let mut env = *scene.environment();
+        let mut env = scene.environment().clone();
         env.mode = EnvironmentMode::Scene;
         env.shadows.enabled = true;
         env.sun.azimuth = std::f32::consts::PI + 0.4;
@@ -458,7 +458,7 @@ pub(crate) mod tests {
             .shadows
             .unwrap()
             .geometry;
-        let mut env = *scene.environment();
+        let mut env = scene.environment().clone();
         env.sun.color = [255, 100, 50];
         env.sun.intensity = 2.0;
         env.shadows.bias = 0.1;
@@ -509,7 +509,7 @@ pub(crate) mod tests {
         );
         assert!(f.stats.frustum_culled_entities > 0);
         for case in 0..3 {
-            let mut env = *scene.environment();
+            let mut env = scene.environment().clone();
             if case == 0 {
                 env.mode = EnvironmentMode::Neutral;
             }

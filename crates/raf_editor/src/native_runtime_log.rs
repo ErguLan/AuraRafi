@@ -235,7 +235,13 @@ pub fn resolve_player_executable(editor_executable: &Path) -> PlayerExecutable {
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join(player_name);
-    if candidate.is_file() {
+    // Local builds can change the snapshot schema without bumping the package
+    // version. The editor embeds its matching runtime via --runtime.
+    let stale = cfg!(debug_assertions)
+        && candidate.metadata().and_then(|m| m.modified()).ok()
+            .zip(editor_executable.metadata().and_then(|m| m.modified()).ok())
+            .is_some_and(|(player, editor)| player < editor);
+    if candidate.is_file() && !stale {
         PlayerExecutable {
             path: candidate,
             kind: PlayerExecutableKind::Dedicated,
@@ -475,6 +481,25 @@ mod tests {
         assert_eq!(parse_version_output("0.12"), None);
         assert_eq!(parse_version_output("player ready"), None);
         assert_eq!(parse_version_output("version=0.12.3"), None);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn lighting_snapshot_uses_embedded_runtime_when_player_predates_editor() {
+        let directory = temporary_directory("lighting-player");
+        let editor = directory.join("editor");
+        let player = directory.join(format!("aurarafi-player{}", std::env::consts::EXE_SUFFIX));
+        let set_time = |path: &Path, seconds| {
+            std::fs::File::create(path).unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+                .unwrap();
+        };
+        set_time(&editor, 200);
+        set_time(&player, 100);
+        assert_eq!(resolve_player_executable(&editor).path, editor);
+        set_time(&player, 300);
+        assert_eq!(resolve_player_executable(&editor).path, player);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

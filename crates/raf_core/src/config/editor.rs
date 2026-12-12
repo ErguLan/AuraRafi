@@ -92,6 +92,31 @@ impl ScriptLanguage {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Agent surface motion
+// ---------------------------------------------------------------------------
+
+/// One-shot entrance motion used when the native Agent surface opens.
+///
+/// The style is a user preference, not a document property. Hosts always
+/// resolve it against `prefers_reduced_motion`, which forces the immediate
+/// state even when the persisted style is `Expressive`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AgentTransitionStyle {
+    /// The surface appears immediately.
+    Off,
+    /// A short opacity, translation and scale entrance.
+    Soft,
+    /// Soft plus a bounded set of staggered accent marks.
+    Expressive,
+}
+
+impl Default for AgentTransitionStyle {
+    fn default() -> Self {
+        Self::Soft
+    }
+}
+
 /// When scripts execute during the project lifecycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScriptExecutionMode {

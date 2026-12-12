@@ -67,7 +67,9 @@ pub fn starter_layers() -> Vec<TerrainLayerDef> {
 /// Install assets before publishing references. Retrying reuses already installed
 /// assets, and existing material documents are never overwritten.
 pub fn install_starter_surfaces(project_root: &Path) -> Result<(), String> {
-    let root = project_root.canonicalize().map_err(|error| error.to_string())?;
+    let root = project_root
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
     let assets = root.join("assets");
     std::fs::create_dir_all(&assets).map_err(|error| error.to_string())?;
     let assets = assets.canonicalize().map_err(|error| error.to_string())?;
@@ -76,7 +78,9 @@ pub fn install_starter_surfaces(project_root: &Path) -> Result<(), String> {
     }
     let directory = assets.join(DIRECTORY);
     std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-    let directory = directory.canonicalize().map_err(|error| error.to_string())?;
+    let directory = directory
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
     if !directory.starts_with(&assets) {
         return Err("Terrain materials must stay inside the assets directory.".into());
     }

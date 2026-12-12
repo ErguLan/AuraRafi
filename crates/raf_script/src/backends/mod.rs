@@ -130,3 +130,4 @@ impl ExecutionResult {
 /// A value returned from a script function call.
 pub type ScriptReturn = ScriptValue;
 mod rhai_joint_api;
+mod rhai_inventory_api;

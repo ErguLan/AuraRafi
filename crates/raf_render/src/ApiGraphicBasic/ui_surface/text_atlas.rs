@@ -166,6 +166,13 @@ impl UiTextAtlas {
         self.dirty_region
     }
 
+    pub(super) fn merge_frame_writes(&mut self, earlier: Option<UiTextAtlasRect>) {
+        if let Some(rect) = earlier {
+            self.dirty = true;
+            self.dirty_region = Some(merge_rects(self.dirty_region, rect, self.size));
+        }
+    }
+
     pub fn sync(&mut self, requests: &[UiTextAtlasRequest]) -> UiTextAtlasSyncStats {
         self.sync_resolved(
             requests

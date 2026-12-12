@@ -65,9 +65,7 @@ fn console_entry_is_script(entry: &LogEntry) -> bool {
         .as_deref()
         .is_some_and(|code| code.starts_with("runtime.script."))
         || entry.sender.as_deref().is_some_and(|sender| {
-            sender.ends_with(".rhai")
-                || sender.ends_with(".wasm")
-                || sender.starts_with("session:")
+            sender.ends_with(".rhai") || sender.ends_with(".wasm") || sender.starts_with("session:")
         })
 }
 

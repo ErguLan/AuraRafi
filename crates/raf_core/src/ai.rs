@@ -206,6 +206,9 @@ pub struct ExternalAssetStudio {
     pub directory: String,
     pub program: String,
     pub entry_point: String,
+    pub model_http_config: String,
+    pub source_program: String,
+    pub source_directory: String,
 }
 
 impl Default for ExternalAssetStudio {
@@ -216,6 +219,9 @@ impl Default for ExternalAssetStudio {
             directory: String::new(),
             program: "node".to_string(),
             entry_point: String::new(),
+            model_http_config: String::new(),
+            source_program: String::new(),
+            source_directory: String::new(),
         }
     }
 }

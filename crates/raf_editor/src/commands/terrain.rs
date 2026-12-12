@@ -13,14 +13,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use raf_assets::asset_paths;
 use raf_assets::terrain::{
     checksum32, fill_layer_page, fill_layer_page_brush, height_page_path, layer_page_path,
-    merge_regions, move_region, paint_layer_page, paint_layer_page_brush, read_baked_height_page,
-    read_baked_layer_page,
+    merge_regions, move_region, paint_layer_page, paint_layer_page_brush,
+    preview_cache_relative_path, read_baked_height_page, read_baked_layer_page,
     render_and_cache_preview, resize_region, sculpt_height_page, sculpt_height_page_brush,
-    split_region_at, split_region_by_points, write_height_page, write_layer_page,
-    preview_cache_relative_path, terrain_chunks_dir, TerrainHeightPage, TerrainLayerPage,
-    TerrainManifest, TerrainPageBuilder, TerrainSculptMode, TerrainSculptStroke,
-    TERRAIN_DISK_DEFAULT_BAKE_PAGE_LIMIT, TERRAIN_MAX_EDIT_RADIUS_M, TERRAIN_MIN_EDIT_RADIUS_M,
-    TERRAIN_PREVIEW_CACHE_DIR,
+    split_region_at, split_region_by_points, terrain_chunks_dir, write_height_page,
+    write_layer_page, TerrainHeightPage, TerrainLayerPage, TerrainManifest, TerrainPageBuilder,
+    TerrainSculptMode, TerrainSculptStroke, TERRAIN_DISK_DEFAULT_BAKE_PAGE_LIMIT,
+    TERRAIN_MAX_EDIT_RADIUS_M, TERRAIN_MIN_EDIT_RADIUS_M, TERRAIN_PREVIEW_CACHE_DIR,
 };
 use raf_core::scene::{SceneGraph, SceneNodeId};
 use raf_core::terrain::{
@@ -251,7 +250,14 @@ fn load_world(
     if reference.is_none() {
         if let Some(scene) = scene {
             let (id, node) = find_scene_terrain_root(scene, command)?;
-            reference = Some(node.terrain.as_ref().expect("terrain root").asset.path.clone());
+            reference = Some(
+                node.terrain
+                    .as_ref()
+                    .expect("terrain root")
+                    .asset
+                    .path
+                    .clone(),
+            );
             root_id = Some(id);
         }
     }
@@ -278,7 +284,8 @@ fn load_world(
             "Terrain '{reference}' has no Terrain Root node in the current scene."
         ));
     }
-    let root_uuid = root_id.and_then(|id| scene.and_then(|scene| scene.get(id)).map(|node| node.uuid));
+    let root_uuid =
+        root_id.and_then(|id| scene.and_then(|scene| scene.get(id)).map(|node| node.uuid));
     Ok(TerrainWorld {
         reference,
         manifest_path,
@@ -357,8 +364,9 @@ fn find_scene_terrain_root<'a>(
             let id = all[0];
             Ok((id, scene.get(id).expect("only terrain root")))
         }
-        (0, 0, _) => Err("The scene has no Terrain Root. Create one with terrain.root.create."
-            .to_string()),
+        (0, 0, _) => {
+            Err("The scene has no Terrain Root. Create one with terrain.root.create.".to_string())
+        }
         (0, _, Some(reference)) => Err(format!(
             "No Terrain Root matches '{reference}'. Use its UUID, name or asset path."
         )),
@@ -366,7 +374,10 @@ fn find_scene_terrain_root<'a>(
     }
 }
 
-fn require_scene_mut<'a>(scene: &'a mut Option<&mut SceneGraph>, label: &str) -> Result<&'a mut SceneGraph, String> {
+fn require_scene_mut<'a>(
+    scene: &'a mut Option<&mut SceneGraph>,
+    label: &str,
+) -> Result<&'a mut SceneGraph, String> {
     scene
         .as_deref_mut()
         .ok_or_else(|| format!("{label} requires a live scene; run it from the editor."))
@@ -429,10 +440,12 @@ fn find_region_record<'a>(
             .ok_or_else(|| format!("Region '{reference}' does not exist."));
     }
     if let Ok(index) = reference.parse::<usize>() {
-        return manifest
-            .regions
-            .get(index)
-            .ok_or_else(|| format!("Region index {index} is outside 0..{}.", manifest.regions.len()));
+        return manifest.regions.get(index).ok_or_else(|| {
+            format!(
+                "Region index {index} is outside 0..{}.",
+                manifest.regions.len()
+            )
+        });
     }
     let mut matches = manifest
         .regions
@@ -526,7 +539,9 @@ fn parse_bounds_value(value: &Value) -> Result<TerrainRegionBounds, String> {
                 .iter()
                 .map(|value| value.as_f64().map(|value| value as f32).unwrap_or(f32::NAN))
                 .collect();
-            return Ok(TerrainRegionBounds::new(values[0], values[1], values[2], values[3]));
+            return Ok(TerrainRegionBounds::new(
+                values[0], values[1], values[2], values[3],
+            ));
         }
     }
     if let Some(text) = value.as_str() {
@@ -535,7 +550,9 @@ fn parse_bounds_value(value: &Value) -> Result<TerrainRegionBounds, String> {
             .filter_map(|value| value.trim().parse::<f32>().ok())
             .collect();
         if values.len() == 4 {
-            return Ok(TerrainRegionBounds::new(values[0], values[1], values[2], values[3]));
+            return Ok(TerrainRegionBounds::new(
+                values[0], values[1], values[2], values[3],
+            ));
         }
     }
     Err("bounds must be [min_x, min_z, max_x, max_z].".to_string())
@@ -551,7 +568,9 @@ fn parse_bounds(command: &ParsedCommand) -> Result<TerrainRegionBounds, String> 
             .filter_map(|value| value.trim().parse::<f32>().ok())
             .collect();
         if values.len() == 4 {
-            return Ok(TerrainRegionBounds::new(values[0], values[1], values[2], values[3]));
+            return Ok(TerrainRegionBounds::new(
+                values[0], values[1], values[2], values[3],
+            ));
         }
         return Err("bounds must be min_x,min_z,max_x,max_z.".to_string());
     }
@@ -572,7 +591,10 @@ fn parse_bounds(command: &ParsedCommand) -> Result<TerrainRegionBounds, String> 
         let (size_x, size_z) = size.map_or((size_x, size_z), |size| (size, size));
         return Ok(TerrainRegionBounds::from_center_size(x, z, size_x, size_z));
     }
-    Err("Region bounds are required: bounds=<min_x,min_z,max_x,max_z> or x/z plus size.".to_string())
+    Err(
+        "Region bounds are required: bounds=<min_x,min_z,max_x,max_z> or x/z plus size."
+            .to_string(),
+    )
 }
 
 fn parse_points(command: &ParsedCommand) -> Result<Option<Vec<[f32; 2]>>, String> {
@@ -611,8 +633,12 @@ fn parse_points_value(value: &Value) -> Result<Vec<[f32; 2]>, String> {
             .as_array()
             .filter(|pair| pair.len() == 2)
             .ok_or_else(|| format!("points[{index}] must be [x,z]."))?;
-        let x = pair[0].as_f64().ok_or_else(|| format!("points[{index}].x must be a number."))?;
-        let z = pair[1].as_f64().ok_or_else(|| format!("points[{index}].z must be a number."))?;
+        let x = pair[0]
+            .as_f64()
+            .ok_or_else(|| format!("points[{index}].x must be a number."))?;
+        let z = pair[1]
+            .as_f64()
+            .ok_or_else(|| format!("points[{index}].z must be a number."))?;
         points.push([x as f32, z as f32]);
     }
     Ok(points)
@@ -677,11 +703,16 @@ fn brush_symmetry_arg(command: &ParsedCommand) -> Result<TerrainBrushSymmetry, S
         "x" => Ok(TerrainBrushSymmetry::X),
         "z" => Ok(TerrainBrushSymmetry::Z),
         "both" | "xz" | "x+z" => Ok(TerrainBrushSymmetry::Both),
-        other => Err(format!("Unknown symmetry '{other}'. Use x, z, both or none.")),
+        other => Err(format!(
+            "Unknown symmetry '{other}'. Use x, z, both or none."
+        )),
     }
 }
 
-fn brush_mode_arg(command: &ParsedCommand, manifest: &TerrainManifest) -> Result<TerrainBrushMode, String> {
+fn brush_mode_arg(
+    command: &ParsedCommand,
+    manifest: &TerrainManifest,
+) -> Result<TerrainBrushMode, String> {
     let raw = string_arg(command, &["mode", "brush"]).unwrap_or_else(|| "raise".to_string());
     let mode = match raw.to_ascii_lowercase().as_str() {
         "raise" | "up" | "subir" => TerrainBrushMode::Raise,
@@ -740,9 +771,7 @@ fn brush_strength_arg(command: &ParsedCommand, mode: &TerrainBrushMode) -> Resul
         TerrainBrushMode::Smooth
         | TerrainBrushMode::Flatten { .. }
         | TerrainBrushMode::Erode { .. }
-        | TerrainBrushMode::Terrace { .. } => {
-            Ok(f32_arg(command, &["strength"])?.unwrap_or(0.5))
-        }
+        | TerrainBrushMode::Terrace { .. } => Ok(f32_arg(command, &["strength"])?.unwrap_or(0.5)),
         TerrainBrushMode::PaintLayer { .. } => {
             Err("paint mode must use terrain.paint.".to_string())
         }
@@ -795,16 +824,10 @@ fn streak_validate_bounds(stroke: &mut TerrainBrushStroke) -> Result<(), String>
     Ok(())
 }
 
-fn parse_point_arg(
-    command: &ParsedCommand,
-    names: &[&str],
-) -> Result<Option<[f32; 2]>, String> {
+fn parse_point_arg(command: &ParsedCommand, names: &[&str]) -> Result<Option<[f32; 2]>, String> {
     for name in names {
         if let Some(value) = command.structured_arg(name) {
-            if let Some(pair) = value
-                .as_array()
-                .filter(|pair| pair.len() == 2)
-            {
+            if let Some(pair) = value.as_array().filter(|pair| pair.len() == 2) {
                 let x = pair[0].as_f64().unwrap_or(f64::NAN) as f32;
                 let z = pair[1].as_f64().unwrap_or(f64::NAN) as f32;
                 if x.is_finite() && z.is_finite() {
@@ -874,7 +897,9 @@ fn brush_samples(
             if let Some(mode_name) = object.get("mode").and_then(Value::as_str) {
                 let mut nested = command.clone();
                 nested.structured_args = None;
-                nested.args.insert("mode".to_string(), mode_name.to_string());
+                nested
+                    .args
+                    .insert("mode".to_string(), mode_name.to_string());
                 mode = brush_mode_arg(&nested, manifest)?;
             }
             if strength.is_none() {
@@ -1247,7 +1272,9 @@ fn run_root_create(
         asset_paths::write_atomic(&path, manifest_text.as_bytes())
             .map_err(|error| format!("Cannot write terrain asset '{reference}': {error}"))?;
         let id = scene.add_root(&root_name);
-        let node = scene.get_mut(id).ok_or_else(|| "Cannot create Terrain Root node.".to_string())?;
+        let node = scene
+            .get_mut(id)
+            .ok_or_else(|| "Cannot create Terrain Root node.".to_string())?;
         node.is_folder = true;
         node.locked = true;
         node.terrain_root = true;
@@ -1377,7 +1404,10 @@ fn run_root_remove(
         "scene_changed": true,
     });
     let lines = vec![
-        format!("Removed Terrain Root '{}' ({region_nodes} region node(s)).", root_name),
+        format!(
+            "Removed Terrain Root '{}' ({region_nodes} region node(s)).",
+            root_name
+        ),
         "The .rterrain asset was preserved; undo restores the root and region nodes.".to_string(),
     ];
     Ok(CommandOutput::changed(command.name.clone(), lines, data))
@@ -1403,10 +1433,7 @@ fn run_root_migrate(
         })
         .collect();
     for id in ids {
-        let Some(component) = scene
-            .get(id)
-            .and_then(|node| node.terrain.clone())
-        else {
+        let Some(component) = scene.get(id).and_then(|node| node.terrain.clone()) else {
             continue;
         };
         let reference = component.asset.path.clone();
@@ -1446,7 +1473,10 @@ fn run_root_migrate(
             .get(id)
             .map(|node| node.name.clone())
             .unwrap_or_else(|| reference.clone());
-        let root_uuid = scene.get(id).map(|node| node.uuid).unwrap_or_else(Uuid::new_v4);
+        let root_uuid = scene
+            .get(id)
+            .map(|node| node.uuid)
+            .unwrap_or_else(Uuid::new_v4);
         if !dry_run {
             if let Some(node) = scene.get_mut(id) {
                 node.is_folder = true;
@@ -1468,7 +1498,8 @@ fn run_root_migrate(
         }));
     }
     let after_scene = scene.clone();
-    let scene_changed = !dry_run && before_scene.document_revision() != after_scene.document_revision();
+    let scene_changed =
+        !dry_run && before_scene.document_revision() != after_scene.document_revision();
     let data = json!({
         "ok": true,
         "dry_run": dry_run,
@@ -1489,10 +1520,7 @@ fn run_root_migrate(
     }
 }
 
-fn json_value_arg(
-    command: &ParsedCommand,
-    names: &[&str],
-) -> Result<Option<Value>, String> {
+fn json_value_arg(command: &ParsedCommand, names: &[&str]) -> Result<Option<Value>, String> {
     for name in names {
         if let Some(value) = command.structured_arg(name) {
             return Ok(Some(value.clone()));
@@ -1523,11 +1551,17 @@ fn run_root_update(
     let starter_palette = bool_arg(command, &["starter_palette"])?.unwrap_or(false);
     if starter_palette {
         if !world.manifest.layers.is_empty()
-            || world.manifest.regions.iter().any(|region| !region.layers.is_empty())
+            || world
+                .manifest
+                .regions
+                .iter()
+                .any(|region| !region.layers.is_empty())
             || command.arg("layers").is_some()
             || command.arg("layer_presets").is_some()
         {
-            return Err("A starter palette can only be installed on a terrain without layers.".into());
+            return Err(
+                "A starter palette can only be installed on a terrain without layers.".into(),
+            );
         }
         world.manifest.layers = raf_assets::terrain::surface_palette::starter_layers();
         world.manifest.layer_presets_from_world_layers();
@@ -1580,9 +1614,9 @@ fn run_root_update(
         .map_err(|error| format!("Invalid terrain update: {error}"))?;
     if !dry_run {
         if starter_palette {
-            raf_assets::terrain::surface_palette::install_starter_surfaces(
-                open_project(project_root)?,
-            )?;
+            raf_assets::terrain::surface_palette::install_starter_surfaces(open_project(
+                project_root,
+            )?)?;
         }
         world.save()?;
         if let (Some(scene), Some(root)) = (scene.as_deref_mut(), world.root) {
@@ -1786,7 +1820,9 @@ fn run_region_create(
             bounds = bounds.snapped(snap);
         }
     }
-    bounds.validate("Region").map_err(|error| format!("Invalid region bounds: {error}"))?;
+    bounds
+        .validate("Region")
+        .map_err(|error| format!("Invalid region bounds: {error}"))?;
     if bounds.min_x < 0.0
         || bounds.min_z < 0.0
         || bounds.max_x > world.manifest.size_m
@@ -1838,9 +1874,8 @@ fn run_region_create(
         .max()
         .unwrap_or(0)
         .saturating_add(1);
-    let name = string_arg(command, &["region_name", "name"]).unwrap_or_else(|| {
-        format!("Terrain Region {}", ordinal + 1)
-    });
+    let name = string_arg(command, &["region_name", "name"])
+        .unwrap_or_else(|| format!("Terrain Region {}", ordinal + 1));
     if world
         .manifest
         .regions
@@ -1942,7 +1977,11 @@ fn run_region_create(
         format!(
             "{} page(s); {} additional page(s) are created only by sculpt/paint/bake.",
             region.pages.len(),
-            if region.is_empty() { "No" } else { "Additional" }
+            if region.is_empty() {
+                "No"
+            } else {
+                "Additional"
+            }
         ),
     ];
     if dry_run {
@@ -2003,21 +2042,19 @@ fn run_region_split(
             .and_then(|value| value.chars().next())
             .map(|value| value.to_ascii_lowercase());
         if axis.is_none() {
-            axis = Some(if command.arg("x").or_else(|| command.arg("at_x")).is_some() {
-                'x'
-            } else if command.arg("z").or_else(|| command.arg("at_z")).is_some() {
-                'z'
-            } else {
-                'x'
-            });
+            axis = Some(
+                if command.arg("x").or_else(|| command.arg("at_x")).is_some() {
+                    'x'
+                } else if command.arg("z").or_else(|| command.arg("at_z")).is_some() {
+                    'z'
+                } else {
+                    'x'
+                },
+            );
         }
         let at = f32_arg(command, &["at", "coordinate", "split_at"])?
-            .or_else(|| {
-                f32_arg(command, &["x", "at_x"]).ok().flatten()
-            })
-            .or_else(|| {
-                f32_arg(command, &["z", "at_z"]).ok().flatten()
-            })
+            .or_else(|| f32_arg(command, &["x", "at_x"]).ok().flatten())
+            .or_else(|| f32_arg(command, &["z", "at_z"]).ok().flatten())
             .ok_or_else(|| "Split requires at=<coordinate> or x/z.".to_string())?;
         split_region_at(
             &mut world.manifest,
@@ -2115,8 +2152,14 @@ fn run_region_merge(
                 .as_str()
                 .map(str::to_string)
                 .or_else(|| item.get("uuid").and_then(Value::as_str).map(str::to_string))
-                .or_else(|| item.get("region").and_then(Value::as_str).map(str::to_string))
-                .ok_or_else(|| "Each merge source must be a UUID/name string or object.".to_string())?;
+                .or_else(|| {
+                    item.get("region")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .ok_or_else(|| {
+                    "Each merge source must be a UUID/name string or object.".to_string()
+                })?;
             sources.push(find_region_record(&world.manifest, &reference)?.uuid);
         }
     }
@@ -2405,13 +2448,9 @@ fn run_region_duplicate(
         .ok_or_else(|| "Select one region to duplicate.".to_string())?;
     let name = string_arg(command, &["new_name", "region_name"]);
     let offset = parse_point_arg(command, &["offset"])?;
-    let duplicate = raf_assets::terrain::duplicate_region(
-        &mut world.manifest,
-        region_uuid,
-        name,
-        offset,
-    )
-    .map_err(|error| format!("Duplicate failed: {error}"))?;
+    let duplicate =
+        raf_assets::terrain::duplicate_region(&mut world.manifest, region_uuid, name, offset)
+            .map_err(|error| format!("Duplicate failed: {error}"))?;
     raf_core::terrain::validate_region_layout(&world.manifest.regions, world.manifest.size_m)
         .map_err(|error| format!("Duplicate produced an invalid layout: {error}"))?;
     if !dry_run {
@@ -2450,7 +2489,11 @@ fn run_region_duplicate(
         command.name.clone(),
         vec![format!(
             "{} region '{}' as '{}' with no copied pages.",
-            if dry_run { "Would duplicate" } else { "Duplicated" },
+            if dry_run {
+                "Would duplicate"
+            } else {
+                "Duplicated"
+            },
             region_uuid,
             duplicate.name
         )],
@@ -2490,7 +2533,10 @@ fn run_region_remove(
     let before_manifest = manifest_string(&world.manifest)?;
     let before_scene = scene.as_deref().cloned();
     let pages = world.manifest.remove_region_pages(region_uuid);
-    world.manifest.regions.retain(|entry| entry.uuid != region_uuid);
+    world
+        .manifest
+        .regions
+        .retain(|entry| entry.uuid != region_uuid);
     let mut page_deltas = Vec::new();
     for page in &pages {
         // A boundary page shared with a neighboring region stays on disk.
@@ -2613,7 +2659,9 @@ fn run_region_select(
         } else {
             parse_bounds(command)?
         };
-        query.validate("Region selection").map_err(|error| format!("{error}"))?;
+        query
+            .validate("Region selection")
+            .map_err(|error| format!("{error}"))?;
         for region in &world.manifest.regions {
             if region
                 .bounds
@@ -2703,7 +2751,12 @@ fn run_terrain_undo(
     } else {
         history::undo(token, asset_path.as_deref())
     }
-    .map_err(|error| format!("Terrain {} failed: {error}", if forward { "redo" } else { "undo" }))?;
+    .map_err(|error| {
+        format!(
+            "Terrain {} failed: {error}",
+            if forward { "redo" } else { "undo" }
+        )
+    })?;
     // Undo/redo rewrote pages outside the interactive cache.
     if let Some(path) = asset_path.as_deref() {
         stroke::forget_pages(path);
@@ -2734,7 +2787,11 @@ fn run_terrain_undo(
             outcome.label,
             outcome.restored_pages,
             outcome.removed_pages,
-            if restored_scene { ", scene restored" } else { "" }
+            if restored_scene {
+                ", scene restored"
+            } else {
+                ""
+            }
         )],
         data,
     ))
@@ -2743,9 +2800,7 @@ fn run_terrain_undo(
 fn count_region_children(scene: &SceneGraph, root: SceneNodeId) -> usize {
     scene
         .iter()
-        .filter(|(_, node)| {
-            node.parent == Some(root) && node.terrain_region.is_some()
-        })
+        .filter(|(_, node)| node.parent == Some(root) && node.terrain_region.is_some())
         .count()
 }
 
@@ -2895,6 +2950,49 @@ fn page_region_allows_chunk(
     Ok(true)
 }
 
+/// Builds the page a brush or paint tool edits when it does not exist yet.
+///
+/// An authored region starts as a flat canvas at the manifest base height.
+/// Procedural generation is reserved for legacy/`procedural_surface` assets
+/// and for an explicit bake; otherwise the first brush dab would materialize
+/// a whole generated mountain that the author never painted.
+fn build_authoring_height_page(
+    builder: &TerrainPageBuilder,
+    manifest: &TerrainManifest,
+    region: Option<Uuid>,
+    chunk: ChunkCoord,
+    lod: u8,
+) -> Result<TerrainHeightPage, String> {
+    if manifest.is_legacy_world() || manifest.procedural_surface {
+        if let Some(region_uuid) = region {
+            builder
+                .build_region_height_page(region_uuid, chunk, lod)
+                .map_err(|error| {
+                    format!(
+                        "Cannot build region height page ({}, {}) lod {lod}: {error}",
+                        chunk.x, chunk.z
+                    )
+                })
+        } else {
+            builder.build_height_page(chunk, lod).map_err(|error| {
+                format!(
+                    "Cannot build height page ({}, {}) lod {lod}: {error}",
+                    chunk.x, chunk.z
+                )
+            })
+        }
+    } else {
+        builder
+            .build_flat_height_page(chunk, lod)
+            .map_err(|error| {
+                format!(
+                    "Cannot build flat authoring page ({}, {}) lod {lod}: {error}",
+                    chunk.x, chunk.z
+                )
+            })
+    }
+}
+
 fn apply_height_strokes(
     world: &mut TerrainWorld,
     region: Option<Uuid>,
@@ -2960,25 +3058,10 @@ fn apply_height_strokes(
         let path = height_page_path(&chunks_dir, chunk, lod);
         let existed = path.is_file();
         let mut page = if existed {
-            read_baked_height_page(&chunks_dir, chunk, lod).map_err(|error| {
-                format!("Cannot read height page '{}': {error}", path.display())
-            })?
-        } else if let Some(region_uuid) = region {
-            builder
-                .build_region_height_page(region_uuid, chunk, lod)
-                .map_err(|error| {
-                    format!(
-                        "Cannot build region height page ({}, {}) lod {lod}: {error}",
-                        chunk.x, chunk.z
-                    )
-                })?
+            read_baked_height_page(&chunks_dir, chunk, lod)
+                .map_err(|error| format!("Cannot read height page '{}': {error}", path.display()))?
         } else {
-            builder.build_height_page(chunk, lod).map_err(|error| {
-                format!(
-                    "Cannot build height page ({}, {}) lod {lod}: {error}",
-                    chunk.x, chunk.z
-                )
-            })?
+            build_authoring_height_page(&builder, &world.manifest, region, chunk, lod)?
         };
         let before_bytes = if existed {
             std::fs::read(&path).ok()
@@ -3005,12 +3088,24 @@ fn apply_height_strokes(
         let min = page
             .heights
             .iter()
-            .map(|raw| raf_core::terrain::dequantize_height_m(*raw, page.base_height_m, page.height_scale_m))
+            .map(|raw| {
+                raf_core::terrain::dequantize_height_m(
+                    *raw,
+                    page.base_height_m,
+                    page.height_scale_m,
+                )
+            })
             .fold(f32::INFINITY, f32::min);
         let max = page
             .heights
             .iter()
-            .map(|raw| raf_core::terrain::dequantize_height_m(*raw, page.base_height_m, page.height_scale_m))
+            .map(|raw| {
+                raf_core::terrain::dequantize_height_m(
+                    *raw,
+                    page.base_height_m,
+                    page.height_scale_m,
+                )
+            })
             .fold(f32::NEG_INFINITY, f32::max);
         if min.is_finite() {
             report.min_height_m = report.min_height_m.min(min);
@@ -3018,22 +3113,18 @@ fn apply_height_strokes(
         }
         if changed_samples > 0 {
             let after_bytes = page.to_bytes().map_err(|error| {
-                format!(
-                    "Cannot encode height page '{}': {error}",
-                    path.display()
-                )
+                format!("Cannot encode height page '{}': {error}", path.display())
             })?;
             if !dry_run {
                 write_height_page(&path, &page).map_err(|error| {
                     format!("Cannot write height page '{}': {error}", path.display())
                 })?;
                 report.written_pages += 1;
-                report.written_bytes = report.written_bytes.saturating_add(after_bytes.len() as u64);
+                report.written_bytes = report
+                    .written_bytes
+                    .saturating_add(after_bytes.len() as u64);
                 if let Some(region_uuid) = region {
-                    let existing = world
-                        .manifest
-                        .page_record(region_uuid, chunk, lod)
-                        .copied();
+                    let existing = world.manifest.page_record(region_uuid, chunk, lod).copied();
                     let record = TerrainRegionPage {
                         chunk_x: chunk.x,
                         chunk_z: chunk.z,
@@ -3175,16 +3266,13 @@ fn apply_layer_paint(
         let height_existed = height_path.is_file();
         let height_page = if height_existed {
             read_baked_height_page(&chunks_dir, chunk, lod).map_err(|error| {
-                format!("Cannot read height page '{}': {error}", height_path.display())
+                format!(
+                    "Cannot read height page '{}': {error}",
+                    height_path.display()
+                )
             })?
-        } else if let Some(region_uuid) = region {
-            builder
-                .build_region_height_page(region_uuid, chunk, lod)
-                .map_err(|error| format!("Cannot build region height page: {error}"))?
         } else {
-            builder
-                .build_height_page(chunk, lod)
-                .map_err(|error| format!("Cannot build height page: {error}"))?
+            build_authoring_height_page(&builder, &world.manifest, region, chunk, lod)?
         };
         let layer_defs = region
             .map(|region_uuid| world.manifest.region_layer_defs(region_uuid))
@@ -3203,14 +3291,20 @@ fn apply_layer_paint(
         }
         let layer_path = layer_page_path(&chunks_dir, chunk, lod);
         let layer_existed = layer_path.is_file();
-        let layer_before = layer_existed.then(|| std::fs::read(&layer_path).ok()).flatten();
+        let layer_before = layer_existed
+            .then(|| std::fs::read(&layer_path).ok())
+            .flatten();
         let mut layer_page = if layer_existed {
             read_baked_layer_page(&chunks_dir, chunk, lod).map_err(|error| {
                 format!("Cannot read layer page '{}': {error}", layer_path.display())
             })?
         } else {
-            TerrainLayerPage::from_height_page(&height_page, &layer_defs, &world.manifest.auto_rules)
-                .map_err(|error| format!("Cannot build layer page: {error}"))?
+            TerrainLayerPage::from_height_page(
+                &height_page,
+                &layer_defs,
+                &world.manifest.auto_rules,
+            )
+            .map_err(|error| format!("Cannot build layer page: {error}"))?
         };
         if layer_page.layer_count as usize != layer_defs.len() {
             layer_page = TerrainLayerPage::from_height_page(
@@ -3230,9 +3324,7 @@ fn apply_layer_paint(
                 ..
             } => fill_layer_page_brush(&mut layer_page, stroke, layer_index, *strength),
             LayerPaintTarget::Fill {
-                bounds,
-                strength,
-                ..
+                bounds, strength, ..
             } => fill_layer_page(&mut layer_page, layer_index, *strength, bounds.as_ref()),
         }
         .map_err(|error| format!("Paint failed for chunk ({}, {}): {error}", chunk.x, chunk.z))?;
@@ -3249,8 +3341,8 @@ fn apply_layer_paint(
         // generated default weights already match the requested layer (layer 0
         // is the implicit default), still persist the missing height/layer
         // pages so the region stops being empty.
-        let author_missing_fill_pages = matches!(&target, LayerPaintTarget::Fill { .. })
-            && (!height_existed || !layer_existed);
+        let author_missing_fill_pages =
+            matches!(&target, LayerPaintTarget::Fill { .. }) && (!height_existed || !layer_existed);
         if outcome.samples_changed == 0 && !author_missing_fill_pages {
             continue;
         }
@@ -3285,12 +3377,11 @@ fn apply_layer_paint(
                 after: Some(layer_after.clone()),
             });
             report.written_pages += 1;
-            report.written_bytes = report.written_bytes.saturating_add(layer_after.len() as u64);
+            report.written_bytes = report
+                .written_bytes
+                .saturating_add(layer_after.len() as u64);
             if let Some(region_uuid) = region {
-                let existing = world
-                    .manifest
-                    .page_record(region_uuid, chunk, lod)
-                    .copied();
+                let existing = world.manifest.page_record(region_uuid, chunk, lod).copied();
                 let height_bytes = height_after
                     .as_ref()
                     .map(|bytes| bytes.len() as u64)
@@ -3378,8 +3469,7 @@ fn parse_sculpt_stroke(
     let (strokes, mode_label) = if let Some(preset_id) = preset_id.as_deref() {
         let preset = terrain_preset(preset_id)
             .ok_or_else(|| format!("Unknown terrain preset '{preset_id}'."))?;
-        let radius = f32_arg(command, &["radius", "radius_m"])?
-            .unwrap_or(preset.default_radius_m);
+        let radius = f32_arg(command, &["radius", "radius_m"])?.unwrap_or(preset.default_radius_m);
         if radius > TERRAIN_COMMAND_MAX_BRUSH_RADIUS_M {
             return Err(format!(
                 "Preset radius {radius} exceeds the {TERRAIN_COMMAND_MAX_BRUSH_RADIUS_M} m budget."
@@ -3418,12 +3508,7 @@ fn run_sculpt(
         if let Some(stroke_id) =
             string_arg(command, &["stroke_id", "stroke"]).filter(|id| !id.trim().is_empty())
         {
-            return run_interactive_sculpt(
-                command,
-                project_root,
-                scene.as_deref(),
-                &stroke_id,
-            );
+            return run_interactive_sculpt(command, project_root, scene.as_deref(), &stroke_id);
         }
     }
     let mut world = load_world(command, project_root, scene.as_deref(), false)?;
@@ -3629,11 +3714,8 @@ fn run_paint_brush(
         strength,
     )?;
     let region = region_for_stroke(&world.manifest, command, &base_stroke)?;
-    let (layer_index, layer_id, layer_name) = paint_layer_selection(
-        command,
-        &world.manifest,
-        region,
-    )?;
+    let (layer_index, layer_id, layer_name) =
+        paint_layer_selection(command, &world.manifest, region)?;
     let max_pages = max_stroke_pages_arg(command)?;
     let mut report = apply_layer_paint(
         &mut world,
@@ -3646,8 +3728,7 @@ fn run_paint_brush(
     )?;
     if lod > 0 {
         report.warnings.push(
-            "Only the requested LOD layer page was edited; LOD0 paint was not rebuilt."
-                .to_string(),
+            "Only the requested LOD layer page was edited; LOD0 paint was not rebuilt.".to_string(),
         );
     }
     let after_manifest = manifest_string(&world.manifest)?;
@@ -3695,7 +3776,11 @@ fn run_paint_brush(
     });
     let lines = vec![format!(
         "{} layer '{}' on {}: {} page(s), {} samples evaluated, {} changed",
-        if dry_run { "Previewed paint" } else { "Painted" },
+        if dry_run {
+            "Previewed paint"
+        } else {
+            "Painted"
+        },
         layer_name,
         world.reference,
         report.chunks.len(),
@@ -3752,12 +3837,8 @@ fn run_paint_fill(
     let x = f32_arg(command, &["x", "center_x"])?;
     let z = f32_arg(command, &["z", "center_z"])?;
     let radius = f32_arg(command, &["radius", "radius_m"])?;
-    let terrain_bounds = TerrainRegionBounds::new(
-        0.0,
-        0.0,
-        world.manifest.size_m,
-        world.manifest.size_m,
-    );
+    let terrain_bounds =
+        TerrainRegionBounds::new(0.0, 0.0, world.manifest.size_m, world.manifest.size_m);
     let mut stroke = None;
     let region;
     let fill_scope;
@@ -3882,12 +3963,7 @@ fn run_paint_fill(
         .map(region_json);
     let effective_bounds = match (center, radius_m) {
         (Some(center), Some(radius)) => intersect_fill_bounds(
-            TerrainRegionBounds::from_center_size(
-                center[0],
-                center[1],
-                radius * 2.0,
-                radius * 2.0,
-            ),
+            TerrainRegionBounds::from_center_size(center[0], center[1], radius * 2.0, radius * 2.0),
             fill_bounds,
         )
         .unwrap_or(fill_bounds),
@@ -3934,8 +4010,12 @@ fn run_paint_fill(
         ),
         format!(
             "Fill bounds [{:.2}, {:.2}]..[{:.2}, {:.2}] m; {} page(s), {} bytes written",
-            fill_bounds.min_x, fill_bounds.min_z, fill_bounds.max_x, fill_bounds.max_z,
-            report.written_pages, report.written_bytes
+            fill_bounds.min_x,
+            fill_bounds.min_z,
+            fill_bounds.max_x,
+            fill_bounds.max_z,
+            report.written_pages,
+            report.written_bytes
         ),
     ];
     Ok(CommandOutput::changed_or_info(
@@ -4001,7 +4081,10 @@ fn paint_layer_selection(
     let index = if let Some(raw) = raw {
         if let Ok(index) = raw.parse::<usize>() {
             if index >= layers.len() {
-                return Err(format!("Paint layer {index} is outside 0..{}.", layers.len()));
+                return Err(format!(
+                    "Paint layer {index} is outside 0..{}.",
+                    layers.len()
+                ));
             }
             index
         } else {
@@ -4048,10 +4131,8 @@ fn run_bake(
     if let Some(lod) = explicit_lod {
         validate_lod(&world.manifest, lod)?;
     }
-    let lods: Vec<u8> = explicit_lod.map_or_else(
-        || (0..=world.manifest.max_lod()).collect(),
-        |lod| vec![lod],
-    );
+    let lods: Vec<u8> =
+        explicit_lod.map_or_else(|| (0..=world.manifest.max_lod()).collect(), |lod| vec![lod]);
     let max_chunks = max_chunks_arg(command)?;
     let max_pages =
         usize_arg(command, &["max_pages", "budget"])?.unwrap_or(TERRAIN_COMMAND_DEFAULT_MAX_PAGES);
@@ -4059,7 +4140,13 @@ fn run_bake(
     let radius_selection = if let Some(radius) = radius {
         let x = required_f32(command, &["x", "center_x"])?;
         let z = required_f32(command, &["z", "center_z"])?;
-        Some(plan_brush_chunks(&world.manifest, x, z, radius, max_chunks)?)
+        Some(plan_brush_chunks(
+            &world.manifest,
+            x,
+            z,
+            radius,
+            max_chunks,
+        )?)
     } else {
         None
     };
@@ -4070,7 +4157,12 @@ fn run_bake(
         {
             selected_regions(&world.manifest, command)?
         } else {
-            world.manifest.regions.iter().map(|region| region.uuid).collect()
+            world
+                .manifest
+                .regions
+                .iter()
+                .map(|region| region.uuid)
+                .collect()
         };
         region_ids.sort_by_key(|uuid| {
             world
@@ -4087,9 +4179,13 @@ fn run_bake(
             };
             let chunk_size = world.manifest.chunk_size_m;
             let start_x = (region.bounds.min_x / chunk_size).floor().max(0.0) as i32;
-            let end_x = ((region.bounds.max_x - 1.0e-4) / chunk_size).floor().max(0.0) as i32;
+            let end_x = ((region.bounds.max_x - 1.0e-4) / chunk_size)
+                .floor()
+                .max(0.0) as i32;
             let start_z = (region.bounds.min_z / chunk_size).floor().max(0.0) as i32;
-            let end_z = ((region.bounds.max_z - 1.0e-4) / chunk_size).floor().max(0.0) as i32;
+            let end_z = ((region.bounds.max_z - 1.0e-4) / chunk_size)
+                .floor()
+                .max(0.0) as i32;
             let side = world.manifest.chunks_per_side() as i32;
             let mut chunks = Vec::new();
             for z in start_z..=end_z.min(side - 1) {
@@ -4118,21 +4214,19 @@ fn run_bake(
             }
             chunks_by_region.push((region_uuid, chunks));
         }
-        let page_count = total_chunks
-            .saturating_mul(lods.len())
-            .saturating_mul(
-                if include_layers
-                    && world
-                        .manifest
-                        .regions
-                        .iter()
-                        .any(|region| !region.layers.is_empty())
-                {
-                    2
-                } else {
-                    1
-                },
-            );
+        let page_count = total_chunks.saturating_mul(lods.len()).saturating_mul(
+            if include_layers
+                && world
+                    .manifest
+                    .regions
+                    .iter()
+                    .any(|region| !region.layers.is_empty())
+            {
+                2
+            } else {
+                1
+            },
+        );
         if page_count > max_pages {
             return Err(format!(
                 "Region bake would write {page_count} pages; max_pages is {max_pages}."
@@ -4165,7 +4259,10 @@ fn run_bake(
                             )
                         })?;
                     let height_path = height_page_path(&chunks_dir, *chunk, *lod);
-                    let height_before = height_path.is_file().then(|| std::fs::read(&height_path).ok()).flatten();
+                    let height_before = height_path
+                        .is_file()
+                        .then(|| std::fs::read(&height_path).ok())
+                        .flatten();
                     let height_encoded = height
                         .to_bytes()
                         .map_err(|error| format!("Cannot encode height page: {error}"))?;
@@ -4187,7 +4284,10 @@ fn run_bake(
                         .transpose()
                         .map_err(|error| format!("Cannot encode layer page: {error}"))?;
                     let layer_path = layer_page_path(&chunks_dir, *chunk, *lod);
-                    let layer_before = layer_path.is_file().then(|| std::fs::read(&layer_path).ok()).flatten();
+                    let layer_before = layer_path
+                        .is_file()
+                        .then(|| std::fs::read(&layer_path).ok())
+                        .flatten();
                     if !dry_run {
                         write_height_page(&height_path, &height)
                             .map_err(|error| format!("Cannot write height page: {error}"))?;
@@ -4218,7 +4318,8 @@ fn run_bake(
                             chunk_z: chunk.z,
                             lod: *lod,
                             height_checksum: checksum32(
-                                &height_encoded[raf_assets::terrain::TERRAIN_HEIGHT_PAGE_HEADER_BYTES..],
+                                &height_encoded
+                                    [raf_assets::terrain::TERRAIN_HEIGHT_PAGE_HEADER_BYTES..],
                             ),
                             layer_checksum: if include_region_layers {
                                 layer_encoded.as_ref().map(|bytes| {
@@ -4240,7 +4341,9 @@ fn run_bake(
                         world
                             .manifest
                             .register_page_everywhere(record)
-                            .map_err(|error| format!("Cannot register shared baked page: {error}"))?;
+                            .map_err(|error| {
+                                format!("Cannot register shared baked page: {error}")
+                            })?;
                     } else {
                         height_pages += 1;
                         height_bytes = height_bytes.saturating_add(height_encoded.len() as u64);
@@ -4515,7 +4618,8 @@ fn run_debug(
         required_f32(command, &["z", "center_z"]),
     ) {
         if let Some(radius) = f32_arg(command, &["radius", "radius_m"])? {
-            let chunks = plan_brush_chunks(&world.manifest, x, z, radius, max_chunks_arg(command)?)?;
+            let chunks =
+                plan_brush_chunks(&world.manifest, x, z, radius, max_chunks_arg(command)?)?;
             brush = json!({
                 "x": x,
                 "z": z,
@@ -4528,11 +4632,8 @@ fn run_debug(
     let layout_error = if world.manifest.regions.is_empty() {
         None
     } else {
-        raf_core::terrain::validate_region_layout(
-            &world.manifest.regions,
-            world.manifest.size_m,
-        )
-        .err()
+        raf_core::terrain::validate_region_layout(&world.manifest.regions, world.manifest.size_m)
+            .err()
     };
     let empty_regions = world
         .manifest
@@ -4605,7 +4706,10 @@ fn run_brush_preview(
     let root = open_project(project_root)?;
     let size = usize_arg(command, &["size", "px", "resolution"])?
         .unwrap_or(TERRAIN_PREVIEW_DEFAULT_PX as usize)
-        .clamp(TERRAIN_PREVIEW_MIN_PX as usize, TERRAIN_PREVIEW_MAX_PX as usize) as u32;
+        .clamp(
+            TERRAIN_PREVIEW_MIN_PX as usize,
+            TERRAIN_PREVIEW_MAX_PX as usize,
+        ) as u32;
     let embed = bool_arg(command, &["embed", "embed_pixels"])?.unwrap_or(false);
     let requested: Vec<String> = if let Some(preset) = string_arg(command, &["preset", "id"]) {
         vec![preset]
@@ -4723,9 +4827,8 @@ fn sample_authored_surface(
         return Ok(None);
     }
     if !cache.contains_key(&chunk) {
-        let page = read_baked_height_page(chunks_dir, chunk, lod).map_err(|error| {
-            format!("Cannot read height page '{}': {error}", path.display())
-        })?;
+        let page = read_baked_height_page(chunks_dir, chunk, lod)
+            .map_err(|error| format!("Cannot read height page '{}': {error}", path.display()))?;
         cache.insert(chunk, page);
     }
     let page = cache.get(&chunk).expect("cached page");
@@ -4769,21 +4872,17 @@ fn run_sample(
         .transpose()?
         .map(|region| region.uuid);
     let (has_surface, sample_json) = match sample {
-        Some((sample, owner, chunk))
-            if region_filter.map_or(true, |region| region == owner) =>
-        {
-            (
-                true,
-                json!({
-                    "height_m": sample.height_m,
-                    "normal": sample.normal,
-                    "slope_degrees": sample.slope_degrees,
-                    "region": owner.to_string(),
-                    "chunk": {"x": chunk.x, "z": chunk.z},
-                    "lod": lod,
-                }),
-            )
-        }
+        Some((sample, owner, chunk)) if region_filter.map_or(true, |region| region == owner) => (
+            true,
+            json!({
+                "height_m": sample.height_m,
+                "normal": sample.normal,
+                "slope_degrees": sample.slope_degrees,
+                "region": owner.to_string(),
+                "chunk": {"x": chunk.x, "z": chunk.z},
+                "lod": lod,
+            }),
+        ),
         _ => (false, Value::Null),
     };
     let data = json!({
@@ -4802,7 +4901,9 @@ fn run_sample(
         vec![if has_surface {
             format!("Sampled terrain at ({x}, {z}) lod {lod}.")
         } else {
-            format!("No authored terrain surface at ({x}, {z}); empty regions do not generate pages.")
+            format!(
+                "No authored terrain surface at ({x}, {z}); empty regions do not generate pages."
+            )
         }],
         data,
     ))
@@ -4834,10 +4935,9 @@ fn run_raycast(
     if !max_distance.is_finite() || !(0.01..=32_768.0).contains(&max_distance) {
         return Err("Raycast max_distance must be finite and within 0.01..=32768.".to_string());
     }
-    let length = (direction[0] * direction[0]
-        + direction[1] * direction[1]
-        + direction[2] * direction[2])
-        .sqrt();
+    let length =
+        (direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2])
+            .sqrt();
     if !length.is_finite() || length <= 1.0e-6 {
         return Err("Raycast direction must be a non-zero finite vector.".to_string());
     }
@@ -4930,7 +5030,10 @@ fn run_raycast(
     Ok(CommandOutput::info(
         command.name.clone(),
         vec![if data["hit"] == json!(true) {
-            format!("Raycast hit terrain at {:.2} m.", data["distance_m"].as_f64().unwrap_or(0.0))
+            format!(
+                "Raycast hit terrain at {:.2} m.",
+                data["distance_m"].as_f64().unwrap_or(0.0)
+            )
         } else {
             "Raycast found no authored terrain surface.".to_string()
         }],
@@ -5027,7 +5130,9 @@ fn run_deform(
         symmetry_origin: [center[0], center[2]],
         spacing_m: 0.0,
         grid_snap_m: 0.0,
-        bounds: region.and_then(|uuid| world.manifest.region(uuid)).map(|region| region.bounds),
+        bounds: region
+            .and_then(|uuid| world.manifest.region(uuid))
+            .map(|region| region.bounds),
     };
     stroke.validate()?;
     let max_pages = max_stroke_pages_arg(command)?;
@@ -5044,9 +5149,8 @@ fn run_deform(
     if changed {
         stroke::forget_pages(&world.manifest_path);
     }
-    let target = region.map(|region_uuid| {
-        SurfaceTargetId::terrain(world.root_uuid_or_nil(), region_uuid)
-    });
+    let target =
+        region.map(|region_uuid| SurfaceTargetId::terrain(world.root_uuid_or_nil(), region_uuid));
     let token = if changed {
         if report.manifest_changed {
             world.save()?;
@@ -5180,7 +5284,9 @@ fn grade_summary_line(grades: &[Value]) -> String {
         .iter()
         .filter_map(|grade| grade.get("max_grade_percent"))
         .filter_map(Value::as_f64)
-        .fold(None::<f64>, |max, value| Some(max.map_or(value, |max| max.max(value))));
+        .fold(None::<f64>, |max, value| {
+            Some(max.map_or(value, |max| max.max(value)))
+        });
     match max {
         Some(max) => format!("; steepest sampled grade {max:.1}%"),
         None => String::new(),
@@ -5267,9 +5373,7 @@ fn road_grade_reports(
         }
         let (height_min, height_max, slope_max) = heights.iter().fold(
             (f32::INFINITY, f32::NEG_INFINITY, 0.0f32),
-            |(min, max, slope), sample| {
-                (min.min(sample.1), max.max(sample.1), slope.max(sample.2))
-            },
+            |(min, max, slope), sample| (min.min(sample.1), max.max(sample.1), slope.max(sample.2)),
         );
         let mean_grade = if grade_segments > 0 {
             grade_sum / grade_segments as f32
@@ -5374,12 +5478,17 @@ pub fn describe_asset_projection(
     if region_model {
         for (_, page) in &page_records {
             let chunk = ChunkCoord::new(page.chunk_x, page.chunk_z);
-            if !census.heights.contains(&(page.chunk_x, page.chunk_z, page.lod)) {
+            if !census
+                .heights
+                .contains(&(page.chunk_x, page.chunk_z, page.lod))
+            {
                 missing_height_pages += 1;
                 note_missing(chunk, page.lod, false, &mut missing_samples);
             }
             if page.layer_checksum.is_some()
-                && !census.layers.contains(&(page.chunk_x, page.chunk_z, page.lod))
+                && !census
+                    .layers
+                    .contains(&(page.chunk_x, page.chunk_z, page.lod))
             {
                 missing_layer_pages += 1;
                 note_missing(chunk, page.lod, true, &mut missing_samples);
@@ -5829,12 +5938,8 @@ fn paint_chunks(
             read_baked_layer_page(&chunks_dir, *chunk, lod)
                 .map_err(|error| format!("Cannot read layer page '{}': {error}", path.display()))?
         } else {
-            let height = builder.build_height_page(*chunk, lod).map_err(|error| {
-                format!(
-                    "Cannot build height page for paint ({}, {}): {error}",
-                    chunk.x, chunk.z
-                )
-            })?;
+            let height = build_authoring_height_page(&builder, manifest, None, *chunk, lod)
+                .map_err(|error| format!("Cannot build height page for paint: {error}"))?;
             TerrainLayerPage::from_height_page(&height, &manifest.layers, &manifest.auto_rules)
                 .map_err(|error| {
                     format!(
@@ -6794,7 +6899,10 @@ mod tests {
             ),
             Some(root.as_path()),
         );
-        assert!(second.json["dirty_pages"].as_u64().unwrap_or(0) >= 1, "{second:?}");
+        assert!(
+            second.json["dirty_pages"].as_u64().unwrap_or(0) >= 1,
+            "{second:?}"
+        );
         let preview = take_interactive_preview("stroke-a", "terrain/test.rterrain");
         assert!(
             preview
@@ -7056,7 +7164,11 @@ mod terrain_region_command_tests {
             Some(root),
             scene,
         );
-        assert_eq!(output.level, crate::commands::CommandLevel::Info, "{output:?}");
+        assert_eq!(
+            output.level,
+            crate::commands::CommandLevel::Info,
+            "{output:?}"
+        );
         assert!(output.changed, "{output:?}");
         let root_uuid = Uuid::parse_str(output.json["root_uuid"].as_str().unwrap()).unwrap();
         let region_uuid = Uuid::parse_str(output.json["region_uuid"].as_str().unwrap()).unwrap();
@@ -7067,7 +7179,8 @@ mod terrain_region_command_tests {
     fn terrain_root_create_locks_and_protects_its_root_and_default_region() {
         let root = project();
         let mut scene = SceneGraph::new();
-        let (root_uuid, region_uuid) = create_terrain_root(&root, &mut scene, "terrain/root.rterrain");
+        let (root_uuid, region_uuid) =
+            create_terrain_root(&root, &mut scene, "terrain/root.rterrain");
         let root_id = scene
             .all_live_ids()
             .into_iter()
@@ -7077,15 +7190,29 @@ mod terrain_region_command_tests {
         assert!(node.terrain_root);
         assert!(node.is_folder);
         assert!(node.locked);
-        assert_eq!(node.terrain.as_ref().unwrap().asset.as_str(), "terrain/root.rterrain");
+        assert_eq!(
+            node.terrain.as_ref().unwrap().asset.as_str(),
+            "terrain/root.rterrain"
+        );
         let region_node = scene
             .all_live_ids()
             .into_iter()
-            .find(|id| scene.get(*id).is_some_and(|node| node.terrain_region.is_some_and(|region| region.region == region_uuid)))
+            .find(|id| {
+                scene.get(*id).is_some_and(|node| {
+                    node.terrain_region
+                        .is_some_and(|region| region.region == region_uuid)
+                })
+            })
             .unwrap();
         assert_eq!(scene.get(region_node).unwrap().parent, Some(root_id));
-        assert!(!scene.remove_node(root_id), "generic deletion must reject terrain roots");
-        assert!(!scene.remove_node(region_node), "generic deletion must reject regions");
+        assert!(
+            !scene.remove_node(root_id),
+            "generic deletion must reject terrain roots"
+        );
+        assert!(
+            !scene.remove_node(region_node),
+            "generic deletion must reject regions"
+        );
         let without_confirm = execute_with_scene(
             &command("/terrain.root.remove path=terrain/root.rterrain"),
             Some(root.as_path()),
@@ -7138,17 +7265,23 @@ mod terrain_region_command_tests {
         );
         assert!(sculpt.changed, "{sculpt:?}");
         assert!(sculpt.json["written_pages"].as_u64().unwrap() > 0);
-        let chunks_dir = raf_assets::terrain::terrain_chunks_dir(root.join("assets/terrain/empty.rterrain"));
+        let chunks_dir =
+            raf_assets::terrain::terrain_chunks_dir(root.join("assets/terrain/empty.rterrain"));
         let page_path = height_page_path(&chunks_dir, ChunkCoord::new(0, 0), 0);
         assert!(page_path.is_file());
         let token = sculpt.json["undo_token"].as_str().unwrap().to_string();
         let undo = execute_with_scene(
-            &command(&format!("/terrain.undo path=terrain/empty.rterrain token={token}")),
+            &command(&format!(
+                "/terrain.undo path=terrain/empty.rterrain token={token}"
+            )),
             Some(root.as_path()),
             &mut scene,
         );
         assert!(undo.changed, "{undo:?}");
-        assert!(!page_path.exists(), "page delta undo must remove the new page");
+        assert!(
+            !page_path.exists(),
+            "page delta undo must remove the new page"
+        );
         let info = execute(
             &command("/terrain.info path=terrain/empty.rterrain"),
             Some(root.as_path()),
@@ -7187,7 +7320,9 @@ mod terrain_region_command_tests {
             std::fs::read_dir(&chunks_dir)
                 .unwrap()
                 .flatten()
-                .filter(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("rth"))
+                .filter(
+                    |entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("rth")
+                )
                 .count(),
             1
         );
@@ -7217,14 +7352,18 @@ mod terrain_region_command_tests {
         let mut scene = SceneGraph::new();
         let (_, region_uuid) = create_terrain_root(&root, &mut scene, "terrain/overlap.rterrain");
         let first = execute_with_scene(
-            &command("/terrain.region.create path=terrain/overlap.rterrain bounds=0,0,16,16 name=North"),
+            &command(
+                "/terrain.region.create path=terrain/overlap.rterrain bounds=0,0,16,16 name=North",
+            ),
             Some(root.as_path()),
             &mut scene,
         );
         assert!(first.changed, "{first:?}");
         assert_eq!(first.json["replaced_default"], json!(true));
         let overlap = execute_with_scene(
-            &command("/terrain.region.create path=terrain/overlap.rterrain bounds=8,8,24,24 name=Bad"),
+            &command(
+                "/terrain.region.create path=terrain/overlap.rterrain bounds=8,8,24,24 name=Bad",
+            ),
             Some(root.as_path()),
             &mut scene,
         );
@@ -7236,6 +7375,44 @@ mod terrain_region_command_tests {
         );
         assert_eq!(non_finite.level, crate::commands::CommandLevel::Error);
         let _ = region_uuid;
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn first_brush_on_an_empty_authoring_region_starts_flat() {
+        let root = project();
+        let mut scene = SceneGraph::new();
+        let create = execute_with_scene(
+            &command(
+                "/terrain.root.create path=terrain/flat.rterrain name=Flat node=TerrainRoot size=64 chunk_size=32 resolution=8 height_scale=8 seed=11",
+            ),
+            Some(root.as_path()),
+            &mut scene,
+        );
+        assert!(create.changed, "{create:?}");
+        let sculpt = execute_with_scene(
+            &command(
+                "/terrain.sculpt path=terrain/flat.rterrain mode=raise x=32 z=32 radius=6 strength=2 stroke_id=flat-first",
+            ),
+            Some(root.as_path()),
+            &mut scene,
+        );
+        assert!(sculpt.changed, "{sculpt:?}");
+        let center = execute(
+            &command("/terrain.sample path=terrain/flat.rterrain x=32 z=32"),
+            Some(root.as_path()),
+        );
+        let edge = execute(
+            &command("/terrain.sample path=terrain/flat.rterrain x=56 z=32"),
+            Some(root.as_path()),
+        );
+        assert_eq!(center.json["has_surface"], json!(true), "{center:?}");
+        assert!(center.json["sample"]["height_m"].as_f64().unwrap() > 0.5);
+        assert_eq!(edge.json["has_surface"], json!(true), "{edge:?}");
+        assert!(
+            edge.json["sample"]["height_m"].as_f64().unwrap().abs() < 0.01,
+            "missing authored page must be flat, not procedural: {edge:?}"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -7290,7 +7467,8 @@ mod terrain_region_command_tests {
     fn paint_uses_region_layer_stack_and_respects_locked_layers() {
         let root = project();
         let mut scene = SceneGraph::new();
-        let (root_uuid, region_uuid) = create_terrain_root(&root, &mut scene, "terrain/paint.rterrain");
+        let (root_uuid, region_uuid) =
+            create_terrain_root(&root, &mut scene, "terrain/paint.rterrain");
         let manifest_path = root.join("assets/terrain/paint.rterrain");
         let mut manifest = TerrainManifest::load(&manifest_path).unwrap();
         manifest.layers = vec![
@@ -7372,7 +7550,11 @@ mod terrain_region_command_tests {
             )),
             Some(root.as_path()),
         );
-        assert_eq!(preview.level, crate::commands::CommandLevel::Info, "{preview:?}");
+        assert_eq!(
+            preview.level,
+            crate::commands::CommandLevel::Info,
+            "{preview:?}"
+        );
         assert!(!preview.changed);
         assert_eq!(preview.json["fill"], json!(true));
         assert_eq!(preview.json["mode"], json!("fill"));
@@ -7394,14 +7576,16 @@ mod terrain_region_command_tests {
         assert_eq!(fill.json["written_pages"], json!(4));
         assert!(fill.json["undo_token"].is_string());
         let page = read_baked_layer_page(&chunks_dir, ChunkCoord::new(0, 0), 0).unwrap();
-        let grid_index = |value: f32, origin: f32, step: f32| {
-            ((value - origin) / step).round() as usize
-        };
+        let grid_index =
+            |value: f32, origin: f32, step: f32| ((value - origin) / step).round() as usize;
         for (x, z) in [(1.0f32, 1.0f32), (16.0, 16.0), (32.0, 32.0)] {
             let ix = grid_index(x, page.origin_x, page.step_m);
             let iz = grid_index(z, page.origin_z, page.step_m);
             let weights = page.weights_at(ix, iz).unwrap();
-            assert!((weights[1] - 1.0).abs() <= 1.0e-4, "({x}, {z}): {weights:?}");
+            assert!(
+                (weights[1] - 1.0).abs() <= 1.0e-4,
+                "({x}, {z}): {weights:?}"
+            );
             assert!((weights.iter().sum::<f32>() - 1.0).abs() <= 1.0e-5);
         }
 
@@ -7477,7 +7661,10 @@ mod terrain_region_command_tests {
         assert_eq!(split.json["lasso"], json!(false));
         assert_eq!(split.json["coordinate_space"], json!("terrain_local"));
         assert_eq!(split.json["created"]["shape"], json!("polygon"));
-        assert_eq!(split.json["created"]["bounds"], json!([8.0, 0.0, 64.0, 64.0]));
+        assert_eq!(
+            split.json["created"]["bounds"],
+            json!([8.0, 0.0, 64.0, 64.0])
+        );
         assert_eq!(split.json["regions"].as_array().unwrap().len(), 2);
         let created = split.json["created"]["uuid"].as_str().unwrap().to_string();
 
@@ -7520,7 +7707,10 @@ mod terrain_region_command_tests {
         );
         assert!(rect.changed, "{rect:?}");
         assert_eq!(rect.json["created"]["shape"], json!("rect"));
-        assert_eq!(rect.json["created"]["bounds"], json!([0.0, 32.0, 64.0, 64.0]));
+        assert_eq!(
+            rect.json["created"]["bounds"],
+            json!([0.0, 32.0, 64.0, 64.0])
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -7549,7 +7739,9 @@ mod terrain_region_command_tests {
         assert!(node.terrain_root);
         assert!(node.locked);
         assert!(scene.all_live_ids().iter().any(|id| {
-            scene.get(*id).is_some_and(|child| child.parent == Some(node_id) && child.terrain_region.is_some())
+            scene.get(*id).is_some_and(|child| {
+                child.parent == Some(node_id) && child.terrain_region.is_some()
+            })
         }));
         let migrated = TerrainManifest::load(&manifest_path).unwrap();
         assert_eq!(migrated.regions.len(), 1);
@@ -7561,7 +7753,8 @@ mod terrain_region_command_tests {
     fn region_bake_is_scoped_records_pages_and_region_remove_undoes_bytes() {
         let root = project();
         let mut scene = SceneGraph::new();
-        let (_, region_uuid) = create_terrain_root(&root, &mut scene, "terrain/region_bake.rterrain");
+        let (_, region_uuid) =
+            create_terrain_root(&root, &mut scene, "terrain/region_bake.rterrain");
         let bake = execute(
             &command("/terrain.bake path=terrain/region_bake.rterrain lod=0 layers=false"),
             Some(root.as_path()),
@@ -7608,7 +7801,8 @@ mod terrain_region_command_tests {
     fn region_select_bounds_point_uuid_duplicate_and_remove_work() {
         let root = project();
         let mut scene = SceneGraph::new();
-        let (_, default_region) = create_terrain_root(&root, &mut scene, "terrain/regions_tools.rterrain");
+        let (_, default_region) =
+            create_terrain_root(&root, &mut scene, "terrain/regions_tools.rterrain");
         let _ = default_region;
         let a = execute_with_scene(
             &command("/terrain.region.create path=terrain/regions_tools.rterrain bounds=0,0,32,32 name=A"),
@@ -7630,12 +7824,16 @@ mod terrain_region_command_tests {
         assert_eq!(point.json["count"], json!(1));
         assert_eq!(point.json["regions"][0]["name"], json!("A"));
         let bounds = execute(
-            &command("/terrain.region.select path=terrain/regions_tools.rterrain bounds=33,0,64,32"),
+            &command(
+                "/terrain.region.select path=terrain/regions_tools.rterrain bounds=33,0,64,32",
+            ),
             Some(root.as_path()),
         );
         assert_eq!(bounds.json["regions"][0]["name"], json!("B"));
         let by_uuid = execute(
-            &command(&format!("/terrain.region.select path=terrain/regions_tools.rterrain region={a_uuid}")),
+            &command(&format!(
+                "/terrain.region.select path=terrain/regions_tools.rterrain region={a_uuid}"
+            )),
             Some(root.as_path()),
         );
         assert_eq!(by_uuid.json["regions"][0]["uuid"], json!(a_uuid));
@@ -7648,9 +7846,14 @@ mod terrain_region_command_tests {
             &mut scene,
         );
         assert!(duplicate.changed, "{duplicate:?}");
-        let duplicate_uuid = duplicate.json["region"]["uuid"].as_str().unwrap().to_string();
+        let duplicate_uuid = duplicate.json["region"]["uuid"]
+            .as_str()
+            .unwrap()
+            .to_string();
         let dup_select = execute(
-            &command("/terrain.region.select path=terrain/regions_tools.rterrain bounds=0,33,32,64"),
+            &command(
+                "/terrain.region.select path=terrain/regions_tools.rterrain bounds=0,33,32,64",
+            ),
             Some(root.as_path()),
         );
         assert_eq!(dup_select.json["regions"][0]["name"], json!("A2"));

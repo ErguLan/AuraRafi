@@ -5,7 +5,7 @@
 //! lifecycle coordinator so editor composition does not own settings policy.
 
 use raf_core::ai::AiProvider;
-use raf_core::config::{EngineSettings, Language, Theme};
+use raf_core::config::{AgentTransitionStyle, EngineSettings, Language, Theme};
 
 pub(crate) fn apply_settings_toggle(settings: &mut EngineSettings, key: &str, value: bool) -> bool {
     match key {
@@ -233,7 +233,7 @@ pub(crate) fn apply_settings_command(settings: &mut EngineSettings, key: &str) -
         }
         key if key.starts_with("settings.ai_provider.model.select:") => {
             // Ordered value lanes: `account:` selects an OpenAI plan slug,
-            // anything else writes the default provider card model directly.
+            // anything else writes the named provider card model directly.
             let Some(rest) = key.strip_prefix("settings.ai_provider.model.select:") else {
                 return false;
             };
@@ -291,7 +291,27 @@ pub(crate) fn apply_settings_command(settings: &mut EngineSettings, key: &str) -
                 settings.agent_reasoning_effort.clear();
                 config.model = model_id.to_string();
             }
+            // Choosing a model is the clearest signal of which provider the
+            // user wants the Agent to start with. Keep the preference in sync
+            // so the Hub, header and AI settings all report the same source.
+            if settings.default_ai_provider != provider {
+                settings.agent_vision_enabled = false;
+                settings.agent_reasoning_effort.clear();
+                settings.default_ai_provider = provider;
+            }
             true
+        }
+        key if key.starts_with("settings.ai_provider.model.pin:") => {
+            let Some(rest) = key.strip_prefix("settings.ai_provider.model.pin:") else {
+                return false;
+            };
+            let Some((provider_id, value)) = rest.split_once(':') else {
+                return false;
+            };
+            let Some(provider) = ai_provider_from_id(provider_id) else {
+                return false;
+            };
+            crate::panels::ai_model_options::apply_model_pin(settings, provider, value)
         }
         key if key.starts_with("settings.ai_model.pin:") => {
             let rest = key.trim_start_matches("settings.ai_model.pin:");
@@ -368,6 +388,9 @@ pub(crate) fn apply_settings_reset(settings: &mut EngineSettings, key: &str) -> 
             settings.reduce_transparency = defaults.reduce_transparency
         }
         "settings.language" => settings.language = defaults.language,
+        "settings.agent-transition" => {
+            settings.agent_transition_style = defaults.agent_transition_style
+        }
         "settings.simple-mode" => settings.simple_mode = defaults.simple_mode,
         _ => return false,
     }
@@ -388,6 +411,14 @@ pub(crate) fn apply_settings_select(settings: &mut EngineSettings, key: &str, va
             settings.language = match value {
                 "english" => Language::English,
                 "spanish" => Language::Spanish,
+                _ => return false,
+            }
+        }
+        "settings.agent_transition_style" => {
+            settings.agent_transition_style = match value {
+                "off" => AgentTransitionStyle::Off,
+                "soft" => AgentTransitionStyle::Soft,
+                "expressive" => AgentTransitionStyle::Expressive,
                 _ => return false,
             }
         }
@@ -617,6 +648,8 @@ pub(crate) fn apply_settings_range(settings: &mut EngineSettings, key: &str, val
                 raf_core::config::AGENT_MAX_RESPONSE_TOKENS_MAX as f32,
             ) as u32;
         }
+        "settings.agent_max_image_attachments" => settings.agent_max_image_attachments = value.round().clamp(0.0, 128.0) as u32,
+        "settings.agent_attachment_image_edge" => settings.agent_attachment_image_edge = value.round().clamp(0.0, 8192.0) as u32,
         "settings.agent_max_tool_calls" => {
             settings.agent_max_tool_calls = value.round().clamp(
                 raf_core::config::AGENT_MAX_TOOL_CALLS_MIN as f32,
@@ -664,6 +697,8 @@ pub(crate) fn is_settings_numeric_text_key(key: &str) -> bool {
             | "settings.script_timeout_ms"
             | "settings.agent_max_response_tokens"
             | "settings.agent_max_tool_calls"
+            | "settings.agent_max_image_attachments"
+            | "settings.agent_attachment_image_edge"
     )
 }
 
@@ -674,6 +709,9 @@ pub(crate) fn apply_settings_text(settings: &mut EngineSettings, key: &str, valu
             "directory" => settings.external_asset_studio.directory = value.to_string(),
             "program" => settings.external_asset_studio.program = value.to_string(),
             "entry_point" => settings.external_asset_studio.entry_point = value.to_string(),
+            "model_http_config" => settings.external_asset_studio.model_http_config = value.to_string(),
+            "source_program" => settings.external_asset_studio.source_program = value.to_string(),
+            "source_directory" => settings.external_asset_studio.source_directory = value.to_string(),
             _ => return false,
         }
         return true;

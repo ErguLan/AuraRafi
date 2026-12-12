@@ -5,7 +5,7 @@
 //! truth for the active model (`AiProviderConfig.model`), pinned favorites
 //! live on that card, and the fetched or curated catalogs feed suggestions.
 
-use raf_ai::model_capabilities::{vision_support, VisionSupport};
+use raf_ai::model_capabilities::{vision_scope, vision_support_for, VisionSupport};
 use raf_core::ai::AiProvider;
 use raf_core::config::EngineSettings;
 use raf_core::{i18n, Language};
@@ -31,6 +31,7 @@ pub struct ModelItem {
     /// Manually typed id that no longer appears in any catalog lane.
     pub custom: bool,
     pub available: bool,
+    pub vision: VisionSupport,
 }
 
 /// Summary states rendered as headers or status lines in a picker popup.
@@ -54,8 +55,13 @@ pub struct ModelRowActions {
     /// Retained node id prefix for rows and pin toggles; hosts rely on it for
     /// the outside-click dismissal contract.
     pub node_prefix: String,
-    /// `UiAction::SetSelect` key for row activation.
+    /// `UiAction::SetSelect` key for row activation when no command prefix is
+    /// configured.
     pub select_key: String,
+    /// Optional command prefix for row activation. When present the ordered
+    /// value is appended and the row emits a command instead of a select, so a
+    /// provider card can keep its own model target.
+    pub select_command_prefix: Option<String>,
     /// Command prefix for the pin toggle; the ordered value is appended.
     pub pin_command_prefix: String,
     /// When present, activation also emits a `SetSelectOpen(open=false)` for
@@ -100,7 +106,7 @@ pub fn collect_items(
     )
 }
 
-/// Kept pure so account/API separation can be tested without credentials.
+/// Account and API models can have different capabilities even with the same id.
 fn collect_from(
     config: &raf_core::ai::AiProviderConfig,
     plan_owned: bool,
@@ -109,6 +115,15 @@ fn collect_from(
     query: &str,
 ) -> (PickerCatalog, Vec<ModelItem>) {
     let active = config.model.trim();
+    let vision = |model: &str| {
+        let (endpoint, transport) = if plan_owned {
+            ("https://api.openai.com/v1", "account-responses")
+        } else {
+            (config.base_url.as_str(), "chat-completions")
+        };
+        let scope = vision_scope(config.provider.display_name(), endpoint, transport, model);
+        vision_support_for(&scope, model)
+    };
     let filter = query.trim().to_lowercase();
     let matches = |id: &str, label: &str| {
         filter.is_empty()
@@ -130,6 +145,7 @@ fn collect_from(
             items.push(ModelItem {
                 value: format!("account:{}", model.slug),
                 id: model.slug.clone(),
+                vision: vision(&model.slug),
                 label: model.label.clone(),
                 pinned: config.pinned_models.contains(&model.slug),
                 selected: model.slug == active,
@@ -142,6 +158,7 @@ fn collect_from(
             items.push(ModelItem {
                 value: format!("account:{active}"),
                 id: active.into(),
+                vision: vision(active),
                 label: active.into(),
                 pinned: false,
                 selected: true,
@@ -183,6 +200,7 @@ fn collect_from(
             items.push(ModelItem {
                 value: id.into(),
                 id: id.into(),
+                vision: vision(id),
                 label: id.into(),
                 pinned,
                 selected: id == active,
@@ -235,7 +253,17 @@ pub fn selection_allowed(settings: &EngineSettings, provider: AiProvider, value:
 
 /// Compact header row used inside model pickers.
 pub fn model_header_row(paint: &ModelRowPaint, key: &str, language: Language) -> UiNode {
-    UiNode::new(format!("model-picker.header.{key}"), UiNodeKind::Label)
+    model_lane_header_row(paint, format!("model-picker.header.{key}"), key, language)
+}
+
+/// Scoped lane header for a picker that shows more than one provider group.
+pub fn model_lane_header_row(
+    paint: &ModelRowPaint,
+    id: impl Into<String>,
+    key: &str,
+    language: Language,
+) -> UiNode {
+    UiNode::new(id, UiNodeKind::Label)
         .with_layout(
             UiLayout::fixed(0.0, 24.0)
                 .with_width_mode(UiSizeMode::Fill)
@@ -243,6 +271,128 @@ pub fn model_header_row(paint: &ModelRowPaint, key: &str, language: Language) ->
         )
         .with_text_value(i18n::t(key, language))
         .with_text_style(UiTextStyle::button(paint.muted))
+}
+
+/// The provider and model the Agent actually starts with. Returns `None` when
+/// the preferred provider is disabled or has no model, which lets settings
+/// surfaces show an explicit unset state instead of a misleading name.
+pub fn agent_model_label(settings: &EngineSettings) -> Option<String> {
+    let config = settings
+        .ai_providers
+        .iter()
+        .find(|config| config.provider == settings.default_ai_provider)?;
+    if !config.enabled {
+        return None;
+    }
+    let model = config.model.trim();
+    if model.is_empty() {
+        return None;
+    }
+    Some(format!("{} · {}", config.provider.display_name(), model))
+}
+
+/// Compact "Provider · Model" label shared by hosts that need one row instead
+/// of two separate selectors.
+pub fn provider_model_label(settings: &EngineSettings, provider: AiProvider) -> String {
+    let name = provider.display_name();
+    settings
+        .ai_providers
+        .iter()
+        .find(|config| config.provider == provider)
+        .map(|config| config.model.trim())
+        .filter(|model| !model.is_empty())
+        .map(|model| format!("{name} · {model}"))
+        .unwrap_or_else(|| name.to_string())
+}
+
+/// Applies a picker value to one provider. Account values keep the OpenAI plan
+/// contract; card values stay inside their provider. When `activate` is true
+/// the selected provider also becomes the Agent's preferred provider.
+pub fn apply_model_selection(
+    settings: &mut EngineSettings,
+    provider: AiProvider,
+    value: &str,
+    activate: bool,
+) -> bool {
+    let (account_value, model_id) = match value.strip_prefix("account:") {
+        Some(slug) => (true, slug.trim()),
+        None => (false, value.strip_prefix("catalog:").unwrap_or(value).trim()),
+    };
+    if model_id.is_empty() || model_id.len() > 160 {
+        return false;
+    }
+    let target = if account_value {
+        AiProvider::OpenAI
+    } else {
+        provider
+    };
+    if account_value {
+        let available = raf_ai::chatgpt_auth::snapshot()
+            .is_some_and(|view| view.models.iter().any(|model| model.slug == model_id));
+        if !available {
+            return false;
+        }
+    } else if !selection_allowed(settings, target, model_id) {
+        return false;
+    }
+    let provider_switched = activate && settings.default_ai_provider != target;
+    let Some(config) = settings
+        .ai_providers
+        .iter_mut()
+        .find(|config| config.provider == target)
+    else {
+        return false;
+    };
+    let model_changed = config.model.trim() != model_id;
+    if model_changed {
+        config.model = model_id.to_string();
+    }
+    if account_value {
+        settings.agent_openai_use_plan = true;
+    }
+    if provider_switched {
+        settings.default_ai_provider = target;
+    }
+    if model_changed || provider_switched {
+        settings.agent_vision_enabled = false;
+        settings.agent_reasoning_effort.clear();
+    }
+    model_changed || provider_switched
+}
+
+/// Toggles one provider's pinned model from a picker row.
+pub fn apply_model_pin(settings: &mut EngineSettings, provider: AiProvider, value: &str) -> bool {
+    let model_id = value
+        .strip_prefix("account:")
+        .map(str::to_string)
+        .or_else(|| value.strip_prefix("catalog:").map(str::to_string))
+        .unwrap_or_else(|| value.trim().to_string());
+    if model_id.is_empty() || model_id.len() > 160 {
+        return false;
+    }
+    let Some(config) = settings
+        .ai_providers
+        .iter_mut()
+        .find(|config| config.provider == provider)
+    else {
+        return false;
+    };
+    if !pin_allowed(config) {
+        return false;
+    }
+    if let Some(position) = config
+        .pinned_models
+        .iter()
+        .position(|pinned| pinned == &model_id)
+    {
+        config.pinned_models.remove(position);
+        true
+    } else if !config.pinned_models.contains(&model_id) {
+        config.pinned_models.push(model_id);
+        true
+    } else {
+        false
+    }
 }
 
 /// Status line for the catalog lane (loading state or a translated recovery
@@ -308,14 +458,21 @@ pub fn model_option_row(
         row = row.with_tooltip_value(item.id.clone());
     }
     row = row.with_child(vision_badge(item, paint));
-    row = row.with_event(UiEventBinding {
-        event: UiEventKind::Click,
-        action: UiAction::SetSelect {
-            key: actions.select_key.clone(),
-            value: item.value.clone(),
-            index: 0,
-        },
-    });
+    if let Some(prefix) = &actions.select_command_prefix {
+        row = row.with_event(UiEventBinding::command(
+            UiEventKind::Click,
+            format!("{prefix}{}", item.value),
+        ));
+    } else {
+        row = row.with_event(UiEventBinding {
+            event: UiEventKind::Click,
+            action: UiAction::SetSelect {
+                key: actions.select_key.clone(),
+                value: item.value.clone(),
+                index: 0,
+            },
+        });
+    }
     if let Some(close) = &actions.close_select_id {
         row = row.with_event(UiEventBinding {
             event: UiEventKind::Click,
@@ -329,7 +486,7 @@ pub fn model_option_row(
 }
 
 fn vision_badge(item: &ModelItem, paint: &ModelRowPaint) -> UiNode {
-    let (text, tooltip, color) = match vision_support(&item.id) {
+    let (text, tooltip, color) = match item.vision {
         VisionSupport::Supported => ("V", "ai_models.vision_supported", paint.accent_hot),
         VisionSupport::Unsupported => ("T", "ai_models.vision_unsupported", paint.muted),
         VisionSupport::Unknown => ("?", "ai_models.vision_unknown", paint.muted),

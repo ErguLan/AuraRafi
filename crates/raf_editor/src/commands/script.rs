@@ -770,11 +770,8 @@ fn run_script(command: &ParsedCommand, ctx: &mut ScriptCommandContext<'_>) -> Co
                 positional: Vec::new(),
                 structured_args: Some(params),
             };
-            let output = crate::commands::terrain::execute_with_scene(
-                &command,
-                project_root,
-                ctx.scene,
-            );
+            let output =
+                crate::commands::terrain::execute_with_scene(&command, project_root, ctx.scene);
             if output.level == crate::commands::CommandLevel::Error {
                 errors.push(format!(
                     "{}: {}",
@@ -1180,8 +1177,7 @@ fn on_start() {
 
     #[test]
     fn run_script_exposes_the_scene_only_navigation_host() {
-        let project_root =
-            std::env::temp_dir().join(format!("raf_script_nav_{}", Uuid::new_v4()));
+        let project_root = std::env::temp_dir().join(format!("raf_script_nav_{}", Uuid::new_v4()));
         let script_dir = project_root.join("assets").join("scripts");
         fs::create_dir_all(&script_dir).unwrap();
         fs::write(

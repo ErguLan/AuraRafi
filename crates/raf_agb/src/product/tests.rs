@@ -232,8 +232,10 @@ fn native_executors_draw_indexed_lighting_and_apply_partial_updates() {
         uniforms.light.toward_light = -Vec3::Y;
         device.draw(handle, &uniforms).unwrap();
         let color = device.capture().unwrap();
+        // Capture is sRGB. The lit signal before the transfer function is linear.
+        let expected = ((1.055 * uniforms.environment.ambient.powf(1.0 / 2.4) - 0.055) * 255.0).round() as u8;
         assert!(
-            (88..=91).contains(&color[center + 1]),
+            color[center + 1].abs_diff(expected) <= 1 && color[center] == 0 && color[center + 2] == 0,
             "{api}: {:?}",
             &color[center..center + 4]
         );

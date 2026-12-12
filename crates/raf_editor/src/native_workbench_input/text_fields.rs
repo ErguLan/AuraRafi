@@ -116,12 +116,25 @@ impl NativeGameWorkbench {
                         self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                     }
                 }
+                key if key.starts_with("agent.question.custom") => {
+                    self.agent_panel.borrow_mut().apply_action(
+                        AgentAction::SetQuestionAnswer(value.clone()),
+                        &mut self.agent_settings,
+                    );
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
                 "agent.input" => {
                     self.agent_panel.borrow_mut().apply_action(
                         AgentAction::SetInput(value.clone()),
                         &mut self.agent_settings,
                     );
                     self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                "agent.image.crop" => {
+                    self.agent_panel.borrow_mut().apply_action(
+                        AgentAction::SetCrop(value.clone()),
+                        &mut self.agent_settings,
+                    );
                 }
                 "agent.new-model.id" => {
                     self.agent_panel.borrow_mut().apply_action(
@@ -416,6 +429,62 @@ impl NativeGameWorkbench {
             }
             return true;
         }
+        if let Some(rest) = name.strip_prefix("inspector.material.billboard:") {
+            if let Some((slug, raw_id)) = rest.rsplit_once(':') {
+                if let Ok(id) = raw_id.parse::<usize>() {
+                    let text = self
+                        .host
+                        .session()
+                        .interaction
+                        .controls
+                        .text("inspector.material.json")
+                        .to_string();
+                    if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(&text) {
+                        if let Some(object) = parsed.as_object_mut() {
+                            object.insert(
+                                "billboard_mode".to_string(),
+                                serde_json::json!(slug),
+                            );
+                            intents.push(NativeWorkbenchIntent::InspectorCommit {
+                                target: SceneNodeId(id),
+                                field: "material".to_string(),
+                                value: parsed.to_string(),
+                            });
+                            self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+        if let Some(rest) = name.strip_prefix("inspector.material.highlight-mode:") {
+            if let Some((slug, raw_id)) = rest.rsplit_once(':') {
+                if let Ok(id) = raw_id.parse::<usize>() {
+                    let text = self
+                        .host
+                        .session()
+                        .interaction
+                        .controls
+                        .text("inspector.material.json")
+                        .to_string();
+                    if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(&text) {
+                        if let Some(object) = parsed.as_object_mut() {
+                            let highlight = object
+                                .entry("highlight")
+                                .or_insert_with(|| serde_json::json!({}));
+                            highlight["mode"] = serde_json::json!(slug);
+                            intents.push(NativeWorkbenchIntent::InspectorCommit {
+                                target: SceneNodeId(id),
+                                field: "material".to_string(),
+                                value: parsed.to_string(),
+                            });
+                            self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                        }
+                    }
+                }
+            }
+            return true;
+        }
         if let Some(raw_id) = name
             .strip_prefix("inspector.material.document.commit:")
             .or_else(|| name.strip_prefix("inspector.material.load:"))
@@ -454,6 +523,44 @@ impl NativeGameWorkbench {
                 self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
             }
             return true;
+        }
+        if let Some(rest) = name.strip_prefix("inspector.inventory.commit:") {
+            if let Some((field, raw_id)) = rest.rsplit_once(':') {
+                if let Ok(id) = raw_id.parse::<usize>() {
+                    let value = self
+                        .host
+                        .session()
+                        .interaction
+                        .controls
+                        .text(&format!("inspector.inventory.{field}.text"))
+                        .to_string();
+                    intents.push(NativeWorkbenchIntent::InspectorCommit {
+                        target: SceneNodeId(id),
+                        field: format!("inventory.{field}"),
+                        value,
+                    });
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+            }
+            return true;
+        }
+        for prefix in [
+            "inspector.inventory.item.remove:",
+            "inspector.inventory.item.attach:",
+            "inspector.inventory.container.remove:",
+            "inspector.inventory.container.attach:",
+        ] {
+            if let Some(raw_id) = name.strip_prefix(prefix) {
+                if let Ok(id) = raw_id.parse::<usize>() {
+                    intents.push(NativeWorkbenchIntent::InspectorCommit {
+                        target: SceneNodeId(id),
+                        field: prefix.trim_start_matches("inspector.").trim_end_matches(':').to_string(),
+                        value: String::new(),
+                    });
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                return true;
+            }
         }
         if let Some(raw_id) = name.strip_prefix("inspector.material.detach-document:") {
             if let Ok(id) = raw_id.parse::<usize>() {

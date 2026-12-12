@@ -735,6 +735,9 @@ pub(super) fn estimated_suffix_height(message_heights: &[f32], start: usize) -> 
 }
 
 pub(super) fn tool_needs_attention(message: &ChatMessage) -> bool {
+    if !message.image_delivery.is_empty() {
+        return true;
+    }
     serde_json::from_str::<AgentToolResult>(&message.content)
         .map(|result| {
             !result.ok
@@ -801,7 +804,7 @@ pub(super) fn estimated_message_height_with_language(
         if !tool_expanded && !tool_needs_attention(message) {
             return DOCK_TOOL_ROW_HEIGHT;
         }
-        return summary + chrome + body_height;
+        return summary + chrome + body_height + super::messages::media_height(message);
     }
-    (chrome + body_height).max(70.0)
+    (chrome + body_height + super::messages::media_height(message)).max(70.0)
 }

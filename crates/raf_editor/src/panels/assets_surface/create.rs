@@ -40,6 +40,18 @@ pub fn build_assets_create_menu_surface(palette: StudioUiPalette) -> UiSurface {
             "assets.create-particle",
         ),
         (
+            "material",
+            UiIconId::File,
+            "assets.create_material",
+            "assets.create-material",
+        ),
+        (
+            "sprite",
+            UiIconId::Frame,
+            "assets.create_sprite",
+            "assets.create-sprite",
+        ),
+        (
             "primitive",
             UiIconId::Cube,
             "app.create_primitive",

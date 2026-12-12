@@ -526,17 +526,11 @@ mod tests {
             TERRAIN_BRUSH_MIN_NOISE_AMPLITUDE_M
         );
         assert!(sculpt.set_noise_frequency(100.0));
-        assert_eq!(
-            sculpt.noise_frequency(),
-            TERRAIN_BRUSH_MAX_NOISE_FREQUENCY
-        );
+        assert_eq!(sculpt.noise_frequency(), TERRAIN_BRUSH_MAX_NOISE_FREQUENCY);
         assert!(sculpt.set_noise_seed(42));
         assert_eq!(sculpt.noise_seed(), 42);
         assert!(sculpt.set_terrace_step_m(0.0));
-        assert_eq!(
-            sculpt.terrace_step_m(),
-            TERRAIN_BRUSH_MIN_TERRACE_STEP_M
-        );
+        assert_eq!(sculpt.terrace_step_m(), TERRAIN_BRUSH_MIN_TERRACE_STEP_M);
     }
 
     #[test]

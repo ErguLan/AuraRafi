@@ -821,7 +821,7 @@ mod local_shadow_tests {
         );
         assert!(frame.commands.local_shadow_casters.is_some());
 
-        let mut environment = *scene.environment();
+        let mut environment = scene.environment().clone();
         environment.sun.enabled = false;
         scene.set_environment(environment);
         let frame = crate::shadow_frame::tests::frame(&mut renderer, &scene);

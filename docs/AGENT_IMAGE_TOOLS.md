@@ -6,17 +6,38 @@ settings, or an obligatory linear workflow.
 
 ## Automatic vision and capture evidence
 
-There is no manual "this model supports images" confirmation. Known text-only
-model families are blocked with an explicit message; unknown models are
-attempted so the provider remains authoritative. A provider image rejection is
-reported as an error, and structural tools stay available.
+The composer accepts pasted images and project-owned copies of PNG, JPEG and
+WebP files. In AI Settings, zero images per message delegates the count to the
+provider within a 50 MiB encoded media budget. Zero attachment resolution
+preserves the imported resolution. Automated captures can still select a bounded
+set of representative frames for one visual review.
+
+Text-only models receive a text note for each unavailable image. For unknown
+models, the runtime attempts delivery. An explicit count rejection can retry with
+fewer images. An explicit modality rejection before any streamed output can retry
+without pixels. The transcript distinguishes
+sent images, text-only models, explicit rejections, unreadable files and input
+limits. Learned capabilities are scoped to provider, endpoint, transport and model.
 
 `viewport_capture` can return the last editor frame or a framed offscreen angle
 (selection/entity targets, named or custom camera views). Successful captures
 are stored under `.aura_rafi/agent_artifacts/` and attached to the next native
-Agent request as ephemeral image evidence. They are not persisted as user chat
-messages and are not resent by later text-only turns. MCP clients receive the
-PNG as image content in the tool result.
+Agent request as ephemeral image evidence. The transcript records which images
+reached the provider, and later text-only turns do not resend those pixels.
+The dedicated reviewer reports the images it received. Partial coverage keeps
+visual acceptance pending. A playtest report verifies simulation separately
+from visual review. The native `image_open` tool can also send project assets
+and saved captures for inspection. Images acknowledged by the provider appear
+in the transcript with their tool result. MCP clients receive PNG content in the
+capture result.
+
+Use the composer's + menu to open an image file, paste, capture the viewport
+or include a selection. Image references can be inserted at the cursor. Queued
+prompts retain the selected entities, attachments and mode. A steering prompt
+takes over after the pending tool and its save receipt finish.
+
+The compiled native prompt contract is sourced from
+crates/raf_ai/agent_contract/AGENTS.md and its skill index and bodies.
 
 ## Routes
 

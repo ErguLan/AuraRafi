@@ -76,6 +76,16 @@ pub fn create(slug: &str) -> Option<Node> {
             ("query_tag", "Tag", T::String, ""),
             ("query_triggers", "Triggers", T::Bool, "false"),
         ],
+        "grab-attach" => &[
+            ("grab_holder", "Holder", T::Any, ""),
+            ("grab_socket", "Socket", T::String, "right_hand"),
+            ("grab_item", "Item", T::Any, ""),
+        ],
+        "grab-release" => &[("grab_item", "Item", T::Any, "")],
+        "inv-count" => &[("inv_container","Container",T::Any,""),("inv_definition","Definition",T::String,"")],
+        "inv-add" | "inv-remove" => &[("inv_container","Container",T::Any,""),("inv_definition","Definition",T::String,""),("inv_count","Count",T::Int,"1")],
+        "inv-transfer" => &[("inv_src","Source",T::Any,""),("inv_dst","Destination",T::Any,""),("inv_definition","Definition",T::String,""),("inv_count","Count",T::Int,"1")],
+        "inv-scan" => &[("inv_barcode","Barcode",T::String,"")],
         _ => &[],
     };
     for (key, name, kind, value) in fields {
@@ -89,6 +99,7 @@ pub fn create(slug: &str) -> Option<Node> {
     if !action {
         let kind = match slug {
             "input-axis" | "pointer-motion" => T::Float,
+            "inv-count" => T::Int,
             "pointer-button" => T::Bool,
             _ => T::Any,
         };
@@ -121,6 +132,13 @@ pub(crate) fn is_service(slug: &str) -> bool {
             | "runtime-field"
             | "raycast"
             | "overlap-aabb"
+            | "grab-attach"
+            | "grab-release"
+            | "inv-count"
+            | "inv-add"
+            | "inv-remove"
+            | "inv-transfer"
+            | "inv-scan"
     )
 }
 fn pin(node: &mut Node, name: &str, kind: K, data_type: T) {

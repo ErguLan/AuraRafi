@@ -102,7 +102,8 @@ impl Atlas {
         if self.last.as_ref() == Some(records) {
             return 0;
         }
-        self.records.write(0, bytemuck::cast_slice(records.as_slice()));
+        self.records
+            .write(0, bytemuck::cast_slice(records.as_slice()));
         self.last = Some(*records);
         RECORDS_BYTES as u64
     }
@@ -211,12 +212,10 @@ impl Pass {
                 &vk::RenderPassBeginInfo::default()
                     .render_pass(self.pass)
                     .framebuffer(self.framebuffer)
-                    .render_area(
-                        vk::Rect2D::default().extent(vk::Extent2D {
-                            width: LOCAL_SHADOW_ATLAS_SIDE,
-                            height: LOCAL_SHADOW_ATLAS_SIDE,
-                        }),
-                    )
+                    .render_area(vk::Rect2D::default().extent(vk::Extent2D {
+                        width: LOCAL_SHADOW_ATLAS_SIDE,
+                        height: LOCAL_SHADOW_ATLAS_SIDE,
+                    }))
                     .clear_values(&clear),
                 vk::SubpassContents::INLINE,
             );

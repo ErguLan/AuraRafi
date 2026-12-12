@@ -26,14 +26,13 @@ pub fn build_region_body(
     language: Language,
 ) -> UiNode {
     let tokens = palette.tokens();
-    let mut section = UiNode::new("terrain.region.section", UiNodeKind::Panel).with_layout(
-        UiLayout {
+    let mut section =
+        UiNode::new("terrain.region.section", UiNodeKind::Panel).with_layout(UiLayout {
             flow: UiFlow::Column,
             align_items: UiAlign::Stretch,
             gap: 5.0,
             ..UiLayout::fit_content().fill_width()
-        },
-    );
+        });
 
     section = section.with_child(section_title(
         palette,
@@ -198,10 +197,7 @@ pub fn build_region_body(
         return section;
     }
     for region in regions.iter().take(12) {
-        let mut line = row(
-            &format!("terrain.region.row.{}", region.id),
-            22.0,
-        );
+        let mut line = row(&format!("terrain.region.row.{}", region.id), 22.0);
         line = line.with_child(
             UiNode::new(
                 format!("terrain.region.row.name.{}", region.id),

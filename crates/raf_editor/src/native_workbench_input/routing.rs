@@ -338,6 +338,72 @@ impl NativeGameWorkbench {
             if self.handle_project_numeric_action(&dispatched.action, &mut intents) {
                 continue;
             }
+            if self.particle_editor.is_some() {
+                let effect = match &dispatched.action {
+                    UiAction::Command { name } if name.starts_with("particle_editor.") => self
+                        .particle_editor
+                        .as_mut()
+                        .map(|host| host.apply_command(name, None)),
+                    UiAction::SetText { key, value }
+                        if key.starts_with("particle_editor.value.") =>
+                    {
+                        self.particle_editor.as_mut().map(|host| {
+                            if host.apply_text(key, value) {
+                                crate::panels::particle_system_host::ParticleEditorEffect::Changed
+                            } else {
+                                crate::panels::particle_system_host::ParticleEditorEffect::Handled
+                            }
+                        })
+                    }
+                    UiAction::SetRange { key, value }
+                        if key.starts_with("particle_editor.value.") =>
+                    {
+                        self.particle_editor.as_mut().map(|host| {
+                            if host.apply_range(key, *value) {
+                                crate::panels::particle_system_host::ParticleEditorEffect::Changed
+                            } else {
+                                crate::panels::particle_system_host::ParticleEditorEffect::Handled
+                            }
+                        })
+                    }
+                    UiAction::SetToggle { key, value }
+                        if key.starts_with("particle_editor.value.") =>
+                    {
+                        self.particle_editor.as_mut().map(|host| {
+                            if host.apply_toggle(key, *value) {
+                                crate::panels::particle_system_host::ParticleEditorEffect::Changed
+                            } else {
+                                crate::panels::particle_system_host::ParticleEditorEffect::Handled
+                            }
+                        })
+                    }
+                    UiAction::SetColorHsv {
+                        key,
+                        hue,
+                        saturation,
+                        value,
+                    } if key.starts_with("particle_editor.color.") => {
+                        self.particle_editor.as_mut().map(|host| {
+                            if host.apply_color_hsv(key, *hue, *saturation, *value) {
+                                crate::panels::particle_system_host::ParticleEditorEffect::Changed
+                            } else {
+                                crate::panels::particle_system_host::ParticleEditorEffect::Handled
+                            }
+                        })
+                    }
+                    _ => None,
+                };
+                if let Some(effect) = effect {
+                    if matches!(
+                        effect,
+                        crate::panels::particle_system_host::ParticleEditorEffect::Saved(_)
+                    ) {
+                        self.project_catalog.refresh();
+                    }
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                    continue;
+                }
+            }
             if self.handle_lighting_action(&dispatched.action, scene, &mut intents) {
                 continue;
             }
@@ -346,7 +412,17 @@ impl NativeGameWorkbench {
                     self.handle_set_text(key, value, selected, &mut intents);
                 }
                 UiAction::SetToggle { key, value } => {
-                    self.handle_set_toggle(key, value, selected, project, &mut intents);
+                    if key == "inspector.material.highlight.enabled" {
+                        if let Some(target) = selected.first().copied() {
+                            intents.push(NativeWorkbenchIntent::Command(format!(
+                                "inspector.material.highlight.toggle:{value}:{}",
+                                target.0
+                            )));
+                            self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                        }
+                    } else {
+                        self.handle_set_toggle(key, value, selected, project, &mut intents);
+                    }
                 }
                 UiAction::SetSelect {
                     key,
@@ -535,6 +611,18 @@ impl NativeGameWorkbench {
                         self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                     }
                 }
+                UiAction::SetRange { key, value }
+                    if key.starts_with("inspector.material.highlight.")
+                        || key.starts_with("inspector.particle.color_tint.") =>
+                {
+                    if let Some(target) = selected.first().copied() {
+                        intents.push(NativeWorkbenchIntent::Command(format!(
+                            "inspector.range:{key}:{value}:{}",
+                            target.0
+                        )));
+                        self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                    }
+                }
                 UiAction::SetRange { key, value } if key == "terrain.brush.strength" => {
                     if self.terrain_workspace.brush_mut().set_strength(*value) {
                         self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
@@ -594,17 +682,25 @@ impl NativeGameWorkbench {
                 }
                 UiAction::Command { name } => {
                     if name == "agent.dock.selection" {
-                        let targets: Vec<_> = selected.iter().take(32)
+                        let targets: Vec<_> = selected
+                            .iter()
+                            .take(32)
                             .filter_map(|id| scene.get(*id).map(|node| node.uuid))
                             .collect();
                         if !targets.is_empty() {
                             self.bottom_dock.select("agent");
-                            self.agent_panel.borrow_mut().open_dock_selection(serde_json::json!({
-                                "entity_uuids": targets,
-                                "viewport_tool": self.toolbar_state.tool.key(),
-                                "scene_revision_at_selection": scene.document_revision(),
-                            }));
-                            self.host.session_mut().interaction.focus.request_focus("agent.input");
+                            self.agent_panel
+                                .borrow_mut()
+                                .open_dock_selection(serde_json::json!({
+                                    "entity_uuids": targets,
+                                    "viewport_tool": self.toolbar_state.tool.key(),
+                                    "scene_revision_at_selection": scene.document_revision(),
+                                }));
+                            self.host
+                                .session_mut()
+                                .interaction
+                                .focus
+                                .request_focus("agent.input");
                             self.toolbar_revision = self.toolbar_revision.wrapping_add(1);
                         }
                         continue;
@@ -624,6 +720,19 @@ impl NativeGameWorkbench {
                     }
                     if name == "authoring.notice.dismiss" {
                         self.authoring_notice = None;
+                        self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                        continue;
+                    }
+                    if name == "agent.build.configure" {
+                        self.agent_build_notice = None;
+                        self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                        intents.push(NativeWorkbenchIntent::OpenSettings {
+                            section: SettingsSection::Ai,
+                        });
+                        continue;
+                    }
+                    if name == "agent.build.continue" {
+                        self.agent_build_notice = None;
                         self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                         continue;
                     }
@@ -864,6 +973,7 @@ pub(crate) fn parse_agent_action(name: &str, language: raf_core::Language) -> Op
         "agent.mode.toggle" => AgentAction::ToggleModeMenu,
         "agent.model.confirm" => AgentAction::AddModel,
         "agent.open-settings" => AgentAction::OpenSettings,
+        "agent.model.configure-provider" => AgentAction::ConfigureProvider,
         "agent.attach.restart" => AgentAction::RestartAttach,
         "agent.attach.copy" => AgentAction::CopyAttachSetup,
         "agent.attach.toggle" => AgentAction::ToggleAttach,
@@ -872,6 +982,16 @@ pub(crate) fn parse_agent_action(name: &str, language: raf_core::Language) -> Op
         "agent.tool-warning.dismiss" => AgentAction::DismissToolCallWarning,
         "agent.submit" => AgentAction::Submit,
         "agent.image.paste" => AgentAction::PasteImage,
+        "agent.attachment.menu" => AgentAction::ToggleAttachmentMenu,
+        "agent.attachment.file" => AgentAction::PickAttachment,
+        "agent.attachment.capture" => AgentAction::CaptureAttachment,
+        "agent.attachment.selection" => AgentAction::AttachSelection,
+        "agent.prompt.queue" => AgentAction::QueuePrompt,
+        "agent.prompt.steer" => AgentAction::SteerPrompt,
+        "agent.prompt.take_queued" => AgentAction::TakeQueuedPrompt,
+        "agent.prompt.resume_queue" => AgentAction::ResumeQueue,
+        "agent.image.retry" => AgentAction::RecoverImages,
+        "agent.image.crop.apply" => AgentAction::ApplyCrop,
         "agent.reasoning.cycle" => AgentAction::CycleReasoning,
         "agent.resume" => AgentAction::Resume,
         "agent.stop" => AgentAction::Stop,
@@ -884,6 +1004,12 @@ pub(crate) fn parse_agent_action(name: &str, language: raf_core::Language) -> Op
         _ => {
             if let Some(file) = name.strip_prefix("agent.image.remove:") {
                 return Some(AgentAction::RemoveImage(file.into()));
+            }
+            if let Some(file) = name.strip_prefix("agent.image.reference:") {
+                return Some(AgentAction::InsertImageReference(file.into(), None));
+            }
+            if let Some(file) = name.strip_prefix("agent.image.crop:") {
+                return Some(AgentAction::SelectCrop(file.into()));
             }
             if let Some(id) = name.strip_prefix("agent.call.approve:") {
                 AgentAction::ApproveCall(id.to_string())
@@ -901,6 +1027,13 @@ pub(crate) fn parse_agent_action(name: &str, language: raf_core::Language) -> Op
                 AgentAction::ClearEvidence
             } else if name == "agent.evidence.compare" {
                 AgentAction::ToggleEvidenceCompare
+            } else if let Some(rest) = name.strip_prefix("agent.question.answer:") {
+                let (index, id) = rest.split_once(':')?;
+                AgentAction::AnswerQuestion(index.parse().ok()?, id.to_string())
+            } else if name == "agent.question.custom.submit" {
+                AgentAction::SubmitQuestionAnswer
+            } else if let Some(id) = name.strip_prefix("agent.question.dismiss:") {
+                AgentAction::DismissQuestion(id.to_string())
             } else if let Some(id) = name.strip_prefix("agent.tool.toggle:") {
                 AgentAction::ToggleTool(id.to_string())
             } else if let Some(raw) = name.strip_prefix("agent.session.select:") {

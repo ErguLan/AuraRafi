@@ -142,6 +142,8 @@ impl Primitive {
 
 /// Local point that becomes the node transform origin for the authored pivot.
 pub fn node_pivot_offset(node: &SceneNode) -> Vec3 {
+    // An editable override retains its imported source origin for Center.
+    if node.mesh_asset.is_some() && node.pivot==PivotMode::Center{return Vec3::ZERO;}
     let (min, max) = if let Some(mesh) = &node.editable_mesh {
         mesh.bounds()
             .unwrap_or((-Vec3::splat(0.5), Vec3::splat(0.5)))

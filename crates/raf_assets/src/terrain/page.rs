@@ -7,9 +7,10 @@
 use std::fmt;
 
 use raf_core::terrain::{
-    decode_layer_weights, dequantize_height_m, evaluate_layer_weights, max_lod_for_cells,
-    quantize_layer_weights, triangle_indices_for_resolution, ChunkCoord, HeightField,
-    TerrainAutoRule, TerrainBounds, TerrainGenerator, TerrainLayerDef, TERRAIN_MAX_LAYERS,
+    chunk_cells, decode_layer_weights, dequantize_height_m, evaluate_layer_weights,
+    max_lod_for_cells, quantize_height_m, quantize_layer_weights,
+    triangle_indices_for_resolution, ChunkCoord, HeightField, TerrainAutoRule, TerrainBounds,
+    TerrainGenerator, TerrainLayerDef, TERRAIN_MAX_LAYERS,
 };
 
 use super::manifest::{TerrainManifest, TerrainManifestError};
@@ -241,7 +242,18 @@ impl TerrainHeightPage {
         let halo = halo as usize;
         let samples = samples as usize;
         let grid = grid as usize;
-        validate_page_shape(samples, halo, grid, step_m, base_height_m, height_scale_m, origin_x, origin_z, min, max)?;
+        validate_page_shape(
+            samples,
+            halo,
+            grid,
+            step_m,
+            base_height_m,
+            height_scale_m,
+            origin_x,
+            origin_z,
+            min,
+            max,
+        )?;
         if lod > TERRAIN_MAX_LOD as u16 {
             return Err(TerrainPageError::Invalid(format!(
                 "lod {lod} exceeds {TERRAIN_MAX_LOD}"
@@ -350,6 +362,79 @@ impl TerrainHeightPage {
     }
 }
 
+/// Builds a flat height page at `base_height_m`.
+///
+/// This is the authoring base for missing pages in an authored region. It
+/// uses the same chunk/LOD sampling and halo as a generated page, so brush
+/// strokes, collision and the renderer agree on the grid without introducing
+/// procedural terrain the author never asked for.
+pub fn build_flat_height_page(
+    chunk: ChunkCoord,
+    lod: u8,
+    chunk_size_m: f32,
+    resolution_m: f32,
+    base_height_m: f32,
+    height_scale_m: f32,
+    halo: usize,
+) -> Result<TerrainHeightPage, TerrainPageError> {
+    if halo > TERRAIN_MAX_PAGE_HALO {
+        return Err(TerrainPageError::Invalid(format!(
+            "halo {halo} exceeds {TERRAIN_MAX_PAGE_HALO}"
+        )));
+    }
+    if lod > TERRAIN_MAX_LOD {
+        return Err(TerrainPageError::Invalid(format!(
+            "lod {lod} exceeds {TERRAIN_MAX_LOD}"
+        )));
+    }
+    let cells = chunk_cells(chunk_size_m, resolution_m).ok_or_else(|| {
+        TerrainPageError::Invalid(
+            "chunk size and resolution do not produce whole cells".to_string(),
+        )
+    })?;
+    if cells == 0 || cells % (1usize << lod) != 0 {
+        return Err(TerrainPageError::Invalid(format!(
+            "lod {lod} does not divide the {cells}-cell chunk"
+        )));
+    }
+    let samples = (cells >> lod) + 1;
+    if samples > TERRAIN_MAX_SAMPLES_PER_CHUNK {
+        return Err(TerrainPageError::Invalid(format!(
+            "{samples} samples exceed {TERRAIN_MAX_SAMPLES_PER_CHUNK}"
+        )));
+    }
+    let step = resolution_m * (1u32 << lod) as f32;
+    let grid = samples + halo * 2;
+    if grid > TERRAIN_MAX_PAGE_GRID {
+        return Err(TerrainPageError::Invalid(format!(
+            "{grid}×{grid} grid exceeds {TERRAIN_MAX_PAGE_GRID}"
+        )));
+    }
+    if !base_height_m.is_finite()
+        || !height_scale_m.is_finite()
+        || height_scale_m <= 0.0
+    {
+        return Err(TerrainPageError::Invalid(
+            "base/scale heights must be finite, with scale positive".to_string(),
+        ));
+    }
+    let origin_x = chunk.x as f32 * chunk_size_m - halo as f32 * step;
+    let origin_z = chunk.z as f32 * chunk_size_m - halo as f32 * step;
+    let quantized = quantize_height_m(base_height_m, base_height_m, height_scale_m);
+    let heights = vec![quantized; grid * grid];
+    let field = HeightField::new(
+        origin_x,
+        origin_z,
+        grid,
+        step,
+        base_height_m,
+        height_scale_m,
+        heights,
+    )
+    .map_err(|error| TerrainPageError::Invalid(error.to_string()))?;
+    TerrainHeightPage::from_field(chunk, lod, halo, &field)
+}
+
 /// Layer-weight page for one chunk and LOD level.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TerrainLayerPage {
@@ -392,9 +477,7 @@ impl TerrainLayerPage {
                 let height = field.height_m(ix, iz).unwrap_or(page.base_height_m);
                 let slope = field
                     .normal_at(ix, iz)
-                    .map(|normal| {
-                        normal[1].clamp(-1.0, 1.0).acos().to_degrees()
-                    })
+                    .map(|normal| normal[1].clamp(-1.0, 1.0).acos().to_degrees())
                     .unwrap_or(0.0);
                 let sample = evaluate_layer_weights(layers.len(), rules, height, slope);
                 weights.extend_from_slice(&quantize_layer_weights(&sample));
@@ -694,13 +777,51 @@ impl TerrainPageBuilder {
     }
 
     pub fn max_lod(&self) -> u8 {
-        let cells = (self.manifest.chunk_size_m / self.manifest.height_resolution_m).round() as usize;
+        let cells =
+            (self.manifest.chunk_size_m / self.manifest.height_resolution_m).round() as usize;
         max_lod_for_cells(cells).min(TERRAIN_MAX_LOD)
     }
 
     pub fn contains_chunk(&self, chunk: ChunkCoord) -> bool {
         let side = self.manifest.chunks_per_side() as i32;
         chunk.x >= 0 && chunk.z >= 0 && chunk.x < side && chunk.z < side
+    }
+
+    /// Builds a flat page at the manifest base height.
+    ///
+    /// Brush and paint authoring call this for missing pages: a new terrain
+    /// region must start as an authored canvas, never as procedurally
+    /// generated mountains that ignore the brush footprint. Explicit bakes
+    /// still use [`Self::build_height_page`] to generate the world.
+    pub fn build_flat_height_page(
+        &self,
+        chunk: ChunkCoord,
+        lod: u8,
+    ) -> Result<TerrainHeightPage, TerrainPageError> {
+        if !self.contains_chunk(chunk) {
+            return Err(TerrainPageError::Invalid(format!(
+                "chunk ({}, {}) is outside the {}×{} chunk terrain.",
+                chunk.x,
+                chunk.z,
+                self.manifest.chunks_per_side(),
+                self.manifest.chunks_per_side()
+            )));
+        }
+        if lod > self.max_lod() {
+            return Err(TerrainPageError::Invalid(format!(
+                "lod {lod} exceeds the available maximum {}.",
+                self.max_lod()
+            )));
+        }
+        build_flat_height_page(
+            chunk,
+            lod,
+            self.manifest.chunk_size_m,
+            self.manifest.height_resolution_m,
+            self.manifest.base_height_m,
+            self.manifest.height_scale_m,
+            TERRAIN_PAGE_HALO,
+        )
     }
 
     pub fn build_height_page(
@@ -742,7 +863,11 @@ impl TerrainPageBuilder {
         lod: u8,
     ) -> Result<TerrainLayerPage, TerrainPageError> {
         let height = self.build_height_page(chunk, lod)?;
-        TerrainLayerPage::from_height_page(&height, &self.manifest.layers, &self.manifest.auto_rules)
+        TerrainLayerPage::from_height_page(
+            &height,
+            &self.manifest.layers,
+            &self.manifest.auto_rules,
+        )
     }
 
     /// Build one page using a region's seed and layer stack.
@@ -825,11 +950,7 @@ impl TerrainLayerPageBuilder {
         })
     }
 
-    pub fn build(
-        &self,
-        chunk: ChunkCoord,
-        lod: u8,
-    ) -> Result<TerrainLayerPage, TerrainPageError> {
+    pub fn build(&self, chunk: ChunkCoord, lod: u8) -> Result<TerrainLayerPage, TerrainPageError> {
         self.builder.build_layer_page(chunk, lod)
     }
 }
@@ -881,10 +1002,7 @@ fn validate_page_shape(
             "step_m must be finite and positive.".to_string(),
         ));
     }
-    if !base_height_m.is_finite()
-        || !height_scale_m.is_finite()
-        || height_scale_m <= 0.0
-    {
+    if !base_height_m.is_finite() || !height_scale_m.is_finite() || height_scale_m <= 0.0 {
         return Err(TerrainPageError::Invalid(
             "base/scale heights must be finite, with scale positive.".to_string(),
         ));
