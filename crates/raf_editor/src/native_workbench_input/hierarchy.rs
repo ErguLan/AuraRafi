@@ -94,15 +94,34 @@ impl NativeGameWorkbench {
         router: &mut InputRouter,
     ) -> bool {
         if let Some(tab) = name.strip_prefix("hierarchy.tab:") {
-            self.interface_scene_view();
-            // Only the two real tree modes remain. Removed placeholder tabs
-            // fall back to Scene instead of rendering an empty body.
-            if matches!(tab, "hierarchy" | "lighting") {
-                self.hierarchy_active_tab = tab.to_string();
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-            } else {
-                self.hierarchy_active_tab = "hierarchy".to_string();
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+            match tab {
+                "hierarchy" => {
+                    self.interface_scene_view();
+                    self.hierarchy_active_tab = "hierarchy".into();
+                    self.inspector_add_component_open = false;
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+                "world" => {
+                    let system = self.world_system;
+                    self.select_world_system(system);
+                }
+                "interfaces" => {
+                    self.activate_interface_authoring();
+                }
+                "project-settings" => {
+                    self.open_project_settings_tab();
+                }
+                "lighting" => {
+                    // Legacy command target: World > Lighting replaces the old
+                    // Hierarchy Lighting tab.
+                    self.world_system = WorldSystem::Lighting;
+                    self.select_world_system(WorldSystem::Lighting);
+                }
+                _ => {
+                    self.interface_scene_view();
+                    self.hierarchy_active_tab = "hierarchy".into();
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
             }
             return true;
         }
@@ -113,6 +132,7 @@ impl NativeGameWorkbench {
         }
         if name == "hierarchy.search.open" {
             // Search everywhere is a modal, not a hierarchy tab.
+            self.interface_scene_view();
             self.hierarchy_active_tab = "hierarchy".to_string();
             self.open_search();
             self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);

@@ -382,10 +382,22 @@ fn apply_scene_components(
                             &format!("{label}.surface.double_sided"),
                         )?;
                     }
+                    if let Some(alpha_mode) = object.get("alpha_mode") {
+                        surface.alpha_mode = parse_surface_alpha_mode(
+                            alpha_mode,
+                            &format!("{label}.surface.alpha_mode"),
+                        )?;
+                    }
+                    if let Some(alpha_cutoff) = object.get("alpha_cutoff") {
+                        surface.alpha_cutoff = parse_surface_f32(
+                            alpha_cutoff,
+                            &format!("{label}.surface.alpha_cutoff"),
+                        )?;
+                    }
                 }
                 other => {
                     return Err(format!(
-                        "{label}.surface must be an object with texture, opacity, tiling, unlit and double_sided; received {}.",
+                        "{label}.surface must be an object with texture, opacity, tiling, unlit, double_sided, alpha_mode and alpha_cutoff; received {}.",
                         json_kind(other)
                     ))
                 }
@@ -928,6 +940,23 @@ fn parse_surface_bool(value: &Value, label: &str) -> Result<bool, String> {
         other => Err(format!(
             "{label} must be true or false; received {}.",
             json_kind(other)
+        )),
+    }
+}
+
+fn parse_surface_alpha_mode(
+    value: &Value,
+    label: &str,
+) -> Result<raf_core::scene::MaterialAlphaMode, String> {
+    let raw = value
+        .as_str()
+        .ok_or_else(|| format!("{label} must be opaque, mask or blend."))?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "opaque" => Ok(raf_core::scene::MaterialAlphaMode::Opaque),
+        "mask" => Ok(raf_core::scene::MaterialAlphaMode::Mask),
+        "blend" => Ok(raf_core::scene::MaterialAlphaMode::Blend),
+        other => Err(format!(
+            "{label} must be opaque, mask or blend; received '{other}'."
         )),
     }
 }
@@ -1492,6 +1521,48 @@ mod tests {
     }
 
     #[test]
+    fn surface_component_parses_alpha_modes_and_cutoff() {
+        for (mode, expected) in [
+            ("opaque", raf_core::scene::MaterialAlphaMode::Opaque),
+            ("mask", raf_core::scene::MaterialAlphaMode::Mask),
+            ("blend", raf_core::scene::MaterialAlphaMode::Blend),
+        ] {
+            let command = structured_command(serde_json::json!({
+                "surface": {"alpha_mode": mode, "alpha_cutoff": 0.37}
+            }));
+            let mut node = SceneNode::new("Surface");
+            apply_scene_components(&command, &mut node, "game.update")
+                .expect("surface alpha should parse");
+            assert_eq!(node.surface.alpha_mode, expected);
+            assert_eq!(node.surface.alpha_cutoff, 0.37);
+        }
+
+        let invalid = structured_command(serde_json::json!({
+            "surface": {"alpha_mode": "translucent"}
+        }));
+        let mut node = SceneNode::new("Surface");
+        let error = apply_scene_components(&invalid, &mut node, "game.add")
+            .expect_err("unknown surface alpha mode must fail");
+        assert!(error.contains("surface.alpha_mode"));
+        assert_eq!(
+            node.surface.alpha_mode,
+            raf_core::scene::MaterialAlphaMode::Opaque
+        );
+    }
+
+    #[test]
+    fn surface_component_rejects_alpha_cutoff_outside_unit_interval() {
+        let command = structured_command(serde_json::json!({
+            "surface": {"alpha_cutoff": 1.01}
+        }));
+        let mut node = SceneNode::new("Surface");
+        let error = apply_scene_components(&command, &mut node, "game.add")
+            .expect_err("out-of-range surface cutoff must fail");
+        assert!(error.contains("surface is invalid"));
+        assert_eq!(node.surface, SurfaceStyle::default());
+    }
+
+    #[test]
     fn surface_component_null_restores_the_default_style() {
         let command = structured_command(serde_json::json!({"surface": null}));
         let mut node = SceneNode::new("Surface");
@@ -1499,6 +1570,7 @@ mod tests {
             texture_tiling: [4.0, 4.0],
             unlit: true,
             double_sided: true,
+            ..SurfaceStyle::default()
         };
         apply_scene_components(&command, &mut node, "game.update").expect("surface should reset");
 

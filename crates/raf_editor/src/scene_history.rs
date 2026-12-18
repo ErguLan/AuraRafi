@@ -168,6 +168,18 @@ fn estimated_bytes(scene: &SceneGraph) -> usize {
 }
 
 pub(crate) fn scene_fingerprint(scene: &SceneGraph) -> u64 {
+    // A clone shares its revision until either graph is edited. Revisions are
+    // process-wide, including newly loaded scenes. Only retain two digests
+    // (before and after), never a scene or its serialized contents.
+    thread_local! {
+        static RECENT: std::cell::Cell<[(u64, u64); 2]> =
+            const { std::cell::Cell::new([(0, 0); 2]) };
+    }
+    let revision = scene.document_revision();
+    let recent = RECENT.with(|cache| cache.get());
+    if let Some((_, hash)) = recent.iter().find(|(key, _)| *key == revision && revision != 0) {
+        return *hash;
+    }
     // SceneGraph deliberately does not derive Hash because glam values are
     // not hashable. Hash the serialized document instead of Debug: Debug also
     // includes the renderer-local Cell cache, which must not advance the
@@ -177,7 +189,9 @@ pub(crate) fn scene_fingerprint(scene: &SceneGraph) -> u64 {
         Ok(serialized) => serialized.hash(&mut hasher),
         Err(_) => format!("{scene:?}").hash(&mut hasher),
     }
-    hasher.finish()
+    let hash = hasher.finish();
+    RECENT.with(|cache| cache.set([(revision, hash), recent[0]]));
+    hash
 }
 
 fn fingerprint(scene: &SceneGraph) -> u64 {
@@ -187,6 +201,21 @@ fn fingerprint(scene: &SceneGraph) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fingerprint_tracks_independent_edits_of_cloned_scenes() {
+        let mut original = SceneGraph::new();
+        let id = original.add_root("Root");
+        let before = scene_fingerprint(&original);
+        let mut other = original.clone();
+        other.get_mut(id).unwrap().name = "Branch".into();
+        let branch = scene_fingerprint(&other);
+        assert_ne!(before, branch);
+        assert_eq!(before, scene_fingerprint(&original));
+        original.get_mut(id).unwrap().name = "Another".into();
+        assert_ne!(branch, scene_fingerprint(&original));
+        assert_eq!(branch, scene_fingerprint(&other));
+    }
 
     #[test]
     fn undo_and_redo_restore_scene_state() {

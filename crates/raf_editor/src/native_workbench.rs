@@ -40,6 +40,7 @@ use crate::commands::catalog::CommandCatalog;
 use crate::commands::parser::ParsedCommand;
 use crate::console::ConsolePanel;
 use crate::editor_layout::{EditorFrameLayout, EditorRect};
+use crate::editor_workspace::{ProjectSettingsCategory, WorldSystem};
 use crate::electronics_controller::{ElectronicsTool, NativeElectronicsEditor};
 use crate::electronics_minimap;
 use crate::lighting_bake_panel::LightingBakePanelAction;
@@ -119,6 +120,8 @@ mod helpers;
 mod hierarchy_state;
 #[path = "native_workbench_input.rs"]
 mod input;
+#[path = "native_workbench_inline_palette/mod.rs"]
+pub(crate) mod inline_palette;
 #[path = "native_workbench_interfaces.rs"]
 mod interfaces;
 #[path = "native_workbench_performance.rs"]
@@ -338,7 +341,18 @@ pub struct NativeGameWorkbench {
     hierarchy_folder_ids: HashSet<SceneNodeId>,
     hierarchy_query: String,
     hierarchy_scroll_offset: f32,
+    /// Active Hierarchy tab: scene tree, World systems, Interfaces or the
+    /// lighting-inspired Project Settings view.
     hierarchy_active_tab: String,
+    /// Active World system shown in the World navigator and inspector.
+    world_system: WorldSystem,
+    project_settings_category: ProjectSettingsCategory,
+    /// Inspector Add Component picker modal.
+    inspector_add_component_open: bool,
+    /// Transient search query for the shared particle picker in Add Component.
+    inspector_particle_query: String,
+    /// Contextual inline add palette (pointer-anchored, transient).
+    inline_palette: inline_palette::InlinePaletteState,
     hierarchy_state_path: Option<PathBuf>,
     hierarchy_pending_state: Option<crate::panels::hierarchy_model::details::HierarchyViewState>,
     hierarchy_state_dirty: bool,
@@ -803,6 +817,7 @@ impl NativeGameWorkbench {
         !self.menu_motion.is_settled()
             || !self.drag_motion.is_settled()
             || !self.agent_motion.is_settled()
+            || !self.inline_palette.motion.is_settled()
             || self.agent_transition.is_animating()
             || !self.assets_menu_motion.is_settled()
             || !self.assets_view_motion.is_settled()

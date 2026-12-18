@@ -675,6 +675,13 @@ pub enum Command {
         material: u32,
         instance: Instance,
     },
+    /// A shadow caster sharing the visible slot's patchable geometry.
+    DrawShadowSlot {
+        slot: u32,
+        material: u32,
+        instance: Instance,
+        local: bool,
+    },
     DrawShadowBatch {
         mesh: u32,
         material: u32,

@@ -161,14 +161,16 @@ impl NativeEditorApplication {
         let Some(deadline) = self.auto_save_deadline() else {
             return;
         };
-        if Instant::now() < deadline || !self.has_unsaved_changes() {
+        let now = Instant::now();
+        if now < deadline {
             return;
         }
-
-        // Advance the next attempt before touching the filesystem. A failed
-        // save must not spin the event loop or repeatedly write a broken
-        // document on every wake-up.
-        self.last_auto_save_at = Instant::now();
+        // WaitUntil must never see an expired deadline again, including
+        // clean documents. Otherwise every event serializes the entire scene.
+        self.last_auto_save_at = now;
+        if !self.has_unsaved_changes() {
+            return;
+        }
         match self.save_current_documents() {
             Ok(()) => {
                 self.mark_document_saved();
@@ -499,9 +501,20 @@ impl NativeEditorApplication {
     }
 
     pub(super) fn sync_attached_document_revision(&mut self) {
-        let Some(project_path) = self.project.as_ref().map(|project| project.path.clone()) else {
+        let Some(project) = self.project.as_ref() else {
             return;
         };
+        // A continuous drag is one edit. Publish at release, or immediately
+        // before an attached request needs a fresh conflict check.
+        if !self.attached_host.has_pending()
+            && self.runtime.as_ref().is_some_and(|runtime| {
+                runtime.game_viewport().transform_drag_active()
+                    || runtime.environment_gesture_active()
+            })
+        {
+            return;
+        }
+        let project_path = &project.path;
         let scene_revision = self.scene.document_revision();
         let render_fingerprint = self.scene.render_fingerprint();
         if self.observed_scene_revision == scene_revision
@@ -513,7 +526,7 @@ impl NativeEditorApplication {
         self.observed_scene_render_fingerprint = render_fingerprint;
         let fingerprint = crate::scene_history::scene_fingerprint(&self.scene);
         if self.attached_ledger.observe_document(fingerprint) {
-            if let Err(error) = self.attached_ledger.persist_for_project(&project_path) {
+            if let Err(error) = self.attached_ledger.persist_for_project(project_path) {
                 tracing::warn!(
                     %error,
                     path = %project_path.display(),

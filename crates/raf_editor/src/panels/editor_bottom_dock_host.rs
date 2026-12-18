@@ -587,14 +587,7 @@ fn default_groups_for_type(project_type: ProjectType) -> Vec<DockTabGroup> {
         return vec![DockTabGroup::new("native.console", tabs)];
     }
     let left_ids = if project_type == ProjectType::Game {
-        [
-            "console",
-            "agent",
-            "nodes",
-            "project-settings",
-            "animations",
-        ]
-        .as_slice()
+        ["console", "nodes", "animations"].as_slice()
     } else {
         ["console", "agent", "drc", "simulation"].as_slice()
     };
@@ -650,44 +643,34 @@ fn split_legacy_single_group(group: DockTabGroup, project_type: ProjectType) -> 
 }
 
 fn default_tabs_for_type(project_type: ProjectType) -> Vec<DockTab> {
+    if project_type == ProjectType::Game {
+        // Game keeps Console as the single output surface; Nodes and Animation
+        // remain downbar tools, while World systems and Project Settings live
+        // in the Hierarchy panel.
+        return vec![
+            DockTab::new("console", "app.studio_console", UiIconId::Console),
+            DockTab::new("nodes", "nodes.tab", UiIconId::Node),
+            DockTab::new("animations", "animation.tab", UiIconId::Play),
+            DockTab::new("assets", "app.studio_assets", UiIconId::Assets),
+        ];
+    }
     let mut tabs = vec![
         DockTab::new("console", "app.studio_console", UiIconId::Console),
         DockTab::new("assets", "app.studio_assets", UiIconId::Assets),
     ];
-    if project_type == ProjectType::Game {
-        tabs.push(DockTab::new(
-            "interfaces",
-            "ui.designer.title",
-            UiIconId::Frame,
-        ));
-        tabs.push(DockTab::new("nodes", "nodes.tab", UiIconId::Node));
-        tabs.push(DockTab::new("animations", "animation.tab", UiIconId::Play));
-        tabs.push(DockTab::new(
-            "navigation",
-            "navigation.tab",
-            UiIconId::Route,
-        ));
-        tabs.push(DockTab::new("terrain", "terrain.tab", UiIconId::Grid));
-        tabs.push(DockTab::new(
-            "particles",
-            "particle_editor.title",
-            UiIconId::Assets,
-        ));
-    } else {
-        // The tab titles are localization keys. The previous literals "DRC" and
-        // "Simulation" were not catalog keys, so the renderer fell back to the
-        // key itself and an editor running in Spanish showed English titles.
-        tabs.push(DockTab::new(
-            "drc",
-            "app.electronics_drc",
-            UiIconId::Warning,
-        ));
-        tabs.push(DockTab::new(
-            "simulation",
-            "app.electronics_simulation",
-            UiIconId::Play,
-        ));
-    }
+    // The tab titles are localization keys. The previous literals "DRC" and
+    // "Simulation" were not catalog keys, so the renderer fell back to the
+    // key itself and an editor running in Spanish showed English titles.
+    tabs.push(DockTab::new(
+        "drc",
+        "app.electronics_drc",
+        UiIconId::Warning,
+    ));
+    tabs.push(DockTab::new(
+        "simulation",
+        "app.electronics_simulation",
+        UiIconId::Play,
+    ));
     tabs.push(DockTab::new("agent", "app.agent_tab", UiIconId::Agent));
     tabs.push(DockTab::new(
         "project-settings",
@@ -752,10 +735,32 @@ mod tests {
     }
 
     #[test]
-    fn the_lighting_bake_moved_out_of_the_bottom_dock() {
+    fn game_dock_keeps_console_nodes_animation_and_assets() {
         let tabs = default_tabs_for_type(ProjectType::Game);
-        assert!(!tabs.iter().any(|tab| tab.id == "lighting-bake"));
-        assert!(tabs.iter().any(|tab| tab.id == "terrain"));
+        let ids = tabs.iter().map(|tab| tab.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(ids, vec!["console", "nodes", "animations", "assets"]);
+        let groups = default_groups_for_type(ProjectType::Game);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(
+            groups[0]
+                .tabs
+                .iter()
+                .map(|tab| tab.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["console", "nodes", "animations"]
+        );
+        assert_eq!(
+            groups[1]
+                .tabs
+                .iter()
+                .map(|tab| tab.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["assets"]
+        );
+        let electronics = default_tabs_for_type(ProjectType::Electronics);
+        assert!(electronics.iter().any(|tab| tab.id == "drc"));
+        assert!(electronics.iter().any(|tab| tab.id == "simulation"));
+        assert!(electronics.iter().any(|tab| tab.id == "agent"));
     }
 
     #[test]

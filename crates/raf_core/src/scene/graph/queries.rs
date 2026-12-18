@@ -343,6 +343,15 @@ fn mix_node_render_fingerprint(hash: &mut u64, index: usize, node: &SceneNode) {
     mix_render_fingerprint(hash, node.surface.double_sided as u64);
     mix_render_fingerprint(
         hash,
+        match node.surface.alpha_mode {
+            crate::scene::MaterialAlphaMode::Opaque => 0,
+            crate::scene::MaterialAlphaMode::Mask => 1,
+            crate::scene::MaterialAlphaMode::Blend => 2,
+        },
+    );
+    mix_render_fingerprint(hash, node.surface.alpha_cutoff.to_bits() as u64);
+    mix_render_fingerprint(
+        hash,
         match node.pivot {
             crate::scene::PivotMode::Center => 0,
             crate::scene::PivotMode::Base => 1,
@@ -495,6 +504,25 @@ fn mix_vehicle_fingerprint(
 fn mix_render_fingerprint(hash: &mut u64, value: u64) {
     *hash ^= value;
     *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn surface_alpha_changes_invalidate_the_render_fingerprint() {
+        let mut scene = SceneGraph::new();
+        let node = scene.add_root_with_primitive("Alpha", Primitive::Cube);
+        let initial = scene.render_fingerprint();
+
+        scene.get_mut(node).unwrap().surface.alpha_mode = crate::scene::MaterialAlphaMode::Blend;
+        let blend = scene.render_fingerprint();
+        assert_ne!(blend, initial);
+
+        scene.get_mut(node).unwrap().surface.alpha_cutoff = 0.25;
+        assert_ne!(scene.render_fingerprint(), blend);
+    }
 }
 
 fn primitive_fingerprint(primitive: Primitive) -> u64 {

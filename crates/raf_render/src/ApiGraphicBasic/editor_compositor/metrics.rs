@@ -5,6 +5,8 @@ use crate::api_graphic_basic::ui_surface::DirectUiSurfaceFrame;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EditorCompositorMetrics {
     pub command_submits: u32,
+    /// Last completed hardware query, including UI and scene passes.
+    pub gpu_ns: Option<u64>,
     pub draw_calls: u32,
     pub upload_bytes: u64,
     pub canvas_layers: u32,
@@ -34,6 +36,7 @@ impl EditorCompositorMetrics {
     /// revisions, layer counts and shadow residency stay as the latest truth.
     pub(super) fn begin_frame(&mut self) {
         self.command_submits = 0;
+        self.gpu_ns = None;
         self.draw_calls = 0;
         self.upload_bytes = 0;
         self.scene_packet_rebuilds = 0;
@@ -42,6 +45,9 @@ impl EditorCompositorMetrics {
 
     pub(super) fn record_draw(&mut self, draw: raf_agb::FrameMetrics) {
         self.command_submits = draw.submits;
+        self.gpu_ns = draw.gpu_ms
+            .filter(|ms| ms.is_finite() && *ms > 0.0)
+            .map(|ms| (ms * 1_000_000.0).round() as u64);
         self.draw_calls = draw.draw_calls;
         self.upload_bytes = draw.upload_bytes;
         self.shadow_resolution = draw.shadow_resolution;

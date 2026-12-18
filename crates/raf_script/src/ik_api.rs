@@ -80,6 +80,23 @@ impl ScriptContext<'_> {
         Ok(())
     }
 
+    /// Clear one dynamic goal while keeping goals for the other contact chains.
+    pub fn clear_ik_goal_chain(&mut self, handle: NodeHandle, chain: &str) -> ScriptResult<()> {
+        let owner_id = handle.resolve(self)?;
+        let root_id = self.resolve_contact(owner_id, chain)?;
+        let root = self
+            .scene
+            .get(root_id)
+            .ok_or_else(|| invalid("IK root was removed"))?
+            .uuid;
+        self.scene
+            .get_mut(owner_id)
+            .ok_or(ScriptError::InvalidHandle(handle.raw()))?
+            .ik_overrides
+            .retain(|entry| entry.root != root);
+        Ok(())
+    }
+
     fn resolve_contact(&self, owner_id: SceneNodeId, chain: &str) -> ScriptResult<SceneNodeId> {
         let node = self
             .scene
@@ -126,5 +143,76 @@ impl ScriptContext<'_> {
                 .ok_or_else(|| invalid("Empty IK chain"))?,
         )
         .map_err(|error| invalid(&error))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host_api::{AudioCommandQueue, InputSnapshot, ScriptEventQueue, TimeInfo};
+    use crate::view::RuntimeViewState;
+    use raf_core::scene::animation::{AnimationRig, ContactGoal, PoseContact};
+    use raf_core::scene::SceneGraph;
+
+    fn contact(path: &str) -> PoseContact {
+        PoseContact {
+            chain: vec![vec![path.to_owned()]],
+            goal: ContactGoal::Ground {
+                above: 1.0,
+                below: 1.0,
+                minimum_alignment: 0.0,
+            },
+            pole: Vec3::Y,
+            radius: 0.05,
+            weight: 1.0,
+        }
+    }
+
+    #[test]
+    fn clearing_one_ik_chain_keeps_the_other_goal() {
+        let mut scene = SceneGraph::new();
+        let rig_id = scene.add_root("Rig");
+        let left_id = scene.add_child(rig_id, "LeftArm");
+        let right_id = scene.add_child(rig_id, "RightArm");
+        let target_id = scene.add_root("Target");
+        scene.get_mut(rig_id).unwrap().animation = Some(AnimationRig {
+            layers: Vec::new(),
+            impact: None,
+            contacts: vec![contact("LeftArm"), contact("RightArm")],
+            motion_match: None,
+            physics_follow: Vec::new(),
+        });
+        let mut view = RuntimeViewState::default();
+        let mut audio = AudioCommandQueue::default();
+        let mut events = ScriptEventQueue::default();
+        let input = InputSnapshot::default();
+        let mut ctx = ScriptContext {
+            scene: &mut scene,
+            view: &mut view,
+            input: &input,
+            audio: &mut audio,
+            events: &mut events,
+            time: TimeInfo::default(),
+            instance_id: 1,
+            owner: None,
+            behavior_source: None,
+            entity_limit: 16,
+            cancellation: None,
+            deadline: None,
+            navigation: None,
+        };
+        let rig = NodeHandle::scoped(rig_id, &ctx);
+        let target = NodeHandle::scoped(target_id, &ctx);
+        ctx.set_ik_goal(rig, "LeftArm", Some(target), None, 1.0)
+            .unwrap();
+        ctx.set_ik_goal(rig, "RightArm", Some(target), None, 1.0)
+            .unwrap();
+
+        ctx.clear_ik_goal_chain(rig, "LeftArm").unwrap();
+
+        let overrides = &ctx.scene.get(rig_id).unwrap().ik_overrides;
+        assert_eq!(overrides.len(), 1);
+        assert_eq!(overrides[0].root, ctx.scene.get(right_id).unwrap().uuid);
+        assert_ne!(overrides[0].root, ctx.scene.get(left_id).unwrap().uuid);
     }
 }

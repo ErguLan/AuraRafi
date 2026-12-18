@@ -218,6 +218,15 @@ The optional [progress example](../examples/runtime/progress_checkpoint.rhai)
 explicitly waits for load completion and only writes when requested. A queued
 write is not a completed save; a loaded record does not restore entities itself.
 
+## Rhai API catalog and runtime systems
+
+Use `raf command script.api.catalog` or MCP `raf_script_api_catalog` to
+discover registered Rhai functions, signatures, domains and host availability
+(Play vs `script.run`). [RHAI_API.md](RHAI_API.md) documents progress,
+navigation/crowd, inventory and grabbing, IK, game UI, environment phase and
+runtime scene entities. Crowd agents require Play; `script.run` provides the
+bounded navigation queries but does not simulate crowd agents.
+
 ## World wind
 
 In **Hierarchy → Lighting → Wind**, enable wind and set its heading, speed

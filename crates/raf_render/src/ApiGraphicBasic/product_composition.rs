@@ -68,9 +68,6 @@ pub struct ProductFrameBuilder {
     packet: ProductPacket,
     mesh_ids: HashMap<MeshKey, u32>,
     texture_ids: HashMap<TextureKey, u32>,
-    /// Stable scene texture pixels. Rebuilding the packet reuses the Arc
-    /// instead of cloning the full RGBA payload for every mesh command.
-    texture_payloads: HashMap<TextureKey, Arc<Vec<u8>>>,
     material_ids: HashMap<ProductMaterialKey, u32>,
     extent: [u32; 2],
     pixel_extent_used: bool,
@@ -175,7 +172,6 @@ impl ProductFrameBuilder {
             packet: ProductPacket::default(),
             mesh_ids: HashMap::new(),
             texture_ids: HashMap::new(),
-            texture_payloads: HashMap::new(),
             material_ids: HashMap::new(),
             extent: [0, 0],
             pixel_extent_used: false,
@@ -276,7 +272,6 @@ impl ProductFrameBuilder {
         self.reset_packet();
         self.mesh_ids.clear();
         self.texture_ids.clear();
-        self.texture_payloads.clear();
         self.material_ids.clear();
         self.extent = [0, 0];
         self.pixel_extent_used = false;
@@ -293,12 +288,7 @@ impl ProductFrameBuilder {
         self.mesh_slot_bindings.clear();
     }
 
-    /// Rebuilds scene geometry while retaining the shared texture payloads.
-    ///
-    /// A packet revision triggered by shadow membership, a moving light or a
-    /// structural edit still owns the same textures; dropping the payload cache
-    /// here made every rebuild copy the full RGBA page set (88 MiB in the city).
-    /// `clear()` remains the full reset used when the surface or device changes.
+    /// Rebuilds geometry. The scene owns the immutable shared pixel buffers.
     pub fn clear_geometry_keep_textures(&mut self) {
         self.revision = 0;
         self.reset_packet();
@@ -335,7 +325,6 @@ impl ProductFrameBuilder {
         self.reset_packet();
         self.mesh_ids.clear();
         self.texture_ids.clear();
-        self.texture_payloads.clear();
         self.material_ids.clear();
         self.revision = revision;
         self.composed_clear = Some(clear);
@@ -1263,6 +1252,20 @@ impl ProductFrameBuilder {
             let Some(record) = self.slot_records.get(&binding.key) else {
                 return Ok(None);
             };
+            // The retained source advances only after admission. An unchanged
+            // Arc cannot have changed vertices or indices while we hold it.
+            if self.source.as_ref().is_some_and(|previous| {
+                matches!(
+                    previous.commands.commands().get(source_command),
+                    Some(GraphicCommand::DrawMeshSlot { mesh_id, slot_key, .. })
+                        if *slot_key == binding.key
+                            && previous.commands.mesh_arc(*mesh_id)
+                                .is_some_and(|old| Arc::ptr_eq(old, mesh))
+                )
+            }) {
+                consumed += 1;
+                continue;
+            }
             if mesh.indices.len() > record.capacity_indices as usize
                 || mesh.vertices.len() > record.capacity_vertices as usize
             {
@@ -1322,6 +1325,27 @@ impl ProductFrameBuilder {
         }
     }
 
+    fn append_slot_caster(
+        &mut self,
+        frame: &SceneRenderFrame,
+        caster: &crate::shadow_frame::ShadowCaster,
+        material: u32,
+        local: bool,
+    ) -> Result<bool, String> {
+        let Some(key) = frame.commands.shadow_slot(caster) else {
+            return Ok(false);
+        };
+        let slot = *self.slot_ids.get(&key)
+            .ok_or_else(|| format!("missing shadow geometry slot {key}"))?;
+        self.packet.commands.push(Command::DrawShadowSlot {
+            slot,
+            material,
+            instance: Instance::new(caster.model, [1.; 4]),
+            local,
+        });
+        Ok(true)
+    }
+
     /// Retained local-shadow atlas casters. Mirrors the directional caster
     /// grouping, but uses the dedicated `DrawLocalShadowBatch` command so the
     /// executor can render the same batches under any active tile.
@@ -1339,6 +1363,9 @@ impl ProductFrameBuilder {
                 .copied()
                 .flatten();
             let material = self.material_index(Some(frame), None, frame_material, 0)?;
+            if self.append_slot_caster(frame, caster, material, true)? {
+                continue;
+            }
             let mesh = self.register_mesh(&caster.mesh, self.packet.meshes.len())?;
             let key = (mesh, frame_material);
             let batch = *batch_by_key.entry(key).or_insert_with(|| {
@@ -1384,6 +1411,9 @@ impl ProductFrameBuilder {
                 .copied()
                 .flatten();
             let material = self.material_index(Some(frame), None, frame_material, 0)?;
+            if self.append_slot_caster(frame, caster, material, false)? {
+                continue;
+            }
             let mesh = self.register_mesh(&caster.mesh, self.packet.meshes.len())?;
             let key = (mesh, frame_material);
             let batch = *batch_by_key.entry(key).or_insert_with(|| {
@@ -1456,23 +1486,11 @@ impl ProductFrameBuilder {
             ));
         }
         let index = count_u32(self.packet.textures.len(), "texture")?;
-        let gpu_id = Arc::as_ptr(texture) as *const () as usize as u64;
-        let payload = match self.texture_payloads.get(&key) {
-            Some(payload) => Arc::clone(payload),
-            None => {
-                // Convert once per unique texture identity. Packet rebuilds
-                // then share this Arc instead of copying the RGBA payload.
-                if self.texture_payloads.len() >= 256 {
-                    self.texture_payloads.clear();
-                }
-                let payload = Arc::new(texture.data.clone());
-                self.texture_payloads.insert(key, Arc::clone(&payload));
-                payload
-            }
-        };
-        self.packet
-            .textures
-            .push(Texture::from_shared([texture.width, texture.height], payload));
+        let gpu_id = texture.data.revision;
+        self.packet.textures.push(Texture::from_shared(
+            [texture.width, texture.height],
+            Arc::clone(&texture.data.rgba),
+        ));
         self.packet.texture_ids.push(gpu_id);
         self.texture_ids.insert(key, index);
         Ok(Some(index))
@@ -1703,6 +1721,9 @@ fn shadow_instance_groups(frame: &SceneRenderFrame) -> Vec<(usize, Option<usize>
     let mut groups = Vec::<(usize, Option<usize>, Vec<Instance>)>::new();
     let mut group_by_key = HashMap::new();
     for (caster_index, caster) in shadow.geometry.casters.iter().enumerate() {
+        if frame.commands.shadow_slot(caster).is_some() {
+            continue;
+        }
         let mesh = Arc::as_ptr(&caster.mesh) as *const () as usize;
         let material = shadow.materials.get(caster_index).copied().flatten();
         let key = (mesh, material);
@@ -1727,6 +1748,9 @@ fn local_shadow_instance_groups(
     let mut groups = Vec::<(usize, Option<usize>, Vec<Instance>)>::new();
     let mut group_by_key = HashMap::new();
     for (caster_index, caster) in local.casters.iter().enumerate() {
+        if frame.commands.shadow_slot(caster).is_some() {
+            continue;
+        }
         let mesh = Arc::as_ptr(&caster.mesh) as *const () as usize;
         let material = frame
             .commands

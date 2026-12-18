@@ -95,6 +95,7 @@ struct Agent {
     radius: f32,
     acceleration: f32,
     target: Option<Vec3>,
+    path_required: bool,
     neighbor_distance: f32,
     avoidance: bool,
     flow: Option<FlowFieldId>,
@@ -188,6 +189,7 @@ impl CrowdSim {
             radius: desc.radius,
             acceleration: desc.acceleration,
             target: desc.target,
+            path_required: false,
             neighbor_distance: desc.neighbor_distance.max(desc.radius * 2.0),
             avoidance: desc.avoidance,
             flow: desc.flow,
@@ -261,6 +263,17 @@ impl CrowdSim {
         true
     }
 
+    /// Keeps an agent from falling back to direct steering when a caller has
+    /// asked it to follow a navmesh path. This lets the owner mark unreachable
+    /// targets as blocked instead of sending agents through geometry.
+    pub fn set_path_required(&mut self, id: CrowdAgentId, required: bool) -> bool {
+        let Some(agent) = self.agent_mut(id) else {
+            return false;
+        };
+        agent.path_required = required;
+        true
+    }
+
     pub fn set_position(&mut self, id: CrowdAgentId, position: Vec3) -> bool {
         if !position.is_finite() {
             return false;
@@ -331,6 +344,9 @@ impl CrowdSim {
                 agent.path = Some(path);
                 agent.path_index = 0;
                 count += 1;
+            } else {
+                agent.path = None;
+                agent.path_index = 0;
             }
         }
         count
@@ -360,6 +376,9 @@ impl CrowdSim {
                 agent.path = Some(path);
                 agent.path_index = 0;
                 count += 1;
+            } else {
+                agent.path = None;
+                agent.path_index = 0;
             }
         }
         count
@@ -591,6 +610,15 @@ fn preferred_velocity(agent: &Agent, flow_fields: Option<&FlowFieldSet>) -> Vec3
                 return Vec3::ZERO;
             }
         }
+    }
+
+    if agent.path_required
+        && agent
+            .path
+            .as_ref()
+            .map_or(true, |path| path.points.is_empty())
+    {
+        return Vec3::ZERO;
     }
 
     if let Some(path) = &agent.path {
@@ -973,6 +1001,7 @@ mod tests {
                 ..CrowdAgentDesc::humanoid(Vec3::ZERO)
             })
             .unwrap();
+        assert!(sim.set_path_required(id, true));
         for _ in 0..1200 {
             sim.step_with_flow(1.0 / 60.0, &fields);
         }

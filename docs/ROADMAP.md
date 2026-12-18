@@ -941,9 +941,9 @@ tested while the 1.0 scope is implemented.
 ## v1.0.0 - Release
 
 **Product priority:** basic AAA visual quality in both 2D and 3D. The target is
-not photorealistic or Unreal-class rendering; it is a coherent, well-lit, stable
-presentation: correct color, good materials, readable shadows, clean
-post-processing and consistent 2D lighting.
+not photorealistic rendering; it is a coherent, well-lit, stable presentation:
+correct color, good materials, readable shadows, clean post-processing and
+consistent 2D lighting.
 
 Current baseline: Material v2 (albedo, metallic/roughness, normal, emissive, AO
 and tiling), one directional Sun with an optional single shadow map,
@@ -1005,6 +1005,12 @@ with each step instead of at the end.
 - [ ] The TEMP post-0.12 ledger at the top of this file remains the debt record.
   Items required by this gate (packaging, community files, performance
   evidence) move here; the rest can land after 1.0.
+- [ ] Idea (not committed, user-authored flow): project templates and
+  launcher-style sessions. A project can define a menu session selected by
+  `startup_session` that presents a UI (or a 2D scene) and transitions into a
+  gameplay session through `request_session`; the engine must not hardcode any
+  launcher flow. Evaluate a pure UI-only runtime session presentation mode
+  (no 3D scene renderer active) before offering 2D launcher templates.
 
 Release actions happen only after every gate above is checked: bump `1.0.0`,
 update `CHANGELOG.md`, create the tag, run the release workflow and publish the

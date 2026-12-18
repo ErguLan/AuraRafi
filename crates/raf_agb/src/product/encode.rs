@@ -203,7 +203,11 @@ impl Encoder<'_> {
                 slot,
                 material,
                 instance,
-            } => self.mesh_slot_draw(slot, material, instance)?,
+            } => self.mesh_slot_draw(slot, material, instance, ShadowTarget::Visible)?,
+            Command::DrawShadowSlot { slot, material, instance, local } => {
+                let target = if local { ShadowTarget::Local } else { ShadowTarget::Sun };
+                self.mesh_slot_draw(slot, material, instance, target)?;
+            }
             Command::DrawShadowBatch {
                 mesh,
                 material,
@@ -335,8 +339,15 @@ impl Encoder<'_> {
         Ok(())
     }
 
-    fn mesh_slot_draw(&mut self, slot: u32, material: u32, instance: Instance) -> Result<()> {
-        if self.overlay || self.pipeline == Pipeline::OVERLAY {
+    fn mesh_slot_draw(
+        &mut self,
+        slot: u32,
+        material: u32,
+        instance: Instance,
+        target: ShadowTarget,
+    ) -> Result<()> {
+        let caster = target != ShadowTarget::Visible;
+        if !caster && (self.overlay || self.pipeline == Pipeline::OVERLAY) {
             return Err(Error::Unsupported(
                 "depth-tested meshes must precede overlays",
             ));
@@ -369,7 +380,7 @@ impl Encoder<'_> {
         validate_color(instance.tint)?;
         let raster_kind = if self.shadow_receiver { 256 } else { 0 }
             | if two_sided { 512 } else { 0 }
-            | if !self.pipeline.lit { 1024 } else { 0 }
+            | if !caster && !self.pipeline.lit { 1024 } else { 0 }
             | if resolved.terrain_layers { 2048 } else { 0 }
             | ((resolved.material & 0xFF) << 16);
         let mut instance = instance;
@@ -379,14 +390,19 @@ impl Encoder<'_> {
         self.reserve(std::mem::size_of::<Instance>() as u64)?;
         self.workload.instances.push(instance);
         let batch = Batch {
-            mode,
+            mode: if caster { DrawMode::Scene } else { mode },
             vertices: span.vertices,
             indices: Some(span.indices),
             instances: instance_range,
             texture: resolved.textures[0],
             texture_group: resolved.group,
         };
-        self.batch(batch)
+        match target {
+            ShadowTarget::Visible => self.batch(batch)?,
+            ShadowTarget::Sun => self.workload.shadow_batches.push(batch),
+            ShadowTarget::Local => self.workload.local_shadow_batches.push(batch),
+        }
+        Ok(())
     }
 
     fn mesh(

@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
+use super::material::MaterialAlphaMode;
 
 pub mod procedural;
 pub mod selection;
@@ -749,6 +750,10 @@ pub struct SurfaceStyle {
     pub texture_tiling: [f32; 2],
     pub unlit: bool,
     pub double_sided: bool,
+    /// Alpha compositing policy for the surface fallback when no material is attached.
+    pub alpha_mode: MaterialAlphaMode,
+    /// Alpha threshold used by `Mask` mode.
+    pub alpha_cutoff: f32,
 }
 
 impl Default for SurfaceStyle {
@@ -757,6 +762,8 @@ impl Default for SurfaceStyle {
             texture_tiling: [1.0, 1.0],
             unlit: false,
             double_sided: false,
+            alpha_mode: MaterialAlphaMode::Opaque,
+            alpha_cutoff: 0.5,
         }
     }
 }
@@ -769,6 +776,9 @@ impl SurfaceStyle {
             .any(|value| !value.is_finite() || *value <= 0.0 || *value > 128.0)
         {
             return Err("Surface tiling must be finite and within 0..128.");
+        }
+        if !self.alpha_cutoff.is_finite() || !(0.0..=1.0).contains(&self.alpha_cutoff) {
+            return Err("Surface alpha cutoff must be finite and within 0..1.");
         }
         Ok(())
     }
@@ -841,6 +851,42 @@ impl LinkedAssembly {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surface_style_defaults_and_deserializes_legacy_data() {
+        let default = SurfaceStyle::default();
+        assert_eq!(default.alpha_mode, MaterialAlphaMode::Opaque);
+        assert_eq!(default.alpha_cutoff, 0.5);
+        default.validate().expect("default surface is valid");
+
+        let legacy: SurfaceStyle = serde_json::from_value(serde_json::json!({
+            "texture_tiling": [2.0, 3.0],
+            "unlit": true,
+            "double_sided": true
+        }))
+        .expect("legacy surface data should use serde defaults");
+        assert_eq!(legacy.alpha_mode, MaterialAlphaMode::Opaque);
+        assert_eq!(legacy.alpha_cutoff, 0.5);
+        assert_eq!(legacy.texture_tiling, [2.0, 3.0]);
+    }
+
+    #[test]
+    fn surface_style_rejects_invalid_alpha_cutoff() {
+        for cutoff in [-0.01, 1.01, f32::NAN, f32::INFINITY] {
+            let surface = SurfaceStyle {
+                alpha_cutoff: cutoff,
+                ..SurfaceStyle::default()
+            };
+            assert!(surface.validate().is_err(), "accepted cutoff {cutoff}");
+        }
+        for cutoff in [0.0, 0.5, 1.0] {
+            let surface = SurfaceStyle {
+                alpha_cutoff: cutoff,
+                ..SurfaceStyle::default()
+            };
+            surface.validate().expect("cutoff is inclusive 0..1");
+        }
+    }
 
     #[test]
     fn editable_mesh_roundtrip_and_bounds() {

@@ -24,6 +24,23 @@ puede saltarse ownership, i18n, accesibilidad o rendimiento.
 Para RafUI, conservar la división `*_surface.rs` / host / dominio y validar la
 ventana real además de los checks de código.
 
+## skill: new-features (NewFeatures)
+
+**Cuando usar**: crear, agregar, implementar o modificar una feature completa
+de AuraRafi (asset, componente, render, sistema, UI, runtime, comando) desde un
+pedido corto.
+
+**Contrato**: leer `Agent.md` y los contratos del área antes de diseñar o
+tocar código. La guía completa vive en
+`.ai/skills/new-features/SKILL.md`.
+
+**Flujo**: intención → inspección del código real → asset/instancia →
+rebanada vertical (core, assets, comandos/undo, render/backends, editor,
+runtime, scripting/agente, i18n, docs) → propiedades/calidad → verificación con
+evidencia. Si piden propuesta, diseñar; si dicen crea/agrega/hazlo,
+implementar completo en una pasada. Sin hardcode, sin sistemas paralelos y sin
+builds sin permiso.
+
 ## skill: agregar-feature-electronica
 
 **Cuando usar**: agregar un componente, una regla DRC/ERC, una exportación o

@@ -854,7 +854,13 @@ pub(super) fn particle_section(
             )),
         );
     }
-    section.with_child(quality_row)
+    section = section.with_child(quality_row);
+    section.with_child(action_button(
+        palette,
+        "inspector.particle.edit-asset",
+        "particle_editor.edit_asset",
+        format!("particle_editor.open-for-entity:{node_id}"),
+    ))
 }
 
 pub(super) fn camera_section(

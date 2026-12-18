@@ -36,8 +36,8 @@ pub(crate) fn header(palette: StudioUiPalette) -> UiNode {
         )
 }
 
-/// Scene and Lighting are the only live tree modes. Asset browsing, World and
-/// Bookmarks live in their own panels instead of placeholder tabs here.
+/// Scene and World are the two live Hierarchy tree modes. World groups the
+/// world-authoring systems instead of crowding the bottom dock.
 pub(crate) fn tabs(palette: StudioUiPalette, compact_tabs: bool, active_tab: &str) -> UiNode {
     let tokens = palette.tokens();
     let mut row = UiNode::new("hierarchy.tabs", UiNodeKind::Toolbar)
@@ -52,7 +52,9 @@ pub(crate) fn tabs(palette: StudioUiPalette, compact_tabs: bool, active_tab: &st
         });
     for (id, key, icon, width) in [
         ("hierarchy", "app.scene", UiIconId::Scene, 86.0),
-        ("lighting", "lighting.title", UiIconId::Shaded, 96.0),
+        ("world", "workspace.world", UiIconId::World, 92.0),
+        ("interfaces", "ui.designer.title", UiIconId::Frame, 104.0),
+        ("project-settings", "app.project_settings_tab", UiIconId::Settings, 128.0),
     ] {
         let active = id == active_tab;
         let mut tab_text = UiTextStyle::button(if active {

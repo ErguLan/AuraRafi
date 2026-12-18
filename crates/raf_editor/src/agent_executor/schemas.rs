@@ -704,7 +704,7 @@ pub(super) fn light_color_schema() -> Value {
 pub(super) fn surface_schema() -> Value {
     serde_json::json!({
         "type": ["object", "null"],
-        "description": "Base-color surface. texture is resolved under the project assets directory; a leading assets/ prefix is normalized once. tiling is [u,v]; unlit skips scene lighting; double_sided disables back-face culling; opacity is 0..1. Null restores the default surface.",
+        "description": "Base-color surface. texture is resolved under the project assets directory; a leading assets/ prefix is normalized once. tiling is [u,v]; unlit skips scene lighting; double_sided disables back-face culling; opacity and alpha_cutoff are 0..1. alpha_mode controls opaque, cutout mask or blended rendering. Null restores the default surface.",
         "properties": {
             "texture": string_schema("Base-color texture path such as generated/wall.png (assets/generated/wall.png is also accepted and normalized)."),
             "tiling": {
@@ -716,7 +716,9 @@ pub(super) fn surface_schema() -> Value {
             },
             "unlit": boolean_schema("Render without scene lighting."),
             "double_sided": boolean_schema("Render both faces."),
-            "opacity": number_schema("Surface opacity.", 0.0, 1.0)
+            "opacity": number_schema("Surface opacity.", 0.0, 1.0),
+            "alpha_mode": enum_schema("Alpha handling mode.", &["opaque", "mask", "blend"]),
+            "alpha_cutoff": number_schema("Mask mode discards fragments below this alpha value.", 0.0, 1.0)
         },
         "additionalProperties": false
     })

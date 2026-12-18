@@ -236,6 +236,7 @@ fn run_cpu_headless(
             }
         }
     }
+    world.set_viewport_size(size[0], size[1]);
     world.start();
     let mut renderer = SceneRenderer::new(size[0], size[1]);
     renderer.set_asset_root(Some(root.join("assets")));

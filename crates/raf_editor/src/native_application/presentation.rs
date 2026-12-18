@@ -454,7 +454,10 @@ impl NativeEditorApplication {
                         ]
                         .into_iter()
                         .any(|button| self.input.snapshot().button_pressed(button));
-                    if viewport_press && !workbench.has_interactive_hover() {
+                    let palette_press = self.input.snapshot().pointer_position.is_some_and(
+                        |point| workbench.inline_palette_contains_pointer(point),
+                    );
+                    if viewport_press && !workbench.has_interactive_hover() && !palette_press {
                         workbench.clear_input_focus(runtime.input_router_mut());
                     }
                     let viewport_navigation_key_down = [
@@ -1060,11 +1063,39 @@ impl NativeEditorApplication {
                         runtime.apply_project_settings(&project.settings);
                     }
                 }
-                let viewport_update = if terrain_pointer_consumed {
-                    crate::panels::viewport_controller::NativeViewportUpdate::default()
-                } else {
-                    runtime.update_game_input(self.input.snapshot(), &mut self.scene)
-                };
+                // The inline palette floats over the canvas. While the pointer
+                // rests on it, presses and wheel belong to the menu rather than
+                // to selection or camera navigation; an active viewport drag
+                // that merely crosses the overlay keeps receiving its events.
+                let inline_palette_holds_pointer =
+                    self.workbench.as_ref().is_some_and(|workbench| {
+                        self.input.snapshot().pointer_position.is_some_and(|point| {
+                            workbench.inline_palette_contains_pointer(point)
+                        })
+                    });
+                let viewport_owns_pointer = [
+                    raf_core::PointerButton::Primary,
+                    raf_core::PointerButton::Secondary,
+                    raf_core::PointerButton::Middle,
+                ]
+                .into_iter()
+                .any(|button| {
+                    matches!(
+                        runtime.input_router_mut().pointer_owner(button),
+                        Some(
+                            raf_core::InputOwner::ViewportCamera
+                                | raf_core::InputOwner::ViewportGizmo
+                                | raf_core::InputOwner::ViewportTool
+                        )
+                    )
+                });
+                let viewport_update =
+                    if terrain_pointer_consumed || (inline_palette_holds_pointer && !viewport_owns_pointer)
+                    {
+                        crate::panels::viewport_controller::NativeViewportUpdate::default()
+                    } else {
+                        runtime.update_game_input(self.input.snapshot(), &mut self.scene)
+                    };
                 if let Some(key) = runtime.game_viewport_mut().placement_notice.take() {
                     if let Some(workbench) = self.workbench.as_mut() {
                         workbench.authoring_status(key);
@@ -1202,6 +1233,7 @@ impl NativeEditorApplication {
                     self.input.begin_frame();
                     return;
                 }
+                let composed = rendered.as_ref().ok().map(|frame| frame.metrics);
                 let scene_rendered = runtime.scene_rendered_this_frame();
                 let scene_metrics = runtime.graphics().snapshot().last_frame_metrics;
                 let frame_cpu_ms = scene_metrics.frame_cpu_ms;
@@ -1212,7 +1244,7 @@ impl NativeEditorApplication {
                 };
                 let presented_at = self.started_at.elapsed().as_secs_f64();
                 let total_cpu_ms = redraw_started_at.elapsed().as_secs_f32() * 1000.0;
-                runtime.finish_frame(presented_at, frame_cpu_ms, frame_gpu_ms, total_cpu_ms);
+                runtime.finish_composed_frame(presented_at, frame_cpu_ms, frame_gpu_ms, total_cpu_ms, composed);
                 self.input.begin_frame();
                 if let Some(window) = self.window.as_ref() {
                     window.request_redraw();
@@ -1245,6 +1277,11 @@ impl NativeEditorApplication {
         let canvas_layer = if loading_active {
             None
         } else if project_open && runtime.project_type() == ProjectType::Game {
+            if let Some(workbench) = self.workbench.as_ref() {
+                runtime.set_particle_preview_override(
+                    workbench.particle_preview_snapshot(),
+                );
+            }
             let preview = self.workbench.as_ref().and_then(|workbench| {
                 workbench.animation_preview_scene(&self.scene, &runtime.game_viewport().selected)
             });
@@ -1280,6 +1317,7 @@ impl NativeEditorApplication {
         };
         let frame_was_deferred;
         let frame_error;
+        let composed;
         if loading_active {
             let Some(loading) = self.loading.as_mut() else {
                 runtime.cancel_frame();
@@ -1307,6 +1345,7 @@ impl NativeEditorApplication {
             frame_was_deferred = rendered
                 .as_ref()
                 .is_ok_and(|frame| frame.metrics.presents == 0);
+            composed = rendered.as_ref().ok().map(|frame| frame.metrics);
             frame_error = rendered.as_ref().err().cloned();
             #[cfg(windows)]
             if let (Some(accessibility), Some(window)) = (&mut self.accessibility, &self.window) {
@@ -1362,6 +1401,7 @@ impl NativeEditorApplication {
             frame_was_deferred = rendered
                 .as_ref()
                 .is_ok_and(|frame| frame.metrics.presents == 0);
+            composed = rendered.as_ref().ok().map(|frame| frame.metrics);
             frame_error = rendered.as_ref().err().cloned();
             #[cfg(windows)]
             if let (Some(accessibility), Some(window)) = (&mut self.accessibility, &self.window) {
@@ -1461,6 +1501,7 @@ impl NativeEditorApplication {
             frame_was_deferred = rendered
                 .as_ref()
                 .is_ok_and(|frame| frame.metrics.presents == 0);
+            composed = rendered.as_ref().ok().map(|frame| frame.metrics);
             frame_error = rendered.as_ref().err().cloned();
             #[cfg(windows)]
             if let (Some(accessibility), Some(window)) = (&mut self.accessibility, &self.window) {
@@ -1508,6 +1549,7 @@ impl NativeEditorApplication {
             frame_was_deferred = rendered
                 .as_ref()
                 .is_ok_and(|frame| frame.metrics.presents == 0);
+            composed = rendered.as_ref().ok().map(|frame| frame.metrics);
             frame_error = rendered.as_ref().err().cloned();
             #[cfg(windows)]
             if let (Some(accessibility), Some(window)) = (&mut self.accessibility, &self.window) {
@@ -1550,7 +1592,7 @@ impl NativeEditorApplication {
         };
         let presented_at = self.started_at.elapsed().as_secs_f64();
         let total_cpu_ms = redraw_started_at.elapsed().as_secs_f32() * 1000.0;
-        runtime.finish_frame(presented_at, frame_cpu_ms, frame_gpu_ms, total_cpu_ms);
+        runtime.finish_composed_frame(presented_at, frame_cpu_ms, frame_gpu_ms, total_cpu_ms, composed);
         if queue_hierarchy_refresh {
             // The workbench was synchronized before viewport input so
             // retained UI keeps ownership of the pointer first. Low, Medium

@@ -1,4 +1,4 @@
-//! Native workbench compositor.
+﻿//! Native workbench compositor.
 //!
 //! The shell state and input lifecycle stay in `native_workbench.rs`; this
 //! module owns only retained surface composition so the compositor does not
@@ -274,16 +274,26 @@ impl NativeGameWorkbench {
                     max_scroll,
                 );
                 append(
-                    if self.interface.workspace.active() {
+                    if self.hierarchy_active_tab == "world" {
+                        crate::panels::world_navigator_surface::build_world_navigator_surface(
+                            self.palette,
+                            self.world_system,
+                            &self.lighting_section,
+                            left.width < 300.0,
+                        )
+                    } else if self.hierarchy_active_tab == "interfaces"
+                        && self.interface.workspace.active()
+                    {
                         crate::panels::interface_surface::build_interface_hierarchy(
                             self.palette,
                             &self.interface,
                             [left.width, left.height],
                         )
-                    } else if self.hierarchy_active_tab == "lighting" {
-                        crate::panels::lighting_surface::navigation(
+                    } else if self.hierarchy_active_tab == "project-settings" {
+                        crate::project_settings_surface::build_project_settings_navigation_surface(
                             self.palette,
-                            &self.lighting_section,
+                            self.project_settings_category,
+                            left.width < 300.0,
                         )
                     } else {
                         self.build_hierarchy_document(
@@ -326,8 +336,8 @@ impl NativeGameWorkbench {
                 layout.canvas,
             );
         }
-        append(
-            if self.project_type == ProjectType::Electronics {
+        let canvas_chrome = if self.project_type == ProjectType::Electronics {
+            Some((
                 build_electronics_toolbar_surface(
                     self.palette,
                     electronics.map_or(
@@ -343,70 +353,63 @@ impl NativeGameWorkbench {
                     electronics.is_some_and(|editor| editor.selection().is_some()),
                     electronics.is_some_and(NativeElectronicsEditor::can_rotate_selection),
                     layout.window.width,
-                )
-            } else if self.interface.workspace.active() {
+                ),
+                layout.electronics_toolbar_rect(),
+            ))
+        } else if self.interface.workspace.active() {
+            Some((
                 crate::panels::interface_surface::build_interface_canvas(
                     self.palette,
                     &self.interface,
                     [layout.canvas.width, layout.canvas.height],
-                )
-            } else {
-                let compact = self.toolbar_state.compact || layout.canvas.width < 232.0;
-                let toolbar_state = crate::panels::viewport_toolbar_surface::ViewportToolbarState {
-                    compact,
-                    ..self.toolbar_state
-                };
-                let toolbar_width =
-                    (if compact { 196.0_f32 } else { 232.0_f32 }).min(layout.canvas.width.max(0.0));
-                let theme = self.host.surface().theme.metrics;
-                let text_scale = self.host.session().text_scale();
-                let text_style =
-                    UiTextStyle::button(self.palette.tokens().text_muted).scaled_for_ui(text_scale);
-                let atlas = &self.host.session().text_atlas;
-                let measure_text = |text: &str| {
-                    let request = UiTextAtlasRequest::new(
-                        "viewport.toolbar.measure",
-                        text,
-                        text_style,
-                        1024.0,
-                    )
-                    .with_overflow(UiTextOverflow::Clip)
-                    .with_single_line(true);
-                    atlas.measure_prefix_width(&request, text, text.chars().count())
-                };
-                let mut toolbar = build_viewport_toolbar_surface_measured(
-                    self.palette,
-                    toolbar_state,
-                    toolbar_width,
-                    self.agent_settings.language,
-                    theme,
-                    measure_text,
-                    toolbar_state.actions_menu_open,
-                )
-                .0;
-                if !selected.is_empty() {
-                    toolbar.root = toolbar.root.with_child(
-                        crate::panels::viewport_toolbar_surface::agent_selection_button(
-                            self.palette,
-                        ),
-                    );
-                }
-                toolbar
-            },
-            if self.project_type == ProjectType::Electronics {
-                layout.electronics_toolbar_rect()
-            } else {
-                layout.canvas
-            },
-        );
-        if self.project_type == ProjectType::Game && !self.interface.workspace.active() {
-            append(
-                crate::panels::interface_surface::build_interface_entry(
-                    self.palette,
-                    layout.canvas.width,
                 ),
                 layout.canvas,
-            );
+            ))
+        } else {
+            let compact = self.toolbar_state.compact || layout.canvas.width < 232.0;
+            let toolbar_state = crate::panels::viewport_toolbar_surface::ViewportToolbarState {
+                compact,
+                ..self.toolbar_state
+            };
+            let toolbar_width =
+                (if compact { 196.0_f32 } else { 232.0_f32 }).min(layout.canvas.width.max(0.0));
+            let theme = self.host.surface().theme.metrics;
+            let text_scale = self.host.session().text_scale();
+            let text_style =
+                UiTextStyle::button(self.palette.tokens().text_muted).scaled_for_ui(text_scale);
+            let atlas = &self.host.session().text_atlas;
+            let measure_text = |text: &str| {
+                let request = UiTextAtlasRequest::new(
+                    "viewport.toolbar.measure",
+                    text,
+                    text_style,
+                    1024.0,
+                )
+                .with_overflow(UiTextOverflow::Clip)
+                .with_single_line(true);
+                atlas.measure_prefix_width(&request, text, text.chars().count())
+            };
+            let mut toolbar = build_viewport_toolbar_surface_measured(
+                self.palette,
+                toolbar_state,
+                toolbar_width,
+                self.agent_settings.language,
+                theme,
+                measure_text,
+                toolbar_state.actions_menu_open,
+            )
+            .0;
+            if !selected.is_empty() {
+                toolbar.root = toolbar.root.with_child(
+                    crate::panels::viewport_toolbar_surface::agent_selection_button(
+                        self.palette,
+                    ),
+                );
+            }
+            Some((toolbar, layout.canvas))
+        };
+        if let Some((chrome, rect)) = canvas_chrome {
+            append(chrome, rect);
         }
         if self.project_type == ProjectType::Game && !self.interface.workspace.active() {
             let overlay = self.terrain_overlay_state(layout.canvas.width, layout.canvas.height);
@@ -592,46 +595,134 @@ impl NativeGameWorkbench {
                 );
                 }
             } else {
-                append(
-                    if self.hierarchy_active_tab == "lighting" {
-                        let lighting_ui = crate::panels::lighting_surface::LightingUiState {
-                            phase: self.lighting_phase,
-                            open_color: self.lighting_color_editor.as_deref(),
-                            eyedropper: self.lighting_eyedropper.as_deref(),
-                            recent_colors: &self.lighting_recent_colors,
-                        };
-                        crate::panels::lighting_surface::inspector_with_state(
+                let language = self.agent_panel.borrow().language;
+                let right_surface = if self.project_type == ProjectType::Game
+                    && self.particle_editor.is_some()
+                {
+                    let host = self.particle_editor.as_ref().expect("particle editor checked");
+                    let asset_path = host.asset_path().trim().replace('\\', "/");
+                    let preview_node = selected
+                        .iter()
+                        .filter_map(|id| scene.get(*id))
+                        .find(|node| {
+                            node.particle_system.as_ref().is_some_and(|component| {
+                                component.asset.trim().replace('\\', "/") == asset_path
+                            })
+                        })
+                        .or_else(|| {
+                            scene.iter().find_map(|(_, node)| {
+                                node.particle_system
+                                    .as_ref()
+                                    .filter(|component| {
+                                        component.asset.trim().replace('\\', "/") == asset_path
+                                    })
+                                    .map(|_| node)
+                            })
+                        });
+                    let preview_name = preview_node.map(|node| node.name.clone());
+                    let ui = host.ui_state();
+                    crate::panels::particle_system_surface::contextual_editor_surface(
+                        self.palette,
+                        host.asset(),
+                        host.asset_path(),
+                        &ui,
+                        host.texture_options(),
+                        preview_name.as_deref(),
+                    )
+                } else if self.hierarchy_active_tab == "world" {
+                    match self.world_system {
+                        WorldSystem::Environment | WorldSystem::Lighting => {
+                            let lighting_ui = crate::panels::lighting_surface::LightingUiState {
+                                phase: self.lighting_phase,
+                                open_color: self.lighting_color_editor.as_deref(),
+                                eyedropper: self.lighting_eyedropper.as_deref(),
+                                recent_colors: &self.lighting_recent_colors,
+                            };
+                            crate::panels::lighting_surface::inspector_with_state(
+                                self.palette,
+                                scene.environment(),
+                                &self.lighting_section,
+                                self.lighting_preview_neutral,
+                                self.lighting_error,
+                                &lighting_ui,
+                                &self.lighting_bake_panel,
+                                language,
+                            )
+                        }
+                        WorldSystem::Terrain => {
+                            let view = crate::panels::terrain_surface::TerrainPanelView {
+                                host: &self.terrain_panel,
+                                tool: self.terrain_workspace.tool(),
+                                thumbnails: self.terrain_workspace.thumbnails(),
+                                region_points: self.terrain_workspace.region().points(),
+                                measure: self.terrain_workspace.measure(),
+                                sculpt: self.terrain_workspace.sculpt_settings(),
+                                brush: self.terrain_workspace.brush().clone(),
+                                language,
+                            };
+                            crate::panels::terrain_surface::build_terrain_surface(
+                                self.palette,
+                                &view,
+                                right.width,
+                                right.height,
+                            )
+                        }
+                        WorldSystem::Navigation => {
+                            crate::panels::navigation_surface::build_navigation_surface(
+                                self.palette,
+                                &self.navigation_panel,
+                                right.width,
+                                right.height,
+                                language,
+                            )
+                        }
+                        _ => {
+                            if let Some(project) = project {
+                                crate::project_settings_surface::build_world_system_panel(
+                                    self.palette,
+                                    self.world_system,
+                                    project,
+                                    scene,
+                                    language,
+                                )
+                            } else {
+                                build_inspector_surface_with_assets(
+                                    self.palette,
+                                    scene,
+                                    selected.first().copied(),
+                                    &self.inspector_sessions,
+                                    1.0,
+                                    self.inspector_view,
+                                    self.agent_settings.display_unit,
+                                    self.project_catalog.assets(),
+                                    self.assets_project_root.as_deref(),
+                                )
+                            }
+                        }
+                    }
+                } else if self.hierarchy_active_tab == "project-settings" {
+                    if let Some(project) = project {
+                        let terrain =
+                            crate::project_settings_surface::ProjectSettingsTerrainState {
+                                root_name: self.terrain_root.as_ref().map(|root| root.name.clone()),
+                                asset_path: self
+                                    .terrain_root
+                                    .as_ref()
+                                    .map(|root| root.asset.clone())
+                                    .filter(|asset| !asset.is_empty()),
+                                pending: self.terrain_remove_pending,
+                                confirm_text: self.terrain_remove_confirm.clone(),
+                            };
+                        let cameras =
+                            crate::project_settings_surface::project_camera_options(scene);
+                        crate::project_settings_surface::build_project_settings_category_panel(
                             self.palette,
-                            scene.environment(),
-                            &self.lighting_section,
-                            self.lighting_preview_neutral,
-                            self.lighting_error,
-                            &lighting_ui,
-                            &self.lighting_bake_panel,
-                            self.agent_panel.borrow().language,
+                            project,
+                            self.agent_settings.command_console_enabled,
+                            &terrain,
+                            &cameras,
+                            self.project_settings_category,
                         )
-                    } else if self.interface.workspace.active()
-                        && self.inspector_view.tab
-                            == crate::panels::inspector_surface::InspectorTab::Properties
-                    {
-                        let properties =
-                            crate::panels::interface_surface::build_interface_inspector(
-                                self.palette,
-                                &self.interface,
-                                [(right.width - 12.0).max(1.0), right.height],
-                            );
-                        let mut inspector =
-                            crate::panels::inspector_surface::build_inspector_with_content(
-                                self.palette,
-                                1.0,
-                                self.inspector_view,
-                                properties.root,
-                            );
-                        inspector
-                            .style_sheet
-                            .rules
-                            .extend(properties.style_sheet.rules);
-                        inspector
                     } else {
                         build_inspector_surface_with_assets(
                             self.palette,
@@ -644,9 +735,93 @@ impl NativeGameWorkbench {
                             self.project_catalog.assets(),
                             self.assets_project_root.as_deref(),
                         )
-                    },
-                    right,
-                );
+                    }
+                } else if self.hierarchy_active_tab == "interfaces"
+                    && self.interface.workspace.active()
+                    && self.inspector_view.tab
+                        == crate::panels::inspector_surface::InspectorTab::Properties
+                {
+                    let properties =
+                        crate::panels::interface_surface::build_interface_inspector(
+                            self.palette,
+                            &self.interface,
+                            [(right.width - 12.0).max(1.0), right.height],
+                        );
+                    let mut inspector =
+                        crate::panels::inspector_surface::build_inspector_with_content(
+                            self.palette,
+                            1.0,
+                            self.inspector_view,
+                            properties.root,
+                        );
+                    inspector
+                        .style_sheet
+                        .rules
+                        .extend(properties.style_sheet.rules);
+                    inspector
+                } else {
+                    build_inspector_surface_with_assets(
+                        self.palette,
+                        scene,
+                        selected.first().copied(),
+                        &self.inspector_sessions,
+                        1.0,
+                        self.inspector_view,
+                        self.agent_settings.display_unit,
+                        self.project_catalog.assets(),
+                        self.assets_project_root.as_deref(),
+                    )
+                };
+                append(right_surface, right);
+                if self.project_type == ProjectType::Game {
+                    let popover = self.particle_editor.as_ref().and_then(|host| {
+                        let ui = host.ui_state();
+                        let path = ui.open_color.clone()?;
+                        let surface =
+                            crate::panels::particle_system_surface::color_popover_surface(
+                                self.palette,
+                                host.asset(),
+                                &ui,
+                            )?;
+                        let trigger = self
+                            .host
+                            .layout_rect(&format!("particle_editor.field.{path}.trigger"))
+                            .unwrap_or(UiRect::new(
+                                (right.x - raf_ui::COLOR_PICKER_POPOVER_WIDTH + 8.0)
+                                    .max(layout.window.x + 8.0),
+                                right.y + 70.0,
+                                1.0,
+                                1.0,
+                            ));
+                        Some((surface, trigger))
+                    });
+                    if let Some((surface, trigger)) = popover {
+                        let placement = raf_ui::overlays::place_overlay(
+                            trigger,
+                            [
+                                raf_ui::COLOR_PICKER_POPOVER_WIDTH,
+                                raf_ui::COLOR_PICKER_POPOVER_HEIGHT,
+                            ],
+                            UiRect::new(
+                                layout.window.x,
+                                layout.window.y,
+                                layout.window.width,
+                                layout.window.height,
+                            ),
+                            raf_ui::overlays::UiPlacement::BottomStart,
+                            4.0,
+                        );
+                        append(
+                            surface,
+                            EditorRect::new(
+                                placement.rect.x,
+                                placement.rect.y,
+                                placement.rect.width,
+                                placement.rect.height,
+                            ),
+                        );
+                    }
+                }
             }
         }
 
@@ -935,30 +1110,6 @@ impl NativeGameWorkbench {
                         content_rect,
                     );
                     assets_panel_rect = Some(content_rect);
-                }
-                "particles" => {
-                    if self.particle_editor.is_none() {
-                        if let Some(project) = project {
-                            self.particle_editor =
-                                crate::panels::particle_system_host::ParticleSystemEditorHost::create_blank(
-                                    &project.path,
-                                    "new_particle",
-                                )
-                                .ok();
-                        }
-                    }
-                    if let Some(host) = &self.particle_editor {
-                        append(
-                            crate::panels::particle_system_surface::editor_surface(
-                                self.palette,
-                                host.asset(),
-                                host.asset_path(),
-                                &host.ui_state(),
-                                host.texture_options(),
-                            ),
-                            content_rect,
-                        );
-                    }
                 }
                 "navigation" => append(
                     crate::panels::navigation_surface::build_navigation_surface(
@@ -1543,7 +1694,7 @@ impl NativeGameWorkbench {
                 );
             }
         }
-        if self.hierarchy_active_tab == "lighting" {
+        if self.hierarchy_active_tab == "world" && self.world_system.uses_lighting_panel() {
             if let Some(path) = self.lighting_color_editor.clone() {
                 if let Some(trigger) = self
                     .host
@@ -1626,6 +1777,98 @@ impl NativeGameWorkbench {
                 EditorRect::new(placement.x, placement.y, placement.width, placement.height),
             );
         }
+        if self.inspector_add_component_open && self.project_type == ProjectType::Game {
+            let language = self.agent_panel.borrow().language;
+            let selected_node = selected.first().copied().and_then(|id| scene.get(id));
+            let particle_assets = self
+                .project_catalog
+                .assets()
+                .iter()
+                .filter(|row| row.to_ascii_lowercase().ends_with(".rafparticle"))
+                .cloned()
+                .collect::<Vec<_>>();
+            let audio_assets = self
+                .project_catalog
+                .assets()
+                .iter()
+                .filter(|row| {
+                    let lower = row.to_ascii_lowercase();
+                    lower.ends_with(".wav")
+                        || lower.ends_with(".mp3")
+                        || lower.ends_with(".ogg")
+                        || lower.ends_with(".flac")
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            append(
+                crate::panels::add_component_surface::build_add_component_backdrop_surface(
+                    self.palette,
+                ),
+                layout.window,
+            );
+            let width = 430.0_f32.min((layout.window.width - 24.0).max(300.0));
+            let extra_rows = particle_assets
+                .len()
+                .min(8)
+                .saturating_add(audio_assets.len().min(6))
+                .saturating_sub(2);
+            let height = (430.0 + extra_rows as f32 * 32.0)
+                .clamp(400.0, 620.0)
+                .min((layout.window.height - 24.0).max(300.0));
+            append(
+                crate::panels::add_component_surface::build_add_component_modal_surface(
+                    self.palette,
+                    selected_node.map(|node| node.name.as_str()),
+                    &particle_assets,
+                    &audio_assets,
+                    &self.inspector_particle_query,
+                    language,
+                ),
+                EditorRect::new(
+                    layout.window.x + (layout.window.width - width) * 0.5,
+                    layout.window.y + (layout.window.height - height) * 0.5,
+                    width,
+                    height,
+                ),
+            );
+        }
+        if self.project_type == ProjectType::Game && self.inline_palette.is_open() {
+            let language = self.agent_panel.borrow().language;
+            let selected_name = selected
+                .first()
+                .and_then(|id| scene.get(*id))
+                .map(|node| node.name.as_str());
+            let selected_locked = selected
+                .iter()
+                .filter_map(|id| scene.get(*id))
+                .any(|node| node.locked);
+            let assets = self.project_catalog.assets();
+            let inline_params =
+                crate::native_workbench::inline_palette::InlinePaletteSurfaceParams {
+                    palette: self.palette,
+                    state: &self.inline_palette,
+                    window: layout.window,
+                    selected_name,
+                    selected_count: selected.len(),
+                    selected_locked,
+                    can_paste,
+                    assets,
+                    language,
+                };
+            let placed = crate::native_workbench::inline_palette::place_inline_palette(
+                layout.window,
+                self.inline_palette.anchor(),
+                &self.inline_palette,
+                assets,
+                language,
+                !selected.is_empty(),
+            );
+            let inline_surface =
+                crate::native_workbench::inline_palette::build_inline_palette_surface(
+                    &inline_params,
+                );
+            append(inline_surface, placed.rect);
+        }
         if self.ui_performance.open {
             let selected_rect = self
                 .ui_performance
@@ -1650,18 +1893,24 @@ impl NativeGameWorkbench {
             let id = root.id.as_str();
             let layer = if id.starts_with("editor.assets.import-backdrop.host")
                 || id.starts_with("editor.assets.backdrop.host")
+                || id.starts_with("editor.add-component.backdrop.host")
             {
                 Some(ASSETS_BACKDROP_LAYER_Z)
             } else if id.starts_with("editor.assets.import-modal.host")
                 || id.starts_with("editor.assets.open-modal.host")
                 || id.starts_with("editor.assets.rename-modal.host")
                 || id.starts_with("editor.assets.delete-modal.host")
+                || id.starts_with("editor.add-component.modal.host")
             {
                 Some(ASSETS_MODAL_LAYER_Z)
             } else if id.starts_with("editor.assets.")
                 && (id.contains("menu") || id.contains("popover"))
             {
                 Some(ASSETS_MENU_LAYER_Z)
+            } else if id.starts_with("editor.inline.palette.host") {
+                Some(850)
+            } else if id.starts_with("editor.particle.color-popover.host") {
+                Some(855)
             } else {
                 None
             };
@@ -1682,7 +1931,8 @@ impl NativeGameWorkbench {
             root,
             style_sheet: UiStyleSheet { rules },
             retained_tooltips: self.project_type == ProjectType::Electronics
-                || self.terrain_sculpt_active(),
+                || self.terrain_sculpt_active()
+                || self.inline_palette.is_open(),
         }
     }
 }

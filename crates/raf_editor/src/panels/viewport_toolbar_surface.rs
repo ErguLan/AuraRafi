@@ -84,7 +84,7 @@ const DROPDOWN_GAP: f32 = 4.0;
 const DROPDOWN_PADDING: f32 = 8.0;
 /// Eight tool buttons, two separators and padding: the building-style dropdown
 /// sits below Create primitive at the bottom of the rail.
-const RAIL_HEIGHT: f32 = 308.0;
+const RAIL_HEIGHT: f32 = 341.0;
 
 pub(crate) fn agent_selection_button(palette: StudioUiPalette) -> UiNode {
     UiNode::new("viewport.toolbar.agent-context", UiNodeKind::Toolbar)
@@ -732,6 +732,16 @@ fn tool_rail(
             false,
             RAIL_WIDTH - 8.0,
         ))
+        .with_child(toolbar_button(
+            palette,
+            "viewport.toolbar.add-rail",
+            "inline_palette.open",
+            UiIconId::Add,
+            "inline-palette.open.rail",
+            false,
+            false,
+            RAIL_WIDTH - 8.0,
+        ))
         .with_child(separator(
             palette,
             "viewport.toolbar.rail.separator-building",
@@ -745,6 +755,13 @@ fn tool_rail(
 }
 
 fn primitive_menu(palette: StudioUiPalette) -> UiNode {
+    primitive_menu_with_rect(
+        palette,
+        UiRect::new(RAIL_WIDTH + 8.0, RAIL_TOP + 112.0, 188.0, 178.0),
+    )
+}
+
+fn primitive_menu_with_rect(palette: StudioUiPalette, rect: UiRect) -> UiNode {
     let tokens = palette.tokens();
     let mut menu = UiNode::new("viewport.toolbar.primitive-menu", UiNodeKind::Menu)
         .with_class("viewport-primitive-menu")
@@ -753,13 +770,7 @@ fn primitive_menu(palette: StudioUiPalette) -> UiNode {
             flow: UiFlow::Column,
             gap: 4.0,
             padding: UiSpacing::same(8.0),
-            ..UiLayout::absolute(UiRect::new(
-                RAIL_WIDTH + 8.0,
-                RAIL_TOP + 112.0,
-                188.0,
-                178.0,
-            ))
-            .with_z_index(240)
+            ..UiLayout::absolute(rect).with_z_index(240)
         })
         .with_style(UiStyle {
             fill: tokens.surface_raised,
@@ -1235,7 +1246,7 @@ mod tests {
         let rail = find_node(&surface.root, "viewport.toolbar.rail").expect("tool rail");
 
         assert_eq!(top.layout.rect, Some(UiRect::new(0.0, 0.0, 232.0, 46.0)));
-        assert_eq!(rail.layout.rect, Some(UiRect::new(0.0, 54.0, 42.0, 308.0)));
+        assert_eq!(rail.layout.rect, Some(UiRect::new(0.0, 54.0, 42.0, 341.0)));
         assert!(find_node(&surface.root, "viewport.toolbar.select").is_some());
         assert!(find_node(&surface.root, "viewport.toolbar.view-mode").is_some());
         assert_eq!(child_index(rail, "viewport.toolbar.tool-group"), Some(0));

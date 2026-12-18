@@ -10,11 +10,37 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+/// Immutable pixels shared by CPU sampling, retained packets and AGB.
+/// A new allocation gets a new identity even if its address was recycled.
+#[derive(Debug, Clone)]
+pub struct TexturePixels {
+    pub(crate) rgba: Arc<Vec<u8>>,
+    pub(crate) revision: u64,
+}
+
+impl From<Vec<u8>> for TexturePixels {
+    fn from(pixels: Vec<u8>) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            rgba: Arc::new(pixels),
+            revision: NEXT.fetch_add(1, Ordering::Relaxed) | (1 << 63),
+        }
+    }
+}
+
+impl std::ops::Deref for TexturePixels {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        self.rgba.as_slice()
+    }
+}
+
 /// A loaded texture stored in CPU memory.
 #[derive(Debug, Clone)]
 pub struct CpuTexture {
     /// RGBA pixel data, row-major.
-    pub data: Vec<u8>,
+    pub data: TexturePixels,
     /// Width in pixels.
     pub width: u32,
     /// Height in pixels.
@@ -27,7 +53,7 @@ impl CpuTexture {
     /// Create a solid-color 1x1 texture (placeholder).
     pub fn solid(r: u8, g: u8, b: u8) -> Self {
         Self {
-            data: vec![r, g, b, 255],
+            data: vec![r, g, b, 255].into(),
             width: 1,
             height: 1,
             source: PathBuf::from("__solid__"),
@@ -45,7 +71,7 @@ impl CpuTexture {
             }
         }
         Self {
-            data,
+            data: data.into(),
             width: size,
             height: size,
             source: PathBuf::from("__checkerboard__"),
@@ -189,7 +215,7 @@ impl CpuTexture {
             }
         }
         Self {
-            data,
+            data: data.into(),
             width: new_w,
             height: new_h,
             source: self.source.clone(),
@@ -384,7 +410,7 @@ fn load_texture_from_disk(path: &Path, max_size: u32) -> Option<CpuTexture> {
         })
         .ok()?;
     Some(CpuTexture {
-        data: decoded.rgba8,
+        data: decoded.rgba8.into(),
         width: decoded.width,
         height: decoded.height,
         source: path.to_path_buf(),
@@ -398,7 +424,7 @@ mod tests {
     #[test]
     fn linear_bilinear_sampling_wraps_uv_and_preserves_uniform_color() {
         let texture = CpuTexture {
-            data: [128, 64, 32, 255].repeat(4),
+            data: [128, 64, 32, 255].repeat(4).into(),
             width: 2,
             height: 2,
             source: PathBuf::from("test-texture"),

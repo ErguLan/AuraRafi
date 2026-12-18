@@ -675,7 +675,10 @@ Colors can be sent as `color=#RRGGBB`, `color=#RRGGBBAA`, or a 3/4-channel
 malformed vectors or channels instead of silently falling back to defaults.
 `scene_verify` can receive an optional `expected` object with `primitive`,
 `transform`, and `color_rgba`; verification fails when the effective scene
-state does not match it. Mutation results expose the effective entity values,
+state does not match it. Collision checks accept `include_hidden` (default
+false), `collider_only` (explicit collider bounds) and `ignore_pairs` (explicit
+UUID or `entity:<UUID>` pairs). An ignored pair must still exist; otherwise
+verification reports it instead of hiding a stale declaration. Mutation results expose the effective entity values,
 including local and world position, parent, path, primitive, scale, and color.
 
 `scene.spatial_map` is the bounded layout perception command. It returns the
@@ -755,6 +758,7 @@ Script (shared, all project types):
 
 - `/script.create`, `/script.write`, `/script.attach`, `/script.detach`
 - `/script.list`, `/script.validate`, `/script.run`
+- `/script.api.catalog` (alias `/script.api_catalog`)
 - `/script.compile_nodes`
 
 Script commands manage `.rhai` and `.cpp` files in `assets/scripts/`.
@@ -768,6 +772,12 @@ the editor document is not mutated.
 `/script.compile_nodes file=nodes.ron` validates a project-local graph and
 returns generated, syntax-checked Rhai source. It does not execute the graph,
 write a generated file or activate the product runtime.
+
+`/script.api.catalog` returns the registered Rhai gameplay API catalog with
+signatures, domains, host availability and docs paths. Filters are optional:
+`query`, `domain` and `host` (`play` or `script.run`). The MCP tool is
+`raf_script_api_catalog`; it is read-only and does not need a scene or a live
+attachment.
 See `docs/SCRIPTING_SYSTEM.md` for the full scripting architecture.
 
 For external authoring setup and Windows examples, see

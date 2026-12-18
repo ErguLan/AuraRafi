@@ -327,6 +327,13 @@ impl NativeGameViewportController {
         self.bridge.set_project_asset_root(project_root);
     }
 
+    pub fn set_particle_preview_override(
+        &mut self,
+        preview: Option<raf_render::particles::ParticlePreviewOverride>,
+    ) {
+        self.bridge.set_particle_preview_override(preview);
+    }
+
     /// Forces the editor terrain preview to rebuild its node set.
     ///
     /// Reserved for structural changes (project switch, node set, bake,

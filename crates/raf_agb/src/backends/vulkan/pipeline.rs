@@ -838,7 +838,10 @@ impl Pipelines {
                     }
                     bind_geometry(device, cmd, resident);
                     let mut texture = u32::MAX;
-                    for batch in batches {
+                    for (index, batch) in batches.iter().enumerate() {
+                        if *pass == 0 && resident.visibility.hidden(index) {
+                            continue;
+                        }
                         if bound != Some(batch.mode) {
                             bound = Some(batch.mode);
                             let pipeline = shadow

@@ -240,6 +240,123 @@ fn scene_verification_reports_missing_targets() {
 }
 
 #[test]
+fn scene_verification_skips_hidden_collision_candidates_by_default() {
+    let mut scene = SceneGraph::new();
+    let hidden = scene.add_root_with_primitive("Hidden", Primitive::Cube);
+    scene.add_root_with_primitive("Visible", Primitive::Cube);
+    scene.get_mut(hidden).unwrap().visible = false;
+
+    let result = scene_verify(&scene, &json!({"check_collisions": true}), &[]);
+    assert!(result.is_success());
+    assert_eq!(result.data["include_hidden"], false);
+    assert_eq!(result.data["hidden_skipped"], 1);
+    assert_eq!(result.data["collisions"].as_array().unwrap().len(), 0);
+
+    let included = scene_verify(
+        &scene,
+        &json!({"check_collisions": true, "include_hidden": true}),
+        &[],
+    );
+    assert!(!included.is_success());
+    assert_eq!(included.data["hidden_skipped"], 0);
+    assert_eq!(included.data["collisions"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn scene_verification_collider_only_uses_explicit_collider_bounds() {
+    let mut scene = SceneGraph::new();
+    let first = scene.add_root_with_primitive("First", Primitive::Cube);
+    let second = scene.add_root_with_primitive("Second", Primitive::Cube);
+    scene.add_root_with_primitive("NoCollider", Primitive::Cube);
+    for (id, min_x, max_x) in [(first, 0.0, 0.2), (second, 2.0, 2.2)] {
+        let collider = &mut scene.get_mut(id).unwrap().collider;
+        collider.collider_type = crate::scene::ColliderType::Aabb;
+        collider.aabb = crate::scene::Aabb {
+            min: Vec3::new(min_x, 0.0, 0.0),
+            max: Vec3::new(max_x, 1.0, 1.0),
+        };
+    }
+
+    let result = scene_verify(
+        &scene,
+        &json!({"check_collisions": true, "collider_only": true}),
+        &[],
+    );
+    assert!(result.is_success());
+    assert_eq!(result.data["collider_only"], true);
+    assert_eq!(result.data["collider_skipped"], 1);
+    assert_eq!(result.data["collisions"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn scene_verification_ignore_pairs_removes_only_the_declared_pair() {
+    let mut scene = SceneGraph::new();
+    let first = scene.add_root_with_primitive("First", Primitive::Cube);
+    let second = scene.add_root_with_primitive("Second", Primitive::Cube);
+    let third = scene.add_root_with_primitive("Third", Primitive::Cube);
+    let first_uuid = scene.get(first).unwrap().uuid;
+    let second_uuid = scene.get(second).unwrap().uuid;
+    let third_uuid = scene.get(third).unwrap().uuid;
+
+    let result = scene_verify(
+        &scene,
+        &json!({
+            "check_collisions": true,
+            "ignore_pairs": [[first_uuid.to_string(), format!("entity:{second_uuid}")]]
+        }),
+        &[],
+    );
+
+    let collisions = result.data["collisions"].as_array().unwrap();
+    assert_eq!(collisions.len(), 2);
+    assert!(collisions.iter().all(|pair| {
+        let a = pair["a"]["uuid"].as_str().unwrap();
+        let b = pair["b"]["uuid"].as_str().unwrap();
+        !((a == first_uuid.to_string() && b == second_uuid.to_string())
+            || (a == second_uuid.to_string() && b == first_uuid.to_string()))
+    }));
+    assert!(collisions.iter().all(|pair| {
+        let a = pair["a"]["uuid"].as_str().unwrap();
+        let b = pair["b"]["uuid"].as_str().unwrap();
+        (a == first_uuid.to_string() && b == third_uuid.to_string())
+            || (a == third_uuid.to_string() && b == first_uuid.to_string())
+            || (a == second_uuid.to_string() && b == third_uuid.to_string())
+            || (a == third_uuid.to_string() && b == second_uuid.to_string())
+    }));
+    assert_eq!(result.data["ignored_pairs"][0]["exists"], true);
+    assert_eq!(result.data["ignored_pairs"][0]["collision_ignored"], true);
+}
+
+#[test]
+fn scene_verification_reports_missing_ignored_pair_entities() {
+    let mut scene = SceneGraph::new();
+    let first = scene.add_root_with_primitive("First", Primitive::Cube);
+    let first_uuid = scene.get(first).unwrap().uuid;
+    let missing_uuid = uuid::Uuid::new_v4();
+
+    let result = scene_verify(
+        &scene,
+        &json!({
+            "check_collisions": true,
+            "ignore_pairs": [[first_uuid.to_string(), missing_uuid.to_string()]]
+        }),
+        &[],
+    );
+
+    assert!(!result.is_success());
+    assert_eq!(result.data["ignored_pairs"][0]["exists"], false);
+    assert_eq!(result.data["ignored_pairs"][0]["a_uuid"], first_uuid.to_string());
+    assert!(result.data["ignored_pairs"][0]["b_uuid"].is_null());
+    assert!(result.data["failures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|failure| failure
+            .as_str()
+            .is_some_and(|failure| failure.contains("no longer exists"))));
+}
+
+#[test]
 fn asset_catalog_and_selection_are_bounded_observations() {
     let mut scene = SceneGraph::new();
     let id = scene.add_root_with_primitive("Shelf", Primitive::Cube);

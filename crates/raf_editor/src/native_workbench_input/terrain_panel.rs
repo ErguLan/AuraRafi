@@ -790,7 +790,8 @@ impl NativeGameWorkbench {
             return None;
         }
         self.terrain_workspace.enter_sculpt();
-        self.bottom_dock.select("terrain");
+        self.world_system = WorldSystem::Terrain;
+        self.hierarchy_active_tab = "world".into();
         // Entering sculpt must immediately reveal the terrain instrument,
         // even when the user pressed Ctrl+T from the hierarchy without a
         // selected region. Resolve the root asset as the active terrain.

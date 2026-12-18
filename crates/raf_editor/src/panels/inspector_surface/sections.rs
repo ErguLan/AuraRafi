@@ -16,6 +16,42 @@ use super::runtime::{
 use super::transform::{transform_actions, vector_row};
 use super::*;
 
+fn add_component_button(palette: StudioUiPalette) -> UiNode {
+    let tokens = palette.tokens();
+    UiNode::new("inspector.add-component", UiNodeKind::Button)
+        .with_class("inspector-add-component")
+        .with_icon(
+            UiIcon::new(UiIconId::Add)
+                .with_size(UiIconSize::Custom(13))
+                .with_tint(tokens.accent),
+        )
+        .with_text_key("inspector.add_component")
+        .with_accessibility_label_key("inspector.add_component")
+        .with_tooltip_key("inspector.add_component")
+        .with_text_style(UiTextStyle::button(tokens.text))
+        .with_layout(UiLayout {
+            flow: UiFlow::Row,
+            align_items: UiAlign::Center,
+            justify_content: UiJustify::Center,
+            gap: 6.0,
+            padding: UiSpacing::xy(10.0, 0.0),
+            ..UiLayout::fixed(0.0, 32.0).with_width_mode(UiSizeMode::Fill)
+        })
+        .with_style(UiStyle {
+            fill: tokens.surface_alt,
+            border: tokens.border,
+            text: tokens.text,
+            border_width: 1.0,
+            radius: 4.0,
+            opacity: 1.0,
+        })
+        .focusable()
+        .with_event(UiEventBinding::command(
+            UiEventKind::Click,
+            "inspector.add-component.open",
+        ))
+}
+
 fn metadata_section(
     palette: StudioUiPalette,
     scene: &SceneGraph,
@@ -345,6 +381,7 @@ pub(super) fn content(
         view.components,
     ));
     if view.components {
+        scroll = scroll.with_child(add_component_button(palette));
         scroll = scroll.with_child(camera_section(palette, node));
         scroll = scroll.with_child(light_section(palette, node));
         scroll = scroll.with_child(terrain_section(palette, id, node));

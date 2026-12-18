@@ -163,8 +163,7 @@ impl NativeEditorApplication {
                 started.elapsed().as_secs_f32() * 1000.0,
                 player.last_render_millis() as f32,
                 target_size,
-                metrics.draw_calls,
-                metrics.upload_bytes,
+                metrics,
             );
         }
         self.input.begin_frame();

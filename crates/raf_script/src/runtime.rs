@@ -203,7 +203,10 @@ impl RhaiScriptRuntime {
         });
         let mut runtime = Self {
             view: crate::view::RuntimeViewState::default(),
-            engine: rhai_backend::create_engine(options.max_operations),
+            engine: rhai_backend::create_engine_with_budget(
+                options.max_operations,
+                options.max_time_ms,
+            ),
             bindings: Vec::new(),
             audio: AudioCommandQueue::default(),
             elapsed: 0.0,
@@ -1087,15 +1090,20 @@ fn on_destroy() { let me = self_node(); me.set_property("destroyed", true); }
         let mut scene = fixture.scene();
         let options = ScriptRuntimeOptions {
             max_operations: 1000,
+            max_time_ms: 100,
             ..ScriptRuntimeOptions::default()
         };
         let (mut runtime, _) =
             RhaiScriptRuntime::load_from_scene(&scene, Some(&fixture.0), options.clone());
         runtime.call_start(&mut scene);
-        assert!(!runtime
-            .update(&mut scene, 0.1, &InputSnapshot::default())
+        let report = runtime.update(&mut scene, 0.1, &InputSnapshot::default());
+        let error = report
             .errors
-            .is_empty());
+            .first()
+            .expect("operation limit should stop the hook");
+        assert!(error.contains("scripts/test.rhai"), "{error}");
+        assert!(error.contains("owner 0 / on_update"), "{error}");
+        assert!(error.contains("limit: 1000 operations"), "{error}");
         options.cancellation.store(true, Ordering::Relaxed);
         let (cancelled, report) =
             RhaiScriptRuntime::load_from_scene(&scene, Some(&fixture.0), options);

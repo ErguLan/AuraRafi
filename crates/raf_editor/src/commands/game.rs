@@ -384,7 +384,7 @@ fn batch(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>) -> CommandOu
     let after_ids = staged_scene.all_live_ids();
     let created_ids = after_ids
         .iter()
-        .filter(|id| !before_ids.contains(id))
+        .filter(|id| before_ids.binary_search_by_key(&id.0, |old| old.0).is_err())
         .map(|id| id.0)
         .collect::<Vec<_>>();
     affected_ids.sort_by_key(|id| id.0);
@@ -394,8 +394,8 @@ fn batch(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>) -> CommandOu
         .filter(|id| staged_scene.is_valid_node(**id))
         .filter_map(|id| {
             staged_scene.get(*id).map(|node| {
-                let detail = node_json(*id, node, &staged_scene);
-                detail.get("entity").cloned().unwrap_or(detail)
+                let mut detail = node_json(*id, node, &staged_scene);
+                detail.get_mut("entity").map(|value| value.take()).unwrap_or(detail)
             })
         })
         .collect::<Vec<_>>();

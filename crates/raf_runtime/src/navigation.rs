@@ -1626,9 +1626,11 @@ impl RuntimeNavigation {
         let Some(mesh) = self.data.mesh(profile) else {
             return;
         };
+        let agent_id = raf_navigation::CrowdAgentId(agent);
+        self.crowd.set_path_required(agent_id, true);
         let Some(snapshot) = self
             .crowd
-            .snapshot_agent(raf_navigation::CrowdAgentId(agent))
+            .snapshot_agent(agent_id)
         else {
             return;
         };
@@ -1637,8 +1639,7 @@ impl RuntimeNavigation {
         };
         let path = mesh.find_path_with(snapshot.position, target, &options);
         if path.status != PathStatus::Failed {
-            self.crowd
-                .set_path(raf_navigation::CrowdAgentId(agent), path);
+            self.crowd.set_path(agent_id, path);
         }
     }
 }
@@ -2062,6 +2063,70 @@ mod tests {
         // stale and use flat A* until an explicit bake.
         assert!(stats.hpa_rebuilds > 0 || navigation.hpa_stale());
         let _ = navigation.debug_snapshot();
+    }
+
+    #[test]
+    fn failed_navmesh_path_blocks_instead_of_direct_steering() {
+        let mut navigation = plane_navigation();
+        let off_mesh = Vec3::new(30.0, 0.0, 0.0);
+        let agent = navigation
+            .spawn_crowd_agent(NavProfileId(0), off_mesh, Some(Vec3::ZERO))
+            .unwrap();
+
+        for _ in 0..120 {
+            navigation.tick(1.0 / 60.0);
+        }
+
+        let snapshot = navigation
+            .crowd
+            .snapshot_agent(raf_navigation::CrowdAgentId(agent))
+            .unwrap();
+        assert!(
+            snapshot.position.distance(off_mesh) < 0.1,
+            "{:?}",
+            snapshot.position
+        );
+        assert_eq!(snapshot.state, CrowdAgentState::Blocked);
+    }
+
+    #[test]
+    fn partial_navmesh_path_stops_at_its_reachable_end() {
+        let mut navigation = plane_navigation();
+        let agent = navigation
+            .spawn_crowd_agent(
+                NavProfileId(0),
+                Vec3::new(-8.0, 0.0, 0.0),
+                Some(Vec3::new(8.0, 0.0, 0.0)),
+            )
+            .unwrap();
+        navigation
+            .add_obstacle_box(
+                Vec3::ZERO,
+                Vec3::new(0.5, 1.5, 20.0),
+                0.0,
+                0.0,
+                3.0,
+            )
+            .unwrap();
+
+        for _ in 0..600 {
+            navigation.tick(1.0 / 60.0);
+        }
+
+        let snapshot = navigation
+            .crowd
+            .snapshot_agent(raf_navigation::CrowdAgentId(agent))
+            .unwrap();
+        assert_eq!(snapshot.path_status, Some(PathStatus::Partial));
+        assert!(
+            snapshot.position.x > -8.0,
+            "agent did not follow partial path: {snapshot:?}"
+        );
+        assert!(
+            snapshot.position.x < -0.5,
+            "agent crossed unreachable wall: {snapshot:?}"
+        );
+        assert_eq!(snapshot.state, CrowdAgentState::Blocked);
     }
 
     #[test]

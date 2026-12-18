@@ -449,7 +449,9 @@ impl NativeGameWorkbench {
             self.palette,
             layout.canvas,
             compass,
-            self.project_type == ProjectType::Game && !self.interface.workspace.active(),
+            self.project_type == ProjectType::Game
+                && !self.interface.workspace.active()
+                && !self.inspector_add_component_open,
         );
         self.agent_readiness = self.agent_panel.borrow_mut().prepare(
             &self.agent_settings,
@@ -492,6 +494,8 @@ impl NativeGameWorkbench {
         self.tick_terrain_motion(delta);
         let hierarchy_motion_disabled =
             !self.agent_settings.hierarchy_animations || self.agent_settings.prefers_reduced_motion;
+        let inline_palette_motion_active =
+            self.inline_palette_tick(delta, hierarchy_motion_disabled);
         self.menu_motion.advance(delta, hierarchy_motion_disabled);
         self.drag_motion.advance(delta, hierarchy_motion_disabled);
         self.agent_motion.set_target(
@@ -530,6 +534,7 @@ impl NativeGameWorkbench {
         let asset_root = project.map(|project| project.path.clone());
         if self.assets_project_root != asset_root {
             self.animations = Default::default();
+            self.particle_editor = None;
         }
         self.assets_project_root = asset_root;
         if let Some(links) = self.script_relationships.sync(
@@ -650,6 +655,7 @@ impl NativeGameWorkbench {
             || !self.assets_highlight_motion.is_settled()
             || !self.electronics_menu_motion.is_settled()
             || !self.electronics_tab_motion.is_settled()
+            || inline_palette_motion_active
             || self.nodes_host.is_animating();
         if self.project_type == ProjectType::Electronics {
             if let Some(editor) = electronics {
@@ -681,6 +687,16 @@ impl NativeGameWorkbench {
                 self.last_status_refresh_seconds = now_seconds;
             }
             return;
+        }
+        if let Some(host) = self.particle_editor.as_ref() {
+            let values = host.control_text_values();
+            let focused = self.host.session().interaction.focus.focused.clone();
+            let controls = &mut self.host.session_mut().interaction.controls;
+            for (key, value) in values {
+                if focused.as_deref() != Some(key.as_str()) {
+                    controls.set_text(&key, value, 256);
+                }
+            }
         }
         let document_started = std::time::Instant::now();
         let document_cause = self.workbench_change_cause(
@@ -1257,7 +1273,7 @@ impl NativeGameWorkbench {
     }
 
     fn seed_inspector_values(&mut self, scene: &SceneGraph, selected: &[SceneNodeId]) {
-        if self.hierarchy_active_tab == "lighting" {
+        if self.hierarchy_active_tab == "world" && self.world_system.uses_lighting_panel() {
             self.seed_lighting_values(scene);
             return;
         }

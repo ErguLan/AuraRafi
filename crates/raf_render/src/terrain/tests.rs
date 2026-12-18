@@ -1337,7 +1337,7 @@ fn terrain_layer_material_encodes_textures_tiling_and_baked_slot() {
 
     let layer_texture = |name: &str| {
         Arc::new(crate::texture::CpuTexture {
-            data: vec![120, 140, 90, 255],
+            data: vec![120, 140, 90, 255].into(),
             width: 1,
             height: 1,
             source: std::path::PathBuf::from(name),

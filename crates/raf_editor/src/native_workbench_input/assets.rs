@@ -367,6 +367,16 @@ impl NativeGameWorkbench {
         if let Some(row) = name.strip_prefix("assets.open:") {
             if raf_assets::animation_asset::is_animation_asset(row) {
                 self.open_animation_asset(row);
+            } else if row.to_ascii_lowercase().ends_with(".rafparticle") {
+                self.open_particle_asset(row);
+                if self
+                    .last_layout
+                    .is_some_and(|layout| layout.right_panel.is_none())
+                {
+                    intents.push(NativeWorkbenchIntent::Command(
+                        crate::application_menu::command::VIEW_INSPECTOR.to_string(),
+                    ));
+                }
             } else if row.starts_with("builtin://interface/")
                 || row.to_ascii_lowercase().ends_with(".ui.ron")
             {

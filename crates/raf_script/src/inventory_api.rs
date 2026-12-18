@@ -622,6 +622,42 @@ impl ScriptContext<'_> {
         Ok(())
     }
 
+    /// Release a held dynamic item and give it an explicit world-space throw
+    /// velocity. Validation happens before detaching it, so invalid requests
+    /// leave the attachment intact.
+    pub fn grab_throw(
+        &mut self,
+        item: NodeHandle,
+        velocity: Vec3,
+        angular_velocity: Vec3,
+    ) -> ScriptResult<()> {
+        if !velocity.is_finite()
+            || !angular_velocity.is_finite()
+            || !velocity.length_squared().is_finite()
+            || !angular_velocity.length_squared().is_finite()
+        {
+            return Err(invalid("Throw velocities must be finite"));
+        }
+        let id = item.resolve(self)?;
+        let previous = load_previous_body(self.scene, id)
+            .ok_or_else(|| invalid("Item is not held by grab_attach"))?;
+        if !previous.enabled || previous.body_type != RigidBodyType::Dynamic {
+            return Err(invalid(
+                "Throwing requires a held item with an enabled dynamic rigid body",
+            ));
+        }
+
+        self.grab_release(item)?;
+        let body = &mut self
+            .scene
+            .get_mut(id)
+            .ok_or(ScriptError::InvalidHandle(item.raw()))?
+            .rigid_body;
+        body.velocity = velocity;
+        body.angular_velocity = angular_velocity;
+        Ok(())
+    }
+
     pub fn held_item(&self, holder: NodeHandle) -> ScriptResult<Option<NodeHandle>> {
         let holder_id = holder.resolve(self)?;
         let node = self
@@ -844,7 +880,11 @@ mod tests {
         let cup = scene.add_root("Cup");
         let remote = scene.add_root("Remote");
         scene.get_mut(right).unwrap().rigid_body.enabled = true;
-        scene.get_mut(remote).unwrap().rigid_body.enabled = true;
+        {
+            let body = &mut scene.get_mut(remote).unwrap().rigid_body;
+            body.enabled = true;
+            body.body_type = RigidBodyType::Dynamic;
+        }
         let mut ctx = ScriptContext {
             scene: &mut scene,
             view: &mut RuntimeViewState::default(),
@@ -873,8 +913,21 @@ mod tests {
         assert_eq!(ctx.held_item(owner).unwrap(), Some(b));
         assert_eq!(ctx.scene.get(remote).unwrap().parent, Some(right));
         assert_eq!(ctx.scene.get(cup).unwrap().position, Vec3::Y);
-        ctx.grab_release(b).unwrap();
+        assert!(ctx
+            .grab_throw(b, Vec3::splat(f32::NAN), Vec3::ZERO)
+            .is_err());
+        assert_eq!(ctx.scene.get(remote).unwrap().parent, Some(right));
+        ctx.grab_throw(b, Vec3::new(2.0, 3.0, 4.0), Vec3::Y)
+            .unwrap();
         assert!(ctx.scene.get(remote).unwrap().physics_joints.is_empty());
+        assert_eq!(
+            ctx.scene.get(remote).unwrap().rigid_body.velocity,
+            Vec3::new(2.0, 3.0, 4.0)
+        );
+        assert_eq!(
+            ctx.scene.get(remote).unwrap().rigid_body.angular_velocity,
+            Vec3::Y
+        );
         assert_eq!(ctx.held_item(owner).unwrap(), None);
     }
 }

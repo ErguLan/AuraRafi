@@ -57,7 +57,7 @@ fn triangle_mesh() -> Arc<BasicMesh> {
 
 fn texture(source: &str, rgba: [u8; 4]) -> Arc<CpuTexture> {
     Arc::new(CpuTexture {
-        data: rgba.to_vec(),
+        data: rgba.to_vec().into(),
         width: 1,
         height: 1,
         source: PathBuf::from(source),
@@ -1410,4 +1410,100 @@ fn lighting_cycle_packet_uses_phase_stars_haze_and_moon() {
     settings.cycle.phases[1].stars_intensity = 2.0;
     settings.cycle.phases[1].stars_density = 0.5;
     close(packet_sky(&environment_frame(settings),2).stars_intensity, 0.);
+}
+
+/// Same geometry and pixels, with and without scene instancing. Capture only
+/// after timing so GPU queries never include readback, PNG or CPU painting.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires Vulkan hardware and timestamp queries"]
+fn native_store_texture_pressure() {
+    use raf_agb::backends::native::{NativeApi, NativeBackend, NativeRequest};
+    let pages: Vec<_> = (0..100u8).map(|i| Arc::new(CpuTexture {
+        data: [i + 64, 190 - i, 120, 255].repeat(256 * 256).into(),
+        width: 256,
+        height: 256,
+        source: format!("page-{i}.png").into(),
+    })).collect();
+    let mut baseline = None;
+    for mode in ["interleaved", "grouped", "atlas"] {
+        let backend = NativeBackend::headless(NativeRequest::Exact(NativeApi::Vulkan)).unwrap();
+        let mut device = ProductDevice::new(backend, GraphicsMemoryBudget::potato()).unwrap();
+        device.configure([640, 360], Output::Capture).unwrap();
+        let mut commands = BasicCommandList::new();
+        commands.clear([0, 0, 0, 255]);
+        commands.set_pipeline(BasicPipelineKind::FlatColorTwoSided);
+        let mesh = commands.register_mesh(triangle_mesh());
+        let mut atlas_vertices = Vec::new();
+        let triangle = triangle_mesh();
+        // The encoder already joins adjacent compatible commands. Alternate
+        // pages in the source order, then compare with opaque sorting.
+        for order in 0..1000 {
+            let n = if mode == "grouped" { order } else { (order % 100) * 10 + order / 100 };
+            let page = n / 10;
+            let origin = Vec3::new((n % 40) as f32 * 0.05 - 1., (n / 40) as f32 * 0.08 - 1., 0.5);
+            let model = Mat4::from_translation(origin) * Mat4::from_scale(Vec3::new(0.046, 0.075, 1.));
+            if mode == "atlas" {
+                for mut vertex in triangle.vertices.iter().cloned() {
+                    vertex.position = model.transform_point3(vertex.position);
+                    vertex.uv = [((page % 10) as f32 + 0.5) * 0.1, ((page / 10) as f32 + 0.5) * 0.1];
+                    atlas_vertices.push(vertex);
+                }
+            } else {
+                let id = commands.register_texture(Arc::clone(&pages[page]));
+                commands.draw_opaque_instance(mesh, model, [255; 4], Some(id), None);
+            }
+        }
+        if mode == "atlas" {
+            let mut data = Vec::with_capacity(2560 * 2560 * 4);
+            for y in 0..2560 {
+                let start = (y % 256) * 256 * 4;
+                for x in 0..10 {
+                    data.extend_from_slice(&pages[(y / 256) * 10 + x].data[start..start+1024]);
+                }
+            }
+            let id = commands.register_texture(Arc::new(CpuTexture {
+                data: data.into(), width: 2560, height: 2560, source: "atlas.png".into(),
+            }));
+            let mesh = commands.register_mesh(Arc::new(BasicMesh::new(atlas_vertices, (0..3000).collect())));
+            commands.draw_mesh_tracked(mesh, Mat4::IDENTITY, [255; 4], Some(id));
+        }
+        // A separate transparent draw remains ordered. An out-of-view opaque
+        // draw must not reach Vulkan's main pass.
+        commands.draw_mesh_tracked(mesh, Mat4::from_translation(Vec3::X * 5.), [255; 4], None);
+        commands.begin_ordered_draws();
+        let glass = commands.register_material(MeshMaterial {
+            alpha_mode: raf_core::scene::MaterialAlphaMode::Blend,
+            ..Default::default()
+        });
+        commands.draw_mesh_with_material(mesh, Mat4::IDENTITY, [80, 160, 255, 64], glass);
+        let frame = frame(640, 360, commands);
+        let mut builder = ProductFrameBuilder::default();
+        let start = std::time::Instant::now();
+        builder.append_scene(&frame, 1).unwrap();
+        let handle = prepare_product_scene(&mut device, &mut builder).unwrap();
+        let prepare = start.elapsed();
+        let uniforms = scene_frame_uniforms(&frame);
+        let mut gpu = Vec::new();
+        let mut wall = Vec::new();
+        for i in 0..130 {
+            let start = std::time::Instant::now();
+            let draw = device.draw(handle, &uniforms).unwrap();
+            if i >= 10 {
+                wall.push(start.elapsed().as_secs_f64() * 1000.);
+                gpu.push(draw.gpu_ms.expect("missing GPU query"));
+                assert_eq!(draw.draw_calls, match mode { "grouped" => 101, "atlas" => 2, _ => 1001 });
+            }
+        }
+        wall.sort_by(f64::total_cmp);
+        gpu.sort_by(f64::total_cmp);
+        eprintln!("store mode={mode} prepare={prepare:?} gpu_p50_ms={:.3} gpu_p95_ms={:.3} draw_p95_ms={:.3}", gpu[59], gpu[113], wall[113]);
+        let rgba = device.capture().unwrap();
+        assert!(rgba.chunks_exact(4).filter(|px| px[0] > 0).count() > 20000);
+        if let Some(expected) = baseline.as_ref() {
+            assert!(&rgba == expected, "{mode} changed the rendered pixels");
+        } else {
+            baseline = Some(rgba);
+        }
+    }
 }

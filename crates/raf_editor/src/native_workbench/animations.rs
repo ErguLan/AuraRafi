@@ -180,6 +180,7 @@ impl NativeGameWorkbench {
                 self.open_menu = None;
                 self.open_submenu = None;
                 self.assets_surface.close_menus();
+                self.assets_surface.close_modals();
                 self.bottom_dock.select(TAB);
             }
             "animations.library" => {

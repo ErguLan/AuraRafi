@@ -4,6 +4,7 @@
 //! used by the native editor. This module owns only transport adaptation and
 //! revision responses; document mutation remains in the domain controllers.
 
+pub(crate) mod batch;
 mod runtime_checks;
 
 use self::runtime_checks::RuntimeCaptureChecks;
@@ -60,7 +61,7 @@ use crate::performance_telemetry;
 struct NativeGameCommandExecutor<'a> {
     scene: &'a mut SceneGraph,
     selection: &'a mut SceneSelectionState,
-    viewport: &'a mut crate::panels::viewport_controller::NativeGameViewportController,
+    viewport: &'a mut dyn GameViewportPort,
     assets_root: Option<std::path::PathBuf>,
 }
 
@@ -288,7 +289,7 @@ impl ParsedCommandExecutor for NativeGameCommandExecutor<'_> {
         let mut context = GameCommandContext {
             scene: self.scene,
             selection: self.selection,
-            viewport: self.viewport as &mut dyn GameViewportPort,
+            viewport: self.viewport,
         };
         crate::commands::game::execute(&command.name, command, &mut context)
     }

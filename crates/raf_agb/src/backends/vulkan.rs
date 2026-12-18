@@ -8,6 +8,7 @@ mod pipeline;
 mod shadow;
 mod target;
 mod tonemap;
+mod visibility;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -100,11 +101,14 @@ fn build_mip_chain(rgba: &[u8], size: [u32; 2]) -> (Vec<u8>, Vec<([u32; 2], u64)
     levels.push((size, 0));
     let mut width = size[0].max(1) as usize;
     let mut height = size[1].max(1) as usize;
-    let mut current = rgba.to_vec();
+    let mut previous = 0;
     for _ in 1..mips {
         let next_width = (width / 2).max(1);
         let next_height = (height / 2).max(1);
-        let mut next = vec![0_u8; next_width * next_height * 4];
+        let offset = data.len();
+        data.resize(offset + next_width * next_height * 4, 0);
+        let (completed, next) = data.split_at_mut(offset);
+        let current = &completed[previous..];
         for y in 0..next_height {
             let sy0 = y * height / next_height;
             let sy1 = (((y + 1) * height + next_height - 1) / next_height)
@@ -133,10 +137,8 @@ fn build_mip_chain(rgba: &[u8], size: [u32; 2]) -> (Vec<u8>, Vec<([u32; 2], u64)
                 }
             }
         }
-        let offset = data.len() as u64;
-        data.extend_from_slice(&next);
-        levels.push(([next_width as u32, next_height as u32], offset));
-        current = next;
+        levels.push(([next_width as u32, next_height as u32], offset as u64));
+        previous = offset;
         width = next_width;
         height = next_height;
         if width == 1 && height == 1 {
@@ -211,6 +213,7 @@ pub struct Resident {
     instance_offset: u64,
     index_offset: Option<u64>,
     batches: Vec<Batch>,
+    visibility: visibility::Visibility,
     shadow_batches: Vec<Batch>,
     local_shadow_batches: Vec<Batch>,
     /// Baked revision already written into this resident's descriptor sets.
@@ -658,6 +661,7 @@ impl Backend for Vulkan {
             instance_offset,
             index_offset: (!indices.is_empty()).then_some(index_offset),
             batches: workload.batches.clone(),
+            visibility: visibility::Visibility::new(workload),
             shadow_batches: workload.shadow_batches.clone(),
             local_shadow_batches: workload.local_shadow_batches.clone(),
             baked_revision: std::cell::Cell::new(
@@ -667,6 +671,7 @@ impl Backend for Vulkan {
     }
 
     unsafe fn patch(&mut self, resident: &mut Resident, patch: ResourcePatch<'_>) -> Result<()> {
+        resident.visibility.invalidate(&resident.batches, patch);
         patch::record(self, resident, patch)
     }
 
@@ -766,6 +771,16 @@ impl Backend for Vulkan {
     ) -> Result<FrameMetrics> {
         if layers.is_empty() {
             return Err(Error::Invalid("layered draw needs at least one layer"));
+        }
+        let mut draws = 0u32;
+        for layer in layers {
+            let resident = layer.resident;
+            let skipped = if layer.scene {
+                resident.visibility.update(&frame.view_projection)
+            } else {
+                resident.batches.partition_point(|b| b.mode.is_scene()) as u32
+            };
+            draws = draws.saturating_add((resident.batches.len() as u32).saturating_sub(skipped));
         }
         // The previous submission owns the command pool and mapped buffers.
         // An open patch batch already acquired them and is still recording.
@@ -1015,9 +1030,6 @@ impl Backend for Vulkan {
         }
         self.has_timestamp_sample = self.submit.timestamps != vk::QueryPool::null();
         target.present(index, signal)?;
-        let draws = layers.iter().fold(0u32, |draws, layer| {
-            draws.saturating_add(layer.resident.batches.len().min(u32::MAX as usize) as u32)
-        });
         Ok(FrameMetrics {
             draw_calls: draws
                 .saturating_add(shadow_draws)

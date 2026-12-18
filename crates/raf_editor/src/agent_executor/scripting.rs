@@ -19,7 +19,19 @@ pub(super) fn execute(
     scene: &mut SceneGraph,
     assets_root: Option<&Path>,
 ) -> Option<CommandOutput> {
-    if command.name.starts_with("behavior.") || command.name.starts_with("prefab.") {
+    if command.name == "script.api.catalog" {
+        let catalog = raf_script::api_catalog::search(
+            command.arg("query"),
+            command.arg("domain"),
+            command.arg("host"),
+        );
+        let count = catalog["count"].as_u64().unwrap_or_default();
+        Some(CommandOutput::info(
+            "Rhai API catalog",
+            vec![format!("{count} Rhai API entries matched.")],
+            catalog,
+        ))
+    } else if command.name.starts_with("behavior.") || command.name.starts_with("prefab.") {
         let mut context = ScriptCommandContext {
             scene,
             assets_root,
@@ -79,6 +91,7 @@ pub(super) fn add_game_scripting_tools(
         "script.detach",
         "script.validate",
         "script.run",
+        "script.api.catalog",
         "behavior.attach",
         "behavior.detach",
         "behavior.parameter",
@@ -89,7 +102,10 @@ pub(super) fn add_game_scripting_tools(
         "assembly.make_unique",
     ] {
         if let Some(command) = catalog.find(name) {
-            let kind = if matches!(name, "script.validate" | "script.run") {
+            let kind = if matches!(
+                name,
+                "script.validate" | "script.run" | "script.api.catalog"
+            ) {
                 AgentToolKind::Read
             } else {
                 AgentToolKind::Mutation

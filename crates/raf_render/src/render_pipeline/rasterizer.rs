@@ -1409,7 +1409,7 @@ mod tests {
             inv_w: 1.0,
         };
         let texture = CpuTexture {
-            data: vec![80, 120, 160, 255],
+            data: vec![80, 120, 160, 255].into(),
             width: 1,
             height: 1,
             source: std::path::PathBuf::from("test-texture"),
@@ -1482,7 +1482,7 @@ mod tests {
     #[test]
     fn material_mask_discards_below_the_cutoff() {
         let texture = |alpha| CpuTexture {
-            data: vec![255, 255, 255, alpha],
+            data: vec![255, 255, 255, alpha].into(),
             width: 1,
             height: 1,
             source: std::path::PathBuf::from("mask"),
@@ -1526,7 +1526,7 @@ mod tests {
             data.extend_from_slice(&[index.saturating_mul(32), 0, 0, 255]);
         }
         let texture = CpuTexture {
-            data,
+            data: data.into(),
             width: 8,
             height: 1,
             source: std::path::PathBuf::from("gradient"),
@@ -1571,7 +1571,7 @@ mod tests {
             data.extend_from_slice(&[value, value, value, 255]);
         }
         let occlusion = CpuTexture {
-            data,
+            data: data.into(),
             width: 8,
             height: 1,
             source: std::path::PathBuf::from("ao-uv1"),
@@ -1624,13 +1624,13 @@ mod tests {
     #[test]
     fn material_normal_map_perturbs_the_cpu_lighting() {
         let flat = CpuTexture {
-            data: vec![128, 128, 255, 255],
+            data: vec![128, 128, 255, 255].into(),
             width: 1,
             height: 1,
             source: std::path::PathBuf::from("flat-normal"),
         };
         let tilted = CpuTexture {
-            data: vec![255, 128, 128, 255],
+            data: vec![255, 128, 128, 255].into(),
             width: 1,
             height: 1,
             source: std::path::PathBuf::from("tilted-normal"),

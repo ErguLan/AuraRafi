@@ -563,6 +563,13 @@ fn local_light(
     let ndl = dot(n, direction);
     let diffuse = select(max(ndl, 0.0), abs(ndl), two_sided);
     var factor = falloff * diffuse;
+    // Approximate diffuse return from the lower hemisphere for point lights.
+    // Keep the light's range, tint and energy bound. No spot cone leakage.
+    if frame.lighting.x > 0.5 && frame.lighting.y > 0.5 && direction_kind.w <= 0.5 {
+        let floor_weight = clamp(0.5 - 0.5 * n.y, 0.0, 1.0);
+        let bounce = 0.14 * floor_weight * max(direction.y, 0.0) * attenuation;
+        factor += falloff * (1.0 - diffuse) * bounce;
+    }
     if direction_kind.w > 0.5 {
         let spot = direction_kind.xyz;
         let spot_direction = spot * inverseSqrt(max(dot(spot, spot), 0.000001));
@@ -1048,13 +1055,22 @@ fn shade_material_linear(input: Paint, sun_visibility: f32) -> vec4<f32> {
         let local = hero_lights(n, input.world, two_sided) +
             clustered_lights(n, input.world, two_sided);
         let diffuse = albedo * ((ambient + sun + local) * (1.0 - metallic));
-        let half_vector = normalize(frame.light.xyz + view);
+        let half_sum = frame.light.xyz + view;
+        let half_vector = half_sum * inverseSqrt(max(dot(half_sum, half_sum), 0.000001));
         let shininess = 4.0 + pow(1.0 - roughness, 2.0) * 124.0;
         let specular_strength = (0.04 + 0.96 * metallic) * (0.25 + 0.75 * (1.0 - roughness));
         let specular_tint = mix(vec3<f32>(1.0), albedo, metallic);
         let specular = specular_tint * (frame.light_color.xyz * solar_weight * sun_visibility) *
             (pow(max(dot(n, half_vector), 0.0), shininess) * specular_strength);
         color = diffuse + specular + emissive;
+        if frame.lighting.x > 0.5 && frame.lighting.y > 0.5 {
+            // Hemispherical environment reflection, attenuated by material AO
+            // through ambient. Retain the metallic base tint at normal incidence.
+            let grazing = pow(1.0 - clamp(abs(dot(n, view)), 0.0, 1.0), 5.0);
+            let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+            let fresnel = mix(f0, max(f0, vec3<f32>(1.0 - roughness)), grazing);
+            color += ambient * fresnel * (1.0 - 0.65 * roughness);
+        }
     }
     color += highlight_addition(material, texture_flags, n, view);
     let exposed = color;

@@ -828,6 +828,8 @@ fn apply_console_command(
         apply_behavior_command(runtime, scene, project, &parsed)
     } else if parsed.name.starts_with("game.")
         || parsed.name.starts_with("world.")
+        || parsed.name.starts_with("particles.")
+        || parsed.name == "material.create"
         || parsed.name == "scene.visual_diff"
     {
         let viewport = runtime.game_viewport_mut();
@@ -1211,6 +1213,244 @@ pub(crate) fn apply_workbench_intents(
                 if mesh_locked && mesh_locks_out_command(&command) {
                     continue;
                 }
+                if let Some(row) = command.strip_prefix("inline-palette.audio-new:") {
+                    let row = row.trim().to_string();
+                    let lower = row.to_ascii_lowercase();
+                    let valid_clip = !row.is_empty()
+                        && row.len() <= 256
+                        && !row.starts_with('/')
+                        && !row.split(['/', '\\']).any(|part| part == ".." || part.is_empty())
+                        && [".wav", ".mp3", ".ogg", ".flac"]
+                            .iter()
+                            .any(|extension| lower.ends_with(extension));
+                    if !valid_clip {
+                        console_outputs.push(CommandOutput::error(
+                            "Audio",
+                            "invalid audio clip reference",
+                        ));
+                        continue;
+                    }
+                    let before = scene.clone();
+                    let create = apply_console_command(
+                        runtime,
+                        scene,
+                        project,
+                        &format!(
+                            "/game.add {}",
+                            serde_json::json!({
+                                "primitive": "empty",
+                                "name": "Audio Source",
+                            })
+                        ),
+                    );
+                    if create.level == CommandLevel::Error {
+                        console_outputs.push(create);
+                        continue;
+                    }
+                    let Some(new_id) = runtime.game_viewport().selected.first().copied() else {
+                        *scene = before;
+                        console_outputs.push(CommandOutput::error(
+                            "Audio",
+                            "new audio entity was not selected",
+                        ));
+                        continue;
+                    };
+                    let Some(uuid) = scene.get(new_id).map(|node| node.uuid) else {
+                        *scene = before;
+                        console_outputs.push(CommandOutput::error(
+                            "Audio",
+                            "new audio entity is missing",
+                        ));
+                        continue;
+                    };
+                    let attach = apply_console_command(
+                        runtime,
+                        scene,
+                        project,
+                        &format!(
+                            "/game.audio {}",
+                            serde_json::json!({
+                                "action": "attach",
+                                "target": uuid.to_string(),
+                                "clip": row,
+                            })
+                        ),
+                    );
+                    if attach.level == CommandLevel::Error {
+                        *scene = before;
+                        runtime.game_viewport_mut().selected.clear();
+                        console_outputs.push(attach);
+                        continue;
+                    }
+                    if attach.changed || create.changed {
+                        runtime.record_scene_change(before, scene);
+                    }
+                    console_outputs.push(create);
+                    console_outputs.push(attach);
+                    continue;
+                }
+                if let Some(raw) = command.strip_prefix("inline-palette.face-image:") {
+                    let Some((uuid_text, image_row)) = raw.split_once(':') else {
+                        continue;
+                    };
+                    let image_row = image_row.trim().replace('\\', "/");
+                    let image_lower = image_row.to_ascii_lowercase();
+                    let valid_image = !image_row.is_empty()
+                        && image_row.len() <= 256
+                        && !image_row.starts_with('/')
+                        && !image_row
+                            .split('/')
+                            .any(|part| part == ".." || part.is_empty())
+                        && [".png", ".jpg", ".jpeg", ".bmp", ".tga", ".webp"]
+                            .iter()
+                            .any(|extension| image_lower.ends_with(extension));
+                    if !valid_image {
+                        console_outputs.push(CommandOutput::error(
+                            "Face Image",
+                            "invalid image asset reference",
+                        ));
+                        continue;
+                    }
+                    let target = scene
+                        .iter()
+                        .find(|(_, node)| node.uuid.to_string() == uuid_text)
+                        .map(|(id, _)| id);
+                    let Some(target) = target else {
+                        console_outputs.push(CommandOutput::error(
+                            "Face Image",
+                            "target entity was not found",
+                        ));
+                        continue;
+                    };
+                    if scene.get(target).is_some_and(|node| node.locked) {
+                        console_outputs.push(CommandOutput::error(
+                            "Face Image",
+                            "target entity is locked",
+                        ));
+                        continue;
+                    }
+                    let Some(project) = project else {
+                        console_outputs.push(CommandOutput::error(
+                            "Face Image",
+                            "open a project before creating a face material",
+                        ));
+                        continue;
+                    };
+                    let before = scene.clone();
+                    let mut outputs = Vec::new();
+                    if scene
+                        .get(target)
+                        .and_then(|node| node.editable_mesh.as_ref())
+                        .is_none()
+                    {
+                        let enter = apply_console_command(
+                            runtime,
+                            scene,
+                            Some(project),
+                            &format!(
+                                "/game.mesh {}",
+                                serde_json::json!({
+                                    "action": "enter",
+                                    "target": uuid_text,
+                                })
+                            ),
+                        );
+                        if enter.level == CommandLevel::Error {
+                            *scene = before;
+                            console_outputs.push(enter);
+                            continue;
+                        }
+                        outputs.push(enter);
+                    }
+                    let raw_stem = std::path::Path::new(&image_row)
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .unwrap_or("texture");
+                    let stem: String = raw_stem
+                        .chars()
+                        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+                        .take(48)
+                        .collect();
+                    let stem = if stem.is_empty() {
+                        "texture".to_string()
+                    } else {
+                        stem
+                    };
+                    let mut document = None;
+                    for index in 1..=999 {
+                        let suffix = if index == 1 {
+                            "_face".to_string()
+                        } else {
+                            format!("_face_{index}")
+                        };
+                        let candidate = format!("materials/{stem}{suffix}.rafmat");
+                        if !project.path.join("assets").join(&candidate).exists() {
+                            document = Some(candidate);
+                            break;
+                        }
+                    }
+                    let Some(document) = document else {
+                        *scene = before;
+                        console_outputs.push(CommandOutput::error(
+                            "Face Image",
+                            "no available material document name",
+                        ));
+                        continue;
+                    };
+                    let material = apply_console_command(
+                        runtime,
+                        scene,
+                        Some(project),
+                        &format!(
+                            "/game.material {}",
+                            serde_json::json!({
+                                "action": "create",
+                                "texture": image_row,
+                                "name": format!("{stem} Face"),
+                                "document": document,
+                            })
+                        ),
+                    );
+                    if material.level == CommandLevel::Error {
+                        *scene = before;
+                        console_outputs.push(material);
+                        continue;
+                    }
+                    outputs.push(material.clone());
+                    let material_path = material
+                        .json
+                        .get("path")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or(&document)
+                        .to_string();
+                    let assign = apply_console_command(
+                        runtime,
+                        scene,
+                        Some(project),
+                        &format!(
+                            "/game.mesh {}",
+                            serde_json::json!({
+                                "action": "material",
+                                "target": uuid_text,
+                                "face": 0,
+                                "material": { "path": material_path },
+                            })
+                        ),
+                    );
+                    if assign.level == CommandLevel::Error {
+                        *scene = before;
+                        let _ = std::fs::remove_file(
+                            project.path.join("assets").join(&material_path),
+                        );
+                        console_outputs.extend(outputs);
+                        console_outputs.push(assign);
+                        continue;
+                    }
+                    outputs.push(assign);
+                    runtime.record_scene_change(before, scene);
+                    console_outputs.extend(outputs);
+                    continue;
+                }
                 if command.starts_with("navigation.") {
                     let parsed = crate::commands::parser::ParsedCommand {
                         raw: format!("/{command}"),
@@ -1222,6 +1462,40 @@ pub(crate) fn apply_workbench_intents(
                     console_outputs.push(crate::navigation::execute_editor_command(
                         runtime, scene, &parsed,
                     ));
+                    continue;
+                }
+                if let Some(raw) = command.strip_prefix("inspector.attach-particle:") {
+                    let Some((raw_id, asset)) = raw.split_once(':') else {
+                        continue;
+                    };
+                    let Ok(id) = raw_id.parse::<usize>() else {
+                        continue;
+                    };
+                    let asset = asset.trim();
+                    let valid = !asset.is_empty()
+                        && asset.len() <= 256
+                        && asset.ends_with(".rafparticle")
+                        && !asset.starts_with('/')
+                        && !asset.split(['/', '\\']).any(|part| part == ".." || part.is_empty());
+                    if !valid {
+                        console_outputs.push(CommandOutput::error(
+                            "Particles",
+                            "invalid particle asset path".to_string(),
+                        ));
+                        continue;
+                    }
+                    if runtime.attach_particle_system(scene, SceneNodeId(id), asset) {
+                        console_outputs.push(CommandOutput::changed(
+                            "Particle System",
+                            vec![format!("{asset} -> {id}")],
+                            serde_json::json!({"entity": id, "asset": asset}),
+                        ));
+                    } else {
+                        console_outputs.push(CommandOutput::error(
+                            "Particle System",
+                            "target entity not found".to_string(),
+                        ));
+                    }
                     continue;
                 }
                 if let Some(raw) = command.strip_prefix("inspector.particle.") {
@@ -1342,7 +1616,15 @@ pub(crate) fn apply_workbench_intents(
                 } else if let Some(raw_command) = command.strip_prefix("console.submit:") {
                     let before = scene.clone();
                     let output = apply_console_command(runtime, scene, project, raw_command);
-                    if output.changed && raw_command.trim_start_matches('/').starts_with("game.") {
+                    let console_name = raw_command
+                        .trim_start_matches('/')
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or_default();
+                    if output.changed
+                        && (console_name.starts_with("game.")
+                            || console_name == "particles.attach")
+                    {
                         runtime.record_scene_change(before, scene);
                     }
                     console_outputs.push(output);
@@ -1413,7 +1695,13 @@ pub(crate) fn apply_workbench_intents(
                     }
                 } else if let Some(raw_id) = command.strip_prefix("hierarchy.copy:") {
                     if let Ok(id) = raw_id.parse::<usize>() {
-                        runtime.copy_node(SceneNodeId(id));
+                        let id = SceneNodeId(id);
+                        runtime.copy_node(id);
+                        console_outputs.push(CommandOutput::info(
+                            raf_core::i18n::t("inline_palette.console.copied", runtime.ui_language),
+                            vec![format!("id: {}", id.0)],
+                            serde_json::json!({"ok": true, "action": "copy", "id": id.0}),
+                        ));
                     }
                 } else if let Some(raw_id) = command.strip_prefix("hierarchy.paste:") {
                     let parent = raw_id
@@ -1422,6 +1710,11 @@ pub(crate) fn apply_workbench_intents(
                         .map(SceneNodeId)
                         .filter(|id| scene.is_valid_node(*id));
                     runtime.paste_into(scene, parent);
+                    console_outputs.push(CommandOutput::info(
+                        raf_core::i18n::t("inline_palette.console.pasted", runtime.ui_language),
+                        Vec::new(),
+                        serde_json::json!({"ok": true, "action": "paste"}),
+                    ));
                 } else if let Some(raw_id) = command.strip_prefix("hierarchy.select-children:") {
                     if let Ok(id) = raw_id.parse::<usize>() {
                         runtime.select_children(scene, SceneNodeId(id));

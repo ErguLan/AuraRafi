@@ -40,7 +40,7 @@ use crate::local_shadow_frame::{
 use crate::math::clip::{clip_triangle_to_near, ClipVertex};
 use crate::math::frustum::Frustum;
 use crate::math::transform;
-use crate::particles::{ParticleRenderOptions, ParticleRenderer};
+use crate::particles::{ParticlePreviewOverride, ParticleRenderOptions, ParticleRenderer};
 use crate::render_pipeline::framebuffer::Framebuffer;
 use crate::render_pipeline::rasterizer::{self, ScreenVertex};
 use crate::render_pipeline::vertex_color::VertexColorScreenVertex;
@@ -545,6 +545,14 @@ impl SceneRenderer {
         }
     }
 
+    /// Installs or clears the editor particle draft preview snapshot.
+    pub fn set_particle_preview_override(
+        &mut self,
+        preview: Option<ParticlePreviewOverride>,
+    ) {
+        self.particles.set_preview_override(preview);
+    }
+
     /// Decodes every visible scene texture before the first frame.
     ///
     /// Called from the loading transition. Decoding runs on worker threads and
@@ -860,7 +868,15 @@ impl SceneRenderer {
             let mut job_material = node
                 .material
                 .as_ref()
-                .map(|reference| JobMaterial::from_asset(&reference.asset));
+                .map(|reference| JobMaterial::from_asset(&reference.asset))
+                .or_else(|| {
+                    (node.surface.alpha_mode != MaterialAlphaMode::Opaque).then(|| {
+                        JobMaterial::from_surface(
+                            &node.surface,
+                            node.base_color_texture.as_deref(),
+                        )
+                    })
+                });
             let tiling = job_material
                 .as_ref()
                 .map(|material| material.tiling)
@@ -995,17 +1011,13 @@ impl SceneRenderer {
             }
 
             stats.visible_entities += 1;
-            let mut base_color = match job_material.as_ref() {
-                Some(_) => {
+            let mut base_color = match node.material.as_ref() {
+                Some(reference) => {
                     // Material albedo is linear; the command color is the
                     // sRGB-encoded carrier used by both the CPU rasterizer and
                     // the product instance tint. Selection still brightens the
                     // final display color instead of multiplying NodeColor in.
-                    let asset = node
-                        .material
-                        .as_ref()
-                        .map(|reference| &reference.asset)
-                        .expect("material job has an asset");
+                    let asset = &reference.asset;
                     let albedo = asset.albedo.map(|value| {
                         if value.is_finite() {
                             value.clamp(0.0, 1.0)
@@ -1099,10 +1111,20 @@ impl SceneRenderer {
                     })
                 });
             let has_material = job_material.is_some();
-            let transparent = job_material
-                .as_ref()
-                .is_some_and(|material| material.alpha_mode == MaterialAlphaMode::Blend)
-                || base_color[3] < u8::MAX;
+            let transparent = if node.material.is_some() {
+                // Preserve MaterialAsset ordering, including its legacy base
+                // alpha behavior.
+                job_material
+                    .as_ref()
+                    .is_some_and(|material| material.alpha_mode == MaterialAlphaMode::Blend)
+                    || base_color[3] < u8::MAX
+            } else {
+                match node.surface.alpha_mode {
+                    MaterialAlphaMode::Opaque => base_color[3] < u8::MAX,
+                    MaterialAlphaMode::Mask => false,
+                    MaterialAlphaMode::Blend => true,
+                }
+            };
             let double_sided = job_material
                 .as_ref()
                 .map(|material| material.double_sided)
@@ -1308,6 +1330,13 @@ impl SceneRenderer {
                         .to_bits()
                         .cmp(&b.tiling[0].to_bits())
                         .then_with(|| a.tiling[1].to_bits().cmp(&b.tiling[1].to_bits()))
+                })
+                .then_with(|| a.unlit.cmp(&b.unlit))
+                .then_with(|| a.double_sided.cmp(&b.double_sided))
+                .then_with(|| a.base_color_texture.cmp(&b.base_color_texture))
+                .then_with(|| {
+                    a.material.as_ref().map(|m| &m.textures)
+                        .cmp(&b.material.as_ref().map(|m| &m.textures))
                 })
                 .then_with(|| a.id.0.cmp(&b.id.0))
         });
@@ -2292,37 +2321,20 @@ impl SceneRenderer {
                     && node.animation.is_none();
                 baked_frame.slot_for_node(node.uuid, static_node)
             });
-            match material_id {
-                Some(material_id) => {
-                    let command_index = commands.next_command_index();
-                    if let Some(slot_key) = job.slot_key {
-                        commands.draw_mesh_slot(
-                            mesh_id,
-                            job.model,
-                            color,
-                            Some(material_id),
-                            slot_key,
-                        );
-                    } else {
-                        commands.draw_mesh_with_material(mesh_id, job.model, color, material_id)
-                    }
-                    commands.set_baked_slot(command_index, baked_slot);
+            if let Some(slot_key) = job.slot_key {
+                let index = commands.next_command_index();
+                commands.draw_mesh_slot(mesh_id, job.model, color, material_id, slot_key);
+                commands.set_baked_slot(index, baked_slot);
+            } else if baked_slot == 0 && !job.is_transparent && color[3] == u8::MAX {
+                commands.draw_opaque_instance(mesh_id, job.model, color, texture_id, material_id);
+            } else {
+                let index = commands.next_command_index();
+                if let Some(material_id) = material_id {
+                    commands.draw_mesh_with_material(mesh_id, job.model, color, material_id);
+                } else {
+                    commands.draw_mesh_tracked(mesh_id, job.model, color, texture_id);
                 }
-                None => {
-                    if let Some(slot_key) = job.slot_key {
-                        let command_index = commands.next_command_index();
-                        commands.draw_mesh_slot(mesh_id, job.model, color, None, slot_key);
-                        commands.set_baked_slot(command_index, baked_slot);
-                    } else if baked_slot != 0 {
-                        // Keep the command addressable so the slot can change
-                        // without rebuilding the retained packet.
-                        let command_index =
-                            commands.draw_mesh_tracked(mesh_id, job.model, color, texture_id);
-                        commands.set_baked_slot(command_index, baked_slot);
-                    } else {
-                        commands.draw_mesh_with_texture(mesh_id, job.model, color, texture_id)
-                    }
-                }
+                commands.set_baked_slot(index, baked_slot);
             }
             // Unassigned predeclared slots submit one degenerate triangle so
             // the draw count stays fixed; it is not visible work and must not
@@ -2826,7 +2838,8 @@ struct TerrainLayerJob {
     tiling: [f32; 4],
 }
 
-/// Texture paths and scalar factors resolved from a Material v2 asset.
+/// Texture paths and scalar factors from a Material v2 asset or alpha-bearing
+/// SurfaceStyle fallback.
 ///
 /// Paths stay unresolved in the job so the retained visible-set projection does
 /// not touch the filesystem. The draw loop resolves them through the same
@@ -2881,6 +2894,23 @@ impl JobMaterial {
             ]
             .map(|texture| texture.map(Arc::from)),
         }
+    }
+
+    fn from_surface(
+        surface: &raf_core::scene::SurfaceStyle,
+        base_color_texture: Option<&str>,
+    ) -> Self {
+        let mut material = Self::from_asset(&MaterialAsset::default());
+        material.alpha_mode = surface.alpha_mode;
+        material.alpha_cutoff = if surface.alpha_cutoff.is_finite() {
+            surface.alpha_cutoff.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        material.double_sided = surface.double_sided;
+        material.tiling = sanitized_surface_tiling(surface.texture_tiling);
+        material.textures[0] = base_color_texture.map(Arc::from);
+        material
     }
 }
 
@@ -3938,6 +3968,68 @@ mod tests {
             modes,
             vec![MaterialAlphaMode::Mask, MaterialAlphaMode::Blend],
             "opaque masked geometry must be submitted before blended geometry"
+        );
+    }
+
+    #[test]
+    fn fallback_surface_alpha_maps_to_job_queue_and_material_cutoff() {
+        let mut scene = SceneGraph::new();
+        let mask = scene.add_root_with_primitive("Mask", Primitive::Cube);
+        let blend = scene.add_root_with_primitive("Blend", Primitive::Cube);
+        for (id, mode, cutoff) in [
+            (mask, MaterialAlphaMode::Mask, 0.37),
+            (blend, MaterialAlphaMode::Blend, 0.61),
+        ] {
+            let node = scene.get_mut(id).expect("surface node exists");
+            node.surface.alpha_mode = mode;
+            node.surface.alpha_cutoff = cutoff;
+        }
+        scene.get_mut(blend).unwrap().position = Vec3::new(4.0, 0.0, 0.0);
+
+        let camera = Camera::default();
+        let mut renderer = SceneRenderer::new(64, 64);
+        let frame = renderer.build_frame(
+            &scene,
+            &camera,
+            64.0,
+            64.0,
+            &[],
+            [20, 20, 20, 255],
+            Vec3::Y,
+            RenderOptions {
+                show_grid_3d: false,
+                ..RenderOptions::default()
+            },
+            None,
+        );
+
+        let mut parameters = Vec::new();
+        for command in frame.commands.commands() {
+            let material_id = match command {
+                GraphicCommand::DrawMesh {
+                    material: Some(id), ..
+                }
+                | GraphicCommand::DrawMeshBatch {
+                    material: Some(id), ..
+                } => Some(*id),
+                _ => None,
+            };
+            if let Some(material_id) = material_id {
+                let material = frame
+                    .commands
+                    .material(material_id)
+                    .expect("surface material is registered");
+                parameters.push((material.alpha_mode, material.alpha_cutoff));
+            }
+        }
+
+        assert_eq!(
+            parameters,
+            vec![
+                (MaterialAlphaMode::Mask, 0.37),
+                (MaterialAlphaMode::Blend, 0.61)
+            ],
+            "Mask remains in the opaque queue, while Blend is deferred and both modes carry their cutoff"
         );
     }
 

@@ -84,6 +84,19 @@ macro_rules! ui_icon_catalog {
             Success { key: "success", master_svg: "crates/raf_render/assets/ui_icons/svg/success.svg", source_raster_size: [64, 64], source_canvas_size: [64, 64], optical_size_px: 18, aliases: ["Success"] },
             Magnet { key: "magnet", master_svg: "crates/raf_render/assets/ui_icons/svg/magnet.svg", source_raster_size: [64, 64], source_canvas_size: [64, 64], optical_size_px: 18, aliases: ["Magnet"] },
             Frame { key: "frame", master_svg: "crates/raf_render/assets/ui_icons/svg/frame.svg", source_raster_size: [64, 64], source_canvas_size: [64, 64], optical_size_px: 18, aliases: ["Frame"] },
+            World { key: "world", master_svg: "crates/raf_render/assets/ui_icons/svg/world.svg", source_raster_size: [64, 64], source_canvas_size: [64, 64], optical_size_px: 18, aliases: ["World"] },
+            Graph { key: "graph", master_svg: "crates/raf_render/assets/ui_icons/svg/graph.svg", source_raster_size: [64, 64], source_canvas_size: [64, 64], optical_size_px: 18, aliases: ["Graph"] },
+            Animation { key: "animation", master_svg: "crates/raf_render/assets/ui_icons/svg/animation.svg", source_raster_size: [64, 64], source_canvas_size: [64, 64], optical_size_px: 18, aliases: ["Animation"] },
+            Performance { key: "performance", master_svg: "crates/raf_render/assets/ui_icons/svg/performance.svg", source_raster_size: [64, 64], source_canvas_size: [64, 64], optical_size_px: 18, aliases: ["Performance"] },
+            Terrain { key: "terrain", master_svg: "crates/raf_render/assets/ui_icons/svg/terrain.svg", source_raster_size: [64, 64], source_canvas_size: [64, 64], optical_size_px: 18, aliases: ["Terrain"] },
+            Navigation { key: "navigation", master_svg: "crates/raf_render/assets/ui_icons/svg/navigation.svg", source_raster_size: [64, 64], source_canvas_size: [64, 64], optical_size_px: 18, aliases: ["Navigation"] },
+            Particles { key: "particles", master_svg: "crates/raf_render/assets/ui_icons/svg/particles.svg", source_raster_size: [64, 64], source_canvas_size: [64, 64], optical_size_px: 18, aliases: ["Particles"] },
+            Audio { key: "audio", master_svg: "crates/raf_render/assets/ui_icons/svg/audio.svg", source_raster_size: [64, 64], source_canvas_size: [64, 64], optical_size_px: 18, aliases: ["Audio"] },
+            PostFx { key: "post-fx", master_svg: "crates/raf_render/assets/ui_icons/svg/post-fx.svg", source_raster_size: [64, 64], source_canvas_size: [64, 64], optical_size_px: 18, aliases: ["PostFx"] },
+            Physics { key: "physics", master_svg: "crates/raf_render/assets/ui_icons/svg/physics.svg", source_raster_size: [64, 64], source_canvas_size: [64, 64], optical_size_px: 18, aliases: ["Physics"] },
+            Streaming { key: "streaming", master_svg: "crates/raf_render/assets/ui_icons/svg/streaming.svg", source_raster_size: [64, 64], source_canvas_size: [64, 64], optical_size_px: 18, aliases: ["Streaming"] },
+            Jobs { key: "jobs", master_svg: "crates/raf_render/assets/ui_icons/svg/jobs.svg", source_raster_size: [64, 64], source_canvas_size: [64, 64], optical_size_px: 18, aliases: ["Jobs"] },
+            Problems { key: "problems", master_svg: "crates/raf_render/assets/ui_icons/svg/problems.svg", source_raster_size: [64, 64], source_canvas_size: [64, 64], optical_size_px: 18, aliases: ["Problems"] },
         ]);
     };
     (@emit $consumer:ident, legacy; [$($variant:ident {

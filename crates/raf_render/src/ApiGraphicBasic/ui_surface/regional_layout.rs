@@ -127,8 +127,38 @@ impl UiRegionalLayoutCache {
                 .iter()
                 .any(|node| node.id == entry.key.node.id && !node.hidden)
         });
-        let mut shell = root.clone();
-        shell.children.clear();
+        // Children are laid out independently below. Avoid cloning the entire tree twice.
+        let shell = raf_ui::UiNode {
+            id: root.id.clone(),
+            kind: root.kind.clone(),
+            text_key: root.text_key.clone(),
+            text_value: root.text_value.clone(),
+            classes: root.classes.clone(),
+            layout: root.layout.clone(),
+            style: root.style.clone(),
+            material: root.material.clone(),
+            children: Vec::new(),
+            interactive: root.interactive,
+            text_selectable: root.text_selectable,
+            focusable: root.focusable,
+            disabled: root.disabled,
+            hidden: root.hidden,
+            invalid: root.invalid,
+            tooltip_key: root.tooltip_key.clone(),
+            tooltip_value: root.tooltip_value.clone(),
+            accessibility_label_key: root.accessibility_label_key.clone(),
+            icon: root.icon.clone(),
+            text_style: root.text_style.clone(),
+            text_overflow: root.text_overflow.clone(),
+            event_handlers: root.event_handlers.clone(),
+            accessibility_role: root.accessibility_role.clone(),
+            accessibility_description_key: root.accessibility_description_key.clone(),
+            accessibility_expanded: root.accessibility_expanded,
+            accessibility_checked: root.accessibility_checked,
+            accessibility_selected: root.accessibility_selected,
+            control: root.control.clone(),
+            visual: root.visual.clone(),
+        };
         let mut frame = render::build_surface_frame_with_intrinsic_sizes(
             &shell, rules, visual, controls, width, height, clear, text_scale, sizes,
         );
@@ -161,7 +191,18 @@ impl UiRegionalLayoutCache {
                 .entries
                 .iter()
                 .find(|entry| entry.measured == measured && entry.key.node.id == node.id);
+            let hit = cached.filter(|entry| {
+                entry.key.node == *node
+                    && entry.rules.as_ref() == rules
+                    && entry.key.controls == scoped
+                    && entry.key.visual_states == states
+                    && entry.key.intrinsic == intrinsic
+                    && entry.key.viewport == [width, height]
+                    && entry.key.text_scale == text_scale.to_bits()
+                    && entry.key.parent_z == parent_z
+            });
             let cause = match cached {
+                _ if hit.is_some() => UiWorkCause::Geometry,
                 None => UiWorkCause::Initial,
                 Some(entry) if entry.key.node != *node || entry.rules.as_ref() != rules => {
                     UiWorkCause::Document
@@ -176,16 +217,6 @@ impl UiRegionalLayoutCache {
                 Some(entry) if entry.key.visual_states != states => UiWorkCause::Visual,
                 _ => UiWorkCause::Geometry,
             };
-            let hit = cached.filter(|entry| {
-                entry.key.node == *node
-                    && entry.rules.as_ref() == rules
-                    && entry.key.controls == scoped
-                    && entry.key.visual_states == states
-                    && entry.key.intrinsic == intrinsic
-                    && entry.key.viewport == [width, height]
-                    && entry.key.text_scale == text_scale.to_bits()
-                    && entry.key.parent_z == parent_z
-            });
             let region = if let Some(entry) = hit {
                 entry.frame.clone()
             } else {

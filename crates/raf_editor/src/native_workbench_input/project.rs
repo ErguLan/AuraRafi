@@ -380,7 +380,22 @@ impl NativeGameWorkbench {
                 return true;
             }
             "project.settings" => {
-                if self.bottom_dock.select("project-settings") {
+                if self.project_type == ProjectType::Game {
+                    self.open_project_settings_tab();
+                    self.reset_input_state(router);
+                    if let Some(layout) = self.last_layout {
+                        if layout.left_panel.is_none() {
+                            intents.push(NativeWorkbenchIntent::Command(
+                                crate::application_menu::command::VIEW_HIERARCHY.to_string(),
+                            ));
+                        }
+                        if layout.right_panel.is_none() {
+                            intents.push(NativeWorkbenchIntent::Command(
+                                crate::application_menu::command::VIEW_INSPECTOR.to_string(),
+                            ));
+                        }
+                    }
+                } else if self.bottom_dock.select("project-settings") {
                     self.reset_input_state(router);
                     self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                 }

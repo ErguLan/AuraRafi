@@ -3,6 +3,7 @@
 //! Only the retained entry surfaces and full-client canvas adapters remain
 //! mounted here during the editor-chrome decommission.
 
+pub mod add_component_surface;
 pub mod agent_surface;
 pub mod ai_chat;
 pub mod ai_model_options;
@@ -60,6 +61,7 @@ pub mod terrain_overlay;
 pub mod terrain_surface;
 pub mod ui_performance_surface;
 pub mod vehicle_gizmos;
+pub mod world_navigator_surface;
 pub mod viewport;
 pub mod viewport_compass;
 pub mod viewport_controller;

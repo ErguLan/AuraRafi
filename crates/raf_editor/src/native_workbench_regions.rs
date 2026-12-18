@@ -98,7 +98,7 @@ impl NativeGameWorkbench {
                 self.hierarchy_drag.as_ref().and_then(|drag| drag.target),
                 None,
                 key.flags[4],
-                left.width < 540.0,
+                left.width < 220.0,
                 &self.hierarchy_active_tab,
                 self.hierarchy_bookmarks,
                 Some(search),

@@ -297,7 +297,11 @@ pub(super) fn build_tool_pack(
     order_contextual_tools(&mut pack.tools);
     // Intent-critical scripting must survive the contextual tool budget.
     // Stable sorting retains the perception/scene order within each group.
-    if intent.scripting || intent.gameplay || intent.authoring {
+    if intent.scripting
+        || intent.gameplay
+        || intent.authoring
+        || pack.has_tool("script_api_catalog")
+    {
         pack.tools.sort_by_key(|tool| {
             !(matches!(
                 tool.function.name.as_str(),
@@ -307,6 +311,7 @@ pub(super) fn build_tool_pack(
                     | "script_detach"
                     | "script_validate"
                     | "script_run"
+                    | "script_api_catalog"
                     | "behavior_attach"
                     | "behavior_detach"
                     | "behavior_parameter"
@@ -1097,6 +1102,33 @@ impl AgentToolExecutor<'_> {
                 "next": "Use capabilities_call with an exact command name and params for a capability not exposed as a typed tool.",
             }),
         )
+    }
+}
+
+#[cfg(test)]
+mod api_catalog_tool_tests {
+    use super::build_tool_pack;
+    use crate::commands::catalog::CommandCatalog;
+    use raf_ai::agent_runtime::AgentToolKind;
+    use raf_ai::provider::AgentMode;
+    use raf_core::project::ProjectType;
+    use raf_core::Language;
+
+    #[test]
+    fn game_pack_advertises_the_catalog_in_inspect_mode() {
+        let pack = build_tool_pack(
+            &CommandCatalog::builtin(),
+            Language::English,
+            Some(ProjectType::Game),
+            AgentMode::Inspect,
+            "Rhai API catalog",
+        );
+        let route = pack
+            .routes
+            .get("script_api_catalog")
+            .expect("script API catalog route");
+        assert_eq!(route.command_name.as_deref(), Some("script.api.catalog"));
+        assert_eq!(route.kind, AgentToolKind::Read);
     }
 }
 

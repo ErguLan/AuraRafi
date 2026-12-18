@@ -15,6 +15,8 @@ impl NativeGameWorkbench {
     where
         F: FnMut(&str) -> String,
     {
+        self.handle_inline_palette_pointer(native_input, scene, selected);
+        self.claim_inline_palette_pointer(native_input, router);
         self.popup_press_consumed = native_input
             .snapshot()
             .button_pressed(raf_core::PointerButton::Primary)
@@ -340,10 +342,41 @@ impl NativeGameWorkbench {
             }
             if self.particle_editor.is_some() {
                 let effect = match &dispatched.action {
-                    UiAction::Command { name } if name.starts_with("particle_editor.") => self
-                        .particle_editor
-                        .as_mut()
-                        .map(|host| host.apply_command(name, None)),
+                    UiAction::Command { name }
+                        if name.starts_with("particle_editor.")
+                            && !name.starts_with("particle_editor.close")
+                            && !name.starts_with("particle_editor.place")
+                            && !name.starts_with("particle_editor.open-") =>
+                    {
+                        let text = if let Some(path) =
+                            name.strip_prefix("particle_editor.commit:")
+                        {
+                            Some(
+                                self.host
+                                    .session()
+                                    .interaction
+                                    .controls
+                                    .text(&format!("particle_editor.value.{path}"))
+                                    .to_string(),
+                            )
+                        } else if let Some(path) =
+                            name.strip_prefix("particle_editor.color.hex.commit:")
+                        {
+                            Some(
+                                self.host
+                                    .session()
+                                    .interaction
+                                    .controls
+                                    .text(&format!("particle_editor.color.{path}.hex"))
+                                    .to_string(),
+                            )
+                        } else {
+                            None
+                        };
+                        self.particle_editor
+                            .as_mut()
+                            .map(|host| host.apply_command(name, text.as_deref()))
+                    }
                     UiAction::SetText { key, value }
                         if key.starts_with("particle_editor.value.") =>
                     {
@@ -394,11 +427,30 @@ impl NativeGameWorkbench {
                     _ => None,
                 };
                 if let Some(effect) = effect {
-                    if matches!(
-                        effect,
-                        crate::panels::particle_system_host::ParticleEditorEffect::Saved(_)
-                    ) {
-                        self.project_catalog.refresh();
+                    use crate::panels::particle_system_host::ParticleEditorEffect as Effect;
+                    match effect {
+                        Effect::Saved(row) => {
+                            self.project_catalog.refresh();
+                            self.log_console_output(crate::commands::CommandOutput::changed(
+                                "Particle Asset",
+                                vec![format!("saved: {row}")],
+                                serde_json::json!({"ok": true, "asset": row}),
+                            ));
+                        }
+                        Effect::Rejected(error) => {
+                            self.log_console_output(crate::commands::CommandOutput::error(
+                                "Particle Asset",
+                                error,
+                            ));
+                        }
+                        Effect::ConfirmSaveRequired => {
+                            self.log_console_output(crate::commands::CommandOutput::info(
+                                "Particle Asset",
+                                vec!["Press Save again to confirm writing the asset.".to_string()],
+                                serde_json::json!({"ok": true, "confirm": true}),
+                            ));
+                        }
+                        Effect::Handled | Effect::Changed => {}
                     }
                     self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                     continue;
@@ -628,6 +680,14 @@ impl NativeGameWorkbench {
                         self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                     }
                 }
+                UiAction::SetRange { key, value }
+                    if key.starts_with("particle_editor.color.") =>
+                {
+                    if let Some(host) = self.particle_editor.as_mut() {
+                        let _ = host.apply_color_range(key, *value);
+                    }
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
                 UiAction::SetRange { key, value } if key.starts_with("project-settings.") => {
                     intents.push(NativeWorkbenchIntent::ProjectSettingRange {
                         key: key.clone(),
@@ -681,6 +741,15 @@ impl NativeGameWorkbench {
                     }
                 }
                 UiAction::Command { name } => {
+                    if self.handle_inline_palette_command(
+                        name,
+                        native_input,
+                        scene,
+                        selected,
+                        &mut intents,
+                    ) {
+                        continue;
+                    }
                     if name == "agent.dock.selection" {
                         let targets: Vec<_> = selected
                             .iter()
@@ -688,7 +757,6 @@ impl NativeGameWorkbench {
                             .filter_map(|id| scene.get(*id).map(|node| node.uuid))
                             .collect();
                         if !targets.is_empty() {
-                            self.bottom_dock.select("agent");
                             self.agent_panel
                                 .borrow_mut()
                                 .open_dock_selection(serde_json::json!({
@@ -701,6 +769,9 @@ impl NativeGameWorkbench {
                                 .interaction
                                 .focus
                                 .request_focus("agent.input");
+                            intents.push(NativeWorkbenchIntent::Command(
+                                "agent.workspace".to_string(),
+                            ));
                             self.toolbar_revision = self.toolbar_revision.wrapping_add(1);
                         }
                         continue;
@@ -753,6 +824,9 @@ impl NativeGameWorkbench {
                         continue;
                     }
                     if self.handle_app_command(name, dispatched, &mut intents) {
+                        continue;
+                    }
+                    if self.handle_workspace_command(name, scene, selected, &mut intents) {
                         continue;
                     }
                     if self.handle_electronics_navigator_command(name) {

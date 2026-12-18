@@ -254,6 +254,8 @@ pub struct BasicCommandList {    /// World-space camera position supplied by the
     texture_ids: std::collections::HashMap<PathBuf, usize>,
     mesh_ids: std::collections::HashMap<usize, usize>,
     slot_mesh_ids: std::collections::HashMap<u64, usize>,
+    // Only slots with a recorded draw can supply shadow geometry.
+    drawn_slots: std::collections::HashMap<usize, u64>,
     material_ids: std::collections::HashMap<MeshMaterialKey, usize>,
     mesh_cacheable: Vec<bool>,
     current_pipeline: BasicPipelineKind,
@@ -300,6 +302,7 @@ impl BasicCommandList {
             texture_ids: std::collections::HashMap::new(),
             mesh_ids: std::collections::HashMap::with_capacity(mesh_capacity),
             slot_mesh_ids: std::collections::HashMap::new(),
+            drawn_slots: std::collections::HashMap::new(),
             material_ids: std::collections::HashMap::new(),
             mesh_cacheable: Vec::with_capacity(mesh_capacity),
             current_pipeline: BasicPipelineKind::FlatColor,
@@ -964,7 +967,7 @@ impl BasicCommandList {
             mix(11);
             mix(shadow.geometry.casters.len() as u64);
             for caster in &shadow.geometry.casters {
-                mix(Arc::as_ptr(&caster.mesh) as *const () as usize as u64);
+                self.mix_caster_topology(caster, &mut mix);
             }
         }
         if let Some(local) = &self.local_shadow_casters {
@@ -973,11 +976,40 @@ impl BasicCommandList {
             mix(12);
             mix(local.casters.len() as u64);
             for caster in &local.casters {
-                mix(Arc::as_ptr(&caster.mesh) as *const () as usize as u64);
+                self.mix_caster_topology(caster, &mut mix);
                 mix(caster.material.is_some() as u64);
             }
         }
         hash
+    }
+
+    pub(crate) fn shadow_slot(&self, caster: &crate::shadow_frame::ShadowCaster) -> Option<u64> {
+        if self.drawn_slots.is_empty() || caster.material.is_some() {
+            return None;
+        }
+        let index = self.mesh_ids.get(&(Arc::as_ptr(&caster.mesh) as usize))?;
+        if !Arc::ptr_eq(self.meshes.get(*index)?, &caster.mesh) {
+            return None;
+        }
+        self.drawn_slots.get(index).copied()
+    }
+
+    fn mix_caster_topology(
+        &self,
+        caster: &crate::shadow_frame::ShadowCaster,
+        mix: &mut impl FnMut(u64),
+    ) {
+        if let Some(key) = self.shadow_slot(caster) {
+            // The depth cache still keys on the actual geometry. Only the
+            // resident draw uses this stable slot and a fixed model matrix.
+            mix(u64::MAX);
+            mix(key);
+            for column in caster.model.to_cols_array() {
+                mix(u64::from(column.to_bits()));
+            }
+        } else {
+            mix(Arc::as_ptr(&caster.mesh) as usize as u64);
+        }
     }
 
     /// Hash of the mutable instance payload only. The compositor uses it to
@@ -1066,6 +1098,9 @@ impl BasicCommandList {
             mix(3);
             mix(shadow.geometry.casters.len() as u64);
             for caster in &shadow.geometry.casters {
+                if self.shadow_slot(caster).is_some() {
+                    continue;
+                }
                 mix(Arc::as_ptr(&caster.mesh) as *const () as usize as u64);
                 for column in caster.model.to_cols_array() {
                     mix(bits(column));
@@ -1076,6 +1111,9 @@ impl BasicCommandList {
             mix(4);
             mix(local.casters.len() as u64);
             for caster in &local.casters {
+                if self.shadow_slot(caster).is_some() {
+                    continue;
+                }
                 mix(Arc::as_ptr(&caster.mesh) as *const () as usize as u64);
                 for column in caster.model.to_cols_array() {
                     mix(bits(column));
@@ -1136,10 +1174,10 @@ impl BasicCommandList {
 
     /// Register a decoded scene texture once for this frame.
     pub fn register_texture(&mut self, texture: Arc<CpuTexture>) -> usize {
-        let key = texture.source.clone();
-        if let Some(&id) = self.texture_ids.get(&key) {
+        if let Some(&id) = self.texture_ids.get(&texture.source) {
             return id;
         }
+        let key = texture.source.clone();
         let id = self.textures.len();
         self.textures.push(texture);
         self.texture_ids.insert(key, id);
@@ -1256,64 +1294,60 @@ impl BasicCommandList {
 
     /// Add a mesh drawing command.
     pub fn draw_mesh(&mut self, mesh_id: usize, transform: Mat4, color: [u8; 4]) {
-        let instance = BasicMeshInstance { transform, color };
-        if self.ordered.is_some_and(|s| s.command == self.commands.len()) {
+        if self.ordered.is_some() || color[3] != u8::MAX {
             self.draw_mesh_tracked(mesh_id, transform, color, None);
-            return;
+        } else {
+            self.draw_opaque_instance(mesh_id, transform, color, None, None);
         }
-        let can_extend_batch = matches!(
-            self.commands.last(),
-            Some(GraphicCommand::DrawMeshBatch {
-                mesh_id: batch_mesh_id,
-                texture_id: None,
-                material: None,
-                instances,
-            }) if *batch_mesh_id == mesh_id
-                && color[3] == u8::MAX
-                && instances.iter().all(|instance| instance.color[3] == u8::MAX)
-        );
-        if can_extend_batch {
-            if let Some(GraphicCommand::DrawMeshBatch { instances, .. }) = self.commands.last_mut()
-            {
-                instances.push(instance);
-            }
-            return;
-        }
+    }
 
-        let can_promote_previous = matches!(
-            self.commands.last(),
-            Some(GraphicCommand::DrawMesh {
-                mesh_id: previous_mesh_id,
-                color: previous_color,
-                texture_id: None,
-                material: None,
-                ..
-            }) if *previous_mesh_id == mesh_id
-                && color[3] == u8::MAX
-                && previous_color[3] == u8::MAX
-        );
-        if can_promote_previous {
-            let previous = self.commands.pop().expect("mesh command was just checked");
-            if let GraphicCommand::DrawMesh {
-                transform, color, ..
-            } = previous
-            {
-                self.commands.push(GraphicCommand::DrawMeshBatch {
-                    mesh_id,
-                    texture_id: None,
-                    material: None,
-                    instances: vec![BasicMeshInstance { transform, color }, instance],
-                });
-                return;
+    /// Scene-only path for adjacent opaque jobs with no per-node baked chart.
+    /// State changes emit their own commands, so a batch never crosses them.
+    pub(crate) fn draw_opaque_instance(
+        &mut self,
+        mesh_id: usize,
+        transform: Mat4,
+        color: [u8; 4],
+        texture_id: Option<usize>,
+        material: Option<usize>,
+    ) {
+        let texture_id = match material {
+            Some(id) => self.materials.get(id).and_then(MeshMaterial::base_texture),
+            None => texture_id,
+        };
+        let instance = BasicMeshInstance { transform, color };
+        if color[3] == u8::MAX && self.ordered.is_none()
+            && self.baked_slot(self.commands.len().saturating_sub(1)) == 0
+        {
+            match self.commands.last_mut() {
+                Some(GraphicCommand::DrawMeshBatch {
+                    mesh_id: mesh, texture_id: texture, material: mat, instances,
+                }) if (*mesh, *texture, *mat) == (mesh_id, texture_id, material) => {
+                    instances.push(instance);
+                    return;
+                }
+                Some(previous @ GraphicCommand::DrawMesh { .. }) => {
+                    if let GraphicCommand::DrawMesh {
+                        mesh_id: mesh, texture_id: texture, material: mat,
+                        transform: old_transform, color: old_color,
+                    } = previous
+                    {
+                        if (*mesh, *texture, *mat) == (mesh_id, texture_id, material)
+                            && old_color[3] == u8::MAX
+                        {
+                            let first = BasicMeshInstance { transform: *old_transform, color: *old_color };
+                            *previous = GraphicCommand::DrawMeshBatch {
+                                mesh_id, texture_id, material, instances: vec![first, instance],
+                            };
+                            return;
+                        }
+                    }
+                }
+                _ => {}
             }
         }
-
         self.commands.push(GraphicCommand::DrawMesh {
-            mesh_id,
-            transform,
-            color,
-            texture_id: None,
-            material: None,
+            mesh_id, transform, color, texture_id, material,
         });
     }
 
@@ -1397,6 +1431,7 @@ impl BasicCommandList {
         let texture_id = material_id
             .and_then(|id| self.materials.get(id))
             .and_then(MeshMaterial::base_texture);
+        self.drawn_slots.insert(mesh_id, slot_key);
         self.commands.push(GraphicCommand::DrawMeshSlot {
             mesh_id,
             transform,
@@ -1653,6 +1688,7 @@ impl BasicCommandList {
         self.texture_ids.clear();
         self.mesh_ids.clear();
         self.slot_mesh_ids.clear();
+        self.drawn_slots.clear();
         self.material_ids.clear();
         self.mesh_cacheable.clear();
         self.terrain_layers = None;
@@ -1790,7 +1826,7 @@ mod tests {
             vec![0],
         )));
         let texture_id = commands.register_texture(Arc::new(CpuTexture {
-            data: vec![200, 180, 160, 255],
+            data: vec![200, 180, 160, 255].into(),
             width: 1,
             height: 1,
             source: PathBuf::from("test-texture"),

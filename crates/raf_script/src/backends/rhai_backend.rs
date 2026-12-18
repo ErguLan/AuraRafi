@@ -38,10 +38,17 @@ impl Drop for ContextGuard {
 pub(super) fn with_ctx<R>(
     f: impl FnOnce(&mut ScriptContext<'_>) -> ScriptResult<R>,
 ) -> RhaiResult<R> {
+    match with_context(|ctx| ctx.check_budget().and_then(|_| f(ctx))) {
+        Some(result) => result.map_err(as_rhai),
+        None => Err("script context unavailable".into()),
+    }
+}
+
+fn with_context<R>(f: impl FnOnce(&mut ScriptContext<'_>) -> R) -> Option<R> {
     CTX_PTR.with(|cell| {
         let ptr = cell.replace(std::ptr::null_mut());
         if ptr.is_null() {
-            return Err("script context unavailable".into());
+            return None;
         }
         struct Restore<'a>(&'a Cell<*mut ()>, *mut ());
         impl Drop for Restore<'_> {
@@ -53,7 +60,7 @@ pub(super) fn with_ctx<R>(
         // SAFETY: ContextGuard scopes synchronous execution to the live context.
         // Clearing the cell during this borrow rejects nested mutable access.
         let ctx = unsafe { &mut *(ptr as *mut ScriptContext<'_>) };
-        ctx.check_budget().and_then(|_| f(ctx)).map_err(as_rhai)
+        Some(f(ctx))
     })
 }
 fn as_rhai(error: ScriptError) -> Box<EvalAltResult> {
@@ -175,6 +182,16 @@ fn from_dynamic_inner(
 }
 
 pub fn create_engine(max_operations: u64) -> Engine {
+    create_engine_with_optional_budget(max_operations, None)
+}
+
+/// Runtime engine with the configured wall-time limit included in termination
+/// reasons. Validation and one-shot callers can keep using `create_engine`.
+pub fn create_engine_with_budget(max_operations: u64, max_time_ms: u64) -> Engine {
+    create_engine_with_optional_budget(max_operations, Some(max_time_ms.clamp(1, 100)))
+}
+
+fn create_engine_with_optional_budget(max_operations: u64, max_time_ms: Option<u64>) -> Engine {
     let mut engine = Engine::new();
     engine.set_max_operations(max_operations.max(1));
     engine.set_max_call_levels(32);
@@ -187,10 +204,21 @@ pub fn create_engine(max_operations: u64) -> Engine {
     // Project scripts cannot import arbitrary host files or recursively evaluate code.
     engine.set_module_resolver(rhai::module_resolvers::StaticModuleResolver::new());
     engine.disable_symbol("eval");
-    engine.on_progress(|_| {
-        with_ctx(|ctx| ctx.check_budget())
-            .err()
-            .map(|e| Dynamic::from(e.to_string()))
+    engine.on_progress(move |_| {
+        let error = match with_context(|ctx| ctx.check_budget()) {
+            Some(Ok(())) => return None,
+            Some(Err(error)) => error,
+            None => return Some(Dynamic::from("script context unavailable")),
+        };
+        let message = match error {
+            ScriptError::Timeout => max_time_ms
+                .map(|limit| {
+                    format!("Script exceeded its wall-time budget (limit: {limit} ms)")
+                })
+                .unwrap_or_else(|| ScriptError::Timeout.to_string()),
+            error => error.to_string(),
+        };
+        Some(Dynamic::from(message))
     });
     engine.on_print(capture_log);
     engine.on_debug(|message, _, _| capture_log(message));
@@ -239,6 +267,12 @@ pub fn create_engine(max_operations: u64) -> Engine {
     );
     engine.register_fn("self_node", || -> RhaiResult<NodeHandle> {
         with_ctx(|ctx| Ok(ctx.self_node().unwrap_or_else(NodeHandle::invalid)))
+    });
+    engine.register_fn("viewport_size", || -> RhaiResult<Array> {
+        with_ctx(|ctx| {
+            let [width, height] = ctx.viewport_size();
+            Ok(vec![Dynamic::from(width as INT), Dynamic::from(height as INT)])
+        })
     });
     engine.register_fn("viewport_view_mode", || -> RhaiResult<String> {
         with_ctx(|ctx| Ok(ctx.viewport_view_mode()?.slug().to_string()))
@@ -643,7 +677,7 @@ pub fn call_physics_event(
     hook: &str,
     value: Dynamic,
 ) -> ExecutionResult {
-    evaluate(ctx, || {
+    evaluate(engine, ctx, || {
         engine
             .call_fn_with_options::<Dynamic>(
                 CallFnOptions::new().eval_ast(false),
@@ -666,7 +700,7 @@ pub fn call_event(
     if !script.has_on_event {
         return ExecutionResult::ok();
     }
-    evaluate(ctx, || {
+    evaluate(engine, ctx, || {
         engine
             .call_fn_with_options::<Dynamic>(
                 CallFnOptions::new().eval_ast(false),
@@ -694,14 +728,38 @@ pub fn load_metadata(path: &str, source: &str) -> LoadedScript {
     }
 }
 
-fn evaluate(ctx: &mut ScriptContext<'_>, run: impl FnOnce() -> RhaiResult<()>) -> ExecutionResult {
+fn error_message(error: &EvalAltResult, operation_limit: u64) -> String {
+    match error {
+        EvalAltResult::ErrorTooManyOperations(_) => format!(
+            "Script exceeded its operation budget (limit: {operation_limit} operations)"
+        ),
+        EvalAltResult::ErrorTerminated(reason, _) => reason
+            .clone()
+            .try_cast::<ImmutableString>()
+            .map(|message| message.to_string())
+            .unwrap_or_else(|| "Script was terminated by the runtime".into()),
+        EvalAltResult::ErrorInFunctionCall(name, source, nested, _) => {
+            format!("{source}::{name}: {}", error_message(nested, operation_limit))
+        }
+        EvalAltResult::ErrorInModule(module, nested, _) => {
+            format!("module {module}: {}", error_message(nested, operation_limit))
+        }
+        _ => error.to_string(),
+    }
+}
+
+fn evaluate(
+    engine: &Engine,
+    ctx: &mut ScriptContext<'_>,
+    run: impl FnOnce() -> RhaiResult<()>,
+) -> ExecutionResult {
     let _guard = match ContextGuard::enter(ctx) {
         Ok(guard) => guard,
         Err(error) => return ExecutionResult::from_error(&error),
     };
     let mut result = match catch_unwind(AssertUnwindSafe(run)) {
         Ok(Ok(())) => ExecutionResult::ok(),
-        Ok(Err(error)) => ExecutionResult::error(error.to_string()),
+        Ok(Err(error)) => ExecutionResult::error(error_message(&error, engine.max_operations())),
         Err(_) => ExecutionResult::error("script host panicked; attachment disabled"),
     };
     result.logs = LOGS.with(|logs| std::mem::take(&mut *logs.borrow_mut()));
@@ -714,7 +772,7 @@ pub fn initialize_scope(
     scope: &mut Scope<'static>,
 ) -> ExecutionResult {
     super::rhai_behavior_api::seed_scope(scope);
-    evaluate(ctx, || {
+    evaluate(engine, ctx, || {
         engine
             .eval_ast_with_scope::<Dynamic>(scope, &script.ast)
             .map(|_| ())
@@ -739,7 +797,7 @@ pub fn call_hook(
     if !enabled {
         return ExecutionResult::ok();
     }
-    evaluate(ctx, || {
+    evaluate(engine, ctx, || {
         let options = CallFnOptions::new().eval_ast(false);
         if hook == "on_update" || hook == "on_fixed_update" || hook == "on_late_update" {
             engine

@@ -730,6 +730,7 @@ pub struct UiSurfaceSession {
     high_contrast: bool,
     last_input_time_seconds: f64,
     tooltip_input_seen: bool,
+    tooltip_hover_pending: bool,
     last_raster_scale: f32,
     environment: UiEnvironment,
 }
@@ -750,7 +751,12 @@ impl UiSurfaceSession {
     /// retained frame. Native hosts use this to keep event-driven rendering
     /// alive until the interaction settles.
     pub fn has_active_motion(&self) -> bool {
-        !self.tooltip_motion.is_settled() || self.paint_motion.has_active_motion()
+        // A tooltip waiting out its hover-intent delay still needs frames: the
+        // delay is measured in input time, so an event-driven host that stops
+        // rendering as soon as the hover tween settles would never reach it.
+        self.tooltip_hover_pending
+            || !self.tooltip_motion.is_settled()
+            || self.paint_motion.has_active_motion()
     }
 
     /// Keeps an event-driven native host rendering while a text-editing key
@@ -805,6 +811,7 @@ impl UiSurfaceSession {
             self.interaction.controls.reset_scroll(scroll_id);
         }
         self.tooltip_motion.set_immediate(0.0);
+        self.tooltip_hover_pending = false;
         self.paint_motion.reset();
         self.last_input_time_seconds = 0.0;
         self.tooltip_input_seen = false;
@@ -852,6 +859,7 @@ impl UiSurfaceSession {
         raster_scale: f32,
     ) -> UiSurfaceFrame {
         if !surface.retained_tooltips {
+            self.tooltip_hover_pending = false;
             self.tooltip_motion.set_immediate(0.0);
         }
         let raster_scale = raster_scale.clamp(1.0, 4.0);
@@ -1144,14 +1152,19 @@ impl UiSurfaceSession {
         if intrinsic_sizes.is_empty() {
             return frame;
         }
-        self.rebuild_layout_with_intrinsic_sizes(
+        let rebuilt = self.rebuild_layout_with_intrinsic_sizes(
             surface,
             width,
             height,
             clear_color,
             raster_scale,
             &intrinsic_sizes,
-        )
+        );
+        if rebuilt.text_requests != frame.text_requests {
+            let resolved_text = self.resolve_text_requests(&rebuilt, |key| resolve(key));
+            self.sync_resolved_text(&rebuilt, &resolved_text);
+        }
+        rebuilt
     }
 
     pub(super) fn intrinsic_sizes_for_frame(
@@ -1568,9 +1581,20 @@ impl UiSurfaceSession {
                     .interaction
                     .hover_intent_progress(input.time_seconds, 0.32)
                     >= 1.0;
+            let hovered_has_tooltip = hovered.as_deref().is_some_and(|id| {
+                !id.starts_with("__rafui.tooltip")
+                    && frame.layout_boxes.iter().any(|entry| {
+                        entry.id == id
+                            && entry.interactive
+                            && !entry.disabled
+                            && (entry.tooltip_key.is_some() || entry.tooltip_value.is_some())
+                    })
+            });
+            self.tooltip_hover_pending = hovered_has_tooltip && !hover_delay_elapsed;
             self.tooltip_motion
                 .set_target(if hover_delay_elapsed { 1.0 } else { 0.0 });
         } else {
+            self.tooltip_hover_pending = false;
             self.tooltip_motion.set_immediate(0.0);
         }
         let delta_seconds = input.delta_seconds_since(self.last_input_time_seconds);

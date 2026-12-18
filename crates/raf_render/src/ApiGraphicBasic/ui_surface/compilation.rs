@@ -392,7 +392,7 @@ impl UiSurfaceCompilationCache {
             0,
             session.text_atlas.revision() == atlas_before,
         );
-        let atlas_revision = session.text_atlas.revision();
+        let mut atlas_revision = session.text_atlas.revision();
         self.metrics.paint_cache_hit = self.paint.as_ref().is_some_and(|cached| {
             cached.layout_revision == layout_revision
                 && cached.paint_revision == paint_revision
@@ -435,6 +435,28 @@ impl UiSurfaceCompilationCache {
                 Arc::clone(&cached_frame)
             };
         self.intrinsic_fit_pending = false;
+        let mut resolved_text = resolved_text;
+        if !Arc::ptr_eq(&frame, &cached_frame)
+            && frame.text_requests != cached_frame.text_requests
+        {
+            // The intrinsic rebuild can add, drop, or reorder text requests
+            // (wrapped or newly visible labels, hover tooltips). Resolve again
+            // against the final frame so the atlas and paint commands never pair
+            // a request with a different node's text.
+            let measured_writes = session.text_atlas.dirty_region();
+            resolved_text = session.resolve_text_requests(&frame, |key| resolve(key));
+            session.sync_resolved_text(&frame, &resolved_text);
+            // Both passes belong to one paint. Keep the glyph writes from
+            // measurement when the final layout also changes its requests.
+            session.text_atlas.merge_frame_writes(measured_writes);
+            atlas_revision = session.text_atlas.revision();
+            self.metrics.paint_cache_hit = self.paint.as_ref().is_some_and(|cached| {
+                cached.layout_revision == layout_revision
+                    && cached.paint_revision == paint_revision
+                    && cached.atlas_revision == atlas_revision
+                    && cached.resolved_text == resolved_text
+            });
+        }
         let (draw_list, draw_list_revision) = if let Some(cached) =
             self.paint.as_ref().filter(|cached| {
                 cached.layout_revision == layout_revision
@@ -445,15 +467,6 @@ impl UiSurfaceCompilationCache {
             (Arc::clone(&cached.draw_list), cached.draw_list_revision)
         } else {
             let paint_started = Instant::now();
-            if !Arc::ptr_eq(&frame, &cached_frame)
-                && frame.text_requests != cached_frame.text_requests
-            {
-                let measured_writes = session.text_atlas.dirty_region();
-                session.sync_resolved_text(&frame, &resolved_text);
-                // Both passes belong to one paint. Keep the glyph writes from
-                // measurement when the final layout also changes its requests.
-                session.text_atlas.merge_frame_writes(measured_writes);
-            }
             let draw_list = Arc::new(self.regional_paint.build(
                 surface,
                 &frame,

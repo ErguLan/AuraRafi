@@ -449,7 +449,7 @@ impl GameUiPresenter {
                             t(key, language)
                         });
                 item.cpu_texture = Some(Arc::new(CpuTexture {
-                    data,
+                    data: data.into(),
                     width: item.mount.canvas_size[0],
                     height: item.mount.canvas_size[1],
                     source: format!("__game_ui/{id}/{}", self.revision).into(),

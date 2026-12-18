@@ -146,6 +146,8 @@ pub struct VehicleScriptState {
 
 #[derive(Debug, Default)]
 pub struct RuntimeViewState {
+    /// Logical dimensions of the live game viewport, updated by the runtime host.
+    pub viewport_size: [u32; 2],
     /// Optional per-session gravity override, consumed at a physics boundary.
     pub world_gravity: Option<glam::Vec3>,
     pub advanced_physics: bool,
@@ -176,6 +178,10 @@ pub struct RuntimeViewState {
     >,
 }
 impl RuntimeViewState {
+    pub fn set_viewport_size(&mut self, width: u32, height: u32) {
+        self.viewport_size = [width, height];
+    }
+
     pub fn set_editor_view_context(&mut self, mode: raf_core::project::EditorViewMode) {
         self.editor_view = Some(mode);
         self.requested_editor_view = None;

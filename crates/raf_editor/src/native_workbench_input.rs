@@ -30,6 +30,8 @@ mod routing;
 mod terrain_panel;
 #[path = "native_workbench_input/text_fields.rs"]
 mod text_fields;
+#[path = "native_workbench_input/workspace.rs"]
+mod workspace;
 
 pub(crate) use routing::parse_agent_action;
 

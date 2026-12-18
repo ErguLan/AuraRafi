@@ -84,20 +84,58 @@ impl UiRegionalPaintCache {
             let end = starts
                 .get(index + 1)
                 .map_or(frame.layout_boxes.len(), |(end, _)| *end);
-            let boxes = frame.layout_boxes[start..end].to_vec();
-            let has_tooltip = boxes.iter().any(|b| b.id == "__rafui.tooltip");
-            let mut requests = Vec::new();
-            let mut resolved = Vec::new();
-            for node in &boxes {
-                if let Some(&position) = request_positions.get(node.id.as_str()) {
-                    requests.push(frame.text_requests[position].clone());
-                    resolved.push(values.get(position).cloned().unwrap_or_default());
-                }
-            }
-            let slots = requests
+            let boxes = &frame.layout_boxes[start..end];
+            let tooltip_anchor = frame
+                .tooltip_anchor
+                .filter(|_| boxes.iter().any(|b| b.id == "__rafui.tooltip"));
+            // Compare borrowed layout and text first. Only a cache miss needs owned snapshots.
+            let indices = boxes
                 .iter()
-                .zip(&resolved)
-                .map(|(request, value)| atlas.slot_for(request, value).map(|slot| slot.rect))
+                .filter_map(|node| request_positions.get(node.id.as_str()).copied())
+                .collect::<Vec<_>>();
+            let value = |i: usize| values.get(i).map(String::as_str).unwrap_or_default();
+            let slots = indices
+                .iter()
+                .map(|&i| {
+                    atlas
+                        .slot_for(&frame.text_requests[i], value(i))
+                        .map(|slot| slot.rect)
+                })
+                .collect::<Vec<_>>();
+            let cached = self.entries.iter().find(|entry| entry.id == id);
+            if let Some(entry) = cached.filter(|entry| {
+                entry.scale == scale.to_bits()
+                    && entry.list.atlas_size == atlas.size()
+                    && entry.slots == slots
+                    && entry.frame.tokens == frame.tokens
+                    && entry.frame.tooltip_anchor == tooltip_anchor
+                    && entry.frame.layout_boxes == boxes
+                    && indices.iter().enumerate().all(|(j, &i)| {
+                        entry.frame.text_requests[j] == frame.text_requests[i]
+                            && entry.values[j] == value(i)
+                    })
+            }) {
+                let list = entry.list.clone();
+                super::cost_observation::observe(
+                    monitor,
+                    id,
+                    UiWorkPhase::Paint,
+                    UiWorkCause::Visual,
+                    started.elapsed(),
+                    boxes.len(),
+                    0,
+                    true,
+                );
+                append(&mut merged, list);
+                continue;
+            }
+            let requests = indices
+                .iter()
+                .map(|&i| frame.text_requests[i].clone())
+                .collect();
+            let resolved = indices
+                .iter()
+                .map(|&i| value(i).to_owned())
                 .collect::<Vec<_>>();
             let text_bytes = resolved
                 .iter()
@@ -106,27 +144,16 @@ impl UiRegionalPaintCache {
                 .saturating_mul(3);
             let region = UiSurfaceFrame {
                 tokens: frame.tokens,
-                layout_boxes: boxes,
+                layout_boxes: boxes.to_vec(),
                 hit_regions: Vec::new(),
                 text_requests: requests,
                 focus_order: Vec::new(),
-                tooltip_anchor: frame.tooltip_anchor.filter(|_| has_tooltip),
+                tooltip_anchor,
                 scroll_metrics: Vec::new(),
             };
-            let cached = self.entries.iter().find(|entry| entry.id == id);
-            let hit = cached.filter(|entry| {
-                entry.frame == region
-                    && entry.values == resolved
-                    && entry.slots == slots
-                    && entry.scale == scale.to_bits()
-                    && entry.list.atlas_size == atlas.size()
-            });
-            let reused = hit.is_some();
-            let list = hit.map(|entry| entry.list.clone()).unwrap_or_else(|| {
-                UiSurfaceDrawList::build_with_resolved_text_values_at_scale(
-                    &region, atlas, scale, &resolved,
-                )
-            });
+            let list = UiSurfaceDrawList::build_with_resolved_text_values_at_scale(
+                &region, atlas, scale, &resolved,
+            );
             super::cost_observation::observe(
                 monitor,
                 id,
@@ -141,41 +168,37 @@ impl UiRegionalPaintCache {
                 started.elapsed(),
                 region.layout_boxes.len(),
                 0,
-                reused,
+                false,
             );
-            if !reused {
-                self.entries.retain(|entry| entry.id != id);
-                if region.layout_boxes.len() <= MAX_PAINT_NODES
-                    && text_bytes <= MAX_PAINT_TEXT_BYTES
+            self.entries.retain(|entry| entry.id != id);
+            if region.layout_boxes.len() <= MAX_PAINT_NODES && text_bytes <= MAX_PAINT_TEXT_BYTES {
+                while self.entries.len() >= MAX_PAINT_REGIONS
+                    || self
+                        .entries
+                        .iter()
+                        .map(|e| e.frame.layout_boxes.len())
+                        .sum::<usize>()
+                        .saturating_add(region.layout_boxes.len())
+                        > MAX_PAINT_NODES
+                    || self
+                        .entries
+                        .iter()
+                        .map(|e| e.text_bytes)
+                        .sum::<usize>()
+                        .saturating_add(text_bytes)
+                        > MAX_PAINT_TEXT_BYTES
                 {
-                    while self.entries.len() >= MAX_PAINT_REGIONS
-                        || self
-                            .entries
-                            .iter()
-                            .map(|e| e.frame.layout_boxes.len())
-                            .sum::<usize>()
-                            .saturating_add(region.layout_boxes.len())
-                            > MAX_PAINT_NODES
-                        || self
-                            .entries
-                            .iter()
-                            .map(|e| e.text_bytes)
-                            .sum::<usize>()
-                            .saturating_add(text_bytes)
-                            > MAX_PAINT_TEXT_BYTES
-                    {
-                        self.entries.remove(0);
-                    }
-                    self.entries.push(CachedPaintRegion {
-                        id: id.into(),
-                        frame: region,
-                        values: resolved,
-                        slots,
-                        scale: scale.to_bits(),
-                        list: list.clone(),
-                        text_bytes,
-                    });
+                    self.entries.remove(0);
                 }
+                self.entries.push(CachedPaintRegion {
+                    id: id.into(),
+                    frame: region,
+                    values: resolved,
+                    slots,
+                    scale: scale.to_bits(),
+                    list: list.clone(),
+                    text_bytes,
+                });
             }
             append(&mut merged, list);
         }

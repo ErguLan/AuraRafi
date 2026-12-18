@@ -21,6 +21,9 @@ use serde_json::Value;
 use std::env;
 use std::path::{Path, PathBuf};
 
+#[path = "../../../../raf_script/src/api_catalog.rs"]
+mod script_api_catalog;
+
 #[derive(Debug)]
 pub(crate) struct HeadlessEngine {
     pub(crate) project: Option<Project>,
@@ -1027,6 +1030,22 @@ impl CommandEndpoint for HeadlessEngine {
                 &request,
                 string_param(&request.params, "query").unwrap_or(""),
             ),
+            "script.api.catalog" | "script.api_catalog" => {
+                let catalog = script_api_catalog::search(
+                    string_param(&request.params, "query"),
+                    string_param(&request.params, "domain"),
+                    string_param(&request.params, "host"),
+                );
+                let count = catalog["count"].as_u64().unwrap_or_default();
+                self.response(
+                    request.id,
+                    "Rhai API catalog",
+                    vec![format!("{count} Rhai API entries matched.")],
+                    catalog,
+                    false,
+                    None,
+                )
+            }
             "project.create" => self.execute_project_create(&request),
             "project.open" => self.execute_project_open(&request),
             "project.close" => self.execute_project_close(&request),

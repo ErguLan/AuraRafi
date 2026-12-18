@@ -51,7 +51,7 @@ impl NativeGameWorkbench {
                 self.project_catalog.refresh();
             }
             if self.interface.workspace.active() {
-                self.hierarchy_active_tab = "hierarchy".into();
+                self.hierarchy_active_tab = "interfaces".into();
                 if name.starts_with("ui.designer.select:")
                     || name.starts_with("ui.designer.add:")
                     || name.starts_with("ui.designer.asset-image:")
@@ -163,9 +163,11 @@ impl NativeGameWorkbench {
     }
     pub(super) fn activate_interface_authoring(&mut self) {
         self.interface.open_live();
-        self.hierarchy_active_tab = "hierarchy".into();
+        self.inspector_add_component_open = false;
+        self.hierarchy_active_tab = "interfaces".into();
         self.inspector_view.tab = InspectorTab::Properties;
         self.assets_surface.close_menus();
+        self.assets_surface.close_modals();
         self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
     }
     pub(super) fn create_interface_asset(&mut self) {

@@ -107,6 +107,29 @@ fn depth_compare(pixel: vec2<i32>, upper: vec2<i32>, reference: f32) -> f32 {
     return step(reference, textureLoad(shadow_map, clamp(pixel, vec2<i32>(0), upper), 0));
 }
 
+// Narrow the nine-tap footprint near a blocker. Reuse the same depth reads
+// for the bilinear contact kernel and the broad, distant penumbra.
+fn contact_filter(pixel: vec2<f32>, upper: vec2<i32>, reference: f32, bias: f32) -> f32 {
+    let center = vec2<i32>(floor(pixel + 0.5));
+    var total = 0.0;
+    var tight = 0.0;
+    var separation = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let tap = center + vec2<i32>(x, y);
+            let depth = textureLoad(shadow_map, clamp(tap, vec2<i32>(0), upper), 0);
+            let visible = step(reference, depth);
+            let weight = max(vec2<f32>(1.0) - abs(vec2<f32>(tap) - pixel), vec2<f32>(0.0));
+            total += visible;
+            tight += visible * weight.x * weight.y;
+            separation += max(reference - depth, 0.0);
+        }
+    }
+    let gap = separation / max(9.0 - total, 1.0);
+    let radius = max(0.0005, 4.0 * bias);
+    return mix(tight, total / 9.0, smoothstep(radius, 5.0 * radius, gap));
+}
+
 @fragment
 fn shadow_paint(input: ShadowPaint) -> @location(0) vec4<f32> {
     var diffuse_visibility = 1.0;
@@ -124,14 +147,7 @@ fn shadow_paint(input: ShadowPaint) -> @location(0) vec4<f32> {
         if taps == 1.0 {
             diffuse_visibility = depth_compare(vec2<i32>(floor(pixel + 0.5)), upper, compare_depth);
         } else if taps == 9.0 {
-            let center = vec2<i32>(floor(pixel + 0.5));
-            var total = 0.0;
-            for (var y = -1; y <= 1; y++) {
-                for (var x = -1; x <= 1; x++) {
-                    total += depth_compare(center + vec2<i32>(x, y), upper, compare_depth);
-                }
-            }
-            diffuse_visibility = total / 9.0;
+            diffuse_visibility = contact_filter(pixel, upper, compare_depth, input.depth_bias);
         } else {
             let a = depth_compare(origin, upper, compare_depth);
             let b = depth_compare(origin + vec2<i32>(1, 0), upper, compare_depth);
@@ -176,14 +192,7 @@ fn shadow_paint_linear(input: ShadowPaint) -> @location(0) vec4<f32> {
         if taps == 1.0 {
             diffuse_visibility = depth_compare(vec2<i32>(floor(pixel + 0.5)), upper, compare_depth);
         } else if taps == 9.0 {
-            let center = vec2<i32>(floor(pixel + 0.5));
-            var total = 0.0;
-            for (var y = -1; y <= 1; y++) {
-                for (var x = -1; x <= 1; x++) {
-                    total += depth_compare(center + vec2<i32>(x, y), upper, compare_depth);
-                }
-            }
-            diffuse_visibility = total / 9.0;
+            diffuse_visibility = contact_filter(pixel, upper, compare_depth, input.depth_bias);
         } else {
             let a = depth_compare(origin, upper, compare_depth);
             let b = depth_compare(origin + vec2<i32>(1, 0), upper, compare_depth);

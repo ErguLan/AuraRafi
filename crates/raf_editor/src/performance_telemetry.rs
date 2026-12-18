@@ -51,6 +51,7 @@ pub fn record_frame(
     _total_cpu_ms: f32,
     target_size: [u32; 2],
     snapshot: &RenderRuntimeSnapshot,
+    composed: Option<raf_render::api_graphic_basic::EditorCompositorMetrics>,
 ) {
     let scheduler = snapshot.scheduler_metrics;
     let metrics = snapshot.last_frame_metrics;
@@ -69,7 +70,11 @@ pub fn record_frame(
     if fps <= 0.0 && frame_cpu_ms <= 0.0 && frame_gpu_ms <= 0.0 {
         return;
     }
-    let gpu_ms = if frame_gpu_ms > 0.0 {
+    // Whole-window queries include UI. Keep these out of the scene-only
+    // adaptive resolution controller.
+    let gpu_ms = if let Some(ns) = composed.and_then(|draw| draw.gpu_ns) {
+        ns as f32 / 1_000_000.0
+    } else if frame_gpu_ms > 0.0 {
         frame_gpu_ms
     } else {
         metrics.gpu_frame_ms
@@ -83,12 +88,12 @@ pub fn record_frame(
             frame_ms,
             cpu_ms: frame_cpu_ms.max(0.0),
             gpu_ms: gpu_ms.max(0.0),
-            draw_calls: metrics.total_draw_calls(),
+            draw_calls: composed.map_or_else(|| metrics.total_draw_calls(), |draw| draw.draw_calls),
             mesh_draw_calls: metrics.mesh_draw_calls,
             line_draw_calls: metrics.line_draw_calls,
             overlay_draw_calls: metrics.overlay_draw_calls,
-            shadow_draw_calls: metrics.shadow_draw_calls,
-            upload_bytes: metrics.total_upload_bytes(),
+            shadow_draw_calls: composed.map_or(metrics.shadow_draw_calls, |draw| draw.shadow_draw_calls),
+            upload_bytes: composed.map_or_else(|| metrics.total_upload_bytes(), |draw| draw.upload_bytes),
             upload_rejected: metrics.frame_upload_rejected,
             resident_bytes: metrics.ledger_resident_bytes,
             hitches: scheduler.hitch_count,
@@ -112,8 +117,7 @@ pub fn record_runtime_frame(
     cpu_ms: f32,
     render_ms: f32,
     target_size: [u32; 2],
-    draw_calls: u32,
-    upload_bytes: u64,
+    draw: raf_render::api_graphic_basic::EditorCompositorMetrics,
 ) {
     STATE.with(|cell| {
         let mut state = cell.borrow_mut();
@@ -135,13 +139,13 @@ pub fn record_runtime_frame(
             fps,
             frame_ms,
             cpu_ms: cpu_ms.max(0.0),
-            gpu_ms: 0.0,
-            draw_calls,
+            gpu_ms: draw.gpu_ns.unwrap_or_default() as f32 / 1_000_000.0,
+            draw_calls: draw.draw_calls,
             mesh_draw_calls: 0,
             line_draw_calls: 0,
             overlay_draw_calls: 0,
-            shadow_draw_calls: 0,
-            upload_bytes,
+            shadow_draw_calls: draw.shadow_draw_calls,
+            upload_bytes: draw.upload_bytes,
             upload_rejected: 0,
             resident_bytes: 0,
             hitches: 0,

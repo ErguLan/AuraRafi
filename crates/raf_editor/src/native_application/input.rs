@@ -56,10 +56,22 @@ impl NativeEditorApplication {
                 self.game_runtime.stop_all();
             }
             WindowEvent::Resized(size) => {
+                // Minimize is a suspension, not a request for a 1x1 editor.
+                // Keep the viewport, retained canvas and layout at their last
+                // drawable extent until the OS supplies a real size again.
+                if size.width == 0 || size.height == 0 || window.is_minimized() == Some(true) {
+                    if let Some(runtime) = self.runtime.as_mut() {
+                        runtime.set_suspended(true);
+                    }
+                    return;
+                }
                 if let Some(host) = self.window_host.as_mut() {
                     host.resize(size.width, size.height);
                 }
                 if let Some(runtime) = self.runtime.as_mut() {
+                    if runtime.window_suspended() {
+                        runtime.set_suspended(false);
+                    }
                     runtime.resize([size.width, size.height], window.scale_factor() as f32);
                 }
                 let present_refresh_hz = self

@@ -35,6 +35,7 @@ pub mod commands;
 pub mod console;
 pub mod editor_command_registry;
 pub mod editor_layout;
+pub mod editor_workspace;
 pub mod editor_shortcuts;
 pub mod editor_viewport_app;
 pub mod electronics_action;

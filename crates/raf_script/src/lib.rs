@@ -15,6 +15,7 @@
 //! See `docs/SCRIPTING_SYSTEM.md` for the full architecture.
 
 pub mod backends;
+pub mod api_catalog;
 pub mod behavior_api;
 pub mod camera_api;
 pub mod character_api;

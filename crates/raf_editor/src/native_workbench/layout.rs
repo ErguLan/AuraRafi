@@ -83,6 +83,11 @@ impl NativeGameWorkbench {
             hierarchy_query: String::new(),
             hierarchy_scroll_offset: 0.0,
             hierarchy_active_tab: "hierarchy".to_string(),
+            world_system: WorldSystem::Environment,
+            project_settings_category: ProjectSettingsCategory::General,
+            inspector_add_component_open: false,
+            inspector_particle_query: String::new(),
+            inline_palette: Default::default(),
             hierarchy_state_path: None,
             hierarchy_pending_state: None,
             hierarchy_state_dirty: false,
@@ -502,6 +507,50 @@ impl NativeGameWorkbench {
                     .runtime
                     .character_max_slope_degrees
                     .to_string(),
+            ),
+            (
+                "project-settings.runtime-fps-limit.text",
+                "project-settings.runtime-fps-limit.value",
+                project.settings.runtime.fps_limit.to_string(),
+            ),
+            (
+                "project-settings.runtime-script-budget.text",
+                "project-settings.runtime-script-budget.value",
+                project.settings.runtime.script_budget_ms.to_string(),
+            ),
+            (
+                "project-settings.runtime-script-operation-limit.text",
+                "project-settings.runtime-script-operation-limit.value",
+                project
+                    .settings
+                    .runtime
+                    .script_operation_limit
+                    .to_string(),
+            ),
+            (
+                "project-settings.audio-master.text",
+                "project-settings.audio-master.value",
+                format!("{:.2}", project.settings.runtime.audio.master_volume),
+            ),
+            (
+                "project-settings.audio-music.text",
+                "project-settings.audio-music.value",
+                format!("{:.2}", project.settings.runtime.audio.music_volume),
+            ),
+            (
+                "project-settings.audio-sfx.text",
+                "project-settings.audio-sfx.value",
+                format!("{:.2}", project.settings.runtime.audio.sfx_volume),
+            ),
+            (
+                "project-settings.audio-voice.text",
+                "project-settings.audio-voice.value",
+                format!("{:.2}", project.settings.runtime.audio.voice_volume),
+            ),
+            (
+                "project-settings.audio-ambient.text",
+                "project-settings.audio-ambient.value",
+                format!("{:.2}", project.settings.runtime.audio.ambient_volume),
             ),
             (
                 "project-settings.runtime.gravity",

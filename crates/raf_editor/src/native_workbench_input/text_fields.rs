@@ -8,6 +8,14 @@ impl NativeGameWorkbench {
         selected: &[SceneNodeId],
         intents: &mut Vec<NativeWorkbenchIntent>,
     ) {
+        if self.handle_inline_palette_text(key, value) {
+            return;
+        }
+        if key == "add-component.particles.search" {
+            self.inspector_particle_query = value.clone();
+            self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+            return;
+        }
         if self.handle_terrain_panel_text(key, value) {
         } else if self.handle_lighting_bake_panel_text(key, value) {
         } else {

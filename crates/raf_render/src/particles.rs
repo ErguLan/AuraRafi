@@ -54,6 +54,16 @@ impl Default for ParticleRenderOptions {
     }
 }
 
+/// Immutable draft snapshot sent by the editor to the renderer. The renderer
+/// substitutes this asset for matching scene entities without touching the
+/// scene document or writing the file.
+#[derive(Debug, Clone)]
+pub struct ParticlePreviewOverride {
+    pub asset_path: String,
+    pub revision: u64,
+    pub asset: Arc<ParticleSystemAsset>,
+}
+
 /// Renderer-resident state for all particle systems in one scene host.
 #[derive(Default)]
 pub struct ParticleRenderer {
@@ -64,6 +74,7 @@ pub struct ParticleRenderer {
     warned: HashMap<PathBuf, ()>,
     stats: ParticleStats,
     last_batches: usize,
+    preview: Option<ParticlePreviewOverride>,
 }
 
 struct ParticleNodeRuntime {
@@ -72,11 +83,28 @@ struct ParticleNodeRuntime {
     simulator: ParticleSimulator,
     /// Last cumulative emission request observed for this entity.
     consumed_emit_requests: u64,
+    /// Revision of the active preview snapshot, when this node uses it.
+    preview_revision: Option<u64>,
 }
 
 impl ParticleRenderer {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Installs or clears the editor draft preview. The override is matched by
+    /// normalized asset path and used until the host clears or replaces it.
+    pub fn set_preview_override(&mut self, preview: Option<ParticlePreviewOverride>) {
+        let unchanged = match (self.preview.as_ref(), preview.as_ref()) {
+            (None, None) => true,
+            (Some(previous), Some(next)) => {
+                previous.asset_path == next.asset_path && previous.revision == next.revision
+            }
+            _ => false,
+        };
+        if !unchanged {
+            self.preview = preview;
+        }
     }
 
     pub fn stats(&self) -> ParticleStats {
@@ -118,6 +146,7 @@ impl ParticleRenderer {
 
         let mut seen = Vec::new();
         let mut groups: HashMap<(Option<String>, u64), ParticleGroup> = HashMap::new();
+        let preview = self.preview.clone();
 
         for (id, node) in scene.iter() {
             let Some(component) = node.particle_system.as_ref() else {
@@ -127,8 +156,23 @@ impl ParticleRenderer {
                 continue;
             }
             seen.push(node.uuid);
-            let Some((asset_path, asset)) = self.load_asset(asset_root, &component.asset) else {
-                continue;
+            let normalized_reference = component.asset.trim().replace('\\', "/");
+            let preview_match = preview
+                .as_ref()
+                .filter(|preview| preview.asset_path == normalized_reference);
+            let (asset_path, asset, preview_revision) = if let Some(preview) = preview_match {
+                (
+                    PathBuf::from("__preview__").join(&preview.asset_path),
+                    preview.asset.clone(),
+                    Some(preview.revision),
+                )
+            } else {
+                let Some((asset_path, asset)) =
+                    self.load_asset(asset_root, &component.asset)
+                else {
+                    continue;
+                };
+                (asset_path, asset, None)
             };
             let runtime = self
                 .nodes
@@ -138,12 +182,19 @@ impl ParticleRenderer {
                     asset: asset.clone(),
                     simulator: ParticleSimulator::new(),
                     consumed_emit_requests: 0,
+                    preview_revision,
                 });
             if runtime.asset_path != asset_path {
                 runtime.asset_path = asset_path;
                 runtime.asset = asset.clone();
                 runtime.simulator.reset();
                 runtime.consumed_emit_requests = 0;
+                runtime.preview_revision = preview_revision;
+            } else if runtime.preview_revision != preview_revision
+                || (preview_revision.is_some() && !Arc::ptr_eq(&runtime.asset, &asset))
+            {
+                runtime.asset = asset.clone();
+                runtime.preview_revision = preview_revision;
             }
             let emit = component
                 .emit_requests
@@ -434,7 +485,7 @@ fn load_texture(path: &Path) -> Option<CpuTexture> {
         return None;
     }
     Some(CpuTexture {
-        data: image.into_raw(),
+        data: image.into_raw().into(),
         width,
         height,
         source: path.to_path_buf(),
@@ -454,7 +505,7 @@ fn fallback_texture() -> CpuTexture {
         }
     }
     CpuTexture {
-        data,
+        data: data.into(),
         width: SIZE,
         height: SIZE,
         source: PathBuf::from("__particle_fallback__"),
@@ -592,6 +643,36 @@ mod tests {
             1.0 / 60.0,
         );
         assert_eq!(renderer.stats().spawned, 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn preview_override_drives_the_renderer_without_touching_scene_or_file() {
+        let root = test_root();
+        let (scene, _) = particle_scene("particles/test.rafparticle");
+        let file = root.join("assets/particles/test.rafparticle");
+        let before = std::fs::read_to_string(&file).unwrap();
+        let mut draft = raf_particles::parse_asset(TEST_ASSET).unwrap();
+        draft.emitters[0].burst = 2;
+        let mut renderer = ParticleRenderer::new();
+        renderer.set_preview_override(Some(ParticlePreviewOverride {
+            asset_path: "particles/test.rafparticle".to_string(),
+            revision: 1,
+            asset: Arc::new(draft),
+        }));
+        let mut commands = BasicCommandList::new();
+        renderer.update_and_draw(
+            &scene,
+            &camera(),
+            Some(&root.join("assets")),
+            &ParticleRenderOptions::default(),
+            &mut commands,
+            1.0 / 60.0,
+        );
+        assert_eq!(renderer.stats().spawned, 2);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        let node = scene.get(scene.roots()[0]).unwrap();
+        assert!(node.particle_system.is_some());
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -91,6 +91,67 @@ Reglas de responsive:
 
 ## Game workbench
 
+### Hierarchy, World, Project Settings y dock
+
+El workbench Game no tiene barra de workspaces ni ventanas propias por
+herramienta. El panel Hierarchy concentra la navegacion con cuatro tabs:
+`Scene`, `World`, `Interfaces` y `Project Settings`.
+
+- `World` agrupa los sistemas del mundo (Environment, Lighting, Terrain,
+  Navigation, Audio, Post FX, Physics y Streaming) en el navegador izquierdo;
+  el panel derecho del Inspector muestra el sistema activo. Al seleccionar
+  Environment o Lighting aparecen tambien las secciones de iluminacion. El
+  encabezado de World ofrece el acceso directo al menu inline contextual.
+- `Project Settings` vive en Hierarchy, inspirado en la antigua pestana de
+  Lighting: las categorias (General, Editor, Graphics, World, Runtime,
+  Scripting) se eligen a la izquierda y sus controles se editan en el panel
+  derecho, sin modal.
+- `Interfaces` muestra el arbol del documento y el Inspector de interfaz en la
+  misma region de Hierarchy/Inspector, manteniendo las cuatro tabs visibles
+  para volver a Scene, World o Project Settings.
+
+El dock inferior de Game tiene `Console` como unica salida (sin tabs Problems
+ni Jobs separadas), `Nodes` y `Animation` a la izquierda, y `Assets` a la
+derecha. Animation conserva todas sus propiedades en el downbar. Add Component
+sigue siendo un modal del Inspector con acciones reales (Particle System sobre
+assets .rafparticle, Camera y Audio Source sobre clips importados); su seccion
+de particulas reutiliza el mismo picker y los mismos comandos que el menu
+inline. Electronics conserva sus tabs y defaults propios.
+
+### Menu inline contextual y particulas
+
+- Click derecho rapido en el viewport (sin arrastre; el arrastre derecho sigue
+  orbitando la camara) abre el menu inline anclado al puntero. Tambien se abre
+  desde el boton `+` del rail izquierdo de gizmos y desde World. Es un popover
+  retenido RafUI translucido gris con tinte violeta, clamped/flipped a la
+  ventana, con scroll interno y animacion corta. No usa scrim ni bloquea el
+  viewport. Click izquierdo dentro del panel no lo cierra; solo click fuera,
+  `Escape` o su accion de cierre lo descarta.
+- El registro declarativo de entradas (`native_workbench_inline_palette/registry.rs`)
+  alimenta la fila superior de iconos cuadrados con tooltip (Agregar, Duplicar,
+  Copiar, Pegar, Enfocar, Renombrar, Eliminar, Snap/Cuadricula) y las opciones
+  grandes con etiqueta: Entidad vacia, Primitivas (Cube, Sphere, Plane,
+  Cylinder, Capsule), Camara, Luz (Point/Spot), Audio Source, Particle System
+  (plantillas Blank/Fire/Smoke/Sparks/Rain/Dust/Magic, assets `.rafparticle`
+  con busqueda) y Beta (Imagen en cara con `material.create` + `game.mesh`,
+  Marcador de spawn con `game.spawn`, Volumen de trigger con `game.trigger`).
+- Las subpaginas se expanden inline con breadcrumb y atras. Sin seleccion se
+  crea una entidad nueva; las acciones que requieren seleccion se deshabilitan
+  con motivo visible y las de componente ofrecen Nueva entidad / Adjuntar a
+  seleccionada. Todo cambio de escena usa comandos reales con undo, revision y
+  salida en consola; las superficies solo emiten comandos semanticos.
+- `World > Particles` ya no existe como pagina ni editor plano. Un asset
+  `.rafparticle` se edita en el panel derecho contextual (secciones
+  colapsables/contextuales: Asset, Budget, Emision, Forma, curvas, gradiente,
+  Flipbook y Colision) con guardado confirmado. Doble clic en Assets abre ese
+  editor; si no hay entidad de preview en la escena ofrece `Colocar en escena`.
+  La entidad con `Particle System` conserva su tarjeta en el Inspector con
+  controles de reproduccion, calidad, tinte y el acceso `Editar asset`.
+- El preview vivo usa un snapshot inmutable del borrador enviado al
+  `ParticleRenderer` existente y sustituido por ruta de asset normalizada; no
+  escribe el archivo ni muta la escena. El formato `.rafparticle`, host,
+  comandos, runtime, CLI/MCP y scripting no cambian.
+
 ### Hierarchy
 
 Hierarchy muestra la estructura real que expone el modelo de escena. Debe
@@ -112,12 +173,16 @@ sincronizarse con viewport e Inspector usando el estado de escena existente.
 
 ### Viewport
 
-El viewport tiene dos toolbars independientes:
+El viewport Game conserva sus dos toolbars flotantes historicas con los
+colores de la paleta activa:
 
-- toolbar horizontal de contexto: perspectiva, modo de visualizacion, grid,
-  gizmos, camara y opciones Show;
-- toolbar vertical de herramientas: seleccionar, mover, rotar, escalar,
-  encuadrar y las acciones que ya exponga el editor.
+- toolbar horizontal superior de contexto: conmutador 2D/3D, acciones de
+  visualizacion, grid, labels y menu de acciones;
+- rail vertical de herramientas: seleccionar, mover, rotar, escalar,
+  encuadrar, reset, crear primitiva y estilo de construccion.
+
+No hay boton flotante de Interfaces sobre la escena. El compass del viewport se
+oculta mientras hay un modal abierto.
 
 Cada control debe tener etiqueta o tooltip, estado normal, hover, activo,
 deshabilitado y foco. El naranja comunica seleccion, foco o accion primaria;
@@ -144,11 +209,12 @@ La organizacion visual preferida es por secciones colapsables:
 - Metadata;
 - Debug.
 
-When interface authoring is active, Properties projects the selected UI element
-from the interface document through the same inspector shell. Sessions remains
-available. The interface document tree occupies the Hierarchy region, and the
-main editing view is over the scene. The bottom Interfaces tab is a launcher;
-the isolated canvas is an optional authoring view. These UI nodes are not scene
+When interface authoring is active in the Interfaces Hierarchy tab, Properties
+projects the selected UI element from the interface document through the same
+inspector shell. Sessions remains available. The interface document tree
+occupies the Hierarchy region and keeps the Scene/World/Interfaces/Project
+Settings tabs visible, while the main editing view is over the scene. The
+isolated canvas is an optional authoring view. These UI nodes are not scene
 entities. New game-interface elements use neutral/white defaults independently
 of the editor chrome palette. See [Game interfaces](GAME_UI.md) for the creator
 workflow and [RafUI authoring](RAF_UI_AUTHORING.md) for Rust integration.
@@ -170,15 +236,20 @@ backend.
 El estado vacio del Inspector debe explicar que hacer sin simular propiedades.
 Los toggles Visible y Lock deben comunicar claramente su estado actual.
 
-### Assets, Project, Console, Nodes y Agent
+### Assets, Console, Nodes, Animation y Agent
 
-Estos paneles forman parte del workbench Game y conservan sus propios
-contenidos. Deben compartir cabeceras, espaciado, iconografia y estados vacios,
-pero no forzar una implementacion de dominio que aun no exista.
+Console, Nodes y Animation forman la columna izquierda del dock inferior de
+Game y Assets la derecha. Console es la unica salida del editor: los avisos y
+errores reales se leen ahi con sus filtros de severidad, sin tabs Problems ni
+Jobs separadas. Animation conserva en el downbar todas sus propiedades,
+controles de reproduccion y pistas; Nodes mantiene su editor en su columna del
+dock. Deben compartir cabeceras, espaciado, iconografia y estados vacios, sin
+inventar datos cuando no hay actividad.
 
-Agent se integra como panel RafUI del downbar. Su historial, streaming,
-herramientas y aprobaciones siguen siendo responsabilidad de `raf_ai` y sus
-hosts; el shell solo presenta estado y acciones.
+Agent se abre desde el menu superior Agents (workspace dedicado), no como tab
+del downbar. Su historial, streaming, herramientas y aprobaciones siguen siendo
+responsabilidad de `raf_ai` y sus hosts; el shell solo presenta estado y
+acciones.
 
 ## Electronics workbench
 

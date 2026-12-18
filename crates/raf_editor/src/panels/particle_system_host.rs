@@ -7,12 +7,15 @@
 //! ui_state() plus asset(). File reads happen only in open(); writes happen
 //! only through the two-step save confirmation in apply_command.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use raf_particles::{
     ColorKey, EmissionShape, Flipbook, NumberKey, ParticleCollision, ParticleEmitter,
     ParticleSystemAsset,
 };
+use raf_render::particles::ParticlePreviewOverride;
 use raf_ui::UiColorPicker;
 
 use super::particle_system_surface::ParticleEditorUiState;
@@ -47,6 +50,15 @@ pub struct ParticleSystemEditorHost {
     warnings: Vec<String>,
     texture_options: Vec<String>,
     recent_colors: Vec<[u8; 3]>,
+    collapsed_sections: BTreeSet<String>,
+    preview: ParticlePreviewOverride,
+}
+
+fn default_collapsed_sections() -> BTreeSet<String> {
+    ["size", "opacity", "gradient", "flipbook", "collision"]
+        .into_iter()
+        .map(str::to_string)
+        .collect()
 }
 
 impl ParticleSystemEditorHost {
@@ -60,6 +72,11 @@ impl ParticleSystemEditorHost {
         let mut asset: ParticleSystemAsset = serde_json::from_str(&source)
             .map_err(|error| format!("invalid particle asset JSON: {error}"))?;
         let warnings = asset.validate();
+        let preview = ParticlePreviewOverride {
+            asset_path: relative.clone(),
+            revision: 1,
+            asset: Arc::new(asset.clone()),
+        };
         Ok(Self {
             asset,
             project_root: project_root.to_path_buf(),
@@ -71,6 +88,8 @@ impl ParticleSystemEditorHost {
             warnings,
             texture_options: crate::particle_assets::particle_texture_options(project_root),
             recent_colors: Vec::new(),
+            collapsed_sections: default_collapsed_sections(),
+            preview,
         })
     }
 
@@ -112,11 +131,166 @@ impl ParticleSystemEditorHost {
         &self.recent_colors
     }
 
+    /// Immutable draft snapshot consumed by the renderer's particle preview.
+    pub fn preview_override(&self) -> ParticlePreviewOverride {
+        self.preview.clone()
+    }
+
+    pub fn section_collapsed(&self, slug: &str) -> bool {
+        self.collapsed_sections.contains(slug)
+    }
+
+    /// Flattened text and numeric values for retained input controls. The
+    /// surface binds value_key controls by id; seeding them from the open asset
+    /// makes every numeric field show its authored value instead of an empty
+    /// draft box.
+    pub fn control_text_values(&self) -> Vec<(String, String)> {
+        fn format_number(value: f32) -> String {
+            if !value.is_finite() {
+                return "0".to_string();
+            }
+            if (value - value.round()).abs() < 0.0005 {
+                format!("{:.0}", value.round())
+            } else {
+                let mut text = format!("{:.4}", value);
+                while text.contains('.') && text.ends_with('0') {
+                    text.pop();
+                }
+                if text.ends_with('.') {
+                    text.pop();
+                }
+                text
+            }
+        }
+        let mut values = Vec::new();
+        let mut push = |path: &str, value: String| {
+            values.push((format!("{VALUE_KEY_PREFIX}{path}"), value));
+        };
+        push("name", self.asset.name.clone());
+        push(
+            "budget.max_particles",
+            self.asset.budget.max_particles.to_string(),
+        );
+        push(
+            "budget.max_sprites",
+            self.asset.budget.max_sprites.to_string(),
+        );
+        for (index, emitter) in self.asset.emitters.iter().enumerate() {
+            let base = format!("emitter.{index}");
+            push(&format!("{base}.name"), emitter.name.clone());
+            push(
+                &format!("{base}.texture"),
+                emitter.texture.clone().unwrap_or_default(),
+            );
+            for (field, value) in [
+                ("rate", emitter.rate),
+                ("burst", emitter.burst as f32),
+                ("max_particles", emitter.max_particles as f32),
+                ("lifetime_min", emitter.lifetime[0]),
+                ("lifetime_max", emitter.lifetime[1]),
+                ("speed_min", emitter.speed[0]),
+                ("speed_max", emitter.speed[1]),
+                ("spread_x", emitter.spread[0]),
+                ("spread_y", emitter.spread[1]),
+                ("direction_x", emitter.direction[0]),
+                ("direction_y", emitter.direction[1]),
+                ("direction_z", emitter.direction[2]),
+                ("gravity_x", emitter.gravity[0]),
+                ("gravity_y", emitter.gravity[1]),
+                ("gravity_z", emitter.gravity[2]),
+                ("drag", emitter.drag),
+            ] {
+                push(&format!("{base}.{field}"), format_number(value));
+            }
+            match &emitter.shape {
+                EmissionShape::Point => {}
+                EmissionShape::Sphere { radius } => {
+                    push(&format!("{base}.shape_radius"), format_number(*radius));
+                }
+                EmissionShape::Box { half_extents } => {
+                    push(
+                        &format!("{base}.shape_half_x"),
+                        format_number(half_extents[0]),
+                    );
+                    push(
+                        &format!("{base}.shape_half_y"),
+                        format_number(half_extents[1]),
+                    );
+                    push(
+                        &format!("{base}.shape_half_z"),
+                        format_number(half_extents[2]),
+                    );
+                }
+                EmissionShape::Cone { radius, height } => {
+                    push(&format!("{base}.shape_radius"), format_number(*radius));
+                    push(&format!("{base}.shape_height"), format_number(*height));
+                }
+                EmissionShape::Disc { radius, inner } => {
+                    push(&format!("{base}.shape_radius"), format_number(*radius));
+                    push(&format!("{base}.shape_inner"), format_number(*inner));
+                }
+            }
+            for (key_index, key) in emitter.size.keys.iter().enumerate() {
+                push(&format!("{base}.size.{key_index}.t"), format_number(key.t));
+                push(
+                    &format!("{base}.size.{key_index}.value"),
+                    format_number(key.value),
+                );
+            }
+            for (key_index, key) in emitter.opacity.keys.iter().enumerate() {
+                push(
+                    &format!("{base}.opacity.{key_index}.t"),
+                    format_number(key.t),
+                );
+                push(
+                    &format!("{base}.opacity.{key_index}.value"),
+                    format_number(key.value),
+                );
+            }
+            for (key_index, key) in emitter.color.keys.iter().enumerate() {
+                push(
+                    &format!("{base}.color.{key_index}.t"),
+                    format_number(key.t),
+                );
+                push(
+                    &format!("{base}.color.{key_index}.alpha"),
+                    format_number(key.color[3] as f32),
+                );
+            }
+            if let Some(flipbook) = &emitter.flipbook {
+                push(
+                    &format!("{base}.flipbook_columns"),
+                    flipbook.columns.to_string(),
+                );
+                push(&format!("{base}.flipbook_rows"), flipbook.rows.to_string());
+                push(
+                    &format!("{base}.flipbook_fps"),
+                    format_number(flipbook.fps),
+                );
+            }
+            if let Some(collision) = &emitter.collision {
+                push(
+                    &format!("{base}.collision_ground_y"),
+                    format_number(collision.ground_y),
+                );
+                push(
+                    &format!("{base}.collision_bounce"),
+                    format_number(collision.bounce),
+                );
+            }
+        }
+        values
+    }
+
     pub fn ui_state(&self) -> ParticleEditorUiState {
         ParticleEditorUiState {
             selected_emitter: self.selected_emitter,
             open_color: self.open_color.clone(),
             warnings: self.warnings.clone(),
+            collapsed_sections: self.collapsed_sections.iter().cloned().collect(),
+            pending_save_confirm: self.pending_save_confirm,
+            recent_colors: self.recent_colors.clone(),
+            dirty: self.dirty,
         }
     }
 
@@ -130,6 +304,8 @@ impl ParticleSystemEditorHost {
         } else {
             self.selected_emitter = 0;
         }
+        self.preview.revision = self.preview.revision.wrapping_add(1).max(1);
+        self.preview.asset = Arc::new(self.asset.clone());
     }
 
     fn emitter_mut(&mut self, index: usize) -> Option<&mut ParticleEmitter> {
@@ -175,6 +351,11 @@ impl ParticleSystemEditorHost {
             return false;
         };
         if self.set_bool(path, value) {
+            if path.ends_with(".flipbook_enabled") && value {
+                self.collapsed_sections.remove("flipbook");
+            } else if path.ends_with(".collision_enabled") && value {
+                self.collapsed_sections.remove("collision");
+            }
             self.finish_change();
             true
         } else {
@@ -224,6 +405,12 @@ impl ParticleSystemEditorHost {
     /// their text from the supplied value; the mounter supplies the current
     /// control text exactly like the lighting host does.
     pub fn apply_command(&mut self, command: &str, text: Option<&str>) -> ParticleEditorEffect {
+        if let Some(slug) = command.strip_prefix("particle_editor.section.toggle:") {
+            if !self.collapsed_sections.remove(slug) {
+                self.collapsed_sections.insert(slug.to_string());
+            }
+            return ParticleEditorEffect::Handled;
+        }
         if let Some(path) = command.strip_prefix("particle_editor.commit:") {
             return if self.apply_text(path, text.unwrap_or_default()) {
                 ParticleEditorEffect::Changed

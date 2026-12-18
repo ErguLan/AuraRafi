@@ -3,7 +3,8 @@
 //! Project settings are deliberately separate from engine settings. They are
 //! serialized with the active project and never modify global preferences.
 
-use raf_core::config::{ScriptExecutionMode, ScriptLanguage};
+use raf_core::config::{Language, ScriptExecutionMode, ScriptLanguage};
+use crate::editor_workspace::{ProjectSettingsCategory, WorldSystem};
 use raf_core::project::{
     BuildingStyle, EditorViewMode, GeometryDetailMode, Project, ProjectType, TextureQualityMode,
     ViewportResolutionMode,
@@ -13,9 +14,10 @@ use raf_render::api_graphic_basic::ui_surface::{
     StudioUiPalette, UiAction, UiAlign, UiCompactMode, UiEventBinding, UiEventKind, UiFlow, UiIcon,
     UiIconId, UiIconSize, UiLayout, UiNode, UiNodeKind, UiOverflow, UiRange, UiScrollAxis,
     UiSizeMode, UiSpacing, UiStyle, UiStylePatch, UiStyleRule, UiStyleRuleState, UiStyleSelector,
-    UiStyleSheet, UiSurface, UiTextInput, UiTextOverflow, UiTextStyle, UiToggle,
+    UiStyleSheet, UiSurface, UiSurfaceMaterial, UiTextInput, UiTextOverflow, UiTextStyle, UiToggle,
     UiTogglePresentation,
 };
+use raf_ui::UiFontWeight;
 use uuid::Uuid;
 
 const CONTROL_WIDTH: f32 = 232.0;
@@ -1365,6 +1367,13 @@ fn graphics(palette: StudioUiPalette, project: &Project) -> UiNode {
         .with_child(texture_quality_description(palette, project))
         .with_child(toggle_row(
             palette,
+            "project-settings.allow-gpu-features",
+            "app.allow_gpu_features",
+            "project-settings.allow-gpu-features",
+            project.settings.allow_gpu_features,
+        ))
+        .with_child(toggle_row(
+            palette,
             "project-settings.scene-packet-reuse",
             "app.scene_packet_reuse",
             "project-settings.scene-packet-reuse",
@@ -2027,6 +2036,1003 @@ fn script_language_key(language: ScriptLanguage) -> &'static str {
         ScriptLanguage::Cpp => "app.project_script_language_cpp",
         ScriptLanguage::Nodes => "app.project_script_language_nodes",
     }
+}
+
+fn adapt_section_to_panel_width(node: &mut UiNode) {
+    if node
+        .classes
+        .iter()
+        .any(|class| class == "project-settings-section")
+    {
+        node.layout.width_mode = UiSizeMode::Fill;
+        node.layout.basis[0] = 0.0;
+        node.layout.responsive.clear();
+    }
+    for child in &mut node.children {
+        adapt_section_to_panel_width(child);
+    }
+}
+
+/// Left-panel navigation for Project Settings when it lives in the Hierarchy
+/// panel, mirroring the old Lighting tab: categories on the left, controls on
+/// the Inspector side, scene viewport untouched.
+pub fn build_project_settings_navigation_surface(
+    palette: StudioUiPalette,
+    category: ProjectSettingsCategory,
+    compact: bool,
+) -> UiSurface {
+    let tokens = palette.tokens();
+    let mut root = UiNode::new("project-settings.navigation", UiNodeKind::Root)
+        .with_class("project-settings-navigation")
+        .with_layout(UiLayout {
+            flow: UiFlow::Column,
+            gap: 4.0,
+            padding: UiSpacing::same(4.0),
+            overflow: UiOverflow::Clip,
+            ..UiLayout::fill(UiFlow::Column)
+        })
+        .with_style(palette.panel_style())
+        .with_child(
+            UiNode::new("project-settings.navigation.header", UiNodeKind::Toolbar)
+                .with_layout(UiLayout {
+                    flow: UiFlow::Row,
+                    align_items: UiAlign::Center,
+                    gap: 6.0,
+                    padding: UiSpacing::xy(6.0, 0.0),
+                    ..UiLayout::fixed(0.0, 30.0).with_width_mode(UiSizeMode::Fill)
+                })
+                .with_child(
+                    UiNode::new("project-settings.navigation.icon", UiNodeKind::Label)
+                        .with_icon(
+                            UiIcon::new(UiIconId::Settings)
+                                .with_size(UiIconSize::Small)
+                                .with_tint(tokens.accent),
+                        )
+                        .with_layout(UiLayout::fixed(18.0, 22.0)),
+                )
+                .with_child(
+                    UiNode::new("project-settings.navigation.title", UiNodeKind::Label)
+                        .with_text_key("app.project_settings_tab")
+                        .with_text_style(UiTextStyle::panel_title(tokens.text))
+                        .with_layout(UiLayout {
+                            grow: 1.0,
+                            ..UiLayout::fit_content()
+                        }),
+                ),
+        )
+        .with_child(crate::panels::hierarchy_surface::tabs(
+            palette,
+            compact,
+            "project-settings",
+        ));
+
+    let mut list = UiNode::scroll_view(
+        "project-settings.navigation.list",
+        UiScrollAxis::Vertical,
+    )
+    .with_layout(UiLayout {
+        flow: UiFlow::Column,
+        gap: 3.0,
+        padding: UiSpacing::xy(2.0, 4.0),
+        overflow: UiOverflow::ScrollY,
+        grow: 1.0,
+        ..UiLayout::default()
+    });
+    for item in ProjectSettingsCategory::ALL {
+        let selected = item == category;
+        let key = item.label_key();
+        list = list.with_child(
+            UiNode::new(
+                format!("project-settings.navigation.{}", item.slug()),
+                UiNodeKind::Button,
+            )
+            .with_class("project-settings-category")
+            .with_class(if selected {
+                "project-settings-category-active"
+            } else {
+                "project-settings-category-row"
+            })
+            .with_accessibility_role(raf_ui::UiAccessibilityRole::Tab)
+            .with_accessibility_selected(selected)
+            .with_accessibility_label_key(key)
+            .with_tooltip_key(key)
+            .focusable()
+            .with_layout(UiLayout {
+                flow: UiFlow::Row,
+                align_items: UiAlign::Center,
+                gap: 8.0,
+                padding: UiSpacing::xy(8.0, 4.0),
+                ..UiLayout::fixed(0.0, 44.0).with_width_mode(UiSizeMode::Fill)
+            })
+            .with_style(UiStyle {
+                fill: if selected {
+                    tokens.selection
+                } else {
+                    [0, 0, 0, 0]
+                },
+                border: if selected {
+                    tokens.accent
+                } else {
+                    [0, 0, 0, 0]
+                },
+                text: if selected { tokens.text } else { tokens.text_muted },
+                border_width: if selected { 1.0 } else { 0.0 },
+                radius: 5.0,
+                opacity: 1.0,
+            })
+            .with_child(
+                UiNode::new(
+                    format!("project-settings.navigation.{}.icon", item.slug()),
+                    UiNodeKind::Label,
+                )
+                .with_icon(
+                    UiIcon::new(item.icon())
+                        .with_size(UiIconSize::Custom(17))
+                        .with_tint(if selected {
+                            tokens.accent
+                        } else {
+                            tokens.text_muted
+                        }),
+                )
+                .with_layout(UiLayout::fixed(22.0, 22.0)),
+            )
+            .with_child(
+                UiNode::new(
+                    format!("project-settings.navigation.{}.title", item.slug()),
+                    UiNodeKind::Label,
+                )
+                .with_text_key(key)
+                .with_text_style(UiTextStyle {
+                    size_px: 12.0,
+                    line_height_px: 16.0,
+                    weight: if selected {
+                        UiFontWeight::Bold
+                    } else {
+                        UiFontWeight::Medium
+                    },
+                    ..UiTextStyle::body(if selected {
+                        tokens.text
+                    } else {
+                        tokens.text_muted
+                    })
+                })
+                .with_layout(UiLayout {
+                    grow: 1.0,
+                    ..UiLayout::fit_content()
+                }),
+            )
+            .with_event(UiEventBinding::command(
+                UiEventKind::Click,
+                format!("project-settings.category:{}", item.slug()),
+            )),
+        );
+    }
+    root = root.with_child(list);
+    UiSurface::new("editor.project-settings.navigation", palette, root)
+}
+
+/// Right-panel settings content for the active Project Settings category.
+pub fn build_project_settings_category_panel(
+    palette: StudioUiPalette,
+    project: &Project,
+    global_console_commands_enabled: bool,
+    terrain: &ProjectSettingsTerrainState,
+    cameras: &[ProjectSettingsCameraOption],
+    category: ProjectSettingsCategory,
+) -> UiSurface {
+    let mut scroll = UiNode::scroll_view("project-settings.scroll", UiScrollAxis::Vertical)
+        .with_layout(UiLayout {
+            flow: UiFlow::Column,
+            align_items: UiAlign::Stretch,
+            gap: 12.0,
+            padding: UiSpacing::same(12.0),
+            overflow: UiOverflow::ScrollY,
+            grow: 1.0,
+            ..UiLayout::default()
+        });
+    let mut sections: Vec<UiNode> = Vec::new();
+    match category {
+        ProjectSettingsCategory::General => {
+            sections.push(overview(palette, project));
+            sections.push(layout(palette, project));
+            sections.push(saving(palette, project));
+        }
+        ProjectSettingsCategory::Editor => {
+            sections.push(editor_view(palette, project));
+            sections.push(game_camera(palette, project, cameras));
+        }
+        ProjectSettingsCategory::Graphics => {
+            sections.push(graphics(palette, project));
+        }
+        ProjectSettingsCategory::World => {
+            sections.push(lighting(palette));
+            sections.push(terrain_section(palette, terrain));
+        }
+        ProjectSettingsCategory::Runtime => {
+            sections.push(runtime(palette, project, global_console_commands_enabled));
+        }
+        ProjectSettingsCategory::Scripting => {
+            sections.push(progress(palette, project));
+            sections.push(scripting(palette, project));
+        }
+    }
+    for mut section in sections {
+        adapt_section_to_panel_width(&mut section);
+        scroll = scroll.with_child(section);
+    }
+    let root = UiNode::new("project-settings.panel", UiNodeKind::Root)
+        .with_class("project-settings-root")
+        .with_layout(UiLayout {
+            flow: UiFlow::Column,
+            overflow: UiOverflow::Clip,
+            ..UiLayout::fill(UiFlow::Column)
+        })
+        .with_style(palette.panel_style())
+        .with_child(scroll);
+    let mut surface = UiSurface::new("editor.project-settings.panel", palette, root);
+    surface.style_sheet = project_settings_style_sheet(palette);
+    surface
+}
+
+pub fn build_project_settings_backdrop_surface(palette: StudioUiPalette) -> UiSurface {
+    let root = UiNode::new("project-settings.backdrop", UiNodeKind::Overlay)
+        .with_class("project-settings-backdrop")
+        .with_material(UiSurfaceMaterial::BackdropScrim)
+        .with_layout(UiLayout::fill(UiFlow::None))
+        .focusable()
+        .with_event(UiEventBinding::command(
+            UiEventKind::Click,
+            "project-settings.close",
+        ))
+        .with_event(UiEventBinding::command(
+            UiEventKind::KeyPress("escape".to_string()),
+            "project-settings.close",
+        ));
+    UiSurface::new("editor.project-settings.backdrop", palette, root)
+}
+
+fn settings_search_matches(language: Language, query: &str, keys: &[&str]) -> bool {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    keys.iter().any(|key| {
+        let text = raf_core::i18n::t(key, language).to_lowercase();
+        text.contains(&query) || key.to_lowercase().contains(&query)
+    })
+}
+
+fn push_filtered_section(
+    scroll: UiNode,
+    section_count: &mut usize,
+    language: Language,
+    query: &str,
+    keys: &[&str],
+    node: UiNode,
+) -> UiNode {
+    if settings_search_matches(language, query, keys) {
+        *section_count += 1;
+        scroll.with_child(node)
+    } else {
+        scroll
+    }
+}
+
+/// Game-only Project Settings modal: a category rail owns navigation, the
+/// header carries project search and close, and the content pane renders the
+/// existing real settings controls by category.
+pub fn build_project_settings_modal_surface(
+    palette: StudioUiPalette,
+    project: &Project,
+    global_console_commands_enabled: bool,
+    terrain: &ProjectSettingsTerrainState,
+    cameras: &[ProjectSettingsCameraOption],
+    category: ProjectSettingsCategory,
+    search: &str,
+    language: Language,
+) -> UiSurface {
+    let tokens = palette.tokens();
+    let mut root = UiNode::new("project-settings.modal", UiNodeKind::Panel)
+        .with_class("project-settings-modal")
+        .with_layout(UiLayout {
+            flow: UiFlow::Column,
+            gap: 0.0,
+            overflow: UiOverflow::Clip,
+            ..UiLayout::fill(UiFlow::Column)
+        })
+        .with_style(UiStyle {
+            fill: tokens.surface_alt,
+            border: tokens.border,
+            text: tokens.text,
+            border_width: 1.0,
+            radius: 6.0,
+            opacity: 1.0,
+        });
+
+    let header = UiNode::new("project-settings.modal-header", UiNodeKind::Toolbar)
+        .with_layout(UiLayout {
+            flow: UiFlow::Row,
+            align_items: UiAlign::Center,
+            gap: 10.0,
+            padding: UiSpacing::xy(16.0, 0.0),
+            ..UiLayout::fixed(0.0, 50.0).with_width_mode(UiSizeMode::Fill)
+        })
+        .with_style(UiStyle {
+            fill: tokens.surface,
+            border: tokens.border,
+            text: tokens.text,
+            border_width: 0.0,
+            radius: 0.0,
+            opacity: 1.0,
+        })
+        .with_child(
+            UiNode::new("project-settings.modal-title", UiNodeKind::Label)
+                .with_text_key("project_settings.open")
+                .with_text_style(UiTextStyle::panel_title(tokens.text))
+                .with_layout(UiLayout::fit_content()),
+        )
+        .with_child(
+            UiNode::new("project-settings.modal-separator", UiNodeKind::Label)
+                .with_text_value("·")
+                .with_text_style(UiTextStyle::body(tokens.text_muted))
+                .with_layout(UiLayout::fixed(10.0, 20.0)),
+        )
+        .with_child(
+            UiNode::new("project-settings.modal-project", UiNodeKind::Label)
+                .with_text_value(project.name.clone())
+                .with_text_style(UiTextStyle::body(tokens.text_muted))
+                .with_text_overflow(UiTextOverflow::Ellipsis)
+                .with_layout(UiLayout::fixed(160.0, 20.0)),
+        )
+        .with_child(
+            UiNode::new("project-settings.modal-spacer", UiNodeKind::Panel)
+                .with_layout(UiLayout {
+                    grow: 1.0,
+                    ..UiLayout::default()
+                }),
+        )
+        .with_child(
+            UiNode::text_input(
+                "project-settings.search.control",
+                UiTextInput {
+                    value_key: "project-settings.search".to_string(),
+                    placeholder_key: Some("project_settings.search_placeholder".to_string()),
+                    max_length: 128,
+                    multiline: false,
+                    password: false,
+                    submit_command: None,
+                },
+            )
+            .with_class("project-settings-search-input")
+            .with_accessibility_label_key("project_settings.search_placeholder")
+            .with_layout(UiLayout::fixed(220.0, 28.0)),
+        )
+        .with_child(
+            UiNode::new("project-settings.modal-close", UiNodeKind::Button)
+                .with_class("world-particle-action")
+                .with_icon(UiIcon::new(UiIconId::Close).with_size(UiIconSize::Small))
+                .with_text_key("project_settings.close")
+                .with_text_style(UiTextStyle::button(tokens.text))
+                .with_layout(UiLayout {
+                    flow: UiFlow::Row,
+                    align_items: UiAlign::Center,
+                    gap: 5.0,
+                    padding: UiSpacing::xy(10.0, 0.0),
+                    ..UiLayout::fixed(82.0, 28.0)
+                })
+                .with_style(UiStyle {
+                    fill: tokens.surface_raised,
+                    border: tokens.border,
+                    text: tokens.text,
+                    border_width: 1.0,
+                    radius: 4.0,
+                    opacity: 1.0,
+                })
+                .focusable()
+                .with_event(UiEventBinding::command(
+                    UiEventKind::Click,
+                    "project-settings.close",
+                )),
+        );
+    root = root.with_child(header);
+
+    let mut body = UiNode::new("project-settings.modal-body", UiNodeKind::Panel)
+        .with_layout(UiLayout {
+            flow: UiFlow::Row,
+            align_items: UiAlign::Stretch,
+            gap: 0.0,
+            grow: 1.0,
+            ..UiLayout::fill(UiFlow::Row)
+        });
+
+    let mut rail = UiNode::new("project-settings.categories", UiNodeKind::Panel)
+        .with_layout(UiLayout {
+            flow: UiFlow::Column,
+            gap: 3.0,
+            padding: UiSpacing::same(10.0),
+            ..UiLayout::fixed(196.0, 0.0).with_height_mode(UiSizeMode::Fill)
+        })
+        .with_style(UiStyle {
+            fill: tokens.surface,
+            border: tokens.border,
+            text: tokens.text,
+            border_width: 0.0,
+            radius: 0.0,
+            opacity: 1.0,
+        });
+    for item in ProjectSettingsCategory::ALL {
+        let selected = item == category;
+        rail = rail.with_child(
+            UiNode::new(
+                format!("project-settings.category.{}", item.slug()),
+                UiNodeKind::Button,
+            )
+            .with_class(if selected {
+                "project-settings-category-active"
+            } else {
+                "project-settings-category"
+            })
+            .with_accessibility_role(raf_ui::UiAccessibilityRole::Tab)
+            .with_accessibility_selected(selected)
+            .with_accessibility_label_key(item.label_key())
+            .with_tooltip_key(item.label_key())
+            .focusable()
+            .with_text_key(item.label_key())
+            .with_icon(
+                UiIcon::new(item.icon())
+                    .with_size(UiIconSize::Small)
+                    .with_tint(if selected {
+                        tokens.accent
+                    } else {
+                        tokens.text_muted
+                    }),
+            )
+            .with_text_style(UiTextStyle {
+                size_px: 12.0,
+                line_height_px: 16.0,
+                ..UiTextStyle::button(if selected {
+                    tokens.text
+                } else {
+                    tokens.text_muted
+                })
+            })
+            .with_layout(UiLayout {
+                flow: UiFlow::Row,
+                align_items: UiAlign::Center,
+                gap: 8.0,
+                padding: UiSpacing::xy(10.0, 0.0),
+                ..UiLayout::fixed(0.0, 34.0).with_width_mode(UiSizeMode::Fill)
+            })
+            .with_style(UiStyle {
+                fill: if selected {
+                    tokens.surface_raised
+                } else {
+                    [0, 0, 0, 0]
+                },
+                border: if selected {
+                    tokens.accent
+                } else {
+                    [0, 0, 0, 0]
+                },
+                text: if selected { tokens.text } else { tokens.text_muted },
+                border_width: if selected { 1.0 } else { 0.0 },
+                radius: 4.0,
+                opacity: 1.0,
+            })
+            .with_event(UiEventBinding::command(
+                UiEventKind::Click,
+                format!("project-settings.category:{}", item.slug()),
+            )),
+        );
+    }
+    body = body.with_child(rail);
+
+    let mut scroll = UiNode::scroll_view("project-settings.scroll", UiScrollAxis::Vertical)
+        .with_layout(UiLayout {
+            flow: UiFlow::Column,
+            align_items: UiAlign::Stretch,
+            gap: 14.0,
+            padding: UiSpacing::same(18.0),
+            overflow: UiOverflow::ScrollY,
+            grow: 1.0,
+            ..UiLayout::default()
+        });
+    let mut section_count = 0usize;
+    let global_search = !search.trim().is_empty();
+    if category == ProjectSettingsCategory::General || global_search {
+            scroll = push_filtered_section(
+                scroll,
+                &mut section_count,
+                language,
+                search,
+                &["app.project_overview", "app.project_name", "app.project_type", "app.project_path"],
+                overview(palette, project),
+            );
+            scroll = push_filtered_section(
+                scroll,
+                &mut section_count,
+                language,
+                search,
+                &["app.project_layout", "app.show_hierarchy_panel", "app.show_properties_panel"],
+                layout(palette, project),
+            );
+            scroll = push_filtered_section(
+                scroll,
+                &mut section_count,
+                language,
+                search,
+                &["app.project_saving", "app.project_save_mode", "app.project_save_mode_standard"],
+                saving(palette, project),
+            );
+    }
+    if category == ProjectSettingsCategory::Editor || global_search {
+            scroll = push_filtered_section(
+                scroll,
+                &mut section_count,
+                language,
+                search,
+                &["app.project_editor_view", "app.project_editor_initial_view", "app.project_game_view"],
+                editor_view(palette, project),
+            );
+            scroll = push_filtered_section(
+                scroll,
+                &mut section_count,
+                language,
+                search,
+                &["app.project_game_camera", "app.project_game_view", "app.project_camera_bound"],
+                game_camera(palette, project, cameras),
+            );
+    }
+    if category == ProjectSettingsCategory::Graphics || global_search {
+            scroll = push_filtered_section(
+                scroll,
+                &mut section_count,
+                language,
+                search,
+                &[
+                    "app.graphics_policy",
+                    "app.viewport_resolution",
+                    "app.geometry_detail",
+                    "app.texture_quality",
+                    "app.large_scene_culling",
+                    "app.particle_runtime_enabled",
+                    "app.particle_quality",
+                    "app.particle_runtime_max",
+                    "app.allow_gpu_features",
+                ],
+                graphics(palette, project),
+            );
+    }
+    if category == ProjectSettingsCategory::World || global_search {
+            scroll = push_filtered_section(
+                scroll,
+                &mut section_count,
+                language,
+                search,
+                &["app.project_lighting", "lighting.title"],
+                lighting(palette),
+            );
+            scroll = push_filtered_section(
+                scroll,
+                &mut section_count,
+                language,
+                search,
+                &["terrain.tab", "app.terrain"],
+                terrain_section(palette, terrain),
+            );
+    }
+    if category == ProjectSettingsCategory::Runtime || global_search {
+            scroll = push_filtered_section(
+                scroll,
+                &mut section_count,
+                language,
+                search,
+                &[
+                    "app.project_runtime",
+                    "app.enable_audio",
+                    "app.enable_physics",
+                    "runtime.fixed_hz",
+                    "app.enable_console_commands",
+                ],
+                runtime(palette, project, global_console_commands_enabled),
+            );
+    }
+    if category == ProjectSettingsCategory::Scripting || global_search {
+            scroll = push_filtered_section(
+                scroll,
+                &mut section_count,
+                language,
+                search,
+                &["runtime.progress_title", "runtime.progress_enabled"],
+                progress(palette, project),
+            );
+            scroll = push_filtered_section(
+                scroll,
+                &mut section_count,
+                language,
+                search,
+                &["app.project_scripting", "app.enable_scripting", "project-settings.script-mode.rhai"],
+                scripting(palette, project),
+            );
+    }
+    if section_count == 0 {
+        scroll = scroll.with_child(
+            UiNode::new("project-settings.no-results", UiNodeKind::Label)
+                .with_text_key("project_settings.no_results")
+                .with_text_style(UiTextStyle::body(tokens.text_muted))
+                .with_layout(UiLayout::fixed(0.0, 42.0).with_width_mode(UiSizeMode::Fill)),
+        );
+    }
+    body = body.with_child(scroll);
+    root = root.with_child(body);
+
+    let mut sheet = project_settings_style_sheet(palette);
+    sheet.rules.push(
+        UiStyleRule::new(
+            UiStyleSelector::Class("project-settings-search-input".to_string()),
+            UiStylePatch {
+                fill: Some(tokens.surface_alt),
+                border: Some(tokens.border),
+                text: Some(tokens.text),
+                border_width: Some(1.0),
+                radius: Some(4.0),
+                ..UiStylePatch::default()
+            },
+        )
+        .when(UiStyleRuleState::Always),
+    );
+    let mut surface = UiSurface::new("editor.project-settings.modal", palette, root);
+    surface.style_sheet = sheet;
+    surface
+}
+
+/// World workspace inspector panel for project-backed world systems. The
+/// controls keep their Project Settings identifiers so every change goes
+/// through the existing validated project mutation path.
+pub fn build_world_system_panel(
+    palette: StudioUiPalette,
+    system: WorldSystem,
+    project: &Project,
+    scene: &raf_core::scene::SceneGraph,
+    language: Language,
+) -> UiSurface {
+    let tokens = palette.tokens();
+    let mut root = UiNode::new(format!("world-system.{}.root", system.slug()), UiNodeKind::Root)
+        .with_class("project-settings-root")
+        .with_layout(UiLayout {
+            flow: UiFlow::Column,
+            overflow: UiOverflow::Clip,
+            ..UiLayout::fill(UiFlow::Column)
+        })
+        .with_style(palette.panel_style());
+    let mut scroll = UiNode::scroll_view(
+        format!("world-system.{}.scroll", system.slug()),
+        UiScrollAxis::Vertical,
+    )
+    .with_layout(UiLayout {
+        flow: UiFlow::Column,
+        align_items: UiAlign::Stretch,
+        gap: 12.0,
+        padding: UiSpacing::same(12.0),
+        overflow: UiOverflow::ScrollY,
+        grow: 1.0,
+        ..UiLayout::default()
+    });
+    match system {
+        WorldSystem::Audio => {
+            let sources = scene
+                .iter()
+                .filter(|(_, node)| !node.audio_source.clip.trim().is_empty())
+                .count();
+            scroll = scroll
+                .with_child(
+                    section(palette, "world-system.audio.section", "world.audio")
+                        .with_child(toggle_row(
+                            palette,
+                            "project-settings.enable-audio",
+                            "app.enable_audio",
+                            "project-settings.enable-audio",
+                            project.settings.enable_audio,
+                        ))
+                        .with_child(toggle_row(
+                            palette,
+                            "project-settings.spatial-audio",
+                            "app.audio_spatial_enabled",
+                            "project-settings.spatial-audio",
+                            project.settings.runtime.audio.spatial_audio,
+                        ))
+                        .with_child(range_row_disabled(
+                            palette,
+                            "project-settings.audio-master",
+                            "app.audio_master_volume",
+                            "project-settings.audio-master",
+                            project.settings.runtime.audio.master_volume,
+                            0.0,
+                            1.0,
+                            0.01,
+                            format!("{:.2}", project.settings.runtime.audio.master_volume),
+                            !project.settings.enable_audio,
+                        ))
+                        .with_child(range_row_disabled(
+                            palette,
+                            "project-settings.audio-music",
+                            "app.audio_music_volume",
+                            "project-settings.audio-music",
+                            project.settings.runtime.audio.music_volume,
+                            0.0,
+                            1.0,
+                            0.01,
+                            format!("{:.2}", project.settings.runtime.audio.music_volume),
+                            !project.settings.enable_audio,
+                        ))
+                        .with_child(range_row_disabled(
+                            palette,
+                            "project-settings.audio-sfx",
+                            "app.audio_sfx_volume",
+                            "project-settings.audio-sfx",
+                            project.settings.runtime.audio.sfx_volume,
+                            0.0,
+                            1.0,
+                            0.01,
+                            format!("{:.2}", project.settings.runtime.audio.sfx_volume),
+                            !project.settings.enable_audio,
+                        ))
+                        .with_child(range_row_disabled(
+                            palette,
+                            "project-settings.audio-voice",
+                            "app.audio_voice_volume",
+                            "project-settings.audio-voice",
+                            project.settings.runtime.audio.voice_volume,
+                            0.0,
+                            1.0,
+                            0.01,
+                            format!("{:.2}", project.settings.runtime.audio.voice_volume),
+                            !project.settings.enable_audio,
+                        ))
+                        .with_child(range_row_disabled(
+                            palette,
+                            "project-settings.audio-ambient",
+                            "app.audio_ambient_volume",
+                            "project-settings.audio-ambient",
+                            project.settings.runtime.audio.ambient_volume,
+                            0.0,
+                            1.0,
+                            0.01,
+                            format!("{:.2}", project.settings.runtime.audio.ambient_volume),
+                            !project.settings.enable_audio,
+                        ))
+                        .with_child(info_row(
+                            palette,
+                            "world.audio_scene_sources",
+                            sources.to_string(),
+                        )),
+                );
+        }
+        WorldSystem::PostFx => {
+            scroll = scroll.with_child(
+                section(palette, "world-system.postfx.section", "world.post_fx")
+                    .with_child(toggle_row(
+                        palette,
+                        "project-settings.allow-gpu-features",
+                        "app.allow_gpu_features",
+                        "project-settings.allow-gpu-features",
+                        project.settings.allow_gpu_features,
+                    ))
+                    .with_child(segment_row(
+                        palette,
+                        "project-settings.viewport-resolution",
+                        "app.viewport_resolution",
+                        &[
+                            (
+                                "app.graphics_efficiency",
+                                "project-settings.viewport-resolution.efficient",
+                                project.settings.viewport_resolution
+                                    == ViewportResolutionMode::Efficient,
+                            ),
+                            (
+                                "app.graphics_adaptive",
+                                "project-settings.viewport-resolution.adaptive",
+                                project.settings.viewport_resolution
+                                    == ViewportResolutionMode::Adaptive,
+                            ),
+                            (
+                                "app.graphics_full_resolution",
+                                "project-settings.viewport-resolution.full",
+                                project.settings.viewport_resolution
+                                    == ViewportResolutionMode::FullResolution,
+                            ),
+                        ],
+                    ))
+                    .with_child(segment_row(
+                        palette,
+                        "project-settings.geometry-detail",
+                        "app.geometry_detail",
+                        &[
+                            (
+                                "app.graphics_efficiency",
+                                "project-settings.geometry-detail.efficient",
+                                project.settings.geometry_detail == GeometryDetailMode::Efficient,
+                            ),
+                            (
+                                "app.graphics_adaptive",
+                                "project-settings.geometry-detail.adaptive",
+                                project.settings.geometry_detail == GeometryDetailMode::Adaptive,
+                            ),
+                            (
+                                "app.graphics_detailed",
+                                "project-settings.geometry-detail.detailed",
+                                project.settings.geometry_detail == GeometryDetailMode::Detailed,
+                            ),
+                        ],
+                    ))
+                    .with_child(segment_row(
+                        palette,
+                        "project-settings.texture-quality",
+                        "app.texture_quality",
+                        &[
+                            (
+                                "app.graphics_efficiency",
+                                "project-settings.texture-quality.efficient",
+                                project.settings.texture_quality == TextureQualityMode::Efficient,
+                            ),
+                            (
+                                "app.graphics_adaptive",
+                                "project-settings.texture-quality.adaptive",
+                                project.settings.texture_quality == TextureQualityMode::Adaptive,
+                            ),
+                            (
+                                "app.graphics_detailed",
+                                "project-settings.texture-quality.detailed",
+                                project.settings.texture_quality == TextureQualityMode::Detailed,
+                            ),
+                        ],
+                    ))
+                    .with_child(toggle_row(
+                        palette,
+                        "project-settings.scene-packet-reuse",
+                        "app.scene_packet_reuse",
+                        "project-settings.scene-packet-reuse",
+                        project.settings.scene_packet_reuse,
+                    )),
+            );
+        }
+        WorldSystem::Physics => {
+            scroll = scroll.with_child(
+                section(palette, "world-system.physics.section", "world.physics")
+                    .with_child(toggle_row(
+                        palette,
+                        "project-settings.enable-physics",
+                        "app.enable_physics",
+                        "project-settings.enable-physics",
+                        project.settings.enable_physics,
+                    ))
+                    .with_child(toggle_row_disabled(
+                        palette,
+                        "project-settings.advanced-physics",
+                        "runtime.advanced_physics",
+                        "project-settings.advanced-physics",
+                        project.settings.runtime.advanced_physics,
+                        !project.settings.enable_physics,
+                    ))
+                    .with_child(toggle_row_disabled(
+                        palette,
+                        "project-settings.physics-debug-draw",
+                        "runtime.physics_debug_draw",
+                        "project-settings.physics-debug-draw",
+                        project.settings.runtime.physics_debug_draw,
+                        !project.settings.enable_physics,
+                    ))
+                    .with_child(info_row(
+                        palette,
+                        "runtime.gravity_vector",
+                        format!(
+                            "[{:.2}, {:.2}, {:.2}]",
+                            project.settings.runtime.gravity.x,
+                            project.settings.runtime.gravity.y,
+                            project.settings.runtime.gravity.z
+                        ),
+                    ))
+                    .with_child(range_row_disabled(
+                        palette,
+                        "project-settings.character-jump-height",
+                        "runtime.character_jump_height",
+                        "project-settings.character-jump-height",
+                        project.settings.runtime.character_jump_height,
+                        0.0,
+                        20.0,
+                        0.05,
+                        format!("{:.2}", project.settings.runtime.character_jump_height),
+                        !project.settings.enable_physics,
+                    ))
+                    .with_child(range_row_disabled(
+                        palette,
+                        "project-settings.character-speed",
+                        "runtime.character_speed",
+                        "project-settings.character-speed",
+                        project.settings.runtime.character_speed,
+                        0.0,
+                        100.0,
+                        0.1,
+                        format!("{:.2}", project.settings.runtime.character_speed),
+                        !project.settings.enable_physics,
+                    ))
+                    .with_child(range_row_disabled(
+                        palette,
+                        "project-settings.character-max-slope",
+                        "runtime.character_max_slope",
+                        "project-settings.character-max-slope",
+                        project.settings.runtime.character_max_slope_degrees,
+                        0.0,
+                        89.0,
+                        1.0,
+                        format!("{:.0}", project.settings.runtime.character_max_slope_degrees),
+                        !project.settings.enable_physics,
+                    )),
+            );
+        }
+        WorldSystem::Streaming => {
+            scroll = scroll.with_child(
+                section(palette, "world-system.streaming.section", "world.streaming")
+                    .with_child(toggle_row(
+                        palette,
+                        "project-settings.world-streaming",
+                        "app.large_scene_culling",
+                        "project-settings.world-streaming",
+                        project.settings.world_streaming_enabled,
+                    ))
+                    .with_child(info_row(
+                        palette,
+                        "app.large_scene_culling",
+                        if project.settings.world_streaming_enabled {
+                            raf_core::i18n::t("world.enabled", language)
+                        } else {
+                            raf_core::i18n::t("world.disabled", language)
+                        },
+                    ))
+                    .with_child(range_row_disabled(
+                        palette,
+                        "project-settings.stream-region-size",
+                        "app.world_stream_region_size",
+                        "project-settings.stream-region-size",
+                        project.settings.world_stream_region_size,
+                        32.0,
+                        512.0,
+                        16.0,
+                        format!("{:.0} m", project.settings.world_stream_region_size),
+                        !project.settings.world_streaming_enabled,
+                    ))
+                    .with_child(range_row_disabled(
+                        palette,
+                        "project-settings.stream-radius",
+                        "app.world_stream_radius",
+                        "project-settings.stream-radius",
+                        project.settings.world_stream_load_radius as f32,
+                        1.0,
+                        8.0,
+                        1.0,
+                        project.settings.world_stream_load_radius.to_string(),
+                        !project.settings.world_streaming_enabled,
+                    )),
+            );
+        }
+        _ => {}
+    }
+    if scroll.children.is_empty() {
+        scroll = scroll.with_child(
+            UiNode::new(format!("world-system.{}.empty", system.slug()), UiNodeKind::Label)
+                .with_text_key(system.description_key())
+                .with_text_style(UiTextStyle::body(tokens.text_muted))
+                .with_layout(UiLayout::fixed(0.0, 42.0).with_width_mode(UiSizeMode::Fill)),
+        );
+    }
+    root = root.with_child(scroll);
+    let mut surface = UiSurface::new(
+        format!("editor.world.system.{}", system.slug()),
+        palette,
+        root,
+    );
+    surface.style_sheet = project_settings_style_sheet(palette);
+    surface
 }
 
 #[cfg(test)]

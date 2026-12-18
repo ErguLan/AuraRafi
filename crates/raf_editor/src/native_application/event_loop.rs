@@ -16,7 +16,7 @@ use super::NativeEditorApplication;
 /// Attached commands executed before the editor returns to input and
 /// presentation. Each command can clone and snapshot the scene, so a larger
 /// batch risks a visible freeze when an agent sends many mutations at once.
-const ATTACHED_COMMANDS_PER_FRAME: usize = 4;
+const ATTACHED_COMMANDS_PER_FRAME: usize = 1;
 
 pub fn run_native() -> Result<(), String> {
     // A user-event proxy lets attached CLI/MCP clients wake an idle editor
@@ -153,8 +153,28 @@ impl NativeEditorApplication {
         self.sync_attached_document_revision();
         // Execute attached commands in bounded packets. A burst from the
         // CLI, MCP or an agent must not monopolize the frame thread.
-        let pending_attached = self.attached_host.drain_batch(ATTACHED_COMMANDS_PER_FRAME);
-        let attached_result = if pending_attached.is_empty() {
+        // Do not let later requests overtake a pending transaction.
+        let mut pending_attached = Vec::new();
+        if self.attached_batch.is_none() {
+            pending_attached = self.attached_host.drain_batch(ATTACHED_COMMANDS_PER_FRAME);
+            if let (Some(project), Some(runtime), Some(proxy)) = (
+                self.project.as_ref(), self.runtime.as_ref(), self.event_loop_proxy.as_ref(),
+            ) {
+                self.attached_batch = crate::native_attached_executor::batch::PendingBatch::start(
+                    &mut pending_attached, project, runtime, &self.scene, &self.attached_ledger, proxy,
+                );
+            }
+        }
+        let attached_result = if let Some(batch) = self.attached_batch.as_mut() {
+            let result = batch.poll(
+                &self.attached_host, self.project.as_ref(), self.runtime.as_mut(),
+                &mut self.scene, &mut self.attached_ledger,
+            );
+            if result.is_some() {
+                self.attached_batch = None;
+            }
+            result.unwrap_or_default()
+        } else if pending_attached.is_empty() {
             Default::default()
         } else {
             let project_assets = self
@@ -198,12 +218,14 @@ impl NativeEditorApplication {
                 .document_fingerprint
                 .unwrap_or_else(|| crate::scene_history::scene_fingerprint(&self.scene));
             self.attached_ledger.mark_document(fingerprint);
+            self.observed_scene_revision = self.scene.document_revision();
+            self.observed_scene_render_fingerprint = self.scene.render_fingerprint();
             self.persist_attached_ledger();
             if let Some(window) = self.window.as_ref() {
                 window.request_redraw();
             }
         }
-        if self.attached_host.has_pending() {
+        if self.attached_batch.is_none() && self.attached_host.has_pending() {
             // Continue the queued packet on the next frame instead of
             // draining an unbounded backlog in this turn.
             if let Some(window) = self.window.as_ref() {

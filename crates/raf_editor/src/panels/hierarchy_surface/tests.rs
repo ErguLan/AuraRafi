@@ -157,13 +157,18 @@ fn hierarchy_chrome_does_not_introduce_project_type_tabs_or_painted_drag_slots()
     assert!(!serialized.contains("hierarchy.toolbar.accent"));
     assert!(!serialized.contains("hierarchy-drop-zone"));
 
-    for (id, key) in [("hierarchy", "app.scene"), ("lighting", "lighting.title")] {
+    for (id, key) in [
+        ("hierarchy", "app.scene"),
+        ("world", "workspace.world"),
+        ("interfaces", "ui.designer.title"),
+        ("project-settings", "app.project_settings_tab"),
+    ] {
         let tab = find_node(&surface.root, &format!("hierarchy.tab.{id}"))
             .expect("hierarchy tab should be retained");
         assert!(tab.interactive, "{id} must receive hover input");
         assert_eq!(tab.tooltip_key.as_deref(), Some(key));
     }
-    for removed in ["assets", "world", "bookmarks", "search"] {
+    for removed in ["assets", "lighting", "bookmarks", "search"] {
         assert!(
             find_node(&surface.root, &format!("hierarchy.tab.{removed}")).is_none(),
             "{removed} is no longer a hierarchy tab"
@@ -172,17 +177,22 @@ fn hierarchy_chrome_does_not_introduce_project_type_tabs_or_painted_drag_slots()
 }
 
 #[test]
-fn regular_hierarchy_tabs_keep_scene_and_lighting_labels_inside_the_panel() {
+fn regular_hierarchy_tabs_keep_scene_world_interfaces_and_settings_labels_inside_the_panel() {
     let row = tabs(StudioUiPalette::IndustrialDark, false, "hierarchy");
     let total_width: f32 = row.children.iter().map(|tab| tab.layout.basis[0]).sum();
 
-    assert_eq!(row.children.len(), 2);
+    assert_eq!(row.children.len(), 4);
     assert_eq!(
         row.children
             .iter()
             .map(|tab| tab.tooltip_key.as_deref())
             .collect::<Vec<_>>(),
-        vec![Some("app.scene"), Some("lighting.title")]
+        vec![
+            Some("app.scene"),
+            Some("workspace.world"),
+            Some("ui.designer.title"),
+            Some("app.project_settings_tab")
+        ]
     );
     assert!(row.children.iter().all(|tab| tab.text_key.is_some()));
     assert!(total_width + row.layout.padding.left + row.layout.padding.right <= 530.0);
@@ -190,12 +200,12 @@ fn regular_hierarchy_tabs_keep_scene_and_lighting_labels_inside_the_panel() {
 
 #[test]
 fn compact_tabs_keep_icons_and_drop_text_labels() {
-    let row = tabs(StudioUiPalette::IndustrialDark, true, "lighting");
-    assert_eq!(row.children.len(), 2);
+    let row = tabs(StudioUiPalette::IndustrialDark, true, "world");
+    assert_eq!(row.children.len(), 4);
     assert!(row.children.iter().all(|tab| tab.text_key.is_none()));
     assert_eq!(
         row.children[1].icon.as_ref().map(|icon| icon.id),
-        Some(UiIconId::Shaded)
+        Some(UiIconId::World)
     );
     assert!(row.children[1]
         .classes

@@ -12,6 +12,9 @@ use glam::Vec3;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
+const MAX_COLLISION_NODES: usize = 512;
+const MAX_COLLISION_PAIRS: usize = 512;
+
 /// Create a bounded semantic fingerprint for document-level change tracking.
 /// It intentionally uses UUIDs instead of flat slot IDs, skips deleted slots,
 /// and keeps only fields that matter to authoring, references and verification.
@@ -110,6 +113,9 @@ pub fn scene_diff(
     )
 }
 
+/// `include_hidden` defaults to false; true restores the prior collision scan,
+/// which included hidden nodes. `collider_only` uses explicit collider data and
+/// `ignore_pairs` accepts two UUID/entity:<UUID> references per intentional pair.
 pub fn scene_verify(
     scene: &SceneGraph,
     args: &Value,
@@ -286,52 +292,101 @@ pub fn scene_verify(
         }
     }
     let check_collisions = bool_arg(args, "check_collisions", false);
+    let include_hidden = bool_arg(args, "include_hidden", false);
+    let collider_only = bool_arg(args, "collider_only", false);
+    let mut ignored_pairs = parse_ignored_pairs(scene, args, &mut failures);
+    let ignored_pair_keys = ignored_pairs
+        .iter()
+        .filter_map(|pair| {
+            if pair.valid {
+                Some(canonical_pair(pair.a_id?, pair.b_id?))
+            } else {
+                None
+            }
+        })
+        .collect::<HashSet<_>>();
+    let mut hidden_skipped = 0usize;
+    let mut collider_skipped = 0usize;
     let mut collisions_truncated = false;
-    let collisions = if check_collisions {
-        let renderable = scope_ids
-            .iter()
-            .copied()
-            .filter(|id| {
-                scene
-                    .get(*id)
-                    .is_some_and(|node| !node.is_folder && node.primitive != Primitive::Empty)
-            })
-            .take(512)
-            .collect::<Vec<_>>();
-        collisions_truncated = scope_ids
-            .iter()
-            .filter(|id| {
-                scene
-                    .get(**id)
-                    .is_some_and(|node| !node.is_folder && node.primitive != Primitive::Empty)
-            })
-            .count()
-            > renderable.len();
-        let mut collisions = Vec::new();
-        for (index, left) in renderable.iter().enumerate() {
-            let Some(left_bounds) = world_bounds(scene, *left) else {
+    let mut collisions = Vec::new();
+    if check_collisions {
+        let mut candidates = Vec::new();
+        for id in &scope_ids {
+            let Some(node) = scene.get(*id) else { continue };
+            if node.is_folder {
+                continue;
+            }
+            if collider_only {
+                if node.collider.collider_type == crate::scene::ColliderType::None {
+                    collider_skipped += 1;
+                    continue;
+                }
+            } else if node.primitive == Primitive::Empty {
+                continue;
+            }
+            if !include_hidden && !node.visible {
+                hidden_skipped += 1;
+                continue;
+            }
+            let bounds = if collider_only {
+                collider_world_bounds(scene, *id)
+            } else {
+                collision_geometry_bounds(scene, *id, include_hidden)
+            };
+            let Some(bounds) = bounds else {
+                if collider_only {
+                    collider_skipped += 1;
+                }
                 continue;
             };
-            for right in renderable.iter().skip(index + 1) {
+            candidates.push((*id, bounds));
+        }
+        if candidates.len() > MAX_COLLISION_NODES {
+            collisions_truncated = true;
+            candidates.truncate(MAX_COLLISION_NODES);
+        }
+        let candidate_ids = candidates
+            .iter()
+            .map(|(id, _)| *id)
+            .collect::<HashSet<_>>();
+        for pair in &mut ignored_pairs {
+            pair.in_scope = pair.valid
+                && pair
+                    .a_id
+                    .is_some_and(|id| candidate_ids.contains(&id))
+                && pair
+                    .b_id
+                    .is_some_and(|id| candidate_ids.contains(&id));
+        }
+        'pairs: for (index, (left, left_bounds)) in candidates.iter().enumerate() {
+            for (right, right_bounds) in candidates.iter().skip(index + 1) {
                 if is_ancestor(scene, *left, *right) || is_ancestor(scene, *right, *left) {
                     continue;
                 }
-                let Some(right_bounds) = world_bounds(scene, *right) else {
+                if !aabb_overlaps(*left_bounds, *right_bounds) {
                     continue;
-                };
-                if aabb_overlaps(left_bounds, right_bounds) {
-                    collisions.push(json!({
-                        "a": scene_item_reference(scene, *left),
-                        "b": scene_item_reference(scene, *right),
-                    }));
-                    if collisions.len() >= 512 {
-                        collisions_truncated = true;
-                        break;
-                    }
                 }
-            }
-            if collisions_truncated {
-                break;
+                let key = canonical_pair(*left, *right);
+                if ignored_pair_keys.contains(&key) {
+                    for pair in ignored_pairs.iter_mut().filter(|pair| {
+                        pair.valid
+                            && pair
+                                .a_id
+                                .zip(pair.b_id)
+                                .is_some_and(|(a, b)| canonical_pair(a, b) == key)
+                    }) {
+                        pair.collision_ignored = true;
+                    }
+                    continue;
+                }
+                if collisions.len() == MAX_COLLISION_PAIRS {
+                    collisions_truncated = true;
+                    break 'pairs;
+                }
+                collisions.push(json!({
+                    "a": scene_item_reference(scene, *left),
+                    "b": scene_item_reference(scene, *right),
+                }));
             }
         }
         if collisions.is_empty() {
@@ -342,10 +397,16 @@ pub fn scene_verify(
                 collisions.len()
             ));
         }
-        collisions
-    } else {
-        Vec::new()
-    };
+        if collisions_truncated {
+            checks.push(format!(
+                "Collision verification was truncated at {MAX_COLLISION_NODES} candidate nodes or {MAX_COLLISION_PAIRS} reported pairs."
+            ));
+        }
+    }
+    let ignored_pair_data = ignored_pairs
+        .iter()
+        .map(|pair| pair.to_value(scene))
+        .collect::<Vec<_>>();
     let status = if failures.is_empty() {
         "passed"
     } else {
@@ -370,6 +431,13 @@ pub fn scene_verify(
             "resolved_targets": resolved_targets.iter().filter_map(|id| scene_item_reference(scene, *id)).collect::<Vec<_>>(),
             "expected_names": expected_names,
             "collisions": collisions,
+            "include_hidden": include_hidden,
+            "collider_only": collider_only,
+            "ignored_pairs": ignored_pair_data,
+            "hidden_skipped": hidden_skipped,
+            "collider_skipped": collider_skipped,
+            "max_pairs": MAX_COLLISION_PAIRS,
+            "truncated": collisions_truncated,
             "collisions_truncated": collisions_truncated,
             "checks": checks,
             "failures": failures
@@ -383,9 +451,244 @@ pub fn scene_verify(
     if collisions_truncated {
         result
             .warnings
-            .push("Collision verification was capped at 512 pairs.".to_string());
+            .push(format!(
+                "Collision verification was capped at {MAX_COLLISION_NODES} candidate nodes or {MAX_COLLISION_PAIRS} pairs."
+            ));
     }
     result
+}
+
+#[derive(Debug)]
+struct IgnoredPair {
+    declared_a: Value,
+    declared_b: Value,
+    a_id: Option<SceneNodeId>,
+    b_id: Option<SceneNodeId>,
+    exists: bool,
+    valid: bool,
+    in_scope: bool,
+    collision_ignored: bool,
+}
+
+impl IgnoredPair {
+    fn invalid(declared_a: Value, declared_b: Value) -> Self {
+        Self {
+            declared_a,
+            declared_b,
+            a_id: None,
+            b_id: None,
+            exists: false,
+            valid: false,
+            in_scope: false,
+            collision_ignored: false,
+        }
+    }
+
+    fn to_value(&self, scene: &SceneGraph) -> Value {
+        json!({
+            "a": self.declared_a,
+            "b": self.declared_b,
+            "a_uuid": self.a_id.and_then(|id| scene.get(id).map(|node| node.uuid)),
+            "b_uuid": self.b_id.and_then(|id| scene.get(id).map(|node| node.uuid)),
+            "exists": self.exists,
+            "valid": self.valid,
+            "in_scope": self.in_scope,
+            "collision_ignored": self.collision_ignored,
+        })
+    }
+}
+
+fn parse_ignored_pairs(
+    scene: &SceneGraph,
+    args: &Value,
+    failures: &mut Vec<String>,
+) -> Vec<IgnoredPair> {
+    let Some(value) = args.get("ignore_pairs") else {
+        return Vec::new();
+    };
+    let Some(pairs) = value.as_array() else {
+        failures.push("ignore_pairs must be an array of two-entity pairs.".to_string());
+        return Vec::new();
+    };
+    let mut output = Vec::with_capacity(pairs.len());
+    for (index, pair) in pairs.iter().enumerate() {
+        let (a_value, b_value) = if let Some(pair) = pair.as_array() {
+            if pair.len() != 2 {
+                failures.push(format!(
+                    "ignore_pairs[{index}] must contain exactly two entity references."
+                ));
+                output.push(IgnoredPair::invalid(
+                    pair.first().cloned().unwrap_or(Value::Null),
+                    pair.get(1).cloned().unwrap_or(Value::Null),
+                ));
+                continue;
+            }
+            (pair.first(), pair.get(1))
+        } else if let Some(pair) = pair.as_object() {
+            (pair.get("a"), pair.get("b"))
+        } else {
+            (None, None)
+        };
+        let declared_a = a_value.cloned().unwrap_or(Value::Null);
+        let declared_b = b_value.cloned().unwrap_or(Value::Null);
+        let (Some(a), Some(b)) = (a_value.and_then(Value::as_str), b_value.and_then(Value::as_str))
+        else {
+            failures.push(format!(
+                "ignore_pairs[{index}] must contain string UUIDs or entity:<UUID> references as a and b."
+            ));
+            output.push(IgnoredPair::invalid(declared_a, declared_b));
+            continue;
+        };
+        let (Some(a_uuid), Some(b_uuid)) =
+            (stable_entity_uuid(a), stable_entity_uuid(b))
+        else {
+            failures.push(format!(
+                "ignore_pairs[{index}] must use UUIDs or entity:<UUID> references; names and ambiguous targets are not accepted."
+            ));
+            output.push(IgnoredPair::invalid(declared_a, declared_b));
+            continue;
+        };
+        let a_id = find_scene_uuid(scene, a_uuid);
+        let b_id = find_scene_uuid(scene, b_uuid);
+        let exists = a_id.is_some() && b_id.is_some();
+        let valid = exists && a_id != b_id;
+        if !exists {
+            failures.push(format!(
+                "ignore_pairs[{index}] refers to an entity that no longer exists: '{a}' and '{b}'."
+            ));
+        } else if !valid {
+            failures.push(format!(
+                "ignore_pairs[{index}] must identify two distinct entities."
+            ));
+        }
+        output.push(IgnoredPair {
+            declared_a,
+            declared_b,
+            a_id,
+            b_id,
+            exists,
+            valid,
+            in_scope: false,
+            collision_ignored: false,
+        });
+    }
+    output
+}
+
+fn stable_entity_uuid(reference: &str) -> Option<uuid::Uuid> {
+    let reference = reference.trim();
+    let raw_uuid = reference.strip_prefix("entity:").unwrap_or(reference);
+    uuid::Uuid::parse_str(raw_uuid).ok()
+}
+
+fn find_scene_uuid(scene: &SceneGraph, uuid: uuid::Uuid) -> Option<SceneNodeId> {
+    scene
+        .iter()
+        .find(|(id, node)| scene.is_valid_node(*id) && node.uuid == uuid)
+        .map(|(id, _)| id)
+}
+
+fn canonical_pair(a: SceneNodeId, b: SceneNodeId) -> (usize, usize) {
+    if a.0 <= b.0 {
+        (a.0, b.0)
+    } else {
+        (b.0, a.0)
+    }
+}
+
+fn collision_geometry_bounds(
+    scene: &SceneGraph,
+    root: SceneNodeId,
+    include_hidden: bool,
+) -> Option<(Vec3, Vec3)> {
+    if include_hidden {
+        return world_bounds(scene, root);
+    }
+    let mut pending = vec![root];
+    let mut visited = HashSet::new();
+    let mut bounds: Option<(Vec3, Vec3)> = None;
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        let Some(node) = scene.get(id) else { continue };
+        if node.visible {
+            if let Some((min, max)) = crate::scene::geometry::node_geometry_bounds(scene, id) {
+                bounds = Some(bounds.map_or((min, max), |(current_min, current_max)| {
+                    (current_min.min(min), current_max.max(max))
+                }));
+            }
+        }
+        pending.extend(node.children.iter().copied());
+    }
+    bounds
+}
+
+fn collider_world_bounds(scene: &SceneGraph, id: SceneNodeId) -> Option<(Vec3, Vec3)> {
+    let node = scene.get(id)?;
+    let collider = &node.collider;
+    let bounds = match collider.collider_type {
+        crate::scene::ColliderType::None => return None,
+        crate::scene::ColliderType::Aabb => (collider.aabb.min, collider.aabb.max),
+        crate::scene::ColliderType::ConvexHull => collider
+            .convex_hull
+            .as_ref()
+            .and_then(|hull| points_bounds(&hull.points))
+            .unwrap_or((collider.aabb.min, collider.aabb.max)),
+        crate::scene::ColliderType::MeshCollider => collider
+            .mesh_collider
+            .as_ref()
+            .and_then(|mesh| points_bounds(&mesh.vertices))
+            .unwrap_or((collider.aabb.min, collider.aabb.max)),
+    };
+    transformed_collider_bounds(bounds, collider.offset, scene.world_matrix(id))
+}
+
+fn points_bounds(points: &[Vec3]) -> Option<(Vec3, Vec3)> {
+    let (&first, rest) = points.split_first()?;
+    if !first.is_finite() {
+        return None;
+    }
+    let mut min = first;
+    let mut max = first;
+    for point in rest {
+        if !point.is_finite() {
+            return None;
+        }
+        min = min.min(*point);
+        max = max.max(*point);
+    }
+    Some((min, max))
+}
+
+fn transformed_collider_bounds(
+    bounds: (Vec3, Vec3),
+    offset: Vec3,
+    matrix: glam::Mat4,
+) -> Option<(Vec3, Vec3)> {
+    let (min, max) = bounds;
+    if !min.is_finite()
+        || !max.is_finite()
+        || !offset.is_finite()
+        || min.cmpgt(max).any()
+    {
+        return None;
+    }
+    let mut world_min = Vec3::splat(f32::INFINITY);
+    let mut world_max = Vec3::splat(f32::NEG_INFINITY);
+    for x in [min.x, max.x] {
+        for y in [min.y, max.y] {
+            for z in [min.z, max.z] {
+                let point = matrix.transform_point3(Vec3::new(x, y, z) + offset);
+                if !point.is_finite() {
+                    return None;
+                }
+                world_min = world_min.min(point);
+                world_max = world_max.max(point);
+            }
+        }
+    }
+    Some((world_min, world_max))
 }
 
 fn verify_expected_node_state(

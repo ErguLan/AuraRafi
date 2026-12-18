@@ -846,6 +846,13 @@ impl ViewportBridge {
         }
     }
 
+    pub fn set_particle_preview_override(
+        &mut self,
+        preview: Option<crate::particles::ParticlePreviewOverride>,
+    ) {
+        self.renderer.set_particle_preview_override(preview);
+    }
+
     pub fn render(
         &mut self,
         render_runtime: &mut RenderRuntime,

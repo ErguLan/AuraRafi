@@ -17,31 +17,11 @@ pub fn build(palette: StudioUiPalette, host: &InterfaceSurfaceHost, size: [f32; 
             fill: t.surface,
             ..UiStyle::transparent()
         })
-        .with_child(label("ui.designer.hierarchy.title", "app.hierarchy", t))
-        .with_child(
-            row("ui.designer.context")
-                .with_layout(UiLayout {
-                    flow: UiFlow::RowWrap,
-                    gap: 4.0,
-                    ..UiLayout::fit_content().fixed_width((size[0] - INSET * 2.0).max(1.0))
-                })
-                .with_child(button(
-                    "ui.designer.back",
-                    "ui.workspace.scene",
-                    "ui.designer.view:scene",
-                    Some(UiIconId::Cube),
-                    false,
-                    t,
-                ))
-                .with_child(button(
-                    "ui.designer.context.ui",
-                    "ui.designer.title",
-                    "ui.designer.open",
-                    Some(UiIconId::Frame),
-                    true,
-                    t,
-                )),
-        );
+        .with_child(crate::panels::hierarchy_surface::tabs(
+            palette,
+            size[0] < 300.0,
+            "interfaces",
+        ));
     let mut tree =
         UiNode::scroll_view("ui.designer.tree", UiScrollAxis::Vertical).with_layout(UiLayout {
             gap: 2.0,

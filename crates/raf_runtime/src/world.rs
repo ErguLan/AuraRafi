@@ -98,6 +98,28 @@ pub struct PhysicsDebugLoad {
 
 const MAX_DEBUG_LOADS: usize = 512;
 
+fn script_error_diagnostic(error: &str) -> (String, String, Option<String>) {
+    let Some((prefix, remainder)) = error.split_once(": ") else {
+        return ("runtime".into(), error.into(), None);
+    };
+    let is_script_source = prefix.ends_with(".rhai")
+        || prefix.ends_with(".wasm")
+        || prefix.starts_with("session:");
+    if !is_script_source {
+        return ("runtime".into(), error.into(), None);
+    }
+    if let Some((context, message)) = remainder.split_once(": ") {
+        if context.starts_with("owner ") || context.starts_with("session graph") {
+            return (
+                prefix.to_string(),
+                message.to_string(),
+                Some(context.to_string()),
+            );
+        }
+    }
+    (prefix.to_string(), error.to_string(), None)
+}
+
 impl RuntimeWorld {
     pub fn prepare(
         instance: Uuid,
@@ -768,6 +790,12 @@ impl RuntimeWorld {
             .map(|scripts| scripts.view.environment(self.scene.environment().clone()))
             .unwrap_or(self.scene.environment().clone())
     }
+    /// Publishes the current logical game viewport dimensions to Rhai scripts.
+    pub fn set_viewport_size(&mut self, width: u32, height: u32) {
+        if let Some(scripts) = &mut self.scripts {
+            scripts.view.set_viewport_size(width, height);
+        }
+    }
     /// Effective graphics quality for this instance, including local script overrides.
     pub fn presentation_quality(&self) -> RuntimeQuality {
         self.scripts
@@ -1140,18 +1168,16 @@ impl RuntimeWorld {
             }
         }
         for error in report.errors {
-            let source = error
-                .split_once(": ")
-                .filter(|(prefix, _)| {
-                    prefix.ends_with(".rhai")
-                        || prefix.ends_with(".wasm")
-                        || prefix.starts_with("session:")
-                })
-                .map(|(prefix, _)| prefix.to_string())
-                .unwrap_or_else(|| "runtime".to_string());
-            self.push_diagnostic(
-                RuntimeDiagnostic::error("runtime.script.error", source, error).at_ms(at_ms),
-            );
+            let (source, message, context) = script_error_diagnostic(&error);
+            // The headless report currently persists diagnostic source and
+            // message; include the hook context in the message so it is not
+            // lost by that projection.
+            let message = match context {
+                Some(context) => format!("{context}: {message}"),
+                None => message,
+            };
+            let diagnostic = RuntimeDiagnostic::error("runtime.script.error", source, message);
+            self.push_diagnostic(diagnostic.at_ms(at_ms));
         }
         if let Some(scripts) = &mut self.scripts {
             let audio = scripts.drain_audio();
@@ -1666,6 +1692,20 @@ fn on_update(dt) {
             Self(root)
         }
         fn world(&self, scene: SceneGraph) -> RuntimeWorld {
+            self.world_with_preferences(
+                scene,
+                RuntimePreferences {
+                    hot_reload: false,
+                    script_budget_ms: 100,
+                    ..Default::default()
+                },
+            )
+        }
+        fn world_with_preferences(
+            &self,
+            scene: SceneGraph,
+            preferences: RuntimePreferences,
+        ) -> RuntimeWorld {
             let settings = ProjectSettings {
                 enable_physics: false,
                 enable_audio: false,
@@ -1676,11 +1716,7 @@ fn on_update(dt) {
                 scene,
                 &self.0,
                 settings,
-                RuntimePreferences {
-                    hot_reload: false,
-                    script_budget_ms: 100,
-                    ..Default::default()
-                },
+                preferences,
                 Arc::new(AtomicBool::new(false)),
                 |_| {},
             )
@@ -1823,6 +1859,45 @@ fn on_fixed_update(dt) { let me = self_node(); me.set_property("should_not_run",
             .is_none());
         world.scene.remove_node(id);
         assert!(world.camera_pose().is_none());
+    }
+    #[test]
+    fn headless_script_budget_diagnostic_contains_source_hook_limit_and_cause() {
+        let fixture = Fixture::new("fn on_update(dt) { loop {} }");
+        let mut scene = SceneGraph::new();
+        let controller = scene.add_root_with_primitive("Controller", Primitive::Empty);
+        scene
+            .get_mut(controller)
+            .unwrap()
+            .scripts
+            .push("scripts/main.rhai".into());
+        let mut world = fixture.world_with_preferences(
+            scene,
+            RuntimePreferences {
+                hot_reload: false,
+                script_budget_ms: 1,
+                script_operation_limit: 1_000_000,
+                ..Default::default()
+            },
+        );
+        world.start();
+        world.advance_fixed(1, &InputSnapshot::default());
+
+        let diagnostic = world
+            .drain_diagnostic_events()
+            .into_iter()
+            .find(|entry| entry.code == "runtime.script.error")
+            .expect("script budget failure should be reported");
+        assert_eq!(diagnostic.source, "scripts/main.rhai");
+        assert!(diagnostic.message.contains("owner 0 / on_update"));
+        assert!(diagnostic.message.contains("limit: 1 ms"));
+        assert!(diagnostic.message.contains("wall-time budget"));
+        let headless_line = format!(
+            "{:?}: {}: {}",
+            diagnostic.severity, diagnostic.source, diagnostic.message
+        );
+        assert!(headless_line.contains("scripts/main.rhai"));
+        assert!(headless_line.contains("owner 0 / on_update"));
+        assert!(headless_line.contains("limit: 1 ms"));
     }
     #[test]
     fn scripted_camera_switch_follow_and_stop_leave_authoring_untouched() {

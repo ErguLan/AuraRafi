@@ -299,6 +299,56 @@ impl NodeHandle {
         collider.offset = Vec3::ZERO;
         Ok(())
     }
+
+    /// Turn an entity into a dynamic, gravity-driven pickup/push body with an
+    /// explicitly authored local AABB. Useful for gameplay props that have no
+    /// preconfigured collider or rigid-body component.
+    pub fn make_grabbable(
+        &self,
+        ctx: &mut ScriptContext<'_>,
+        half_extents: Vec3,
+        mass: f32,
+        damping: f32,
+    ) -> ScriptResult<()> {
+        ctx.check_budget()?;
+        if !half_extents.is_finite() || half_extents.min_element() <= 0.0 {
+            return Err(invalid("Pickup half-extents must be finite and positive"));
+        }
+        if !mass.is_finite() || mass <= 0.0 || !damping.is_finite() || damping < 0.0 {
+            return Err(invalid(
+                "Pickup body requires positive finite mass and nonnegative finite damping",
+            ));
+        }
+        let id = self.resolve(ctx)?;
+        let node = ctx
+            .scene
+            .get_mut(id)
+            .ok_or(ScriptError::InvalidHandle(self.raw()))?;
+        node.collider.collider_type = ColliderType::Aabb;
+        node.collider.aabb = Aabb {
+            min: -half_extents,
+            max: half_extents,
+        };
+        node.collider.offset = Vec3::ZERO;
+        let body = &mut node.rigid_body;
+        if body.body_type == RigidBodyType::Static {
+            body.velocity = Vec3::ZERO;
+            body.angular_velocity = Vec3::ZERO;
+            body.force = Vec3::ZERO;
+            body.torque = Vec3::ZERO;
+            body.impulse = Vec3::ZERO;
+            body.angular_impulse = Vec3::ZERO;
+        }
+        body.enabled = true;
+        body.body_type = RigidBodyType::Dynamic;
+        body.use_gravity = true;
+        body.is_trigger = false;
+        body.is_character = false;
+        body.mass = mass;
+        body.damping = damping;
+        Ok(())
+    }
+
     pub fn remove_collider(&self, ctx: &mut ScriptContext<'_>) -> ScriptResult<()> {
         let id = self.resolve(ctx)?;
         ctx.scene
@@ -317,4 +367,53 @@ fn accumulate(total: &mut Vec3, value: Vec3) -> ScriptResult<()> {
     }
     *total = next;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host_api::{AudioCommandQueue, InputSnapshot, ScriptEventQueue, TimeInfo};
+    use crate::view::RuntimeViewState;
+    use raf_core::scene::SceneGraph;
+
+    #[test]
+    fn make_grabbable_adds_explicit_aabb_and_dynamic_body() {
+        let mut scene = SceneGraph::new();
+        let id = scene.add_root("Package");
+        let mut view = RuntimeViewState::default();
+        let mut audio = AudioCommandQueue::default();
+        let mut events = ScriptEventQueue::default();
+        let input = InputSnapshot::default();
+        let mut ctx = ScriptContext {
+            scene: &mut scene,
+            view: &mut view,
+            input: &input,
+            audio: &mut audio,
+            events: &mut events,
+            time: TimeInfo::default(),
+            instance_id: 1,
+            owner: None,
+            behavior_source: None,
+            entity_limit: 16,
+            cancellation: None,
+            deadline: None,
+            navigation: None,
+        };
+        let handle = NodeHandle::scoped(id, &ctx);
+
+        handle
+            .make_grabbable(&mut ctx, Vec3::splat(0.2), 1.5, 0.1)
+            .unwrap();
+
+        let package = ctx.scene.get(id).unwrap();
+        assert_eq!(package.collider.collider_type, ColliderType::Aabb);
+        assert_eq!(package.collider.aabb.min, Vec3::splat(-0.2));
+        assert_eq!(package.collider.aabb.max, Vec3::splat(0.2));
+        assert!(package.rigid_body.enabled);
+        assert_eq!(package.rigid_body.body_type, RigidBodyType::Dynamic);
+        assert!(package.rigid_body.use_gravity);
+        assert!(!package.rigid_body.is_trigger);
+        assert_eq!(package.rigid_body.mass, 1.5);
+        assert_eq!(package.rigid_body.damping, 0.1);
+    }
 }

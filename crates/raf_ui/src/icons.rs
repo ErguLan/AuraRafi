@@ -179,7 +179,7 @@ mod tests {
         let keys: HashSet<&'static str> = UiIconId::ALL.iter().map(|id| id.key()).collect();
 
         assert_eq!(keys.len(), UiIconId::ALL.len(), "icon keys must be unique");
-        assert_eq!(UiIconId::ALL.len(), 68);
+        assert_eq!(UiIconId::ALL.len(), 85);
     }
 
     #[test]

@@ -236,6 +236,52 @@
         "references/technical-canvases-and-toolbars.md",
         "references/visual-scripting-and-nodes.md"
       ]
+    },
+    {
+      "id": "new-features",
+      "name": "NewFeatures",
+      "description": "Design and implement any new or changed AuraRafi feature end to end from a short request: asset vs instance, data/commands, assets catalog, render/backends, editor, runtime, scripting/agent, i18n, properties, quality, optimization and evidence under Agent.md rules.",
+      "path": ".ai/skills/new-features/SKILL.md",
+      "project_types": [
+        "game",
+        "electronics"
+      ],
+      "intents": [
+        "feature",
+        "design",
+        "implement",
+        "asset",
+        "component",
+        "system",
+        "change"
+      ],
+      "priority": 99,
+      "budget_tokens": 4800,
+      "triggers": [
+        "NewFeatures",
+        "new feature",
+        "nueva feature",
+        "nueva funcion",
+        "nueva función",
+        "agregar feature",
+        "crear feature",
+        "nuevo componente",
+        "nuevo asset",
+        "vincular con assets",
+        "nuevo sistema",
+        "feature"
+      ],
+      "tools": [
+        "raf capabilities",
+        "raf command",
+        "raf perf",
+        "raf benchmark"
+      ],
+      "requires": [
+        "Agent.md and task-area contracts"
+      ],
+      "conflicts": [],
+      "references": []
     }
   ]
 }

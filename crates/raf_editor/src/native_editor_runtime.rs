@@ -53,6 +53,8 @@ pub struct NativeEditorRuntime {
     pub(crate) ui_language: raf_core::Language,
     active_frame: Option<FramePermit>,
     cached_game_canvas: Option<CachedGameCanvas>,
+    /// Last editor particle draft override forwarded to the viewport bridge.
+    last_particle_preview_key: Option<(String, u64)>,
     canvas_renders: u64,
     canvas_cache_hits: u64,
     scene_rendered_this_frame: bool,
@@ -132,6 +134,7 @@ impl NativeEditorRuntime {
             ui_language: raf_core::Language::English,
             active_frame: None,
             cached_game_canvas: None,
+            last_particle_preview_key: None,
             canvas_renders: 0,
             canvas_cache_hits: 0,
             scene_rendered_this_frame: false,
@@ -702,6 +705,34 @@ impl NativeEditorRuntime {
         self.request_document_frame();
     }
 
+    /// Attaches or retargets a data-driven particle asset on an existing
+    /// entity. Uses the same snapshot history as hierarchy mutations.
+    pub fn attach_particle_system(
+        &mut self,
+        scene: &mut SceneGraph,
+        target: raf_core::scene::SceneNodeId,
+        asset: &str,
+    ) -> bool {
+        let before = scene.clone();
+        {
+            let Some(node) = scene.get_mut(target) else {
+                return false;
+            };
+            let mut component = node
+                .particle_system
+                .clone()
+                .unwrap_or_else(|| raf_core::scene::ParticleSystemComponent::new(asset));
+            component.asset = asset.to_string();
+            node.particle_system = Some(component);
+        }
+        let changed = self.history.record_if_changed(before, scene);
+        if changed {
+            self.game_viewport.selected = vec![target];
+            self.request_document_frame();
+        }
+        changed
+    }
+
     pub fn create_folder(&mut self, scene: &mut SceneGraph) {
         let before = scene.clone();
         let id = scene.add_root_folder(&format!("Folder {}", scene.len() + 1));
@@ -1128,7 +1159,7 @@ impl NativeEditorRuntime {
             }
         }
         self.layout_request = request;
-        self.layout = EditorFrameLayout::compute(request);
+        self.layout = EditorFrameLayout::compute(self.layout_request);
         self.cached_game_canvas = None;
         self.graphics.request_frame(FrameInvalidation::WINDOW);
     }
@@ -1233,7 +1264,14 @@ impl NativeEditorRuntime {
     }
 
     pub fn resize(&mut self, target_size: [u32; 2], scale_factor: f32) {
-        self.target_size = [target_size[0].max(1), target_size[1].max(1)];
+        if target_size.contains(&0) {
+            return;
+        }
+        if self.target_size == target_size && self.scale_factor == scale_factor.max(0.25) {
+            self.graphics.request_frame(FrameInvalidation::WINDOW);
+            return;
+        }
+        self.target_size = target_size;
         self.scale_factor = scale_factor.max(0.25);
         self.layout_request.logical_size = [
             self.target_size[0] as f32 / self.scale_factor,
@@ -1514,6 +1552,28 @@ impl NativeEditorRuntime {
         }
     }
 
+    /// Installs the editor draft snapshot without mutating the scene or file.
+    pub fn set_particle_preview_override(
+        &mut self,
+        preview: Option<raf_render::particles::ParticlePreviewOverride>,
+    ) {
+        let key = preview
+            .as_ref()
+            .map(|preview| (preview.asset_path.clone(), preview.revision));
+        if self.last_particle_preview_key == key {
+            return;
+        }
+        self.last_particle_preview_key = key;
+        self.game_viewport
+            .set_particle_preview_override(preview);
+        self.cached_game_canvas = None;
+        self.request_canvas_frame();
+    }
+
+    pub fn particle_preview_override_key(&self) -> Option<(String, u64)> {
+        self.last_particle_preview_key.clone()
+    }
+
     pub fn set_continuous_text_input(&mut self, active: bool) {
         self.graphics
             .set_continuous_frame_reason(FrameInvalidation::UI, active);
@@ -1718,6 +1778,17 @@ impl NativeEditorRuntime {
         frame_gpu_ms: f32,
         total_cpu_ms: f32,
     ) {
+        self.finish_composed_frame(presented_at_seconds, frame_cpu_ms, frame_gpu_ms, total_cpu_ms, None);
+    }
+
+    pub(crate) fn finish_composed_frame(
+        &mut self,
+        presented_at_seconds: f64,
+        frame_cpu_ms: f32,
+        frame_gpu_ms: f32,
+        total_cpu_ms: f32,
+        composed: Option<raf_render::api_graphic_basic::EditorCompositorMetrics>,
+    ) {
         let Some(permit) = self.active_frame.take() else {
             return;
         };
@@ -1790,6 +1861,7 @@ impl NativeEditorRuntime {
             total_cpu_ms,
             self.target_size,
             &self.graphics.snapshot(),
+            composed,
         );
     }
 

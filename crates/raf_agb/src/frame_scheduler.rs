@@ -599,7 +599,8 @@ impl FrameScheduler {
         // Event-driven idle time is not a rendered frame interval. Reset the
         // rolling presentation samples so opening a panel after being idle
         // does not keep showing stale FPS/P95 values from before the pause.
-        if previous_present_seconds > 0.0 && interval.is_finite() && interval > 0.5 {
+        let idle_gap = permit.requested_at_seconds - previous_present_seconds > 0.5;
+        if previous_present_seconds > 0.0 && interval.is_finite() && idle_gap {
             self.metrics.presented_fps = 0.0;
             self.metrics.frame_time_ms = 0.0;
             self.metrics.p95_frame_time_ms = 0.0;
@@ -613,21 +614,23 @@ impl FrameScheduler {
         if previous_present_seconds > 0.0
             && interval.is_finite()
             && interval > 0.0001
-            && interval <= 0.5
+            && !idle_gap
         {
-            let sample_fps = (1.0 / interval).clamp(0.0, 10_000.0) as f32;
             let frame_time_ms = (interval * 1000.0) as f32;
-            self.metrics.presented_fps = if self.metrics.presented_fps <= f32::EPSILON {
-                sample_fps
-            } else {
-                self.metrics.presented_fps * 0.85 + sample_fps * 0.15
-            };
             self.metrics.frame_time_ms = frame_time_ms;
             self.frame_intervals_ms[self.frame_interval_cursor] = frame_time_ms;
             self.frame_interval_cursor =
                 (self.frame_interval_cursor + 1) % self.frame_intervals_ms.len();
             self.frame_interval_len =
                 (self.frame_interval_len + 1).min(self.frame_intervals_ms.len());
+            // Count presentations per elapsed time. Averaging reciprocal
+            // intervals overweights near-simultaneous presents after a stall.
+            let count = self.frame_interval_len.min(16);
+            let capacity = self.frame_intervals_ms.len();
+            let elapsed_ms: f32 = (1..=count)
+                .map(|i| self.frame_intervals_ms[(self.frame_interval_cursor + capacity - i) % capacity])
+                .sum();
+            self.metrics.presented_fps = 1000.0 * count as f32 / elapsed_ms;
             if self.frame_interval_len >= 8 && permit.frame_index % 15 == 0 {
                 let mut samples = self.frame_intervals_ms;
                 let active = &mut samples[..self.frame_interval_len];
@@ -753,6 +756,17 @@ mod tests {
         scheduler.finish_frame(permit(0.032), 0.032, 0.0, 0.0, 0.0);
 
         assert!((scheduler.metrics().presented_fps - 62.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn presentation_rate_counts_bursts_and_slow_render_work() {
+        let mut scheduler = FrameScheduler::default();
+        for t in [1.0, 1.001, 1.040] {
+            scheduler.finish_frame(permit(t), t, 0.0, 0.0, 0.0);
+        }
+        assert!((scheduler.metrics().presented_fps - 50.0).abs() < 0.01);
+        scheduler.finish_frame(permit(1.041), 1.740, 0.0, 0.0, 0.0);
+        assert_eq!(scheduler.metrics().frame_time_ms, 700.0);
     }
 
     #[test]

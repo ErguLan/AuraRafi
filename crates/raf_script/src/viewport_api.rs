@@ -10,6 +10,11 @@ use raf_core::project::EditorViewMode;
 use crate::{ScriptContext, ScriptError, ScriptResult};
 
 impl ScriptContext<'_> {
+    /// Logical width and height of the active game viewport.
+    pub fn viewport_size(&self) -> [u32; 2] {
+        self.view.viewport_size
+    }
+
     pub fn viewport_view_mode(&self) -> ScriptResult<EditorViewMode> {
         self.view.editor_view.ok_or_else(|| {
             ScriptError::InvalidArgument(
@@ -73,6 +78,31 @@ mod tests {
                 Some(EditorViewMode::View2d)
             );
             assert_eq!(ctx.view.take_editor_view_request(), None);
+        });
+    }
+
+    #[test]
+    fn rhai_scripts_read_live_viewport_dimensions() {
+        let engine = crate::backends::rhai_backend::create_engine(100_000);
+        let script = crate::backends::rhai_backend::compile_source(
+            &engine,
+            "viewport.rhai",
+            "fn on_start() { let size = viewport_size(); log(size[0].to_string()); log(size[1].to_string()); }",
+        )
+        .unwrap();
+        let mut scene = SceneGraph::new();
+        context(&mut scene, |ctx| {
+            ctx.view.set_viewport_size(1280, 720);
+            let result = crate::backends::rhai_backend::call_on_start(&engine, &script, ctx);
+            assert!(result.success, "{:?}", result.errors);
+            assert_eq!(
+                result
+                    .logs
+                    .iter()
+                    .map(|entry| entry.message.as_str())
+                    .collect::<Vec<_>>(),
+                ["1280", "720"]
+            );
         });
     }
 }

@@ -328,6 +328,42 @@ impl TransactionLedger {
         &self.records
     }
 
+    /// Fork the revision clock for a single new command, without cloning
+    /// potentially large diffs. Replays must use the live ledger.
+    pub fn fork_new_command(&self, key: Option<&str>) -> Option<Self> {
+        if self.find_idempotency_key(key).is_some() {
+            return None;
+        }
+        Some(Self {
+            revision: self.revision,
+            ..Self::new()
+        })
+    }
+
+    /// Adopt only the prepared transaction. Other history and the document
+    /// fingerprint remain owned by the editor.
+    pub fn adopt_command(&mut self, mut prepared: Self, id: TransactionId) -> bool {
+        if prepared.records.len() != 1 {
+            return false;
+        }
+        let record = prepared.records.pop().unwrap();
+        if record.id != id
+            || record.revision_before != self.revision
+            || !record.changed
+            || self
+                .find_idempotency_key(record.idempotency_key.as_deref())
+                .is_some()
+        {
+            return false;
+        }
+        self.revision = record.revision_after;
+        self.records.push(record);
+        if self.records.len() > self.max_records {
+            self.records.remove(0);
+        }
+        true
+    }
+
     /// Aggregate retained semantic scene changes after a known revision.
     /// This is intentionally based on transaction evidence instead of a
     /// second scene-history store, so native Agent, CLI and MCP share one
@@ -450,6 +486,22 @@ impl TransactionLedger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prepared_command_preserves_history_and_rejects_stale_or_replayed_edits() {
+        let mut live = TransactionLedger::new();
+        live.record(TransactionId::new(), true, None, None);
+        let mut prepared = live.fork_new_command(Some("batch")).unwrap();
+        assert!(prepared.records().is_empty());
+        let id = TransactionId::new();
+        prepared.record_without_undo(id, true, None, Some("batch".into()));
+        let stale = prepared.clone();
+        assert!(live.adopt_command(prepared, id));
+        assert_eq!(live.revision(), 2);
+        assert!(live.fork_new_command(Some("batch")).is_none());
+        assert!(!live.adopt_command(stale, id));
+        assert_eq!(live.records().len(), 2);
+    }
 
     #[test]
     fn ledger_revisions_only_advance_for_changes() {

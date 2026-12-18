@@ -479,6 +479,19 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
             schema(vec![("file", json!({"type":"string"}))], &["file"], false),
         ),
         mcp_tool(
+            "raf_script_api_catalog",
+            "Read the registered Rhai gameplay API catalog. Filter by query, domain or host (play or script.run); this does not require a project or scene.",
+            schema(
+                vec![
+                    ("query", json!({"type":"string","description":"Case-insensitive substring matched against API names, signatures, domains, summaries and examples."})),
+                    ("domain", json!({"type":"string","description":"Exact API domain such as navigation, crowd, inventory, grab, ui or scene."})),
+                    ("host", json!({"type":"string","enum":["play","script.run"],"description":"Keep only APIs available in the selected host."})),
+                ],
+                &[],
+                false,
+            ),
+        ),
+        mcp_tool(
             "raf_script_run",
             "Run one script on a cloned scene without starting Play. Optional entity keeps that entity as the behavior owner and preserves its typed parameters. Optional ticks and keys exercise update, fixed-update, bounded physics and late-update with synthetic input. The editor document is never mutated.",
             schema(
@@ -577,6 +590,16 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
                         "additionalProperties": false
                     })),
                     ("check_collisions", json!({"type":"boolean"})),
+                    ("include_hidden", json!({"type":"boolean","description":"Include hidden entities in verification."})),
+                    ("collider_only", json!({"type":"boolean","description":"Use collider bounds rather than renderable bounds for collision checks."})),
+                    ("ignore_pairs", json!({
+                        "type":"array",
+                        "description":"Pairs of entity UUIDs (or entity:<UUID> references) to ignore during collision checks. Names are not accepted.",
+                        "items":{"anyOf":[
+                            {"type":"array","items":{"type":"string"},"minItems":2,"maxItems":2},
+                            {"type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"}},"required":["a","b"],"additionalProperties":false}
+                        ]}
+                    })),
                     ("strict", json!({"type":"boolean"})),
                 ],
                 &[],
@@ -848,6 +871,23 @@ fn scene_update_properties() -> Vec<(&'static str, Value)> {
         *name != "name" && *name != "kind" && *name != "primitive" && *name != "parent"
     });
     properties.insert(0, ("target", json!({"type":"string","minLength":1})));
+    properties.push((
+        "surface",
+        json!({
+            "type":["object","null"],
+            "description":"Surface component. Existing style fields include texture, opacity, tiling, unlit and double_sided.",
+            "properties":{
+                "texture":{"type":["string","null"]},
+                "opacity":{"type":"number","minimum":0,"maximum":1},
+                "tiling":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","exclusiveMinimum":0}},
+                "unlit":{"type":"boolean"},
+                "double_sided":{"type":"boolean"},
+                "alpha_mode":{"type":"string","enum":["opaque","mask","blend"]},
+                "alpha_cutoff":{"type":"number","minimum":0,"maximum":1}
+            },
+            "additionalProperties":false
+        }),
+    ));
     properties.push(("animation", json!({"type":["object","null"],"description":"Replace the transform rig with layers and tracks, or remove it with null."})));
     properties.push(("animation_clip", json!({"type":"object","description":"Append an embedded GLB clip. Specify asset, clip index and bindings from GLB node indices to child-name paths."})));
     properties.push(("animation_asset", json!({"type":["string","null"],"description":"Link a project-relative .animation.json asset, or unlink with null."})));
@@ -1073,7 +1113,7 @@ pub(super) fn mcp_tool(name: &str, description: &str, input_schema: Value) -> Va
     ]
     .iter()
     .any(|suffix| name.contains(suffix))
-        || name == "raf_mesh_select";
+        || matches!(name, "raf_mesh_select" | "raf_script_api_catalog");
     let destructive = [
         "_delete", "_revert", "_undo", "_commit", "_repair", "_close", "_cancel",
     ]
@@ -1114,4 +1154,64 @@ pub(super) fn mcp_tool(name: &str, description: &str, input_schema: Value) -> Va
             "openWorldHint": matches!(name,"raf_model_generate_external"|"raf_model_import_source")
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mcp_semantic_tools, scene_update_properties};
+    use serde_json::Value;
+
+    fn tool<'a>(tools: &'a [Value], name: &str) -> &'a Value {
+        tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("missing MCP tool {name}"))
+    }
+
+    #[test]
+    fn script_api_catalog_is_a_read_only_filtered_tool() {
+        let tools = mcp_semantic_tools();
+        let catalog = tool(&tools, "raf_script_api_catalog");
+        let properties = &catalog["inputSchema"]["properties"];
+        assert!(properties["query"].is_object());
+        assert!(properties["domain"].is_object());
+        assert_eq!(
+            properties["host"]["enum"],
+            serde_json::json!(["play", "script.run"])
+        );
+        assert_eq!(catalog["annotations"]["readOnlyHint"], true);
+    }
+
+    #[test]
+    fn scene_verify_exposes_requested_collision_filters() {
+        let tools = mcp_semantic_tools();
+        let verify = tool(&tools, "raf_scene_verify");
+        let properties = &verify["inputSchema"]["properties"];
+        for field in ["include_hidden", "collider_only", "ignore_pairs"] {
+            assert!(properties[field].is_object(), "missing {field}");
+        }
+        assert_eq!(
+            properties["ignore_pairs"]["items"]["anyOf"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn scene_update_schema_includes_surface_alpha_controls() {
+        let properties = scene_update_properties();
+        let surface = properties
+            .iter()
+            .find(|(name, _)| *name == "surface")
+            .map(|(_, schema)| schema)
+            .expect("surface schema");
+        assert_eq!(
+            surface["properties"]["alpha_mode"]["enum"],
+            serde_json::json!(["opaque", "mask", "blend"])
+        );
+        assert_eq!(surface["properties"]["alpha_cutoff"]["minimum"], 0);
+        assert_eq!(surface["properties"]["alpha_cutoff"]["maximum"], 1);
+    }
 }

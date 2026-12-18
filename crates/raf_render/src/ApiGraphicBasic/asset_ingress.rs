@@ -21,7 +21,7 @@
 //! and the same residency/frame budgets. Only the origin of the request and
 //! the queue that carries it differ.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -324,6 +324,7 @@ pub struct TextureIngressEntry {
     thumbnail: Option<Arc<CpuTexture>>,
     bytes: u64,
     last_used: u64,
+    recency: u64,
 }
 
 impl TextureIngressEntry {
@@ -368,7 +369,8 @@ pub struct TextureIngress {
     /// Canonical path -> per-dimension variants. Path-keyed storage lets a
     /// cached lookup borrow `&Path` instead of allocating a temporary key.
     entries: HashMap<PathBuf, Vec<TextureIngressSlot>>,
-    lru: VecDeque<TextureIngressKey>,
+    // Only eviction scans the bounded table. Hits never walk or shift a queue.
+    access_clock: u64,
     resolutions: HashMap<PathBuf, Arc<Path>>,
     rejected_paths: HashMap<PathBuf, u64>,
     canonical_root: Option<(PathBuf, Arc<Path>)>,
@@ -404,7 +406,7 @@ impl TextureIngress {
     pub fn new(budget_bytes: u64) -> Self {
         Self {
             entries: HashMap::new(),
-            lru: VecDeque::new(),
+            access_clock: 0,
             resolutions: HashMap::new(),
             rejected_paths: HashMap::new(),
             canonical_root: None,
@@ -548,7 +550,7 @@ impl TextureIngress {
         }
 
         let texture = Arc::new(CpuTexture {
-            data: decoded.rgba8,
+            data: decoded.rgba8.into(),
             width: decoded.width,
             height: decoded.height,
             source: canonical.to_path_buf(),
@@ -676,7 +678,7 @@ impl TextureIngress {
             return Arc::clone(texture);
         }
         let texture = Arc::new(CpuTexture {
-            data: placeholder_pixels(),
+            data: placeholder_pixels().into(),
             width: TEXTURE_PLACEHOLDER_SIDE,
             height: TEXTURE_PLACEHOLDER_SIDE,
             source: PathBuf::from(TEXTURE_PLACEHOLDER_SOURCE),
@@ -719,7 +721,7 @@ impl TextureIngress {
             return Err(self.reject(path, frame, RESIDENCY_BUDGET_REJECTION));
         }
         let texture = Arc::new(CpuTexture {
-            data: decoded.rgba8,
+            data: decoded.rgba8.into(),
             width: decoded.width,
             height: decoded.height,
             source: canonical.to_path_buf(),
@@ -998,7 +1000,7 @@ impl TextureIngress {
             }
         }
         let texture = Arc::new(CpuTexture {
-            data: decoded.rgba8,
+            data: decoded.rgba8.into(),
             width: decoded.width,
             height: decoded.height,
             source: canonical.to_path_buf(),
@@ -1078,7 +1080,7 @@ impl TextureIngress {
     /// packet identity does not change on a project or quality reset.
     pub fn clear(&mut self) {
         self.entries.clear();
-        self.lru.clear();
+        self.access_clock = 0;
         self.resolutions.clear();
         self.rejected_paths.clear();
         self.pending_prefetch.clear();
@@ -1152,46 +1154,19 @@ impl TextureIngress {
         max_dimension: u32,
         frame: u64,
     ) -> ResidentLookup {
-        let mut first_use = false;
-        let mut outcome = ResidentLookup::Missing;
-        if let Some(slots) = self.entries.get_mut(canonical) {
-            if let Some(slot) = slots
-                .iter_mut()
-                .find(|slot| slot.max_dimension == max_dimension)
-            {
-                let entry = &mut slot.entry;
-                first_use = entry.last_used != frame;
-                if first_use {
-                    // Residency hits touch the LRU but never consume the
-                    // per-frame decode budget. The old accounting rejected
-                    // already-decoded textures whenever a scene used more than
-                    // half of the resident budget, which hid textures and
-                    // caused decode/evict thrash on camera movement.
-                    entry.last_used = frame;
-                }
-                outcome = ResidentLookup::Hit(Arc::clone(&entry.texture));
-            }
+        let Some(slot) = self.entries.get_mut(canonical).and_then(|slots| {
+            slots.iter_mut().find(|slot| slot.max_dimension == max_dimension)
+        }) else {
+            return ResidentLookup::Missing;
+        };
+        let entry = &mut slot.entry;
+        if entry.last_used != frame {
+            self.access_clock = self.access_clock.wrapping_add(1);
+            entry.last_used = frame;
+            entry.recency = self.access_clock;
         }
-
-        if matches!(&outcome, ResidentLookup::Hit(_)) {
-            self.metrics.hits = self.metrics.hits.saturating_add(1);
-            if first_use {
-                self.touch_lru(canonical, max_dimension);
-            }
-        }
-        outcome
-    }
-
-    fn touch_lru(&mut self, canonical: &Path, max_dimension: u32) {
-        let position = self
-            .lru
-            .iter()
-            .position(|key| key.max_dimension == max_dimension && key.path.as_path() == canonical);
-        if let Some(position) = position {
-            if let Some(key) = self.lru.remove(position) {
-                self.lru.push_back(key);
-            }
-        }
+        self.metrics.hits = self.metrics.hits.saturating_add(1);
+        ResidentLookup::Hit(Arc::clone(&entry.texture))
     }
 
     fn canonical_asset_root(&mut self, asset_root: &Path) -> Result<Arc<Path>, String> {
@@ -1240,6 +1215,7 @@ impl TextureIngress {
         frame: u64,
     ) {
         self.remove_resident_slot(canonical.as_ref(), max_dimension);
+        self.access_clock = self.access_clock.wrapping_add(1);
         self.entries
             .entry(canonical.to_path_buf())
             .or_default()
@@ -1250,17 +1226,11 @@ impl TextureIngress {
                     thumbnail: None,
                     bytes,
                     last_used: frame,
+                    recency: self.access_clock,
                 },
             });
         self.entry_count = self.entry_count.saturating_add(1);
         self.resident_bytes = self.resident_bytes.saturating_add(bytes);
-        self.lru.retain(|key| {
-            !(key.max_dimension == max_dimension && key.path.as_path() == canonical.as_ref())
-        });
-        self.lru.push_back(TextureIngressKey {
-            path: canonical.to_path_buf(),
-            max_dimension,
-        });
         self.evict_to_budget();
     }
 
@@ -1298,7 +1268,6 @@ impl TextureIngress {
             self.entry_count = self.entry_count.saturating_sub(1);
         }
         self.resident_bytes = self.resident_bytes.saturating_sub(removed_bytes);
-        self.lru.retain(|key| key.path.as_path() != canonical);
         removed_bytes
     }
 
@@ -1306,10 +1275,12 @@ impl TextureIngress {
         while self.resident_bytes > self.budget_bytes
             || self.entry_count > MAX_RESIDENT_TEXTURE_ENTRIES
         {
-            let Some(key) = self.lru.pop_front() else {
-                break;
-            };
-            if self.remove_resident_slot(key.path.as_path(), key.max_dimension) {
+            let victim = self.entries.iter()
+                .flat_map(|(path, slots)| slots.iter().map(move |slot| (path, slot)))
+                .min_by_key(|(_, slot)| slot.entry.recency)
+                .map(|(path, slot)| (path.clone(), slot.max_dimension));
+            let Some((path, dimension)) = victim else { break };
+            if self.remove_resident_slot(&path, dimension) {
                 self.metrics.evictions = self.metrics.evictions.saturating_add(1);
             }
         }
@@ -1617,6 +1588,46 @@ mod tests {
         }
         assert_eq!(ingress.metrics().entries, 3);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn store_streams_one_hundred_pages_with_bounded_residency() {
+        let root = temporary_root("store");
+        let paths = (0..100u8)
+            .map(|i| write_texture(&root, &format!("{i}.png"), 64, 64, [i, 80, 160, 255]))
+            .collect::<Vec<_>>();
+        let bytes = 64 * 64 * 4;
+        let mut ingress = TextureIngress::new(100 * bytes);
+        ingress.set_frame_budget(2 * bytes);
+        let limits = TextureDecodeLimits::default();
+        let started = std::time::Instant::now();
+        for frame in 1.. {
+            ingress.poll_prefetch(frame);
+            let mut ready = 0;
+            for (i, path) in paths.iter().enumerate() {
+                match ingress.lookup_or_request(path, &root, limits, frame) {
+                    TextureLookup::Resident(page) => {
+                        assert_eq!(page.data[0], i as u8);
+                        ready += 1;
+                    }
+                    TextureLookup::Pending => {}
+                    TextureLookup::Rejected(error) => panic!("{error}"),
+                }
+            }
+            assert!(ingress.visible_pending() <= MAX_VISIBLE_IN_FLIGHT);
+            assert!(ingress.metrics().resident_bytes <= 100 * bytes);
+            if ready == paths.len() {
+                break;
+            }
+            assert!(started.elapsed().as_secs() < 15, "stalled at {ready} pages");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(ingress.metrics().misses, 100);
+        assert_eq!(ingress.metrics().evictions, 0);
+        assert_eq!(ingress.visible_pending(), 0);
+        drop(ingress);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

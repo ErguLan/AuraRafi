@@ -212,6 +212,12 @@ impl NativeGameWorkbench {
             self.toolbar_state.building_menu_open = false;
             self.inspector_view.dropdown = None;
             self.inspector_view.color_picker = false;
+            if self.inspector_add_component_open {
+                self.inspector_add_component_open = false;
+            }
+            if self.inline_palette_is_open() {
+                self.inline_palette_close();
+            }
             if self.agent_panel.borrow_mut().has_open_menu() {
                 self.agent_panel.borrow_mut().close_menus();
             }
@@ -231,6 +237,20 @@ impl NativeGameWorkbench {
     ) {
         let snapshot = native_input.snapshot();
         if snapshot.button_pressed(raf_core::PointerButton::Primary) {
+            // A fast press+release can arrive in one frame. If that click opened
+            // the palette (rail/World "+"), the same frame's press edge predates
+            // the open and must not immediately dismiss it as an outside click.
+            let palette_opened_this_frame = actions.iter().any(|action| {
+                matches!(
+                    &action.action,
+                    UiAction::Command { name }
+                        if name == "inline-palette.open.world"
+                            || name == "inline-palette.open.rail"
+                )
+            });
+            if !palette_opened_this_frame {
+                self.dismiss_inline_palette_if_outside(native_input);
+            }
             if self.agent_panel.borrow_mut().has_open_menu()
                 && !actions.iter().any(|action| {
                     action.target_id.starts_with("agent.model")
@@ -338,6 +358,25 @@ impl NativeGameWorkbench {
                 if !inside_inspector_popup {
                     self.inspector_view.dropdown = None;
                     self.inspector_view.color_picker = false;
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
+            }
+            if let Some(open_color) = self
+                .particle_editor
+                .as_ref()
+                .and_then(|host| host.open_color().map(str::to_string))
+            {
+                let inside_particle_color = hovered.as_deref().is_some_and(|id| {
+                    id.starts_with(&format!("particle_editor.field.{open_color}"))
+                        || id.starts_with("particle_editor.field.")
+                });
+                if !inside_particle_color {
+                    if let Some(host) = self.particle_editor.as_mut() {
+                        let _ = host.apply_command(
+                            &format!("particle_editor.color.close:{open_color}"),
+                            None,
+                        );
+                    }
                     self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                 }
             }

@@ -763,6 +763,19 @@ impl PlayerSession {
                         world.services_mut().progress = previous.services().progress.clone();
                     }
                 }
+                let physical = host.size();
+                let scale = host.scale_factor();
+                let logical = [
+                    (physical[0] as f32 / scale).max(1.0) as u32,
+                    (physical[1] as f32 / scale).max(1.0) as u32,
+                ];
+                let shell_top = if host.is_headless() || self.shell_compact {
+                    0.0
+                } else {
+                    RUNTIME_SHELL_HEIGHT
+                };
+                world
+                    .set_viewport_size(logical[0], (logical[1] as f32 - shell_top).max(1.0) as u32);
                 // Bounded on_start runs against the candidate before committing it.
                 // No disk requests are polled until the candidate becomes the live world.
                 world.start();
@@ -1519,6 +1532,12 @@ impl PlayerSession {
             (logical[1] as f32 - shell_top).max(1.0),
         );
         environment.viewport_size = [game_rect.width, game_rect.height];
+        if let Some(world) = &mut self.world {
+            world.set_viewport_size(
+                game_rect.width.round().max(1.0) as u32,
+                game_rect.height.round().max(1.0) as u32,
+            );
+        }
         if let Some((world, root)) = self.world.as_mut().zip(self.root.as_ref()) {
             let ui_sync_started = Instant::now();
             self.game_ui

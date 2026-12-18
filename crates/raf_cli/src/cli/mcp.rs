@@ -2,6 +2,9 @@
 
 mod schemas;
 
+#[path = "../../../raf_script/src/api_catalog.rs"]
+mod script_api_catalog;
+
 use self::schemas::{budget_schema, mcp_semantic_tools, mcp_tool, schema};
 use crate::attached::AttachedClient;
 use crate::cli::commands::engine::HeadlessEngine;
@@ -672,6 +675,39 @@ fn handle_mcp_tool_call<H: McpCommandHost>(
             }),
         ));
     }
+    if name == "raf_script_api_catalog" {
+        for key in ["query", "domain", "host"] {
+            if arguments.get(key).is_some_and(|value| !value.is_string()) {
+                return Some(jsonrpc_error(
+                    id,
+                    -32602,
+                    format!("{key} must be a string when provided."),
+                ));
+            }
+        }
+        let catalog = script_api_catalog::search(
+            arguments.get("query").and_then(Value::as_str),
+            arguments.get("domain").and_then(Value::as_str),
+            arguments.get("host").and_then(Value::as_str),
+        );
+        let summary = format!(
+            "{} Rhai API entries matched.",
+            catalog["count"].as_u64().unwrap_or_default()
+        );
+        let details = serde_json::to_string_pretty(&catalog)
+            .unwrap_or_else(|_| catalog.to_string());
+        return Some(jsonrpc_result(
+            id,
+            json!({
+                "isError": false,
+                "content": [
+                    {"type": "text", "text": summary},
+                    {"type": "text", "text": details}
+                ],
+                "structuredContent": catalog
+            }),
+        ));
+    }
     let confirm = arguments
         .get("confirm")
         .and_then(Value::as_bool)
@@ -974,6 +1010,7 @@ pub(super) fn mcp_tool_command(name: &str) -> Option<&'static str> {
         "raf_script_attach" => Some("script.attach"),
         "raf_script_validate" => Some("script.validate"),
         "raf_script_run" => Some("script.run"),
+        "raf_script_api_catalog" => Some("script.api.catalog"),
         "raf_behavior_attach" => Some("behavior.attach"),
         "raf_particles_generate" => Some("particles.generate"),
         "raf_particles_update" => Some("particles.update"),
@@ -1472,10 +1509,25 @@ fn headless_mcp_tool_supported(name: &str) -> bool {
             | "raf_assets_recommend"
             | "raf_asset_inspect"
             | "raf_scripts_search"
+            | "raf_script_api_catalog"
             | "raf_project_health"
             | "raf_diagnostics"
             | "raf_benchmark_list"
             | "raf_benchmark_compare"
             | "raf_command"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{headless_mcp_tool_supported, mcp_tool_command};
+
+    #[test]
+    fn script_api_catalog_is_mapped_and_available_without_attachment() {
+        assert_eq!(
+            mcp_tool_command("raf_script_api_catalog"),
+            Some("script.api.catalog")
+        );
+        assert!(headless_mcp_tool_supported("raf_script_api_catalog"));
+    }
 }
