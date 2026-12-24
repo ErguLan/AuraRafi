@@ -15,7 +15,7 @@ pub mod product;
 mod workload;
 
 pub use device::{
-    local_shadow_atlas_bytes, AdapterInfo, Backend, Device, Error, Frame, FrameMetrics, FramePlan,
+    local_shadow_atlas_bytes, AdapterInfo, Backend, Device, Error, Frame, FrameMetrics, FramePlan, ScreenLighting,
     LocalShadowFrame, Output, RasterUniforms, Result, ShadowFrame, LOCAL_SHADOW_ATLAS_SIDE,
     LOCAL_SHADOW_MAX_LIGHTS, LOCAL_SHADOW_PCF_TAPS, LOCAL_SHADOW_RECORD_VECS,
     LOCAL_SHADOW_TILE_GRID, LOCAL_SHADOW_TILE_SIDE, LOCAL_SHADOW_VECS_PER_LIGHT,
@@ -26,8 +26,15 @@ pub use workload::{
 
 pub const SHADER: &str = include_str!("shaders/draw.wgsl");
 pub const SHADOW_SHADER: &str = include_str!("shaders/shadow.wgsl");
-pub const SCENE_FILTER_SHADER: &str = include_str!("shaders/scene_filter.wgsl");
-pub const TONEMAP_SHADER: &str = include_str!("shaders/tonemap.wgsl");
+pub const SCENE_FILTER_SHADER: &str = concat!(
+    include_str!("shaders/scene_filter.wgsl"),
+    include_str!("shaders/edge_resolve.wgsl"),
+);
+pub const TONEMAP_SHADER: &str = concat!(
+    include_str!("shaders/tonemap.wgsl"),
+    "fn temporal_resolve(c: vec4<f32>, pos: vec4<f32>) -> vec4<f32> { return c; }\n",
+    include_str!("shaders/edge_resolve.wgsl"),
+);
 
 /// Parses and validates every WGSL module the executors compile.
 ///

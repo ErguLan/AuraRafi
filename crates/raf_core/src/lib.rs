@@ -15,7 +15,9 @@ pub mod agent_contract;
 pub mod agent_task;
 pub mod ai;
 pub mod capabilities;
+pub mod collab;
 pub mod command;
+pub mod command_budget;
 pub mod command_protocol;
 pub mod config;
 pub mod ecs;
@@ -26,6 +28,8 @@ pub mod hot_reload;
 pub mod i18n;
 pub mod input;
 pub mod ipc;
+pub mod mind;
+pub mod motion;
 pub mod performance;
 pub mod project;
 pub mod project_store;
@@ -63,8 +67,9 @@ pub use ipc::{
 };
 pub use project::{Project, ProjectType};
 pub use scene::{
-    NodeColor, ParticlePlayback, ParticlePreviewSettings, ParticleQuality, ParticleRuntimeSettings,
-    ParticleSystemComponent, Primitive, SceneGraph, SceneNode, SceneNodeId, WorldTransformCache,
+    BillboardAsset, BillboardComponent, NodeColor, ParticlePlayback, ParticlePreviewSettings,
+    ParticleQuality, ParticleRuntimeSettings, ParticleSystemComponent, Primitive, SceneGraph,
+    SceneNode, SceneNodeId, WorldTransformCache,
 };
 pub use transaction::{
     ArtifactRef, ExecutionBudget, Revision, TransactionId, TransactionLedger, TransactionRecord,

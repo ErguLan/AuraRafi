@@ -9,6 +9,7 @@
 use crate::application::PlayerLaunch;
 use crate::session::{PlayerSession, PlayerSource};
 use raf_core::config::RenderExecutionPolicy;
+use raf_core::session::SessionPresentation;
 use raf_core::{InputKey, InputModifiers, InputSnapshot, PointerButton};
 use raf_render::api_graphic_basic::capabilities::GraphicsMemoryBudget;
 use raf_render::api_graphic_basic::device::capture_scene_frame_cpu;
@@ -86,9 +87,17 @@ pub fn run(launch: PlayerLaunch, options: HeadlessOptions) -> Result<(), String>
     // The world's fixed step must match the injected delta, otherwise the
     // accumulator would drift from the requested deterministic cadence.
     manifest.project_settings.runtime.fixed_hz = fixed_hz;
+    manifest.project_settings = manifest
+        .presentation
+        .project_settings(&manifest.project_settings);
     let settings = launch.settings.clone();
     let config = crate::graphics::window_config(settings.render_execution_policy, size);
-    if settings.render_execution_policy == RenderExecutionPolicy::CpuOnly {
+    // UI-only captures must compose retained RafUI, which the CPU scene path
+    // intentionally omits. Route them through the AGB headless host even when
+    // the project policy is CpuOnly.
+    if settings.render_execution_policy == RenderExecutionPolicy::CpuOnly
+        && manifest.presentation != SessionPresentation::UiOnly
+    {
         return run_cpu_headless(manifest, settings, options, input_script, size, fixed_hz);
     }
 
@@ -423,6 +432,7 @@ struct ResolvedScriptFrame {
     modifiers: InputModifiers,
     mouse_delta: [f32; 2],
     wheel: [f32; 2],
+    pointer: Option<[f32; 2]>,
 }
 
 /// Scripted input source. Missing files mean empty input.
@@ -487,6 +497,12 @@ impl HeadlessInputScript {
                 (target.mouse_delta[1] + entry.mouse_dy).clamp(-1_000_000.0, 1_000_000.0);
             target.wheel[0] = (target.wheel[0] + entry.wheel[0]).clamp(-1_000_000.0, 1_000_000.0);
             target.wheel[1] = (target.wheel[1] + entry.wheel[1]).clamp(-1_000_000.0, 1_000_000.0);
+            if entry.pointer_x.is_some() || entry.pointer_y.is_some() {
+                target.pointer = match (entry.pointer_x, entry.pointer_y) {
+                    (Some(x), Some(y)) if x.is_finite() && y.is_finite() => Some([x, y]),
+                    _ => None,
+                };
+            }
         }
         Ok(script)
     }
@@ -510,12 +526,14 @@ impl HeadlessInputScript {
         let mut modifiers = InputModifiers::default();
         let mut mouse_delta = [0.0_f32; 2];
         let mut wheel = [0.0_f32; 2];
+        let mut pointer = None;
         if let Some(source) = self.frames.get(&frame) {
             state.scratch_keys.extend_from_slice(&source.keys);
             state.scratch_buttons.extend_from_slice(&source.buttons);
             modifiers = source.modifiers;
             mouse_delta = source.mouse_delta;
             wheel = source.wheel;
+            pointer = source.pointer;
         }
 
         out.keys_down.clear();
@@ -524,7 +542,8 @@ impl HeadlessInputScript {
         out.pointer_buttons_down.clear();
         out.pointer_pressed_buttons.clear();
         out.pointer_released_buttons.clear();
-        out.pointer_position = None;
+        out.pointer_position =
+            pointer.filter(|pair| pair[0].is_finite() && pair[1].is_finite());
         out.pointer_delta = mouse_delta;
         out.relative_pointer_delta = mouse_delta;
         out.scroll_delta = wheel;
@@ -592,6 +611,10 @@ struct ScriptFrame {
     buttons: Vec<u32>,
     #[serde(default)]
     wheel: [f32; 2],
+    #[serde(default)]
+    pointer_x: Option<f32>,
+    #[serde(default)]
+    pointer_y: Option<f32>,
 }
 
 fn validate_frames(frames: u32) -> Result<u32, String> {
@@ -807,4 +830,47 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
         hash = hash.wrapping_mul(PRIME);
     }
     hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scripted_pointer_is_optional_and_requires_finite_axes() {
+        let legacy: ScriptFrame = serde_json::from_str(r#"{"frame":0,"keys":["w"]}"#).unwrap();
+        assert_eq!(legacy.pointer_x, None);
+        assert_eq!(legacy.pointer_y, None);
+
+        let parsed: ScriptFrame =
+            serde_json::from_str(r#"{"frame":0,"pointer_x":12.5,"pointer_y":40.0}"#).unwrap();
+        let mut frames = BTreeMap::new();
+        frames.insert(
+            0,
+            ResolvedScriptFrame {
+                pointer: Some([parsed.pointer_x.unwrap(), parsed.pointer_y.unwrap()]),
+                ..ResolvedScriptFrame::default()
+            },
+        );
+        frames.insert(
+            1,
+            ResolvedScriptFrame {
+                pointer: Some([f32::NAN, 10.0]),
+                ..ResolvedScriptFrame::default()
+            },
+        );
+        frames.insert(2, ResolvedScriptFrame::default());
+        let script = HeadlessInputScript {
+            frames,
+            unknown_keys: Vec::new(),
+        };
+        let mut state = FrameInputState::default();
+        let mut snapshot = InputSnapshot::default();
+        script.fill_snapshot(0, 1.0 / 60.0, &mut state, &mut snapshot);
+        assert_eq!(snapshot.pointer_position, Some([12.5, 40.0]));
+        script.fill_snapshot(1, 1.0 / 60.0, &mut state, &mut snapshot);
+        assert_eq!(snapshot.pointer_position, None);
+        script.fill_snapshot(2, 1.0 / 60.0, &mut state, &mut snapshot);
+        assert_eq!(snapshot.pointer_position, None);
+    }
 }

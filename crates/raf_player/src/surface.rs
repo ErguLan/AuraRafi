@@ -1748,3 +1748,130 @@ mod tests {
         }
     }
 }
+
+/// Binds a live value to a text slot without overriding authored copy.
+fn interaction_bind(card: &mut raf_ui::UiNode, id: &str, default: &str, content: String) {
+    if let Some(node) = card.find_mut(id) {
+        // Explicit text in Interfaces overrides the live placeholder.
+        if node.text_key.as_deref() == Some(default) && node.text_value.is_none() {
+            node.text_key = None;
+            node.text_value = Some(content);
+        }
+    }
+}
+
+pub(crate) fn interaction_panel(
+    surface: &mut UiSurface,
+    template: &UiNode,
+    prompt: &raf_runtime::world::InteractionPrompt,
+    size: [u32; 2],
+    lang: Language,
+) {
+    // Projects authored before the frameless focus HUD keep their old card
+    // node; fall back to the current preset so the runtime always has the new
+    // focus/action/target slots to bind.
+    let mut card = if template.find("interaction.target").is_some() {
+        template.clone()
+    } else {
+        raf_ui::prompt::preset()
+    };
+    if let Some(anchor) = card.layout.anchored.as_mut() {
+        anchor.size[0] = anchor.size[0].min((size[0] as f32 - anchor.offset[0].abs() - 4.).max(1.));
+        for node in &mut card.children {
+            if let Some(rect) = node.layout.rect.as_mut() {
+                rect.width = rect.width.min((anchor.size[0] - rect.x - 6.).max(1.));
+            }
+        }
+    }
+    let action_label = |raw: &str| -> String {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "toggle" => t("starter.toggle", lang),
+            _ => raw.trim().to_string(),
+        }
+    };
+    let listing = prompt.mode == raf_runtime::world::InteractionMode::All;
+    let hint = if !prompt.close {
+        t("starter.closer", lang)
+    } else if prompt.focused {
+        t(if prompt.auto { "starter.press" } else { "starter.focused" }, lang)
+            .replace("{key}", &prompt.key)
+    } else if listing {
+        t("starter.hint_list", lang)
+    } else if prompt
+        .binding
+        .split(',')
+        .any(|part| part.trim() == "mouse:1")
+    {
+        t("starter.focus_hint", lang)
+    } else if prompt
+        .binding
+        .split(',')
+        .any(|part| part.trim() == "pad:1")
+    {
+        t("starter.focus_pad_hint", lang)
+    } else {
+        t("starter.focus_custom", lang).replace("{key}", &prompt.binding.to_uppercase())
+    };
+    interaction_bind(&mut card, "interaction.hint", "starter.focus_hint", hint);
+    interaction_bind(
+        &mut card,
+        "interaction.target.name",
+        "starter.target_preview",
+        prompt.name.to_uppercase(),
+    );
+    // The focus mode lists the actions of the focused target once the player
+    // is close enough. The listing mode lists every reachable target.
+    let show_actions = listing || (prompt.close && (prompt.focused || prompt.auto));
+    let defaults = [
+        ("starter.action1_preview", "starter.key_preview"),
+        ("starter.action2_preview", "starter.key2_preview"),
+        ("starter.action3_preview", "starter.key3_preview"),
+    ];
+    let mut visible_rows = 0usize;
+    for (index, (label_default, key_default)) in defaults.into_iter().enumerate() {
+        let row_id = format!("interaction.action.{index}");
+        let row = prompt.rows.get(index);
+        let visible = show_actions && row.is_some();
+        if let Some(node) = card.find_mut(&row_id) {
+            node.hidden = !visible;
+        }
+        let Some(row) = row else { continue };
+        visible_rows += 1;
+        let label = action_label(&row.label).to_uppercase();
+        let key = row
+            .keys
+            .first()
+            .map(|key| key.to_uppercase())
+            .unwrap_or_default();
+        interaction_bind(&mut card, &format!("{row_id}.label"), label_default, label);
+        interaction_bind(&mut card, &format!("{row_id}.key"), key_default, key);
+        // A duplicated action key is disambiguated with a second glyph.
+        let compound = row.keys.len() > 1;
+        if let Some(node) = card.find_mut(&format!("{row_id}.plus")) {
+            node.hidden = !compound;
+        }
+        if let Some(node) = card.find_mut(&format!("{row_id}.extra")) {
+            node.hidden = !compound;
+        }
+        if compound {
+            interaction_bind(
+                &mut card,
+                &format!("{row_id}.plus"),
+                "starter.key_separator",
+                t("starter.key_separator", lang),
+            );
+            interaction_bind(
+                &mut card,
+                &format!("{row_id}.extra"),
+                "starter.key3_preview",
+                row.keys[1].to_uppercase(),
+            );
+        }
+    }
+    // The HUD only occupies the rows it actually shows, so the invisible
+    // frame never blocks the world behind it.
+    if let Some(anchor) = card.layout.anchored.as_mut() {
+        anchor.size[1] = 66. + visible_rows as f32 * 21.;
+    }
+    surface.root.children.push(card);
+}

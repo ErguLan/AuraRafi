@@ -16,6 +16,7 @@ const SHADER: &str = concat!(
 
 pub(super) struct ShadowPass {
     pub side: u32,
+    pub tiles: u32,
     pub depth_key: Option<u64>,
     gpu: Rc<Gpu>,
     image: Image,
@@ -28,6 +29,7 @@ pub(super) struct ShadowPass {
     pub set: vk::DescriptorSet,
     pub layout: vk::PipelineLayout,
     caster: vk::Pipeline,
+    near_caster: vk::Pipeline,
     pub scene: vk::Pipeline,
     scene_two_sided: vk::Pipeline,
     scene_transparent: vk::Pipeline,
@@ -35,14 +37,21 @@ pub(super) struct ShadowPass {
 }
 
 impl ShadowPass {
-    pub fn new(gpu: &Rc<Gpu>, pipelines: &Pipelines, side: u32, hdr: bool) -> Result<Self> {
+    pub fn new(
+        gpu: &Rc<Gpu>,
+        pipelines: &Pipelines,
+        side: u32,
+        hdr: bool,
+        tiles: u32,
+    ) -> Result<Self> {
         let mut shadow = Self {
             side,
+            tiles,
             depth_key: None,
             gpu: Rc::clone(gpu),
             image: Image::new(
                 gpu,
-                [side; 2],
+                [side * tiles, side],
                 DEPTH_FORMAT,
                 vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | vk::ImageUsageFlags::SAMPLED,
                 vk::ImageAspectFlags::DEPTH,
@@ -60,6 +69,7 @@ impl ShadowPass {
             set: vk::DescriptorSet::null(),
             layout: vk::PipelineLayout::null(),
             caster: vk::Pipeline::null(),
+            near_caster: vk::Pipeline::null(),
             scene: vk::Pipeline::null(),
             scene_two_sided: vk::Pipeline::null(),
             scene_transparent: vk::Pipeline::null(),
@@ -72,7 +82,7 @@ impl ShadowPass {
                 &vk::FramebufferCreateInfo::default()
                     .render_pass(shadow.pass)
                     .attachments(&[shadow.image.view])
-                    .width(side)
+                    .width(side * tiles)
                     .height(side)
                     .layers(1),
                 None,
@@ -82,24 +92,30 @@ impl ShadowPass {
         shadow.create_bindings(pipelines)?;
         let (module, info) = super::super::shaders::parse(SHADER)?;
         let shader = |entry, stage| Shader::new(gpu, &module, &info, entry, stage);
-        shadow.caster = pipelines.create_for(
-            &shader("shadow_depth", naga::ShaderStage::Vertex)?,
-            c"shadow_depth",
-            Some((
-                &shader("shadow_caster", naga::ShaderStage::Fragment)?,
-                c"shadow_caster",
-            )),
-            RasterTarget {
-                pass: shadow.pass,
-                layout: shadow.layout,
-                color: false,
-                depth_test: true,
-                depth_write: true,
-                vertex_stream: true,
-                blend: false,
-                cull: vk::CullModeFlags::NONE,
-            },
-        )?;
+        let caster = |entry, name| {
+            pipelines.create_for(
+                &shader(entry, naga::ShaderStage::Vertex)?,
+                name,
+                Some((
+                    &shader("shadow_caster", naga::ShaderStage::Fragment)?,
+                    c"shadow_caster",
+                )),
+                RasterTarget {
+                    pass: shadow.pass,
+                    layout: shadow.layout,
+                    color: false,
+                    depth_test: true,
+                    depth_write: true,
+                    vertex_stream: true,
+                    blend: false,
+                    cull: vk::CullModeFlags::NONE,
+                },
+            )
+        };
+        shadow.caster = caster("shadow_depth", c"shadow_depth")?;
+        if tiles == 2 {
+            shadow.near_caster = caster("near_shadow_depth", c"near_shadow_depth")?;
+        }
         let scene_vertex = shader("shadow_scene", naga::ShaderStage::Vertex)?;
         let scene_pixel = shader(
             if hdr {
@@ -286,7 +302,7 @@ impl ShadowPass {
     ) -> u32 {
         let device = &self.gpu.device;
         let rect = vk::Rect2D::default().extent(vk::Extent2D {
-            width: self.side,
+            width: self.side * self.tiles,
             height: self.side,
         });
         let viewport = vk::Viewport {
@@ -313,33 +329,57 @@ impl ShadowPass {
                     .clear_values(&clear),
                 vk::SubpassContents::INLINE,
             );
-            device.cmd_set_viewport(cmd, 0, &[viewport]);
-            device.cmd_set_scissor(cmd, 0, &[rect]);
-            device.cmd_bind_pipeline(cmd, bind, self.caster);
-            device.cmd_bind_descriptor_sets(cmd, bind, self.layout, 1, &[self.set], &[]);
-            bind_geometry(device, cmd, resident);
-            let mut texture = None;
-            let batches = if authored {
-                &resident.shadow_batches
-            } else {
-                &resident.batches
-            };
-            for batch in batches.iter().filter(|batch| batch.mode == DrawMode::Scene) {
-                if texture != Some(batch.texture_group) {
-                    texture = Some(batch.texture_group);
-                    let set = (batch.texture_group as usize)
-                        .min(resident.descriptors.sets.len().saturating_sub(1));
-                    device.cmd_bind_descriptor_sets(
-                        cmd,
-                        bind,
-                        self.layout,
-                        0,
-                        &[resident.descriptors.sets[set]],
-                        &[],
-                    );
+            for tile in 0..self.tiles {
+                let left = tile * self.side;
+                let viewport = vk::Viewport {
+                    x: left as f32,
+                    ..viewport
+                };
+                let rect = vk::Rect2D::default()
+                    .offset(vk::Offset2D {
+                        x: left as i32,
+                        y: 0,
+                    })
+                    .extent(vk::Extent2D {
+                        width: self.side,
+                        height: self.side,
+                    });
+                device.cmd_set_viewport(cmd, 0, &[viewport]);
+                device.cmd_set_scissor(cmd, 0, &[rect]);
+                device.cmd_bind_pipeline(
+                    cmd,
+                    bind,
+                    if tile == 0 {
+                        self.caster
+                    } else {
+                        self.near_caster
+                    },
+                );
+                device.cmd_bind_descriptor_sets(cmd, bind, self.layout, 1, &[self.set], &[]);
+                bind_geometry(device, cmd, resident);
+                let mut texture = None;
+                let batches = if authored {
+                    &resident.shadow_batches
+                } else {
+                    &resident.batches
+                };
+                for batch in batches.iter().filter(|batch| batch.mode == DrawMode::Scene) {
+                    if texture != Some(batch.texture_group) {
+                        texture = Some(batch.texture_group);
+                        let set = (batch.texture_group as usize)
+                            .min(resident.descriptors.sets.len().saturating_sub(1));
+                        device.cmd_bind_descriptor_sets(
+                            cmd,
+                            bind,
+                            self.layout,
+                            0,
+                            &[resident.descriptors.sets[set]],
+                            &[],
+                        );
+                    }
+                    draw_batch(device, cmd, batch);
+                    draws += 1;
                 }
-                draw_batch(device, cmd, batch);
-                draws += 1;
             }
             device.cmd_end_render_pass(cmd);
         }
@@ -397,6 +437,7 @@ impl Drop for ShadowPass {
         let device = &self.gpu.device;
         unsafe {
             device.destroy_pipeline(self.caster, None);
+            device.destroy_pipeline(self.near_caster, None);
             device.destroy_pipeline(self.scene, None);
             device.destroy_pipeline(self.scene_two_sided, None);
             device.destroy_pipeline(self.scene_transparent, None);

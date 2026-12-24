@@ -64,6 +64,7 @@ impl NativeEditorApplication {
         // Winit can miss a Focused event after a restore/alt-tab. Reconcile
         // against the window's real focus before pacing the next frame so the
         // editor does not stay stranded on the 5 FPS background ceiling.
+        let mut restored = None;
         if let (Some(window), Some(runtime)) = (self.window.as_ref(), self.runtime.as_mut()) {
             let focused = window.has_focus();
             if runtime.window_focused() != focused {
@@ -76,9 +77,12 @@ impl NativeEditorApplication {
             if runtime.window_suspended() != minimized {
                 runtime.set_suspended(minimized);
                 if !minimized {
-                    window.request_redraw();
+                    restored = Some((window.clone(), window.inner_size()));
                 }
             }
+        }
+        if let Some((window, size)) = restored {
+            self.sync_native_window_size(&window, size);
         }
         if let Some(view) = self.pending_lab_open.take() {
             self.open_agents(None);
@@ -198,8 +202,9 @@ impl NativeEditorApplication {
                 Some(&mut self.game_runtime),
                 self.workbench.as_mut(),
                 &mut self.scene,
-                self.electronics_editor.as_mut(),
+                &mut self.electronics_editor,
                 self.project.as_mut(),
+                &mut self.agents,
                 &project_assets,
                 catalog_pending,
                 catalog_error.as_deref(),
@@ -224,6 +229,13 @@ impl NativeEditorApplication {
             if let Some(window) = self.window.as_ref() {
                 window.request_redraw();
             }
+        }
+        if let Some(switch) = attached_result.session_switch.as_ref() {
+            // The attached command reloaded the live document. The editor
+            // chrome still holds surfaces of the previous session.
+            tracing::debug!(session = %switch.session_name, "attached session switch applied");
+            self.electronics_frame_key = None;
+            self.pending_document_saved = true;
         }
         if self.attached_batch.is_none() && self.attached_host.has_pending() {
             // Continue the queued packet on the next frame instead of
@@ -269,6 +281,7 @@ impl NativeEditorApplication {
         if let Some(command) = self.pending_project_command.take() {
             self.apply_project_setting_command_intent(command);
         }
+        self.poll_game_save();
         self.maybe_auto_save();
         if let Some(section) = self.pending_settings_open.take() {
             self.open_settings(section);
@@ -312,11 +325,17 @@ impl NativeEditorApplication {
             event_loop.exit();
             return;
         }
+        let save_poll_deadline = (self.game_save.is_some() || self.game_save_requested.is_some())
+            .then(|| Instant::now() + Duration::from_millis(40));
+        let next_deadline = match (self.auto_save_deadline(), save_poll_deadline) {
+            (Some(auto), Some(poll)) => Some(auto.min(poll)),
+            (auto, poll) => auto.or(poll),
+        };
         if let Some(runtime) = self.runtime.as_ref() {
-            let auto_save_deadline = self.auto_save_deadline();
+            let auto_save_deadline = next_deadline;
             match runtime.seconds_until_next_frame(self.elapsed_seconds()) {
                 Some(delay) if delay <= f64::EPSILON => {
-                    event_loop.set_control_flow(ControlFlow::Wait);
+                    event_loop.set_control_flow(next_deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
                     if let Some(window) = self.window.as_ref() {
                         window.request_redraw();
                     }

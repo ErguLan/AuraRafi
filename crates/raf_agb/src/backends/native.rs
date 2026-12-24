@@ -32,6 +32,17 @@ pub enum NativeRequest {
     Exact(NativeApi),
 }
 
+impl NativeRequest {
+    /// Select one native API for this process, including device recovery.
+    pub fn from_environment() -> Result<Self> {
+        match std::env::var("RAF_GRAPHICS_BACKEND") {
+            Ok(value) => value.trim().to_ascii_lowercase().parse(),
+            Err(std::env::VarError::NotPresent) => Ok(Self::Auto),
+            Err(_) => Err(Error::Invalid("invalid RAF_GRAPHICS_BACKEND")),
+        }
+    }
+}
+
 impl FromStr for NativeRequest {
     type Err = Error;
 
@@ -113,6 +124,14 @@ macro_rules! native_executors {
 
             fn shadow_bytes(&self) -> u64 {
                 match &self.0 { $($(#[$cfg])* Executor::$api(backend) => backend.shadow_bytes(),)+ }
+            }
+
+            fn supports_near_cascade(&self) -> bool {
+                match &self.0 { $($(#[$cfg])* Executor::$api(backend) => backend.supports_near_cascade(),)+ }
+            }
+
+            fn supports_temporal(&self) -> bool {
+                match &self.0 { $($(#[$cfg])* Executor::$api(backend) => backend.supports_temporal(),)+ }
             }
 
             fn supports_scene_filter(&self) -> bool {

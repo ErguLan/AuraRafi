@@ -260,7 +260,7 @@ fn agent_model_picker_row(
                     .with_width_mode(UiSizeMode::Fill)
                     .padding_xy(10.0, 4.0),
             )
-            .with_text_value(config.provider.display_name())
+            .with_text_value(config.provider.localized_name(language))
             .with_text_overflow(UiTextOverflow::Ellipsis)
             .with_text_style(UiTextStyle::button(tokens.text_muted)),
         );
@@ -428,11 +428,11 @@ fn ai_provider_card(
                 .with_text_value(if provider == settings.default_ai_provider {
                     format!(
                         "{} · {}",
-                        provider.display_name(),
+                        provider.localized_name(settings.language),
                         t("settings.ai_agent_preferred", settings.language)
                     )
                 } else {
-                    provider.display_name().to_string()
+                    provider.localized_name(settings.language)
                 })
                 .with_text_style(UiTextStyle::panel_title(tokens.text))
                 .with_layout(UiLayout::fit_content()),
@@ -526,6 +526,7 @@ fn provider_status_key(
             | AiProvider::OpenRouter
             | AiProvider::OpenCode
             | AiProvider::OpenCodeGo
+            | AiProvider::CommandCode
             | AiProvider::Puerto
     ) {
         return "settings.ai_provider_status_unsupported";
@@ -1076,6 +1077,7 @@ pub(crate) fn provider_id(provider: AiProvider) -> &'static str {
         AiProvider::OpenAI => "openai",
         AiProvider::OpenCode => "opencode",
         AiProvider::OpenCodeGo => "opencode_go",
+        AiProvider::CommandCode => "commandcode",
         AiProvider::GenAI => "genai",
         AiProvider::Claude => "claude",
     }

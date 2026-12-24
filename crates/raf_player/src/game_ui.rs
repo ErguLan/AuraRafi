@@ -46,6 +46,9 @@ pub struct GameUiPresenter {
     quad: Option<Arc<BasicMesh>>,
     cpu_renderer: Option<UiSurfaceCpuRenderer>,
     retired_owners: Vec<InputOwner>,
+    /// UI-only presentations expose screen-space UI and hide camera/world
+    /// mounts that would require a 3D scene or camera.
+    screen_only: bool,
 }
 pub struct GameUiInput {
     pub actions: Vec<(String, UiDispatchedAction)>,
@@ -53,6 +56,9 @@ pub struct GameUiInput {
     pub keyboard: bool,
 }
 impl GameUiPresenter {
+    pub fn set_screen_only(&mut self, screen_only: bool) {
+        self.screen_only = screen_only;
+    }
     pub fn clear(&mut self) {
         self.instances.clear();
         self.cpu_renderer = None;
@@ -194,6 +200,7 @@ impl GameUiPresenter {
                 .as_ref()
                 .and_then(|camera| mount_transform(world, &item.mount, camera, item.entity));
             item.visible = item.mount.visible
+                && (!self.screen_only || matches!(item.mount.kind, UiPresentationKind::Screen))
                 && match item.mount.kind {
                     UiPresentationKind::Screen => true,
                     UiPresentationKind::CameraOverlay => camera_matches(world, item.entity),

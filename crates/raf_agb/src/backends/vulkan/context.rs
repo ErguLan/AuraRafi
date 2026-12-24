@@ -8,7 +8,7 @@ use crate::{AdapterInfo, Error, Result};
 use super::vk_error;
 
 pub(super) struct InstanceOwner {
-    raw: Instance,
+    pub(super) raw: Instance,
     _entry: Entry,
 }
 
@@ -62,6 +62,7 @@ pub(super) struct Gpu {
     pub family: u32,
     pub queue: vk::Queue,
     pub memory: vk::PhysicalDeviceMemoryProperties,
+    pub temporal: bool,
     pub timestamp_bits: u32,
     pub timestamp_period: f32,
 }
@@ -175,7 +176,11 @@ pub(super) fn open(
     } else {
         &[]
     };
+    let supported = unsafe { instance.raw.get_physical_device_features(physical) };
+    let temporal = supported.fragment_stores_and_atomics != 0;
+    let features = vk::PhysicalDeviceFeatures::default().fragment_stores_and_atomics(temporal);
     let info = vk::DeviceCreateInfo::default()
+        .enabled_features(&features)
         .queue_create_infos(&queues)
         .enabled_extension_names(extensions);
     let device = unsafe { instance.raw.create_device(physical, &info, None) }.map_err(vk_error)?;
@@ -202,6 +207,7 @@ pub(super) fn open(
             family,
             queue,
             memory,
+            temporal,
             timestamp_bits,
             timestamp_period: properties.limits.timestamp_period,
         }),
@@ -268,4 +274,111 @@ fn choose_adapter(
         }
     }
     best.ok_or_else(|| Error::Backend("no Vulkan 1.1 graphics adapter for this target".into()))
+}
+
+/// Offline queries use their own worker device. Never request these extensions
+/// while creating a window or the renderer on an entry-level adapter.
+pub(super) fn open_ray_query() -> Result<(Rc<Gpu>, u64)> {
+    let entry = unsafe { Entry::load() }.map_err(|e| Error::Backend(e.to_string()))?;
+    let app = vk::ApplicationInfo::default()
+        .application_name(c"AGB lighting")
+        .api_version(vk::API_VERSION_1_2);
+    let raw = unsafe {
+        entry.create_instance(
+            &vk::InstanceCreateInfo::default().application_info(&app),
+            None,
+        )
+    }
+    .map_err(vk_error)?;
+    let instance = Rc::new(InstanceOwner { raw, _entry: entry });
+    let api = &instance.raw;
+    let names = [
+        khr::acceleration_structure::NAME,
+        khr::ray_query::NAME,
+        khr::deferred_host_operations::NAME,
+    ];
+    for physical in unsafe { api.enumerate_physical_devices() }.map_err(vk_error)? {
+        if unsafe { api.get_physical_device_properties(physical) }.api_version < vk::API_VERSION_1_2
+        {
+            continue;
+        }
+        let extensions =
+            unsafe { api.enumerate_device_extension_properties(physical) }.map_err(vk_error)?;
+        if !names.iter().all(|name| {
+            extensions
+                .iter()
+                .any(|e| unsafe { CStr::from_ptr(e.extension_name.as_ptr()) } == *name)
+        }) {
+            continue;
+        }
+        let Some(family) = unsafe { api.get_physical_device_queue_family_properties(physical) }
+            .iter()
+            .position(|f| f.queue_flags.contains(vk::QueueFlags::COMPUTE))
+        else {
+            continue;
+        };
+        let family = family as u32;
+        let mut buffers = vk::PhysicalDeviceBufferDeviceAddressFeatures::default();
+        let mut accel = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default();
+        let mut queries = vk::PhysicalDeviceRayQueryFeaturesKHR::default();
+        unsafe {
+            api.get_physical_device_features2(
+                physical,
+                &mut vk::PhysicalDeviceFeatures2::default()
+                    .push_next(&mut buffers)
+                    .push_next(&mut accel)
+                    .push_next(&mut queries),
+            )
+        };
+        if buffers.buffer_device_address == 0
+            || accel.acceleration_structure == 0
+            || queries.ray_query == 0
+        {
+            continue;
+        }
+        let mut props = vk::PhysicalDeviceAccelerationStructurePropertiesKHR::default();
+        unsafe {
+            api.get_physical_device_properties2(
+                physical,
+                &mut vk::PhysicalDeviceProperties2::default().push_next(&mut props),
+            )
+        };
+        let alignment = u64::from(props.min_acceleration_structure_scratch_offset_alignment);
+        if !alignment.is_power_of_two() || props.max_primitive_count < 1_000_000 {
+            continue;
+        }
+        let queues = [vk::DeviceQueueCreateInfo::default()
+            .queue_family_index(family)
+            .queue_priorities(&[0.25])];
+        let ext = names.map(|name| name.as_ptr());
+        let mut buffers =
+            vk::PhysicalDeviceBufferDeviceAddressFeatures::default().buffer_device_address(true);
+        let mut accel = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default()
+            .acceleration_structure(true);
+        let mut queries = vk::PhysicalDeviceRayQueryFeaturesKHR::default().ray_query(true);
+        let info = vk::DeviceCreateInfo::default()
+            .queue_create_infos(&queues)
+            .enabled_extension_names(&ext)
+            .push_next(&mut buffers)
+            .push_next(&mut accel)
+            .push_next(&mut queries);
+        let device = unsafe { api.create_device(physical, &info, None) }.map_err(vk_error)?;
+        let queue = unsafe { device.get_device_queue(family, 0) };
+        let memory = unsafe { api.get_physical_device_memory_properties(physical) };
+        return Ok((
+            Rc::new(Gpu {
+                instance,
+                device,
+                physical,
+                family,
+                queue,
+                memory,
+                temporal: false,
+                timestamp_bits: 0,
+                timestamp_period: 0.,
+            }),
+            alignment,
+        ));
+    }
+    Err(Error::Unsupported("Vulkan hardware ray queries"))
 }

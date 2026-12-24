@@ -144,6 +144,10 @@ impl ParticleRenderer {
         };
         let forward = (camera.target - camera.position).normalize_or_zero();
 
+        let incident = commands.environment.as_ref().map(|env| {
+            env.ambient + env.sun * (0.5 - 0.5 * env.sun_direction.dot(forward))
+        }).unwrap_or(Vec3::ONE);
+        let basis = BillboardBasis { right, up, forward, incident, eye: camera.position, near: camera.near };
         let mut seen = Vec::new();
         let mut groups: HashMap<(Option<String>, u64), ParticleGroup> = HashMap::new();
         let preview = self.preview.clone();
@@ -231,7 +235,7 @@ impl ParticleRenderer {
             if update.stopped || !component.visible {
                 continue;
             }
-            self.collect_frame(&asset, component, &frame, camera, forward, &mut groups);
+            self.collect_frame(&asset, component, &frame, &basis, &mut groups);
         }
 
         self.nodes.retain(|uuid, _| seen.contains(uuid));
@@ -264,12 +268,14 @@ impl ParticleRenderer {
         asset: &ParticleSystemAsset,
         component: &ParticleSystemComponent,
         frame: &ParticleFrame,
-        camera: &Camera,
-        forward: Vec3,
+        basis: &BillboardBasis,
         groups: &mut HashMap<(Option<String>, u64), ParticleGroup>,
     ) {
         for sprite in &frame.sprites {
             let Some(emitter) = asset.emitters.get(sprite.emitter as usize) else {
+                continue;
+            };
+            let Some(instance) = billboard_instance(sprite, component, basis, emitter.lit, emitter.near_fade) else {
                 continue;
             };
             let texture = emitter.texture.clone();
@@ -281,9 +287,6 @@ impl ParticleRenderer {
                 instances: Vec::new(),
                 sort_depth: 0.0,
             });
-            let Some(instance) = billboard_instance(sprite, component, camera, forward) else {
-                continue;
-            };
             group.sort_depth = group.sort_depth.max(sprite.depth);
             group.instances.push(instance);
         }
@@ -431,11 +434,21 @@ fn particle_sprite_cap(
         .min(render_cap)
 }
 
+struct BillboardBasis {
+    right: Vec3,
+    up: Vec3,
+    forward: Vec3,
+    incident: Vec3,
+    eye: Vec3,
+    near: f32,
+}
+
 fn billboard_instance(
     sprite: &ParticleSprite,
     component: &ParticleSystemComponent,
-    camera: &Camera,
-    forward: Vec3,
+    basis: &BillboardBasis,
+    lit: bool,
+    near_fade: f32,
 ) -> Option<BasicMeshInstance> {
     let size = [sprite.size[0].abs(), sprite.size[1].abs()];
     if !size[0].is_finite() || !size[1].is_finite() || size[0] <= 1e-6 || size[1] <= 1e-6 {
@@ -445,9 +458,9 @@ fn billboard_instance(
     if !position.is_finite() {
         return None;
     }
-    let inv = camera.view_matrix().inverse();
-    let right = inv.x_axis.truncate().normalize_or_zero();
-    let up = inv.y_axis.truncate().normalize_or_zero();
+    let BillboardBasis { right, up, forward, incident, eye, near } = *basis;
+    let depth = (position - eye).dot(forward) - near;
+    if depth <= 0.0 { return None; }
     if right.length_squared() < 0.5 || up.length_squared() < 0.5 {
         return None;
     }
@@ -461,12 +474,22 @@ fn billboard_instance(
         Vec4::new(position.x, position.y, position.z, 1.0),
     );
     let tint = component.color_tint;
-    let color = [
+    let mut color = [
         ((sprite.color[0] as u16 * tint[0] as u16) / 255) as u8,
         ((sprite.color[1] as u16 * tint[1] as u16) / 255) as u8,
         ((sprite.color[2] as u16 * tint[2] as u16) / 255) as u8,
         ((sprite.color[3] as u16 * tint[3] as u16) / 255) as u8,
     ];
+    if near_fade > 0.0 {
+        let t = (depth / near_fade).clamp(0., 1.);
+        color[3] = (color[3] as f32 * t * t * (3. - 2. * t)).round() as u8;
+    }
+    if color[3] == 0 { return None; }
+    if lit {
+        for i in 0..3 {
+            color[i] = (color[i] as f32 * incident[i].max(0.0).sqrt()).round() as u8;
+        }
+    }
     Some(BasicMeshInstance { transform, color })
 }
 

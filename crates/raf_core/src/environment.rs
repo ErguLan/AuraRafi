@@ -100,6 +100,7 @@ pub struct SkySettings {
     pub intensity: f32,
     /// How long the horizon color stretches into the sky before the gradient.
     pub haze: f32,
+    pub cloud_cover: f32,
     pub stars_enabled: bool,
     pub stars_density: f32,
     pub stars_intensity: f32,
@@ -116,6 +117,7 @@ impl Default for SkySettings {
             ground_color: [90, 100, 115],
             intensity: 1.0,
             haze: 0.35,
+            cloud_cover: 0.,
             stars_enabled: false,
             stars_density: 0.35,
             stars_intensity: 2.0,
@@ -173,6 +175,22 @@ pub struct EnvironmentSettings {
     pub mode: EnvironmentMode,
     pub technology: LightingTechnology,
     pub exposure: f32,
+    pub filmic: bool,
+    pub edge_filter: bool,
+    pub temporal: bool,
+    pub auto_exposure: bool,
+    pub ssao: bool,
+    pub screen_gi: bool,
+    pub volumetric_fog: bool,
+    pub near_cascade: bool,
+    pub sky_reflections: bool,
+    pub thin_glass: bool,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub vibrance: f32,
+    pub warmth: f32,
+    pub bloom: f32,
+    pub lift: f32,
     pub sun: SunSettings,
     pub sky: SkySettings,
     pub ambient_color: [u8; 3],
@@ -189,6 +207,22 @@ impl Default for EnvironmentSettings {
             mode: EnvironmentMode::Neutral,
             technology: LightingTechnology::OptimizedCurrent,
             exposure: 1.0,
+            filmic: false,
+            edge_filter: false,
+            temporal: false,
+            auto_exposure: false,
+            ssao: false,
+            screen_gi: false,
+            volumetric_fog: false,
+            near_cascade: false,
+            sky_reflections: false,
+            thin_glass: false,
+            contrast: 1.0,
+            saturation: 1.0,
+            vibrance: 0.0,
+            warmth: 0.0,
+            bloom: 0.0,
+            lift: 0.0,
             sun: Default::default(),
             sky: Default::default(),
             ambient_color: [255; 3],
@@ -285,6 +319,116 @@ pub const ENVIRONMENT_PROPERTIES: &[EnvironmentProperty] = &[
         path: "technology",
         label: "lighting.technology",
         kind: Choice(&["optimized_current", "optimized_improved"]),
+    },
+    EnvironmentProperty {
+        path: "near_cascade",
+        label: "lighting.near_cascade",
+        kind: Bool,
+    },
+    EnvironmentProperty {
+        path: "auto_exposure",
+        label: "lighting.auto_exposure",
+        kind: Bool,
+    },
+    EnvironmentProperty {
+        path: "ssao",
+        label: "lighting.ssao",
+        kind: Bool,
+    },
+    EnvironmentProperty {
+        path: "screen_gi",
+        label: "lighting.screen_gi",
+        kind: Bool,
+    },
+    EnvironmentProperty {
+        path: "volumetric_fog",
+        label: "lighting.volumetric_fog",
+        kind: Bool,
+    },
+    EnvironmentProperty {
+        path: "temporal",
+        label: "lighting.temporal",
+        kind: Bool,
+    },
+    EnvironmentProperty {
+        path: "edge_filter",
+        label: "lighting.edge_filter",
+        kind: Bool,
+    },
+    EnvironmentProperty {
+        path: "thin_glass",
+        label: "lighting.thin_glass",
+        kind: Bool,
+    },
+    EnvironmentProperty {
+        path: "sky_reflections",
+        label: "lighting.sky_reflections",
+        kind: Bool,
+    },
+    EnvironmentProperty {
+        path: "filmic",
+        label: "lighting.filmic",
+        kind: Bool,
+    },
+    EnvironmentProperty {
+        path: "contrast",
+        label: "lighting.contrast",
+        kind: Number {
+            min: 0.5,
+            max: 1.5,
+            display_scale: 1.0,
+            step: 0.05,
+        },
+    },
+    EnvironmentProperty {
+        path: "saturation",
+        label: "lighting.saturation",
+        kind: Number {
+            min: 0.0,
+            max: 2.0,
+            display_scale: 1.0,
+            step: 0.05,
+        },
+    },
+    EnvironmentProperty {
+        path: "vibrance",
+        label: "lighting.vibrance",
+        kind: Number {
+            min: -1.0,
+            max: 1.0,
+            display_scale: 1.0,
+            step: 0.05,
+        },
+    },
+    EnvironmentProperty {
+        path: "warmth",
+        label: "lighting.warmth",
+        kind: Number {
+            min: -1.0,
+            max: 1.0,
+            display_scale: 1.0,
+            step: 0.05,
+        },
+    },
+    EnvironmentProperty {
+        path: "bloom",
+        label: "lighting.bloom",
+        kind: Number {
+            min: 0.0,
+            max: 1.0,
+            display_scale: 1.0,
+            step: 0.05,
+        },
+    },
+    EnvironmentProperty {
+        path: "lift",
+        label: "lighting.lift",
+        kind: Number {
+            min: -1.0,
+            max: 1.0,
+            display_scale: 1.0,
+            step: 0.05,
+        },
     },
     EnvironmentProperty {
         path: "exposure",
@@ -517,6 +661,16 @@ pub const ENVIRONMENT_PROPERTIES: &[EnvironmentProperty] = &[
         },
     },
     EnvironmentProperty {
+        path: "sky.cloud_cover",
+        label: "lighting.cloud_cover",
+        kind: Number {
+            min: 0.,
+            max: 1.,
+            display_scale: 1.,
+            step: 0.05,
+        },
+    },
+    EnvironmentProperty {
         path: "sky.haze",
         label: "lighting.sky_haze",
         kind: Number {
@@ -622,7 +776,11 @@ pub fn environment_property(path: &str) -> Result<&'static EnvironmentProperty, 
 /// Metadata for a UI field, including indexed phase controls.
 pub fn environment_field(path: &str) -> Result<EnvironmentProperty, String> {
     if let Some((_, field)) = parse_phase_path(path) {
-        return Ok(EnvironmentProperty { path: field.field, label: field.label, kind: field.kind });
+        return Ok(EnvironmentProperty {
+            path: field.field,
+            label: field.label,
+            kind: field.kind,
+        });
     }
     environment_property(path).copied()
 }
@@ -639,11 +797,28 @@ impl EnvironmentSettings {
         mix(self.mode as u32);
         mix(self.technology as u32);
         mix(self.exposure.to_bits());
+        mix(u32::from(self.filmic));
+        mix(u32::from(self.edge_filter));
+        mix(u32::from(self.temporal));
+        mix(u32::from(self.auto_exposure));
+        mix(u32::from(self.ssao));
+        mix(u32::from(self.screen_gi));
+        mix(u32::from(self.volumetric_fog));
+        mix(u32::from(self.near_cascade));
+        mix(u32::from(self.sky_reflections));
+        mix(u32::from(self.thin_glass));
+        mix(self.contrast.to_bits());
+        mix(self.saturation.to_bits());
+        mix(self.vibrance.to_bits());
+        mix(self.warmth.to_bits());
+        mix(self.bloom.to_bits());
+        mix(self.lift.to_bits());
         mix(self.sun.toon_softness.to_bits());
         mix(self.sun.enabled as u32);
         mix(self.sun.control as u32);
         mix(self.sun.toon_enabled as u32);
         mix(self.sun.toon_steps.to_bits());
+        mix(self.sky.cloud_cover.to_bits());
         mix(self.sky.stars_enabled as u32);
         mix(self.sky.stars_density.to_bits());
         mix(self.sky.stars_intensity.to_bits());
@@ -725,6 +900,22 @@ impl EnvironmentSettings {
             "wind.affects_physics" => json!(self.wind.affects_physics),
             "technology" => json!(self.technology),
             "exposure" => json!(self.exposure),
+            "filmic" => json!(self.filmic),
+            "edge_filter" => json!(self.edge_filter),
+            "auto_exposure" => json!(self.auto_exposure),
+            "ssao" => json!(self.ssao),
+            "screen_gi" => json!(self.screen_gi),
+            "volumetric_fog" => json!(self.volumetric_fog),
+            "temporal" => json!(self.temporal),
+            "near_cascade" => json!(self.near_cascade),
+            "thin_glass" => json!(self.thin_glass),
+            "sky_reflections" => json!(self.sky_reflections),
+            "contrast" => json!(self.contrast),
+            "saturation" => json!(self.saturation),
+            "vibrance" => json!(self.vibrance),
+            "warmth" => json!(self.warmth),
+            "bloom" => json!(self.bloom),
+            "lift" => json!(self.lift),
             "sun.toon_softness" => json!(self.sun.toon_softness),
             "sun.toon_enabled" => json!(self.sun.toon_enabled),
             "sun.toon_steps" => json!(self.sun.toon_steps),
@@ -754,6 +945,7 @@ impl EnvironmentSettings {
             "sky.horizon_color" => json!(self.sky.horizon_color),
             "sky.ground_color" => json!(self.sky.ground_color),
             "sky.intensity" => json!(self.sky.intensity),
+            "sky.cloud_cover" => json!(self.sky.cloud_cover),
             "sky.haze" => json!(self.sky.haze),
             "sky.stars_link_night" => json!(self.sky.stars_link_night),
             "cycle.enabled" => json!(self.cycle.enabled),

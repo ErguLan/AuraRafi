@@ -108,8 +108,7 @@ impl RoadSpline {
         let points = dedupe_points(&self.points);
         let mut estimated_samples = 1usize;
         for pair in points.windows(2) {
-            let subdivisions = ((distance(pair[0], pair[1]) * 1.25)
-                / self.sample_step_m)
+            let subdivisions = ((distance(pair[0], pair[1]) * 1.25) / self.sample_step_m)
                 .ceil()
                 .max(1.0) as usize;
             estimated_samples = estimated_samples.saturating_add(subdivisions + 1);
@@ -548,12 +547,42 @@ fn catmull_rom_centripetal(
     let t3 = t2 + knot_spacing(dist2(p2, p3));
     let t = t1 + (t2 - t1) * u.clamp(0.0, 1.0);
 
-    let a1 = lerp2(p0, p1, (t1 - t) / (t1 - t0).max(1e-12), (t - t0) / (t1 - t0).max(1e-12));
-    let a2 = lerp2(p1, p2, (t2 - t) / (t2 - t1).max(1e-12), (t - t1) / (t2 - t1).max(1e-12));
-    let a3 = lerp2(p2, p3, (t3 - t) / (t3 - t2).max(1e-12), (t - t2) / (t3 - t2).max(1e-12));
-    let b1 = lerp2(a1, a2, (t2 - t) / (t2 - t0).max(1e-12), (t - t0) / (t2 - t0).max(1e-12));
-    let b2 = lerp2(a2, a3, (t3 - t) / (t3 - t1).max(1e-12), (t - t1) / (t3 - t1).max(1e-12));
-    let c = lerp2(b1, b2, (t2 - t) / (t2 - t1).max(1e-12), (t - t1) / (t2 - t1).max(1e-12));
+    let a1 = lerp2(
+        p0,
+        p1,
+        (t1 - t) / (t1 - t0).max(1e-12),
+        (t - t0) / (t1 - t0).max(1e-12),
+    );
+    let a2 = lerp2(
+        p1,
+        p2,
+        (t2 - t) / (t2 - t1).max(1e-12),
+        (t - t1) / (t2 - t1).max(1e-12),
+    );
+    let a3 = lerp2(
+        p2,
+        p3,
+        (t3 - t) / (t3 - t2).max(1e-12),
+        (t - t2) / (t3 - t2).max(1e-12),
+    );
+    let b1 = lerp2(
+        a1,
+        a2,
+        (t2 - t) / (t2 - t0).max(1e-12),
+        (t - t0) / (t2 - t0).max(1e-12),
+    );
+    let b2 = lerp2(
+        a2,
+        a3,
+        (t3 - t) / (t3 - t1).max(1e-12),
+        (t - t1) / (t3 - t1).max(1e-12),
+    );
+    let c = lerp2(
+        b1,
+        b2,
+        (t2 - t) / (t2 - t1).max(1e-12),
+        (t - t1) / (t2 - t1).max(1e-12),
+    );
     [c[0] as f32, c[1] as f32]
 }
 

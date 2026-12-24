@@ -625,6 +625,39 @@ impl PhysicsWorld {
     pub fn impacts(&self) -> &[PhysicsImpact] {
         &self.impacts
     }
+    pub(crate) fn blocked(
+        &mut self,
+        s: &SceneGraph,
+        actor: SceneNodeId,
+        target: SceneNodeId,
+        pos: Vec3,
+        delta: Vec3,
+    ) -> bool {
+        self.spatial.query(
+            Aabb {
+                min: pos.min(pos + delta),
+                max: pos.max(pos + delta),
+            },
+            &mut self.candidates,
+        );
+        let probe = BoxShape {
+            center: pos,
+            edges: [Vec3::X * 0.005, Vec3::Y * 0.005, Vec3::Z * 0.005],
+        };
+        self.candidates.iter().copied().any(|id| {
+            id != actor
+                && id != target
+                && s.get(id).is_some_and(|n| !n.rigid_body.is_trigger)
+                && self
+                    .spatial
+                    .shape(id)
+                    .and_then(|shape| shapes::sweep(probe, shape, delta))
+                    .is_some_and(|(t, _)| t < 1.)
+        })
+    }
+    pub(crate) fn nearby(&self, a: Aabb, ids: &mut Vec<SceneNodeId>) {
+        self.spatial.query(a, ids)
+    }
     pub fn spatial_metrics(&self) -> SpatialMetrics {
         self.spatial.metrics()
     }

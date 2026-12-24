@@ -1438,6 +1438,41 @@ impl NativeGameWorkbench {
                         slide,
                     ),
                 );
+            } else if self.assets_surface.billboard_menu_open {
+                let texture_label = self
+                    .assets_surface
+                    .selected_asset
+                    .as_deref()
+                    .filter(|row| {
+                        let lower = row.to_ascii_lowercase();
+                        lower.ends_with(".png")
+                            || lower.ends_with(".jpg")
+                            || lower.ends_with(".jpeg")
+                            || lower.ends_with(".bmp")
+                            || lower.ends_with(".tga")
+                            || lower.ends_with(".webp")
+                    })
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        raf_core::i18n::t(
+                            "app.billboard_texture_starter",
+                            self.agent_panel.borrow().language,
+                        )
+                        .to_string()
+                    });
+                append(
+                    build_assets_billboard_popover_surface(
+                        self.palette,
+                        &self.assets_surface.billboard_name,
+                        &texture_label,
+                    ),
+                    assets_overlay_rect(
+                        window,
+                        create_anchor,
+                        [ASSETS_POPOVER_WIDTH, ASSETS_BILLBOARD_POPOVER_HEIGHT],
+                        slide,
+                    ),
+                );
             } else if self.assets_surface.file_menu_open {
                 append(
                     build_assets_file_popover_surface(self.palette, &self.assets_surface.file_name),
@@ -1777,6 +1812,12 @@ impl NativeGameWorkbench {
                 EditorRect::new(placement.x, placement.y, placement.width, placement.height),
             );
         }
+        if !self.interface.workspace.active() && self.project_type == ProjectType::Game {
+            if let Some(panel) = self.starter.as_ref().filter(|p| p.session == self.active_session_id()) {
+                let (surface, rect) = panel.surface(self.palette, layout.canvas);
+                append(surface, rect);
+            }
+        }
         if self.inspector_add_component_open && self.project_type == ProjectType::Game {
             let language = self.agent_panel.borrow().language;
             let selected_node = selected.first().copied().and_then(|id| scene.get(id));
@@ -1785,6 +1826,13 @@ impl NativeGameWorkbench {
                 .assets()
                 .iter()
                 .filter(|row| row.to_ascii_lowercase().ends_with(".rafparticle"))
+                .cloned()
+                .collect::<Vec<_>>();
+            let billboard_assets = self
+                .project_catalog
+                .assets()
+                .iter()
+                .filter(|row| raf_assets::billboard_asset::is_billboard_document_reference(row))
                 .cloned()
                 .collect::<Vec<_>>();
             let audio_assets = self
@@ -1810,6 +1858,7 @@ impl NativeGameWorkbench {
             let extra_rows = particle_assets
                 .len()
                 .min(8)
+                .saturating_add(billboard_assets.len().min(8))
                 .saturating_add(audio_assets.len().min(6))
                 .saturating_sub(2);
             let height = (430.0 + extra_rows as f32 * 32.0)
@@ -1820,6 +1869,7 @@ impl NativeGameWorkbench {
                     self.palette,
                     selected_node.map(|node| node.name.as_str()),
                     &particle_assets,
+                    &billboard_assets,
                     &audio_assets,
                     &self.inspector_particle_query,
                     language,

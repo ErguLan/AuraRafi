@@ -75,8 +75,7 @@ fn alpha_mode_accepts_ron_and_gltf_spellings() {
         ("blend", MaterialAlphaMode::Blend),
         ("BLEND", MaterialAlphaMode::Blend),
     ] {
-        let decoded: MaterialAlphaMode =
-            ron::from_str(label).expect("alpha mode alias");
+        let decoded: MaterialAlphaMode = ron::from_str(label).expect("alpha mode alias");
         assert_eq!(decoded, expected, "{label}");
         assert_eq!(
             MaterialAlphaMode::from_gltf_label(expected.gltf_label()),

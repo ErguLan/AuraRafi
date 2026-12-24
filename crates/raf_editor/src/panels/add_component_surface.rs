@@ -105,6 +105,7 @@ pub fn build_add_component_modal_surface(
     palette: StudioUiPalette,
     selected_name: Option<&str>,
     particle_assets: &[String],
+    billboard_assets: &[String],
     audio_assets: &[String],
     particle_query: &str,
     language: Language,
@@ -204,6 +205,15 @@ pub fn build_add_component_modal_surface(
             grow: 1.0,
             ..UiLayout::default()
         });
+    body = body.with_child(action_row(
+        palette,
+        "add-component.proximity".into(),
+        UiIconId::Camera,
+        "starter.proximity",
+        None,
+        "inspector.add-component.proximity".into(),
+        can_attach,
+    ));
     if !can_attach {
         body = body.with_child(
             UiNode::new("add-component.select-hint", UiNodeKind::Label)
@@ -294,6 +304,39 @@ pub fn build_add_component_modal_surface(
     }
     for card in picker_cards {
         body = body.with_child(card);
+    }
+
+    body = body.with_child(section_header(
+        palette,
+        "add-component.section.billboards",
+        "inspector.add_component.billboards",
+    ));
+    if billboard_assets.is_empty() {
+        body = body.with_child(
+            UiNode::new("add-component.billboards.empty", UiNodeKind::Label)
+                .with_text_key("inspector.add_component.billboards_empty")
+                .with_text_style(UiTextStyle::body(tokens.text_muted))
+                .with_layout(UiLayout::fixed(0.0, 18.0).with_width_mode(UiSizeMode::Fill)),
+        );
+    } else {
+        body = body.with_child(
+            UiNode::new("add-component.billboards.hint", UiNodeKind::Label)
+                .with_text_key("inspector.add_component.billboards_hint")
+                .with_text_style(UiTextStyle::body(tokens.text_muted))
+                .with_layout(UiLayout::fixed(0.0, 18.0).with_width_mode(UiSizeMode::Fill)),
+        );
+    }
+    for row in billboard_assets.iter().take(8) {
+        let name = asset_file_name(row);
+        body = body.with_child(action_row(
+            palette,
+            format!("add-component.billboard.{row}"),
+            UiIconId::Frame,
+            "inspector.add_component.attach_billboard",
+            Some(&name),
+            format!("inspector.add-component.billboard:{row}"),
+            can_attach,
+        ));
     }
 
     body = body

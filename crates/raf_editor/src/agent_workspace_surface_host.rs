@@ -337,7 +337,7 @@ impl AgentWorkspaceSurfaceHost {
                 settings.ui_scale,
                 settings.prefers_reduced_motion,
                 settings.high_contrast,
-                settings.reduce_transparency
+                settings.opaque_chrome()
             )
         );
         if key == self.last_key {
@@ -864,7 +864,7 @@ fn environment(settings: &EngineSettings, size: [f32; 2]) -> raf_ui::UiEnvironme
     environment.ui_scale = settings.ui_scale;
     environment.prefers_reduced_motion = settings.prefers_reduced_motion;
     environment.high_contrast = settings.high_contrast;
-    environment.reduce_transparency = settings.reduce_transparency;
+    environment.reduce_transparency = settings.opaque_chrome();
     environment.color_mode = match settings.theme {
         raf_core::Theme::Light => raf_ui::UiColorMode::Light,
         _ => raf_ui::UiColorMode::Dark,

@@ -16,6 +16,60 @@ use super::window::native_resize_edge;
 use super::NativeEditorApplication;
 
 impl NativeEditorApplication {
+    pub(super) fn sync_native_window_size(
+        &mut self,
+        window: &winit::window::Window,
+        size: winit::dpi::PhysicalSize<u32>,
+    ) {
+        // Minimize is a suspension, not a request for a 1x1 editor.
+        // Keep the viewport, retained canvas and layout at their last
+        // drawable extent until the OS supplies a real size again.
+        if size.width == 0 || size.height == 0 || window.is_minimized() == Some(true) {
+            if let Some(runtime) = self.runtime.as_mut() {
+                runtime.set_suspended(true);
+            }
+            return;
+        }
+        if let Some(host) = self.window_host.as_mut() {
+            host.resize(size.width, size.height);
+        }
+        if let Some(runtime) = self.runtime.as_mut() {
+            if runtime.window_suspended() {
+                runtime.set_suspended(false);
+            }
+            runtime.resize([size.width, size.height], window.scale_factor() as f32);
+        }
+        let present_refresh_hz = self
+            .window_host
+            .as_ref()
+            .and_then(|host| host.effective_present_refresh_hz());
+        if let Some(runtime) = self.runtime.as_mut() {
+            runtime.set_present_refresh_hz(present_refresh_hz);
+        }
+        let scale = window.scale_factor() as f32;
+        let logical_size = [
+            size.width as f32 / scale.max(0.25),
+            size.height as f32 / scale.max(0.25),
+        ];
+        if let Some(workbench) = self.workbench.as_mut() {
+            workbench.set_viewport_size(logical_size);
+        }
+        let environment = native_environment(&self.settings_state, logical_size);
+        if let Some(studio) = self.studio.as_mut() {
+            studio.set_environment(environment);
+        }
+        if let Some(settings_surface) = self.settings_surface.as_mut() {
+            settings_surface.set_environment(environment);
+        }
+        if let Some(exit_confirmation_surface) = self.exit_confirmation_surface.as_mut() {
+            exit_confirmation_surface.set_environment(environment);
+        }
+        if let Some(loading) = self.loading.as_mut() {
+            loading.set_environment(environment);
+        }
+        window.request_redraw();
+    }
+
     pub(super) fn window_event_native(
         &mut self,
         _event_loop: &ActiveEventLoop,
@@ -55,55 +109,7 @@ impl NativeEditorApplication {
                 self.close_requested = true;
                 self.game_runtime.stop_all();
             }
-            WindowEvent::Resized(size) => {
-                // Minimize is a suspension, not a request for a 1x1 editor.
-                // Keep the viewport, retained canvas and layout at their last
-                // drawable extent until the OS supplies a real size again.
-                if size.width == 0 || size.height == 0 || window.is_minimized() == Some(true) {
-                    if let Some(runtime) = self.runtime.as_mut() {
-                        runtime.set_suspended(true);
-                    }
-                    return;
-                }
-                if let Some(host) = self.window_host.as_mut() {
-                    host.resize(size.width, size.height);
-                }
-                if let Some(runtime) = self.runtime.as_mut() {
-                    if runtime.window_suspended() {
-                        runtime.set_suspended(false);
-                    }
-                    runtime.resize([size.width, size.height], window.scale_factor() as f32);
-                }
-                let present_refresh_hz = self
-                    .window_host
-                    .as_ref()
-                    .and_then(|host| host.effective_present_refresh_hz());
-                if let Some(runtime) = self.runtime.as_mut() {
-                    runtime.set_present_refresh_hz(present_refresh_hz);
-                }
-                let scale = self.input.scale_factor() as f32;
-                let logical_size = [
-                    size.width as f32 / scale.max(0.25),
-                    size.height as f32 / scale.max(0.25),
-                ];
-                if let Some(workbench) = self.workbench.as_mut() {
-                    workbench.set_viewport_size(logical_size);
-                }
-                let environment = native_environment(&self.settings_state, logical_size);
-                if let Some(studio) = self.studio.as_mut() {
-                    studio.set_environment(environment);
-                }
-                if let Some(settings_surface) = self.settings_surface.as_mut() {
-                    settings_surface.set_environment(environment);
-                }
-                if let Some(exit_confirmation_surface) = self.exit_confirmation_surface.as_mut() {
-                    exit_confirmation_surface.set_environment(environment);
-                }
-                if let Some(loading) = self.loading.as_mut() {
-                    loading.set_environment(environment);
-                }
-                window.request_redraw();
-            }
+            WindowEvent::Resized(size) => self.sync_native_window_size(&window, size),
             WindowEvent::RedrawRequested => self.redraw(),
             event @ WindowEvent::MouseInput {
                 state: ElementState::Pressed,

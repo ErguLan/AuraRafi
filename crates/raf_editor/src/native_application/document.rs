@@ -42,24 +42,15 @@ pub(super) fn switch_session_documents(
     // the live document explicitly to the old session before loading the new
     // one; using the registry's active session here would write the old scene
     // into the newly selected directory.
-    save_project_document_for_session(project, previous_session, scene, runtime.node_graph())?;
-    if project.project_type == ProjectType::Electronics {
-        if let Some(editor) = electronics_editor.as_mut() {
-            editor.save_to_session(project, previous_session)?;
-        }
-    }
-
-    *scene = initial_scene_for_session(project, next_session);
-    runtime.reset_document();
-    runtime.set_node_graph(initial_node_graph_for_session(project, next_session));
-    if project.project_type == ProjectType::Electronics {
-        *electronics_editor = Some(NativeElectronicsEditor::from_project(project));
-    }
-
-    *attached_ledger = TransactionLedger::load_for_project(
-        &project.path,
-        crate::scene_history::scene_fingerprint(scene),
-    );
+    crate::native_session_switch::reload_session_documents(
+        project,
+        previous_session,
+        next_session,
+        scene,
+        runtime,
+        electronics_editor,
+        attached_ledger,
+    )?;
     *observed_scene_revision = scene.document_revision();
     *observed_scene_render_fingerprint = scene.render_fingerprint();
     if let Err(error) = attached_ledger.persist_for_project(&project.path) {
@@ -89,6 +80,12 @@ pub(super) fn open_project_folder(path: &Path) -> Result<(), String> {
         let _ = path;
         Err("opening the project folder is only implemented for Windows".to_string())
     }
+}
+
+pub(super) struct GameSave {
+    pub(super) project: uuid::Uuid,
+    pub(super) session: SessionId,
+    pub(super) fingerprint: u64,
 }
 
 impl NativeEditorApplication {
@@ -157,6 +154,72 @@ impl NativeEditorApplication {
         }
     }
 
+    pub(super) fn poll_game_save(&mut self) {
+        if let Some(saved) = self.game_save.take() {
+            let matches_active = self.project.as_ref().is_some_and(|p| p.id == saved.project)
+                && self.workbench.as_ref().is_some_and(|w| w.active_session_id() == saved.session);
+            if matches_active {
+                match self.poll_active_document_save() {
+                    Some(Ok(())) => {
+                        self.saved_document_fingerprint = Some(saved.fingerprint);
+                        self.last_auto_save_at = Instant::now();
+                        if self.pending_return_to_hub.is_some() && !self.has_unsaved_changes() {
+                            self.exit_confirmation_open = false;
+                        }
+                    }
+                    Some(Err(error)) => {
+                        tracing::warn!(%error, "Game save failed");
+                        self.game_save_requested = None;
+                        if let Some(workbench) = self.workbench.as_mut() {
+                            workbench.log_console_output(crate::commands::CommandOutput::error(
+                                "project.save", error,
+                            ));
+                        }
+                    }
+                    None => self.game_save = Some(saved),
+                }
+            }
+        }
+        if self.game_save.is_none() {
+            if let Some((project, session)) = self.game_save_requested.take() {
+                if self.project.as_ref().is_some_and(|p| p.id == project)
+                    && self.workbench.as_ref().is_some_and(|w| w.active_session_id() == session)
+                {
+                    let _ = self.queue_game_save();
+                }
+            }
+        }
+    }
+
+    fn queue_game_save(&mut self) -> bool {
+        let Some(project) = self.project.as_ref().filter(|p| p.project_type == ProjectType::Game) else {
+            return false;
+        };
+        let Some(session) = self.workbench.as_ref().map(|w| w.active_session_id()) else {
+            return false;
+        };
+        let project = project.id;
+        if self.game_save.is_some() {
+            self.game_save_requested = Some((project, session));
+            return true;
+        }
+        let Some(fingerprint) = self.document_fingerprint() else {
+            return false;
+        };
+        match self.submit_active_document_save() {
+            Some(Ok(true)) => self.game_save = Some(GameSave { project, session, fingerprint }),
+            Some(Ok(false)) => self.game_save_requested = Some((project, session)),
+            Some(Err(error)) => {
+                tracing::warn!(%error, "Game save could not start");
+                if let Some(workbench) = self.workbench.as_mut() {
+                    workbench.log_console_output(crate::commands::CommandOutput::error("project.save", error));
+                }
+            }
+            None => return false,
+        }
+        true
+    }
+
     pub(super) fn maybe_auto_save(&mut self) {
         let Some(deadline) = self.auto_save_deadline() else {
             return;
@@ -168,7 +231,7 @@ impl NativeEditorApplication {
         // WaitUntil must never see an expired deadline again, including
         // clean documents. Otherwise every event serializes the entire scene.
         self.last_auto_save_at = now;
-        if !self.has_unsaved_changes() {
+        if !self.has_unsaved_changes() || self.game_save.is_some() || self.queue_game_save() {
             return;
         }
         match self.save_current_documents() {
@@ -233,6 +296,9 @@ impl NativeEditorApplication {
                 self.exit_confirmation_open = false;
             }
             ExitConfirmationAction::Save => {
+                if self.queue_game_save() {
+                    return;
+                }
                 let saved = self.save_current_documents();
                 match saved {
                     Ok(()) => {
@@ -351,6 +417,8 @@ impl NativeEditorApplication {
             workbench.set_agent_build_notice(None);
             workbench.bind_agent_workspace(panel, asset_tools, save);
             workbench.set_agent_sessions(&project, sessions);
+            workbench.mount_starter(self.new_game_starter.take() == Some(project.id),
+                project.settings.default_editor_view.is_2d());
             workbench.set_project_info(project.name.clone(), project.project_type);
             workbench.set_engine_settings(self.settings_state.clone());
         }
@@ -557,7 +625,7 @@ impl NativeEditorApplication {
         linear_save_requested: bool,
         persist_agent_settings: bool,
     ) {
-        if project_save_requested {
+        if project_save_requested && !self.queue_game_save() {
             let project_result = self.save_current_documents();
             let project_saved = match project_result {
                 Ok(()) => {

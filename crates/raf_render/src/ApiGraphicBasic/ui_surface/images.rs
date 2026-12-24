@@ -5,6 +5,8 @@
 //! without modifying serialized layout data.
 #[path = "image_resource_loader.rs"]
 mod image_resource_loader;
+#[path = "material_preview.rs"]
+mod material_preview;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -587,6 +589,17 @@ impl UiSurfaceImageStore {
     /// Resolves generated UI sources without making product surfaces understand
     /// how renderer-owned pixels are rasterized.
     pub fn ensure_builtin_key(&mut self, key: &str) {
+        if let Some(payload) = key.strip_prefix(material_preview::PREFIX) {
+            if self.images.contains_key(key) { return; }
+            if let Some(pixels) = material_preview::render(payload) {
+                // Scrubbing a factor must not displace the rest of the icon atlas.
+                let old = self.images.keys().filter(|k| k.starts_with(material_preview::PREFIX))
+                    .nth(3).cloned();
+                if let Some(old) = old { self.remove(&old); }
+                let _ = self.insert_rgba(key.to_owned(), material_preview::SIZE, pixels);
+            }
+            return;
+        }
         if let Some(hue) = key
             .strip_prefix(COLOR_PICKER_SOURCE_PREFIX)
             .and_then(|value| value.parse::<f32>().ok())

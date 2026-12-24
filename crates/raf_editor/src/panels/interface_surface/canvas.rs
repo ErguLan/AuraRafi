@@ -63,6 +63,9 @@ pub fn build(palette: StudioUiPalette, host: &InterfaceSurfaceHost, size: [f32; 
     stage.interactive = active;
     stage.focusable = active;
     let mut preview = host.document.root.clone();
+    if !active {
+        preview.children.retain(|node| node.id != raf_ui::prompt::BODY);
+    }
     if isolated {
         // A neutral canvas is authoring chrome, never a saved background.
         stage.children.push(

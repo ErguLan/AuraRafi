@@ -53,6 +53,12 @@ const NATIVE_CONTRACT_MAX_BUFFER_SIZE: u64 = 0;
 /// Native API this build prefers for presentation, or `None` when the build
 /// compiles no native executor that can present.
 pub fn preferred_native_api() -> Option<NativeApi> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(raf_agb::backends::native::NativeRequest::Exact(api)) =
+        raf_agb::backends::native::NativeRequest::from_environment()
+    {
+        return api.supports(Output::Present).then_some(api);
+    }
     native_presentation_order()
         .into_iter()
         .find(|api| api.supports(Output::Present))

@@ -599,9 +599,10 @@ Visual editor with a native Winit shell and retained RafUI surfaces:
 - `ToolDefinition`: Name, category, parameters, return type
 - `AgentSurfaceHost` + `AgentPanel`: retained message history, input,
   approvals and provider selection
-- `AiProvider`: the model registry can deserialize OpenRouter, OpenAI, GenAI,
-  Claude and legacy gateway values; the native editor currently exposes and
-  verifies OpenRouter and OpenAI-compatible transports.
+- `AiProvider`: the model registry can deserialize OpenRouter, OpenAI,
+  OpenCode Console, OpenCode Go, Command Code, GenAI, Claude and legacy gateway
+  values; the native editor currently exposes and verifies OpenRouter, OpenAI
+  and the OpenAI-compatible OpenCode and Command Code transports.
 - Status: the native Agent surface, runtime and shared command path are wired;
   a configured verified provider is still required for live requests.
 

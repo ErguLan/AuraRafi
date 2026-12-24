@@ -101,6 +101,10 @@ impl SceneSoup {
         hash.write_u32(settings.texels_per_meter.to_bits());
         hash.write_u32(settings.rays);
         hash.write_u32(settings.sky_rays);
+        if settings.bounce_rays != 0 {
+            hash.write(b"diffuse-bounce-v1");
+            hash.write_u32(settings.bounce_rays);
+        }
         hash.write_u32(settings.rgbm_range.to_bits());
         hash.write_u32(settings.atlas_page_size);
         hash.write_u32(settings.seam_dilation);

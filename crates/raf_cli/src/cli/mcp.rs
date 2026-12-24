@@ -5,11 +5,14 @@ mod schemas;
 #[path = "../../../raf_script/src/api_catalog.rs"]
 mod script_api_catalog;
 
-use self::schemas::{budget_schema, mcp_semantic_tools, mcp_tool, schema};
-use crate::attached::AttachedClient;
+use self::schemas::{
+    mcp_collab_tools, mcp_semantic_tools, mcp_tool, raf_command_schema, schema,
+};
+use crate::attached::{AttachedClient, CollabContext};
 use crate::cli::commands::engine::HeadlessEngine;
 use crate::cli::output::clean_path_string;
 use crate::cli::{CliResult, PROTOCOL_VERSION};
+use raf_core::collab::ResourceExpectation;
 use raf_core::{
     CommandEndpoint, CommandSource, EngineCommandRequest, EngineCommandResponse,
     MAX_COMMAND_FRAME_BYTES,
@@ -59,6 +62,8 @@ pub(super) trait McpCommandHost: CommandEndpoint {
                 .to_string(),
         )
     }
+    fn set_collab_context(&mut self, context: CollabContext);
+    fn execute_unscoped(&mut self, request: EngineCommandRequest) -> EngineCommandResponse;
 }
 
 impl McpCommandHost for HeadlessEngine {
@@ -68,6 +73,12 @@ impl McpCommandHost for HeadlessEngine {
 
     fn project_root(&self) -> Option<&Path> {
         self.project_path()
+    }
+
+    fn set_collab_context(&mut self, _context: CollabContext) {}
+
+    fn execute_unscoped(&mut self, request: EngineCommandRequest) -> EngineCommandResponse {
+        CommandEndpoint::execute(self, request)
     }
 }
 
@@ -86,6 +97,14 @@ impl McpCommandHost for AttachedClient {
 
     fn dynamic(&self) -> bool {
         false
+    }
+
+    fn set_collab_context(&mut self, context: CollabContext) {
+        AttachedClient::set_collab_context(self, context);
+    }
+
+    fn execute_unscoped(&mut self, request: EngineCommandRequest) -> EngineCommandResponse {
+        AttachedClient::execute_without_context(self, request)
     }
 }
 
@@ -140,7 +159,8 @@ impl McpHost {
                     project.display()
                 )
             })?;
-        let client = AttachedClient::connect(&editor.project_path, "raf-mcp")?;
+        let mut client = AttachedClient::connect(&editor.project_path, "raf-mcp")?;
+        client.set_collab_context(CollabContext::from_env());
         *self = Self::Attached(client);
         Ok(())
     }
@@ -204,6 +224,26 @@ impl McpCommandHost for McpHost {
     fn attach_project(&mut self, project: Option<&str>) -> CliResult<Value> {
         McpHost::attach(self, project)
     }
+
+    fn set_collab_context(&mut self, context: CollabContext) {
+        if let Self::Attached(client) = self {
+            client.set_collab_context(context);
+        }
+    }
+
+    fn execute_unscoped(&mut self, request: EngineCommandRequest) -> EngineCommandResponse {
+        if let Err(error) = self.ensure_attached() {
+            return EngineCommandResponse::error(request.id, "Attached transport", error);
+        }
+        match self {
+            Self::Attached(client) => client.execute_without_context(request),
+            Self::Unattached => EngineCommandResponse::error(
+                request.id,
+                "Attached transport",
+                "No editor is attached.",
+            ),
+        }
+    }
 }
 
 impl CommandEndpoint for McpHost {
@@ -261,12 +301,20 @@ pub(crate) fn mcp_command_is_mutation(name: &str) -> bool {
         "game.mesh"
             | "game.mesh_asset"
             | "game.material"
+            | "material.create_block"
+            | "block.create"
+            | "game.material.create_block"
+            | "game.material_block"
             | "asset.studio_generate"
             | "asset.import_source"
             | "asset.cancel_job"
             | "particles.generate"
             | "particles.update"
             | "particles.attach"
+            | "billboard.create"
+            | "billboard.update"
+            | "billboard.attach"
+            | "billboard.detach"
     ) {
         return true;
     }
@@ -372,6 +420,7 @@ pub(crate) fn read_plan_resource(root: &Path, id: &str) -> CliResult<Value> {
 }
 
 pub(super) fn run_mcp_stdio<H: McpCommandHost>(mut engine: H) -> CliResult<()> {
+    engine.set_collab_context(CollabContext::from_env());
     let stdin = io::stdin();
     let stdout = io::stdout();
     let reader = BufReader::new(stdin.lock());
@@ -436,11 +485,11 @@ pub(super) fn handle_mcp_message<H: McpCommandHost>(
         return None;
     }
     let instructions = if engine.attached() {
-        "AuraRafi attached editor surface. Inspect, preview, confirm and verify. Read raf://modeling for detailed model authoring, assets, face materials and source exchange. Mutations use the live document and real undo history. Runtime capture/state are read-only; runtime controls require confirmation."
+        "AuraRafi attached editor surface. Inspect, preview, confirm and verify. Read raf://modeling for detailed model authoring, assets, face materials and source exchange. Mutations use the live document and real undo history. Runtime capture/state are read-only; runtime controls require confirmation. Concurrency contract: register identity with raf_agent_register, acquire a write lease with raf_lease_acquire before mutations, preview with dry_run, apply with expected_resources CAS stamps from the last data.collab.stamps, and release with raf_lease_release; audit with raf_journal_tail and raf_collab_status. Golden path: register -> lease.acquire -> preview/apply with expected_resources -> release. Agentless legacy calls remain ungated."
     } else if engine.dynamic() {
-        "AuraRafi editor surface with no project bound yet. Call raf_editors to list live projects, then raf_attach to connect one. This server never launches or opens projects automatically. Mutations use the live document and its real undo history."
+        "AuraRafi editor surface with no project bound yet. Call raf_editors to list live projects, then raf_attach to connect one. This server never launches or opens projects automatically. Mutations use the live document and its real undo history. Concurrency tools require the attached editor: register identity with raf_agent_register, acquire a write lease with raf_lease_acquire, preview with dry_run, apply with expected_resources CAS stamps, release with raf_lease_release, and audit with raf_journal_tail. Golden path: register -> lease.acquire -> preview/apply with expected_resources -> release."
     } else {
-        "AuraRafi headless command surface. Only headless-supported inspection and project lifecycle tools are advertised. Mutations require an attached editor; runtime controls are unavailable without an attached project."
+        "AuraRafi headless command surface. Only headless-supported inspection and project lifecycle tools are advertised. Mutations require an attached editor; runtime controls and collaboration concurrency tools are unavailable without an attached project."
     };
     match method {
         "initialize" => Some(jsonrpc_result(
@@ -750,6 +799,10 @@ fn handle_mcp_tool_call<H: McpCommandHost>(
         },
         None => None,
     };
+    let collab_controls = match parse_mcp_collab_controls(&arguments) {
+        Ok(controls) => controls,
+        Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+    };
     if name == "raf_set_mode" {
         let Some(mode) = arguments.get("mode").and_then(Value::as_str) else {
             return Some(jsonrpc_error(id, -32602, "raf_set_mode requires mode."));
@@ -765,6 +818,21 @@ fn handle_mcp_tool_call<H: McpCommandHost>(
             ),
             Err(error) => jsonrpc_error(id, -32602, error),
         });
+    }
+    if let Some(result) = handle_mcp_collab_tool(
+        engine,
+        id,
+        name,
+        &arguments,
+        &collab_controls,
+        confirm,
+        dry_run,
+        expected_revision,
+        idempotency_key.clone(),
+        session.clone(),
+        budget.clone(),
+    ) {
+        return Some(result);
     }
     let Some(command_name) = mcp_tool_command(name) else {
         return Some(jsonrpc_error(
@@ -903,7 +971,16 @@ fn handle_mcp_tool_call<H: McpCommandHost>(
     request.idempotency_key = idempotency_key;
     request.session = session;
     request.budget = budget;
+    apply_mcp_collab_controls(&mut request, &collab_controls, true);
     let response = engine.execute(request);
+    Some(finish_mcp_response(engine, id, response))
+}
+
+fn finish_mcp_response<H: McpCommandHost>(
+    engine: &H,
+    id: &Value,
+    response: EngineCommandResponse,
+) -> Value {
     if response.ok && response.changed {
         for uri in ["raf://status", "raf://plans", "raf://brief", "raf://digest"] {
             queue_mcp_notification(json!({
@@ -959,18 +1036,732 @@ fn handle_mcp_tool_call<H: McpCommandHost>(
             content.push(image);
         }
     }
-    Some(jsonrpc_result(
+    jsonrpc_result(
         id,
         json!({
             "isError": !response.ok,
             "content": content,
             "structuredContent": structured,
         }),
-    ))
+    )
+}
+
+fn env_non_empty(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn mcp_optional_string(arguments: &Value, key: &str) -> Result<Option<String>, String> {
+    match arguments.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => {
+            let trimmed = value.trim();
+            Ok((!trimmed.is_empty()).then(|| trimmed.to_string()))
+        }
+        Some(_) => Err(format!("{key} must be a string when provided.")),
+    }
+}
+
+fn mcp_optional_bool(arguments: &Value, key: &str) -> Result<Option<bool>, String> {
+    match arguments.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(value)) => Ok(Some(*value)),
+        Some(_) => Err(format!("{key} must be a boolean when provided.")),
+    }
+}
+
+fn mcp_optional_u64(arguments: &Value, key: &str) -> Result<Option<u64>, String> {
+    match arguments.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| format!("{key} must be a non-negative integer.")),
+    }
+}
+
+#[derive(Default)]
+struct McpCollabControls {
+    agent_id: Option<String>,
+    lane: Option<String>,
+    resources: Option<Vec<String>>,
+    expected_resources: Option<Vec<ResourceExpectation>>,
+}
+
+fn clean_mcp_resource(raw: &str, context: &str) -> Result<String, String> {
+    let resource = raw.trim();
+    if resource.is_empty() {
+        return Err(format!("{context} resource cannot be empty."));
+    }
+    if resource.len() > 512 {
+        return Err(format!("{context} resource exceeds 512 characters."));
+    }
+    if resource.chars().any(|character| character.is_control()) {
+        return Err(format!("{context} resource contains control characters."));
+    }
+    Ok(resource.to_string())
+}
+
+fn parse_mcp_resource_list(value: &Value, key: &str) -> Result<Vec<String>, String> {
+    let mut resources = Vec::new();
+    let mut append = |resources: &mut Vec<String>, raw: &str| -> Result<(), String> {
+        let resource = clean_mcp_resource(raw, key)?;
+        if !resources.contains(&resource) {
+            resources.push(resource);
+        }
+        Ok(())
+    };
+    match value {
+        Value::String(raw) => append(&mut resources, raw)?,
+        Value::Array(items) => {
+            for item in items {
+                let raw = item
+                    .as_str()
+                    .ok_or_else(|| format!("{key} must be an array of strings."))?;
+                append(&mut resources, raw)?;
+            }
+        }
+        _ => return Err(format!("{key} must be an array of strings.")),
+    }
+    Ok(resources)
+}
+
+fn parse_mcp_resource_expectation(value: &Value) -> Result<ResourceExpectation, String> {
+    match value {
+        Value::String(raw) => {
+            let trimmed = raw.trim();
+            let (resource, stamp) = trimmed
+                .rsplit_once('@')
+                .or_else(|| trimmed.rsplit_once('='))
+                .ok_or_else(|| {
+                    "expected_resources strings must be RESOURCE@STAMP or RESOURCE=STAMP.".to_string()
+                })?;
+            let resource = clean_mcp_resource(resource, "expected_resources")?;
+            let stamp = stamp.trim().parse::<u64>().map_err(|_| {
+                "expected_resources stamp must be an unsigned integer.".to_string()
+            })?;
+            Ok(ResourceExpectation { resource, stamp })
+        }
+        Value::Object(object) => {
+            let resource = object
+                .get("resource")
+                .and_then(Value::as_str)
+                .map(|raw| clean_mcp_resource(raw, "expected_resources"))
+                .transpose()?
+                .ok_or_else(|| {
+                    "expected_resources entries require a string resource.".to_string()
+                })?;
+            let stamp = object
+                .get("stamp")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| {
+                    "expected_resources entries require a non-negative integer stamp.".to_string()
+                })?;
+            Ok(ResourceExpectation { resource, stamp })
+        }
+        _ => Err(
+            "expected_resources must be an array of {resource, stamp} objects or RESOURCE@STAMP strings."
+                .to_string(),
+        ),
+    }
+}
+
+fn parse_mcp_expected_list(value: &Value) -> Result<Vec<ResourceExpectation>, String> {
+    let mut expectations = Vec::new();
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                let expectation = parse_mcp_resource_expectation(item)?;
+                if !expectations.contains(&expectation) {
+                    expectations.push(expectation);
+                }
+            }
+        }
+        Value::Object(map) => {
+            for (resource, stamp) in map {
+                let stamp = stamp.as_u64().ok_or_else(|| {
+                    "expected_resources stamp must be an unsigned integer.".to_string()
+                })?;
+                expectations.push(ResourceExpectation {
+                    resource: clean_mcp_resource(resource, "expected_resources")?,
+                    stamp,
+                });
+            }
+        }
+        _ => {
+            return Err(
+                "expected_resources must be an array of {resource, stamp} objects or RESOURCE@STAMP strings."
+                    .to_string(),
+            )
+        }
+    }
+    Ok(expectations)
+}
+
+fn parse_mcp_collab_controls(arguments: &Value) -> Result<McpCollabControls, String> {
+    let Some(object) = arguments.as_object() else {
+        return Ok(McpCollabControls::default());
+    };
+    let agent_id = match object.get("agent_id") {
+        Some(Value::String(value)) => {
+            let trimmed = value.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        Some(Value::Null) | None => None,
+        Some(_) => return Err("agent_id must be a string when provided.".to_string()),
+    };
+    let lane = match object.get("lane") {
+        Some(Value::String(value)) => {
+            let trimmed = value.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        Some(Value::Null) | None => None,
+        Some(_) => return Err("lane must be a string when provided.".to_string()),
+    };
+    let resources = match object.get("resources") {
+        Some(Value::Null) | None => None,
+        Some(value) => Some(parse_mcp_resource_list(value, "resources")?),
+    };
+    let expected_resources = match object.get("expected_resources") {
+        Some(Value::Null) | None => None,
+        Some(value) => Some(parse_mcp_expected_list(value)?),
+    };
+    Ok(McpCollabControls {
+        agent_id,
+        lane,
+        resources,
+        expected_resources,
+    })
+}
+
+fn apply_mcp_collab_controls(
+    request: &mut EngineCommandRequest,
+    controls: &McpCollabControls,
+    include_resources: bool,
+) {
+    if let Some(agent_id) = &controls.agent_id {
+        request.agent_id = Some(agent_id.clone());
+    }
+    if let Some(lane) = &controls.lane {
+        request.lane = Some(lane.clone());
+    }
+    if include_resources {
+        if let Some(resources) = &controls.resources {
+            request.resources = resources.clone();
+        }
+        if let Some(expected) = &controls.expected_resources {
+            request.expected_resources = expected.clone();
+        }
+    }
+}
+
+fn handle_mcp_collab_tool<H: McpCommandHost>(
+    engine: &mut H,
+    id: &Value,
+    name: &str,
+    arguments: &Value,
+    controls: &McpCollabControls,
+    confirm: bool,
+    dry_run: bool,
+    expected_revision: Option<u64>,
+    idempotency_key: Option<String>,
+    session: Option<String>,
+    budget: Option<raf_core::transaction::ExecutionBudget>,
+) -> Option<Value> {
+    let dedicated = matches!(
+        name,
+        "raf_collab_status"
+            | "raf_agent_register"
+            | "raf_agent_status"
+            | "raf_agent_heartbeat"
+            | "raf_agent_history"
+            | "raf_agent_undo"
+            | "raf_agent_cursors"
+            | "raf_lease_acquire"
+            | "raf_lease_renew"
+            | "raf_lease_release"
+            | "raf_lease_list"
+            | "raf_journal_tail"
+            | "raf_batch"
+    );
+    if !dedicated {
+        return None;
+    }
+    if name == "raf_batch" {
+        return Some(handle_mcp_batch_tool(
+            engine,
+            id,
+            arguments,
+            controls,
+            confirm,
+            dry_run,
+            expected_revision,
+            idempotency_key,
+            session,
+            budget,
+        ));
+    }
+    let mut forced_agent_target: Option<String> = None;
+    let mut request = match name {
+        "raf_collab_status" => {
+            EngineCommandRequest::new("collab.status", json!({}), CommandSource::Mcp)
+        }
+        "raf_agent_register" => {
+            let id_arg = match mcp_optional_string(arguments, "id") {
+                Ok(value) => value,
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            let agent_id_arg = match mcp_optional_string(arguments, "agent_id") {
+                Ok(value) => value,
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            let name_arg = match mcp_optional_string(arguments, "name") {
+                Ok(value) => value,
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            let role_arg = match mcp_optional_string(arguments, "role") {
+                Ok(value) => value,
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            let lane_arg = match mcp_optional_string(arguments, "lane") {
+                Ok(value) => value,
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            let agent_id = id_arg
+                .or(agent_id_arg)
+                .or_else(|| env_non_empty("RAF_AGENT_ID"));
+            let agent_name = name_arg.or_else(|| env_non_empty("RAF_AGENT_NAME"));
+            let agent_role = role_arg.or_else(|| env_non_empty("RAF_AGENT_ROLE"));
+            let lane = lane_arg.or_else(|| env_non_empty("RAF_AGENT_LANE"));
+            let mut params = serde_json::Map::new();
+            if let Some(agent_id) = &agent_id {
+                params.insert("id".to_string(), json!(agent_id));
+            }
+            if let Some(agent_name) = agent_name {
+                params.insert("name".to_string(), json!(agent_name));
+            }
+            if let Some(agent_role) = agent_role {
+                params.insert("role".to_string(), json!(agent_role));
+            }
+            params.insert("harness".to_string(), json!("mcp"));
+            if let Some(lane) = &lane {
+                params.insert("lane".to_string(), json!(lane));
+            }
+            let mut request = EngineCommandRequest::new(
+                "agent.register",
+                Value::Object(params),
+                CommandSource::Mcp,
+            );
+            request.agent_id = agent_id;
+            request.lane = lane;
+            let response = engine.execute_unscoped(request);
+            return Some(finish_mcp_response(engine, id, response));
+        }
+        "raf_agent_status" => {
+            let all = match mcp_optional_bool(arguments, "all") {
+                Ok(value) => value.unwrap_or(false),
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            EngineCommandRequest::new(
+                "agent.status",
+                json!({"all": all}),
+                CommandSource::Mcp,
+            )
+        }
+        "raf_agent_heartbeat" => {
+            EngineCommandRequest::new("agent.heartbeat", json!({}), CommandSource::Mcp)
+        }
+        "raf_agent_history" => {
+            let target_arg = match mcp_optional_string(arguments, "target") {
+                Ok(value) => value,
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            let agent_arg = match mcp_optional_string(arguments, "agent_id") {
+                Ok(value) => value,
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            let limit = match mcp_optional_u64(arguments, "limit") {
+                Ok(value) => value,
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            let target = target_arg.or(agent_arg);
+            let mut params = serde_json::Map::new();
+            if let Some(target) = &target {
+                params.insert("agent_id".to_string(), json!(target));
+            }
+            if let Some(limit) = limit {
+                params.insert("limit".to_string(), json!(limit));
+            }
+            let mut request = EngineCommandRequest::new(
+                "agent.history",
+                Value::Object(params),
+                CommandSource::Mcp,
+            );
+            if let Some(target) = target {
+                request.agent_id = Some(target.clone());
+                forced_agent_target = Some(target);
+            }
+            request
+        }
+        "raf_agent_undo" => {
+            EngineCommandRequest::new("agent.undo", json!({}), CommandSource::Mcp)
+        }
+        "raf_agent_cursors" => {
+            let enabled = match mcp_optional_bool(arguments, "enabled") {
+                Ok(value) => value,
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            let params = match enabled {
+                Some(enabled) => json!({"enabled": enabled}),
+                None => json!({}),
+            };
+            EngineCommandRequest::new("agent.cursors", params, CommandSource::Mcp)
+        }
+        "raf_lease_acquire" => {
+            let resource = match mcp_optional_string(arguments, "resource") {
+                Ok(Some(resource)) => resource,
+                Ok(None) => {
+                    return Some(jsonrpc_error(
+                        id,
+                        -32602,
+                        "raf_lease_acquire requires a resource string.",
+                    ))
+                }
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            let mode = match mcp_optional_string(arguments, "mode") {
+                Ok(Some(raw)) => match raw.to_ascii_lowercase().as_str() {
+                    "write" | "exclusive" => Some("write".to_string()),
+                    "read" | "shared" => Some("read".to_string()),
+                    other => {
+                        return Some(jsonrpc_error(
+                            id,
+                            -32602,
+                            format!("raf_lease_acquire mode must be write or read (got '{other}')."),
+                        ))
+                    }
+                },
+                Ok(None) => None,
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            let ttl_ms = match mcp_optional_u64(arguments, "ttl_ms") {
+                Ok(value) => value,
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            let reason = match mcp_optional_string(arguments, "reason") {
+                Ok(value) => value,
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            let lane = controls
+                .lane
+                .clone()
+                .or_else(|| env_non_empty("RAF_AGENT_LANE"));
+            let mut params = serde_json::Map::new();
+            params.insert("resource".to_string(), json!(resource));
+            if let Some(mode) = mode {
+                params.insert("mode".to_string(), json!(mode));
+            }
+            if let Some(ttl_ms) = ttl_ms {
+                params.insert("ttl_ms".to_string(), json!(ttl_ms));
+            }
+            if let Some(reason) = reason {
+                params.insert("reason".to_string(), json!(reason));
+            }
+            if let Some(lane) = lane {
+                params.insert("lane".to_string(), json!(lane));
+            }
+            EngineCommandRequest::new(
+                "lease.acquire",
+                Value::Object(params),
+                CommandSource::Mcp,
+            )
+        }
+        "raf_lease_renew" => {
+            let token = match mcp_optional_string(arguments, "token") {
+                Ok(value) => value,
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            let resource = match mcp_optional_string(arguments, "resource") {
+                Ok(value) => value,
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            if token.is_none() && resource.is_none() {
+                return Some(jsonrpc_error(
+                    id,
+                    -32602,
+                    "raf_lease_renew requires token or resource.",
+                ));
+            }
+            let ttl_ms = match mcp_optional_u64(arguments, "ttl_ms") {
+                Ok(value) => value,
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            let mut params = serde_json::Map::new();
+            if let Some(token) = token {
+                params.insert("token".to_string(), json!(token));
+            }
+            if let Some(resource) = resource {
+                params.insert("resource".to_string(), json!(resource));
+            }
+            if let Some(ttl_ms) = ttl_ms {
+                params.insert("ttl_ms".to_string(), json!(ttl_ms));
+            }
+            EngineCommandRequest::new(
+                "lease.renew",
+                Value::Object(params),
+                CommandSource::Mcp,
+            )
+        }
+        "raf_lease_release" => {
+            let token = match mcp_optional_string(arguments, "token") {
+                Ok(value) => value,
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            let resource = match mcp_optional_string(arguments, "resource") {
+                Ok(value) => value,
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            let all = match mcp_optional_bool(arguments, "all") {
+                Ok(value) => value.unwrap_or(false),
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            if !all && token.is_none() && resource.is_none() {
+                return Some(jsonrpc_error(
+                    id,
+                    -32602,
+                    "raf_lease_release requires token, resource or all=true.",
+                ));
+            }
+            let mut params = serde_json::Map::new();
+            if all {
+                params.insert("all".to_string(), json!(true));
+            }
+            if let Some(token) = token {
+                params.insert("token".to_string(), json!(token));
+            }
+            if let Some(resource) = resource {
+                params.insert("resource".to_string(), json!(resource));
+            }
+            EngineCommandRequest::new(
+                "lease.release",
+                Value::Object(params),
+                CommandSource::Mcp,
+            )
+        }
+        "raf_lease_list" => {
+            let agent_filter = match mcp_optional_string(arguments, "agent_id") {
+                Ok(value) => value,
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            let mut params = serde_json::Map::new();
+            if let Some(agent_filter) = agent_filter {
+                params.insert("agent_id".to_string(), json!(agent_filter));
+            }
+            EngineCommandRequest::new(
+                "lease.list",
+                Value::Object(params),
+                CommandSource::Mcp,
+            )
+        }
+        "raf_journal_tail" => {
+            let since = match mcp_optional_u64(arguments, "since") {
+                Ok(value) => value,
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            let limit = match mcp_optional_u64(arguments, "limit") {
+                Ok(value) => value,
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            let filter = match mcp_optional_string(arguments, "agent") {
+                Ok(value) => value,
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            let filter_alias = match mcp_optional_string(arguments, "filter_agent") {
+                Ok(value) => value,
+                Err(error) => return Some(jsonrpc_error(id, -32602, error)),
+            };
+            let filter = filter.or(filter_alias);
+            let mut params = serde_json::Map::new();
+            if let Some(since) = since {
+                params.insert("since".to_string(), json!(since));
+            }
+            if let Some(limit) = limit {
+                params.insert("limit".to_string(), json!(limit));
+            }
+            if let Some(filter) = filter {
+                params.insert("agent".to_string(), json!(filter));
+            }
+            EngineCommandRequest::new(
+                "journal.tail",
+                Value::Object(params),
+                CommandSource::Mcp,
+            )
+        }
+        _ => return None,
+    };
+    apply_mcp_collab_controls(&mut request, controls, false);
+    if let Some(target) = forced_agent_target {
+        request.agent_id = Some(target);
+    }
+    let response = engine.execute(request);
+    Some(finish_mcp_response(engine, id, response))
+}
+
+fn handle_mcp_batch_tool<H: McpCommandHost>(
+    engine: &mut H,
+    id: &Value,
+    arguments: &Value,
+    controls: &McpCollabControls,
+    confirm: bool,
+    dry_run: bool,
+    expected_revision: Option<u64>,
+    idempotency_key: Option<String>,
+    session: Option<String>,
+    budget: Option<raf_core::transaction::ExecutionBudget>,
+) -> Value {
+    let allowed = [
+        "operations",
+        "resources",
+        "expected_revision",
+        "dry_run",
+        "confirm",
+        "idempotency_key",
+        "session",
+        "budget",
+        "agent_id",
+        "lane",
+        "expected_resources",
+    ];
+    if let Some(arguments_object) = arguments.as_object() {
+        for key in arguments_object.keys() {
+            if !allowed.contains(&key.as_str()) {
+                return jsonrpc_error(
+                    id,
+                    -32602,
+                    format!("raf_batch received unknown argument '{key}'."),
+                );
+            }
+        }
+    } else {
+        return jsonrpc_error(id, -32602, "raf_batch arguments must be an object.");
+    }
+    let Some(operations_value) = arguments.get("operations") else {
+        return jsonrpc_error(id, -32602, "raf_batch requires an operations array.");
+    };
+    let Some(operations) = operations_value.as_array() else {
+        return jsonrpc_error(id, -32602, "raf_batch operations must be an array.");
+    };
+    if operations.is_empty() || operations.len() > 512 {
+        return jsonrpc_error(
+            id,
+            -32602,
+            "raf_batch operations must contain between 1 and 512 operations.",
+        );
+    }
+    let mut normalized_operations = Vec::with_capacity(operations.len());
+    for (index, operation) in operations.iter().enumerate() {
+        let Some(op_object) = operation.as_object() else {
+            return jsonrpc_error(
+                id,
+                -32602,
+                format!("raf_batch operation {} must be an object.", index + 1),
+            );
+        };
+        for key in op_object.keys() {
+            if !matches!(key.as_str(), "name" | "params") {
+                return jsonrpc_error(
+                    id,
+                    -32602,
+                    format!(
+                        "raf_batch operation {} has unknown key '{key}'.",
+                        index + 1
+                    ),
+                );
+            }
+        }
+        let Some(name) = op_object
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            return jsonrpc_error(
+                id,
+                -32602,
+                format!("raf_batch operation {} requires a string name.", index + 1),
+            );
+        };
+        let Some(params) = op_object.get("params").filter(|params| params.is_object()) else {
+            return jsonrpc_error(
+                id,
+                -32602,
+                format!(
+                    "raf_batch operation {} requires an object params field.",
+                    index + 1
+                ),
+            );
+        };
+        normalized_operations.push(json!({"name": name, "params": params.clone()}));
+    }
+    let mode = mcp_mode();
+    if mode == "inspect" && mcp_command_is_mutation("game.batch") {
+        return jsonrpc_error(
+            id,
+            -32000,
+            "MCP mode is inspect; 'game.batch' is a mutation. Call raf_set_mode with plan or active first.",
+        );
+    }
+    if mode == "plan"
+        && mcp_command_is_mutation("game.batch")
+        && !mcp_plan_mode_allowed("game.batch")
+    {
+        return jsonrpc_error(
+            id,
+            -32000,
+            "MCP mode is plan; 'game.batch' applies changes. Use raf_scene_program / raf_world_script to compile a plan, then switch to active to commit.",
+        );
+    }
+    let mut request = EngineCommandRequest::new(
+        "game.batch",
+        json!({"operations": normalized_operations}),
+        CommandSource::Mcp,
+    );
+    request.confirm = confirm;
+    request.dry_run = dry_run;
+    request.expected_revision = expected_revision;
+    request.idempotency_key = idempotency_key;
+    request.session = session;
+    request.budget = budget;
+    apply_mcp_collab_controls(&mut request, controls, true);
+    if !dry_run && !confirm {
+        let response = EngineCommandResponse::error(
+            request.id,
+            "Confirmation required",
+            "raf_batch mutates the scene; pass confirm=true to apply or dry_run=true to preview.",
+        );
+        return finish_mcp_response(engine, id, response);
+    }
+    let response = engine.execute(request);
+    finish_mcp_response(engine, id, response)
 }
 
 pub(super) fn mcp_tool_command(name: &str) -> Option<&'static str> {
     match name {
+        "raf_collab_status" => Some("collab.status"),
+        "raf_agent_register" => Some("agent.register"),
+        "raf_agent_status" => Some("agent.status"),
+        "raf_agent_heartbeat" => Some("agent.heartbeat"),
+        "raf_agent_history" => Some("agent.history"),
+        "raf_agent_undo" => Some("agent.undo"),
+        "raf_agent_cursors" => Some("agent.cursors"),
+        "raf_lease_acquire" => Some("lease.acquire"),
+        "raf_lease_renew" => Some("lease.renew"),
+        "raf_lease_release" => Some("lease.release"),
+        "raf_lease_list" => Some("lease.list"),
+        "raf_journal_tail" => Some("journal.tail"),
+        "raf_batch" => Some("game.batch"),
         "raf_status" => Some("engine.status"),
         "raf_context" => Some("engine.context"),
         "raf_project_snapshot" => Some("engine.context"),
@@ -981,6 +1772,7 @@ pub(super) fn mcp_tool_command(name: &str) -> Option<&'static str> {
         "raf_material_create" | "raf_material_assign" | "raf_sprite_create" => {
             Some("game.material")
         }
+        "raf_material_create_block" => Some("material.create_block"),
         "raf_model_generate_external" => Some("asset.studio_generate"),
         "raf_model_import_source" => Some("asset.import_source"),
         "raf_asset_job_status" => Some("asset.job_status"),
@@ -1015,6 +1807,10 @@ pub(super) fn mcp_tool_command(name: &str) -> Option<&'static str> {
         "raf_particles_generate" => Some("particles.generate"),
         "raf_particles_update" => Some("particles.update"),
         "raf_particles_add" | "raf_particles_attach" => Some("particles.attach"),
+        "raf_billboard_create" => Some("billboard.create"),
+        "raf_billboard_update" => Some("billboard.update"),
+        "raf_billboard_add" | "raf_billboard_attach" => Some("billboard.attach"),
+        "raf_billboard_detach" => Some("billboard.detach"),
         "raf_lighting_inspect" => Some("lighting.inspect"),
         "raf_lighting_set" => Some("lighting.set"),
         "raf_lighting_reset" => Some("lighting.reset"),
@@ -1151,6 +1947,10 @@ pub(super) fn strip_mcp_controls(arguments: &Value) -> Value {
         "idempotency_key",
         "session",
         "budget",
+        "agent_id",
+        "lane",
+        "resources",
+        "expected_resources",
     ] {
         params.remove(key);
     }
@@ -1221,7 +2021,15 @@ pub(super) fn mcp_tools(attached: bool) -> Vec<Value> {
         mcp_tool(
             "raf_project_create",
             "Preview or create a project directory. Filesystem mutation requires confirm=true.",
-            json!({"type":"object","properties":{"name":{"type":"string"},"parent":{"type":"string"},"type":{"type":"string","enum":["game","electronics"]},"confirm":{"type":"boolean"},"dry_run":{"type":"boolean"}},"required":["name"]}),
+            schema(
+                vec![
+                    ("name", json!({"type":"string"})),
+                    ("parent", json!({"type":"string"})),
+                    ("type", json!({"type":"string","enum":["game","electronics"]})),
+                ],
+                &["name"],
+                true,
+            ),
         ),
         mcp_tool(
             "raf_project_save",
@@ -1235,7 +2043,7 @@ pub(super) fn mcp_tools(attached: bool) -> Vec<Value> {
         ),
         mcp_tool(
             "raf_project_settings_set",
-            "Persist whitelisted project settings: fixed_hz, enable_physics, enable_audio, active_camera, world_streaming_enabled, particle_runtime and render_profile. Requires confirm=true.",
+            "Persist whitelisted project settings: fixed_hz, enable_physics, enable_audio, active_camera, proximity, startup_session, world_streaming_enabled, particle_runtime and render_profile. Requires confirm=true.",
             {
                 let mut value = schema(vec![("settings", json!({"type":"object","description":"Whitelisted project settings."}))], &["settings"], true);
                 value["properties"]["settings"]["properties"] = json!({
@@ -1243,6 +2051,8 @@ pub(super) fn mcp_tools(attached: bool) -> Vec<Value> {
                     "enable_physics": {"type":"boolean"},
                     "enable_audio": {"type":"boolean"},
                     "active_camera": {"type":["string","null"]},
+                    "proximity": {"type":"boolean"},
+                    "startup_session": {"type":["string","null"]},
                     "world_streaming_enabled": {"type":"boolean"},
                     "particle_runtime": {"type":["boolean","object"]},
                     "render_profile": {"type":"string","enum":["efficient","adaptive","detailed"]}
@@ -1380,8 +2190,18 @@ pub(super) fn mcp_tools(attached: bool) -> Vec<Value> {
         ),
         mcp_tool(
             "raf_session_use",
-            "Activate a project session by id or exact name. This updates the session registry; it does not mutate the live scene.",
-            schema(vec![("id", json!({"type":"string","minLength":1}))], &["id"], true),
+            "Activate a project session by id or exact name and reload the live document in the attached editor. An optional camera binds the session to one of its own cameras.",
+            schema(
+                vec![
+                    ("id", json!({"type":"string","minLength":1})),
+                    (
+                        "camera",
+                        json!({"type":["string","null"],"description":"Camera entity of the session to present at runtime."}),
+                    ),
+                ],
+                &["id"],
+                true,
+            ),
         ),
         mcp_tool(
             "raf_undo",
@@ -1458,12 +2278,13 @@ pub(super) fn mcp_tools(attached: bool) -> Vec<Value> {
         ),
         mcp_tool(
             "raf_command",
-            "Call a supported project-scoped command by name. In attached mode this reaches the live editor and its real undo history.",
-            json!({"type":"object","properties":{"name":{"type":"string"},"params":{"type":"object"},"confirm":{"type":"boolean"},"dry_run":{"type":"boolean"},"expected_revision":{"type":"integer","minimum":0},"idempotency_key":{"type":"string"},"session":{"type":"string"},"budget":budget_schema()},"required":["name"]}),
+            "Call a supported project-scoped command by name. In attached mode this reaches the live editor and its real undo history. Optional concurrency arguments agent_id/lane/resources/expected_resources configure identity, granular write leases and per-resource CAS stamps.",
+            raf_command_schema(),
         ),
     ]
     .into_iter()
     .chain(mcp_semantic_tools())
+    .chain(mcp_collab_tools())
     .collect();
     if !attached {
         tools.retain(|tool| {

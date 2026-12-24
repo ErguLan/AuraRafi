@@ -48,7 +48,7 @@ thread_local! {
 pub fn record_frame(
     frame_cpu_ms: f32,
     frame_gpu_ms: f32,
-    _total_cpu_ms: f32,
+    total_cpu_ms: f32,
     target_size: [u32; 2],
     snapshot: &RenderRuntimeSnapshot,
     composed: Option<raf_render::api_graphic_basic::EditorCompositorMetrics>,
@@ -81,12 +81,13 @@ pub fn record_frame(
     };
     STATE.with(|cell| {
         let mut state = cell.borrow_mut();
+        state.last_runtime_present = None;
         state.last_target_size = target_size;
         let sample = PerformanceSample {
             at_seconds: state.now_seconds(),
             fps,
             frame_ms,
-            cpu_ms: frame_cpu_ms.max(0.0),
+            cpu_ms: frame_cpu_ms.max(total_cpu_ms).max(0.0),
             gpu_ms: gpu_ms.max(0.0),
             draw_calls: composed.map_or_else(|| metrics.total_draw_calls(), |draw| draw.draw_calls),
             mesh_draw_calls: metrics.mesh_draw_calls,
@@ -164,7 +165,14 @@ pub fn record_runtime_frame(
 
 /// Windowed statistics for the last `seconds` of recorded frames.
 pub fn window(seconds: f32, environment: &PerformanceEnvironment) -> PerformanceWindow {
-    STATE.with(|cell| cell.borrow().telemetry.window(seconds, environment))
+    STATE.with(|cell| {
+        let state = cell.borrow();
+        let seconds = seconds.clamp(0.5, raf_core::performance::MAX_WINDOW_SECONDS);
+        if state.telemetry.latest().is_none_or(|sample| state.now_seconds() - sample.at_seconds > f64::from(seconds)) {
+            return PerformanceWindow::from_samples(&[], seconds, environment);
+        }
+        state.telemetry.window(seconds, environment)
+    })
 }
 
 pub fn sample_count() -> usize {

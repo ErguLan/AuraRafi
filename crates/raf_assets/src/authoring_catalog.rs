@@ -49,6 +49,12 @@ pub enum AssetClass {
     Interface,
     Animation,
     Particle,
+    Billboard,
+    Material,
+    MindProfile,
+    MindAction,
+    Motion,
+    Body,
     File,
 }
 
@@ -73,12 +79,16 @@ mod tests {
         scene.get_mut(id).unwrap().particle_system = Some(
             raf_core::scene::ParticleSystemComponent::new("particles/fire.rafparticle"),
         );
+        scene.get_mut(id).unwrap().billboard = Some(
+            raf_core::scene::BillboardComponent::new("billboards/sign.rafbillboard"),
+        );
         let rows = vec![
             "textures/wood.png".into(),
             "models/store.glb".into(),
             "shelf.prefab.ron".into(),
             "motion/lift.animation.json".into(),
             "particles/fire.rafparticle".into(),
+            "billboards/sign.rafbillboard".into(),
         ];
         let entries = project_assets(&rows, &scene);
         assert_eq!(entries[&rows[0]].usages, 1);
@@ -89,6 +99,45 @@ mod tests {
         assert_eq!(entries[&rows[4]].class, AssetClass::Particle);
         assert_eq!(entries[&rows[4]].usages, 1);
         assert!(entries[&rows[4]].insertable());
+        assert_eq!(entries[&rows[5]].class, AssetClass::Billboard);
+        assert_eq!(entries[&rows[5]].usages, 1);
+        assert!(entries[&rows[5]].insertable());
+    }
+
+    #[test]
+    fn document_asset_classes_cover_material_mind_motion_and_body() {
+        let mut scene = SceneGraph::new();
+        let id = scene.add_root_with_primitive("Agent", Primitive::Cube);
+        {
+            let node = scene.get_mut(id).unwrap();
+            node.material = Some(raf_core::scene::MaterialRef {
+                path: Some("materials/steel.rafmat".into()),
+                asset: raf_core::scene::MaterialAsset::default(),
+            });
+            node.mind = Some(raf_core::mind::MindComponent::new(
+                "foundations/mind/citizen.rafmind",
+            ));
+        }
+        let rows = vec![
+            "materials/steel.rafmat".into(),
+            "foundations/mind/citizen.rafmind".into(),
+            "foundations/mind/basic.rafaction".into(),
+            "foundations/motion/pulse.rafmotion".into(),
+            "foundations/motion/stick.rafbody".into(),
+        ];
+        let entries = project_assets(&rows, &scene);
+        assert_eq!(entries[&rows[0]].class, AssetClass::Material);
+        assert_eq!(entries[&rows[0]].usages, 1);
+        assert!(!entries[&rows[0]].insertable());
+        assert_eq!(entries[&rows[1]].class, AssetClass::MindProfile);
+        assert_eq!(entries[&rows[1]].usages, 1);
+        assert!(!entries[&rows[1]].insertable());
+        assert_eq!(entries[&rows[2]].class, AssetClass::MindAction);
+        assert_eq!(entries[&rows[2]].usages, 0);
+        assert_eq!(entries[&rows[3]].class, AssetClass::Motion);
+        assert_eq!(entries[&rows[3]].usages, 0);
+        assert_eq!(entries[&rows[4]].class, AssetClass::Body);
+        assert_eq!(entries[&rows[4]].usages, 0);
     }
 }
 
@@ -122,6 +171,18 @@ impl AuthoringAsset {
             AssetClass::Animation
         } else if lower.ends_with(".rafparticle") {
             AssetClass::Particle
+        } else if crate::billboard_asset::is_billboard_document_reference(&lower) {
+            AssetClass::Billboard
+        } else if crate::material_document::is_material_document_reference(&lower) {
+            AssetClass::Material
+        } else if crate::mind_asset::is_mind_profile_reference(&lower) {
+            AssetClass::MindProfile
+        } else if crate::mind_asset::is_mind_actions_reference(&lower) {
+            AssetClass::MindAction
+        } else if crate::motion_asset::is_motion_reference(&lower) {
+            AssetClass::Motion
+        } else if crate::motion_asset::is_body_reference(&lower) {
+            AssetClass::Body
         } else {
             match lower.rsplit('.').next().unwrap_or("") {
                 "png" | "jpg" | "jpeg" | "bmp" | "webp" => AssetClass::Image,
@@ -224,6 +285,7 @@ impl AuthoringAsset {
                     | AssetClass::Light
                     | AssetClass::Interface
                     | AssetClass::Particle
+                    | AssetClass::Billboard
             ),
         }
     }
@@ -271,6 +333,24 @@ pub fn project_assets_with_root(
                     .as_ref()
                     .map(|component| &component.asset)
                     .filter(|asset| !asset.is_empty()),
+            )
+            .chain(
+                node.billboard
+                    .as_ref()
+                    .map(|component| &component.asset)
+                    .filter(|asset| !asset.is_empty()),
+            )
+            .chain(
+                node.material
+                    .as_ref()
+                    .and_then(|material| material.path.as_ref())
+                    .filter(|path| !path.is_empty()),
+            )
+            .chain(
+                node.mind
+                    .as_ref()
+                    .map(|mind| &mind.profile)
+                    .filter(|profile| !profile.is_empty()),
             )
         {
             *usages.entry(normalized_reference(path)).or_default() += 1;

@@ -15,6 +15,8 @@
 //! This module lives in raf_render and has no UI dependency.
 //! The editor's viewport host consumes its scene output directly.
 
+mod billboard;
+mod hlod;
 mod skinning;
 mod face_materials;
 
@@ -240,7 +242,11 @@ pub struct SceneRenderer {
     plane_basic_mesh: Arc<BasicMesh>,
     plane_edges: Vec<[Vec3; 2]>,
     plane_local_bounds: (Vec3, Vec3),
+    billboard_basic_mesh: Arc<BasicMesh>,
+    billboard_edges: Arc<Vec<[Vec3; 2]>>,
+    billboard_local_bounds: (Vec3, Vec3),
     world_transforms: Option<(u64, WorldTransformCache)>,
+    hlod: hlod::Groups,
     render_jobs: Vec<RenderJob>,
     selected_ids: HashSet<SceneNodeId>,
     /// Reusable visibility history for the region-culling hysteresis band.
@@ -357,6 +363,10 @@ impl SceneRenderer {
         let prism_local_bounds = prism_detail.mesh.aabb();
         let sphere2d_local_bounds = sphere2d_detail.mesh.aabb();
         let plane_local_bounds = plane_mesh.aabb();
+        let billboard_mesh = primitives::billboard_quad();
+        let billboard_basic_mesh = Arc::new(mesh_to_basic(&billboard_mesh));
+        let billboard_edges = Arc::new(primitives::extract_edges(&billboard_mesh));
+        let billboard_local_bounds = billboard_mesh.aabb();
 
         Self {
             framebuffer: Framebuffer::new(width.max(1), height.max(1)),
@@ -382,7 +392,11 @@ impl SceneRenderer {
             plane_edges: primitives::extract_edges(&plane_mesh),
             plane_local_bounds,
             plane_mesh,
+            billboard_basic_mesh,
+            billboard_edges,
+            billboard_local_bounds,
             world_transforms: None,
+            hlod: hlod::Groups::default(),
             render_jobs: Vec::new(),
             selected_ids: HashSet::new(),
             stream_visible_ids: HashSet::new(),
@@ -577,12 +591,22 @@ impl SceneRenderer {
             if !node.visible {
                 continue;
             }
-            let references = node.base_color_texture.as_deref().into_iter().chain(
-                node.material
-                    .as_ref()
-                    .into_iter()
-                    .flat_map(|reference| reference.asset.texture_references()),
-            );
+            let references = node
+                .base_color_texture
+                .as_deref()
+                .into_iter()
+                .chain(
+                    node.material
+                        .as_ref()
+                        .into_iter()
+                        .flat_map(|reference| reference.asset.texture_references()),
+                )
+                .chain(
+                    node.billboard
+                        .as_ref()
+                        .filter(|component| component.visible)
+                        .map(|component| component.snapshot.texture.as_str()),
+                );
             for reference in references {
                 let Some(path) = resolve_texture_candidate(&root, reference) else {
                     continue;
@@ -787,7 +811,7 @@ impl SceneRenderer {
         projection_scale_y: f32,
         viewport_height: f32,
         selected: &[SceneNodeId],
-        options: RenderOptions,
+        options: &RenderOptions,
         mesh_override: Option<(SceneNodeId, &MeshData)>,
         terrain: Option<&TerrainRenderFrame>,
         terrain_slots: &TerrainSlotTable,
@@ -806,13 +830,17 @@ impl SceneRenderer {
             .as_ref()
             .is_none_or(|(revision, _)| *revision != scene_revision)
         {
-            self.world_transforms = Some((scene_revision, WorldTransformCache::build(scene)));
+            let transforms = WorldTransformCache::build(scene);
+            self.hlod.rebuild(scene, &transforms);
+            self.world_transforms = Some((scene_revision, transforms));
         }
         let world_transforms = self
             .world_transforms
             .take()
             .expect("world transforms were initialized for the scene");
         let transforms = &world_transforms.1;
+        self.hlod.update(camera_position, options.geometry_detail, options.camera_navigation,
+            &self.selected_ids, mesh_override.map(|(id,_)|id));
         let visibility = SceneVisibilityPolicy {
             world_stream: WorldStreamVisibility {
                 enabled: options.world_streaming_enabled,
@@ -848,8 +876,14 @@ impl SceneRenderer {
         let asset_root = self.asset_root.clone();
 
         for (id, node) in scene.iter() {
+            let visible_billboard = node
+                .billboard
+                .as_ref()
+                .is_some_and(|component| component.visible);
             if !node.visible
-                || (matches!(node.primitive, Primitive::Empty)
+                || (node.billboard.is_some() && !visible_billboard)
+                || (node.billboard.is_none()
+                    && matches!(node.primitive, Primitive::Empty)
                     && node.mesh_asset.is_none()
                     && node.editable_mesh.is_none())
             {
@@ -860,23 +894,32 @@ impl SceneRenderer {
                 continue;
             }
             stats.total_entities += 1;
+            if self.hlod.hidden(id) {continue;}
             let skinned = node.skin.is_some();
             // Material v2 is authoritative when present. Legacy `NodeColor` and
             // `base_color_texture` stay the fallback path only, and material
             // jobs leave UV tiling to the shader/rasterizer so one mesh can be
             // shared by materials with different tiling.
-            let mut job_material = node
-                .material
+            let billboard_asset = node
+                .billboard
                 .as_ref()
-                .map(|reference| JobMaterial::from_asset(&reference.asset))
-                .or_else(|| {
-                    (node.surface.alpha_mode != MaterialAlphaMode::Opaque).then(|| {
-                        JobMaterial::from_surface(
-                            &node.surface,
-                            node.base_color_texture.as_deref(),
-                        )
+                .filter(|component| component.visible)
+                .map(|component| (&component.snapshot, component.tint));
+            let mut job_material = if let Some((asset, tint)) = billboard_asset {
+                Some(JobMaterial::from_billboard(asset, tint))
+            } else {
+                node.material
+                    .as_ref()
+                    .map(|reference| JobMaterial::from_asset(&reference.asset))
+                    .or_else(|| {
+                        (node.surface.alpha_mode != MaterialAlphaMode::Opaque).then(|| {
+                            JobMaterial::from_surface(
+                                &node.surface,
+                                node.base_color_texture.as_deref(),
+                            )
+                        })
                     })
-                });
+            };
             let tiling = job_material
                 .as_ref()
                 .map(|material| material.tiling)
@@ -886,33 +929,44 @@ impl SceneRenderer {
             } else {
                 tiling
             };
-            let editable = Self::editable_geometry_in(&mut self.editable_meshes, node, mesh_tiling);
-            let custom_mesh = editable
-                .as_ref()
-                .map(|(mesh, _, _)| Arc::clone(mesh))
-                .or_else(|| {
-                    node.mesh_asset.as_ref().and_then(|reference| {
-                        if let Some(binding) = &node.skin {
-                            self.skinning.mesh(
-                                scene,
-                                transforms,
-                                id,
-                                asset_root.as_deref()?,
-                                reference,
-                                binding,
-                            )
-                        } else {
-                            self.model_mesh_cache
-                                .get(asset_root.as_deref(), reference)
-                                .ok()
-                        }
+            let editable = if billboard_asset.is_some() {
+                None
+            } else {
+                Self::editable_geometry_in(&mut self.editable_meshes, node, mesh_tiling)
+            };
+            let custom_mesh = if billboard_asset.is_some() {
+                None
+            } else {
+                editable
+                    .as_ref()
+                    .map(|(mesh, _, _)| Arc::clone(mesh))
+                    .or_else(|| {
+                        node.mesh_asset.as_ref().and_then(|reference| {
+                            if let Some(binding) = &node.skin {
+                                self.skinning.mesh(
+                                    scene,
+                                    transforms,
+                                    id,
+                                    asset_root.as_deref()?,
+                                    reference,
+                                    binding,
+                                )
+                            } else {
+                                self.model_mesh_cache
+                                    .get(asset_root.as_deref(), reference)
+                                    .ok()
+                            }
+                        })
                     })
-                });
-            if matches!(node.primitive, Primitive::Empty) && custom_mesh.is_none() {
+            };
+            if billboard_asset.is_none()
+                && matches!(node.primitive, Primitive::Empty)
+                && custom_mesh.is_none()
+            {
                 continue;
             }
 
-            let model = transforms
+            let world_model = transforms
                 .world_matrix(id)
                 .unwrap_or_else(|| node.local_matrix());
             // Sphere2D is a camera-facing disc. Any node whose material
@@ -921,19 +975,37 @@ impl SceneRenderer {
             // around Y so authored characters/sprites stay upright. The
             // rotation is composed around the node's world pivot, keeping
             // its position (no new pivot semantics on the retained path).
+            // Data-driven billboard components override the presentation mesh
+            // and derive size and pivot from their resolved asset snapshot.
             let billboard_mode = job_material
                 .as_ref()
                 .map(|material| material.billboard_mode)
                 .unwrap_or(MaterialBillboardMode::None);
-            let model = match billboard_mode {
-                MaterialBillboardMode::CameraYaw => billboard_yaw_model(model, camera_position),
-                MaterialBillboardMode::Camera => billboard_model(model, camera_position),
-                MaterialBillboardMode::None if node.primitive == Primitive::Sphere2D && job_material.is_none() => billboard_model(model, camera_position),
-                MaterialBillboardMode::None => model,
+            let model = if let Some((asset, _)) = billboard_asset {
+                billboard::billboard_model(world_model, camera_position, asset)
+            } else {
+                match billboard_mode {
+                    MaterialBillboardMode::CameraYaw => {
+                        billboard_yaw_model(world_model, camera_position)
+                    }
+                    MaterialBillboardMode::Camera => {
+                        billboard_model(world_model, camera_position)
+                    }
+                    MaterialBillboardMode::None
+                        if node.primitive == Primitive::Sphere2D && job_material.is_none() =>
+                    {
+                        billboard_model(world_model, camera_position)
+                    }
+                    MaterialBillboardMode::None => world_model,
+                }
             };
             // The pivot only compensates the drawn geometry. The authored node
             // transform, gizmos, scripts and children stay on the node origin.
-            let geometry_model = node_geometry_matrix(model, node);
+            let geometry_model = if billboard_asset.is_some() {
+                model
+            } else {
+                node_geometry_matrix(model, node)
+            };
             let custom_bounds = node.editable_mesh.as_ref().and_then(|m|m.bounds()).or_else(||node
                 .mesh_asset
                 .as_ref()
@@ -945,9 +1017,11 @@ impl SceneRenderer {
                     )
                 })
                 .or_else(|| custom_mesh.as_ref().map(|mesh| self.mesh_bounds(mesh))));
+            let billboard_bounds = billboard_asset.map(|_| self.billboard_local_bounds);
             let (local_min, local_max) = override_bounds
                 .and_then(|(override_id, bounds)| (override_id == id).then_some(bounds))
                 .or(custom_bounds)
+                .or(billboard_bounds)
                 .unwrap_or_else(|| self.local_bounds_for_primitive(node.primitive));
             let bounds = SceneObjectBounds::from_local_aabb(local_min, local_max, geometry_model);
 
@@ -1011,7 +1085,10 @@ impl SceneRenderer {
             }
 
             stats.visible_entities += 1;
-            let mut base_color = match node.material.as_ref() {
+            let mut base_color = if let Some((asset, tint)) = billboard_asset {
+                billboard::base_color(asset, tint)
+            } else {
+                match node.material.as_ref() {
                 Some(reference) => {
                     // Material albedo is linear; the command color is the
                     // sRGB-encoded carrier used by both the CPU rasterizer and
@@ -1033,6 +1110,7 @@ impl SceneRenderer {
                     ]
                 }
                 None => [node.color.r, node.color.g, node.color.b, node.color.a],
+                }
             };
             if options.solid_xray_mode {
                 base_color[3] = base_color[3].min(120);
@@ -1049,7 +1127,9 @@ impl SceneRenderer {
                 }
             }
             let center = bounds.center();
-            let geometry_lod = if options.camera_navigation || options.stable_scene_packet {
+            let geometry_lod = if billboard_asset.is_some() {
+                1
+            } else if options.camera_navigation || options.stable_scene_packet {
                 // Freeze LOD while navigating; recomputing it from the moving
                 // projection would change mesh ids and invalidate the packet.
                 self.geometry_lod_by_id.get(&id).copied().unwrap_or(1)
@@ -1087,31 +1167,41 @@ impl SceneRenderer {
                 1
             };
 
-            let custom_edges = editable.as_ref().map(|(_, _, edges)| Arc::clone(edges));
-            let custom_basic = editable
-                .as_ref()
-                .map(|(_, basic, _)| Arc::clone(basic))
-                .or_else(|| {
-                    custom_mesh.as_ref().map(|mesh| {
-                        if skinned {
-                            return Arc::new(mesh_to_basic_with_tiling(mesh, mesh_tiling));
-                        }
-                        let key = node
-                            .mesh_asset
-                            .as_ref()
-                            .map(|reference| model_basic_key(reference, mesh_tiling))
-                            .unwrap_or_else(|| tiling_key(mesh_tiling));
-                        if let Some(basic) = self.model_basic_cache.get(&key) {
-                            Arc::clone(basic)
-                        } else {
-                            let basic = Arc::new(mesh_to_basic_with_tiling(mesh, mesh_tiling));
-                            self.model_basic_cache.insert(key, Arc::clone(&basic));
-                            basic
-                        }
+            let mut custom_edges = editable.as_ref().map(|(_, _, edges)| Arc::clone(edges));
+            let custom_basic = if billboard_asset.is_some() {
+                custom_edges = Some(Arc::clone(&self.billboard_edges));
+                Some(Arc::clone(&self.billboard_basic_mesh))
+            } else {
+                editable
+                    .as_ref()
+                    .map(|(_, basic, _)| Arc::clone(basic))
+                    .or_else(|| {
+                        custom_mesh.as_ref().map(|mesh| {
+                            if skinned {
+                                return Arc::new(mesh_to_basic_with_tiling(mesh, mesh_tiling));
+                            }
+                            let key = node
+                                .mesh_asset
+                                .as_ref()
+                                .map(|reference| model_basic_key(reference, mesh_tiling))
+                                .unwrap_or_else(|| tiling_key(mesh_tiling));
+                            if let Some(basic) = self.model_basic_cache.get(&key) {
+                                Arc::clone(basic)
+                            } else {
+                                let basic = Arc::new(mesh_to_basic_with_tiling(mesh, mesh_tiling));
+                                self.model_basic_cache.insert(key, Arc::clone(&basic));
+                                basic
+                            }
+                        })
                     })
-                });
+            };
             let has_material = job_material.is_some();
-            let transparent = if node.material.is_some() {
+            let transparent = if billboard_asset.is_some() {
+                job_material
+                    .as_ref()
+                    .is_some_and(|material| material.alpha_mode == MaterialAlphaMode::Blend)
+                    || base_color[3] < u8::MAX
+            } else if node.material.is_some() {
                 // Preserve MaterialAsset ordering, including its legacy base
                 // alpha behavior.
                 job_material
@@ -1140,7 +1230,11 @@ impl SceneRenderer {
             };
             let job = RenderJob {
                 id,
-                primitive: node.primitive,
+                primitive: if billboard_asset.is_some() {
+                    Primitive::Empty
+                } else {
+                    node.primitive
+                },
                 geometry_lod,
                 model: geometry_model,
                 base_color,
@@ -1149,7 +1243,8 @@ impl SceneRenderer {
                 is_transparent: transparent,
                 base_color_texture,
                 material: job_material,
-                unlit: node.surface.unlit,
+                unlit: node.surface.unlit
+                    || billboard_asset.is_some_and(|(asset, _)| !asset.lit),
                 // Authored topology has no canonical "outside": a face moved
                 // through its own plane must stay visible instead of turning
                 // black or disappearing. Tab Mode and imported static meshes
@@ -1349,7 +1444,7 @@ impl SceneRenderer {
         &mut self,
         scene: &SceneGraph,
         camera: Vec3,
-        environment: Option<crate::environment_frame::EnvironmentFrame>,
+        environment: Option<&crate::environment_frame::EnvironmentFrame>,
         mesh_override: Option<(SceneNodeId, &MeshData)>,
         terrain: Option<&TerrainRenderFrame>,
     ) -> Option<crate::shadow_frame::ShadowFrame> {
@@ -1406,8 +1501,10 @@ impl SceneRenderer {
         let mut mesh_bytes = 0;
         for (id, node) in scene.iter() {
             if !node.visible
+                || self.hlod.is_proxy(id)
                 || !node.casts_shadows
                 || node.terrain.is_some()
+                || node.billboard.is_some()
                 || node.color.a < 255
                 || (node.primitive == Primitive::Empty
                     && node.mesh_asset.is_none()
@@ -1568,7 +1665,7 @@ impl SceneRenderer {
     /// Collect the retained local-shadow caster list.
     ///
     /// The list is the union of scene casters admitted for any authored
-    /// shadow-casting spot. It deliberately ignores which lights currently own
+    /// shadow-casting local light. It deliberately ignores which lights currently own
     /// an atlas slot, so a selection change is frame state only and never
     /// rebuilds packet topology. Terrain contributes only LOD0 chunks and Mask
     /// materials travel with their authored cutoff, exactly like the
@@ -1587,8 +1684,7 @@ impl SceneRenderer {
                     && !light.baked
                     && light.casts_shadows
                     && light.intensity > 0.0
-                    && light.kind == raf_core::scene::LightKind::Spot
-                    && light.range > 0.0
+                    && light.range > 0.05
                     && light.range <= crate::local_shadow_frame::LOCAL_SHADOW_MAX_RANGE
             })
         });
@@ -1616,8 +1712,10 @@ impl SceneRenderer {
         let mut mesh_bytes = 0usize;
         for (id, node) in scene.iter() {
             if !node.visible
+                || self.hlod.is_proxy(id)
                 || !node.casts_shadows
                 || node.terrain.is_some()
+                || node.billboard.is_some()
                 || node.color.a < 255
                 || (node.primitive == Primitive::Empty
                     && node.mesh_asset.is_none()
@@ -1865,7 +1963,7 @@ impl SceneRenderer {
             proj.y_axis.y,
             h as f32,
             selected,
-            options.clone(),
+            &options,
             mesh_override,
             terrain,
             &terrain_slots,
@@ -1874,7 +1972,7 @@ impl SceneRenderer {
         self.terrain_slots = std::mem::take(&mut terrain_slots);
         let shadows_started = std::time::Instant::now();
         let shadows =
-            self.build_shadows(scene, cam_eye, environment.clone(), mesh_override, terrain);
+            self.build_shadows(scene, cam_eye, environment.as_ref(), mesh_override, terrain);
         let profile_shadow_ms = shadows_started.elapsed().as_secs_f64() * 1000.0;
         let local_shadow_casters = self.build_local_shadow_casters(scene, mesh_override, terrain);
         let local_shadows = local_shadow_casters.as_ref().and_then(|casters| {
@@ -1945,7 +2043,8 @@ impl SceneRenderer {
         commands.environment = environment;
         commands.optimized_improved = options
             .environment_override
-            .unwrap_or(scene.environment().clone())
+            .as_ref()
+            .unwrap_or_else(|| scene.environment())
             .technology
             == raf_core::environment::LightingTechnology::OptimizedImproved;
         commands.shadows = shadows;
@@ -2656,7 +2755,7 @@ pub(crate) fn rasterize_basic_scene_frame(frame: &SceneRenderFrame, framebuffer:
                     texture,
                     material.as_ref(),
                     frame.commands.camera_eye,
-                    frame.commands.environment.clone(),
+                    frame.commands.environment.as_ref(),
                     shadows.filter(|_| receives_shadows),
                     &frame.commands.entity_lights,
                     baked_probe,
@@ -2697,7 +2796,7 @@ pub(crate) fn rasterize_basic_scene_frame(frame: &SceneRenderFrame, framebuffer:
                     texture,
                     material.as_ref(),
                     frame.commands.camera_eye,
-                    frame.commands.environment.clone(),
+                    frame.commands.environment.as_ref(),
                     shadows.filter(|_| receives_shadows),
                     &frame.commands.entity_lights,
                     baked_probe,
@@ -2732,7 +2831,7 @@ pub(crate) fn rasterize_basic_scene_frame(frame: &SceneRenderFrame, framebuffer:
                         texture,
                         material.as_ref(),
                         frame.commands.camera_eye,
-                        frame.commands.environment.clone(),
+                        frame.commands.environment.as_ref(),
                         shadows.filter(|_| receives_shadows),
                         &frame.commands.entity_lights,
                         baked_probe,
@@ -3294,7 +3393,7 @@ fn rasterize_clipped_triangle(
     colored: bool,
     vp_w: f32,
     vp_h: f32,
-    environment: Option<crate::environment_frame::EnvironmentFrame>,
+    environment: Option<(crate::optimized_lighting::SurfaceLighting, Mat4)>,
     shadows: Option<&crate::shadow_frame::ShadowFrame>,
     entity_lights: &crate::entity_lights_frame::EntityLightFrame,
     baked_probe: Option<&crate::baked_lighting::RuntimeProbeGrid>,
@@ -3399,21 +3498,14 @@ fn rasterize_clipped_triangle(
                 crate::texture::srgb_to_linear(color[1]),
                 crate::texture::srgb_to_linear(color[2]),
             ];
-            let lighting = environment
-                .as_ref()
-                .map(|env| crate::optimized_lighting::SurfaceLighting {
-                    ambient: env.ambient,
-                    sun: env.sun,
-                    steps: env.settings.sun.shading_steps(),
-                    softness: env.softness(),
-                    exposure: env.exposure(),
-                })
+            let lighting = environment.map(|(lighting, _)| lighting)
                 .unwrap_or(crate::optimized_lighting::SurfaceLighting {
                     ambient: Vec3::splat(0.35),
                     sun: Vec3::splat(0.65),
                     steps: 0.0,
                     softness: 0.0,
                     exposure: 0.0,
+                    grade: Default::default(),
                 });
             rasterizer::rasterize_triangle_material_shadowed(
                 framebuffer,
@@ -3447,16 +3539,9 @@ fn rasterize_clipped_triangle(
                 framebuffer,
                 [colored_first, colored_second, colored_third],
                 color,
-                environment.as_ref().map(|env| crate::optimized_lighting::SurfaceLighting {
-                    ambient: env.ambient,
-                    sun: env.sun,
-                    steps: env.settings.sun.shading_steps(),
-                    softness: env.softness(),
-                    exposure: env.exposure(),
-                }),
+                environment.map(|(lighting, _)| lighting),
                 shadows
-                    .zip(environment.as_ref())
-                    .map(|(shadow, env)| (shadow, env.inverse_view_projection)),
+                    .zip(environment.map(|(_, inverse)| inverse)),
             );
         } else if texture.is_some() || environment.is_some() {
             let (Some(textured_first), Some(mut textured_second), Some(mut textured_third)) = (
@@ -3477,16 +3562,9 @@ fn rasterize_clipped_triangle(
                 [textured_first, textured_second, textured_third],
                 texture,
                 color,
-                environment.as_ref().map(|env| crate::optimized_lighting::SurfaceLighting {
-                    ambient: env.ambient,
-                    sun: env.sun,
-                    steps: env.settings.sun.shading_steps(),
-                    softness: env.softness(),
-                    exposure: env.exposure(),
-                }),
+                environment.map(|(lighting, _)| lighting),
                 shadows
-                    .zip(environment.as_ref())
-                    .map(|(shadow, env)| (shadow, env.inverse_view_projection)),
+                    .zip(environment.map(|(_, inverse)| inverse)),
             );
         } else if color[3] < u8::MAX {
             let area = (second.x - first.x) * (third.y - first.y)
@@ -3539,7 +3617,7 @@ fn rasterize_mesh_command(
     texture: Option<&crate::texture::CpuTexture>,
     material: Option<&rasterizer::MaterialSample<'_>>,
     camera_eye: Vec3,
-    environment: Option<crate::environment_frame::EnvironmentFrame>,
+    environment: Option<&crate::environment_frame::EnvironmentFrame>,
     shadows: Option<&crate::shadow_frame::ShadowFrame>,
     entity_lights: &crate::entity_lights_frame::EntityLightFrame,
     baked_probe: Option<&crate::baked_lighting::RuntimeProbeGrid>,
@@ -3547,6 +3625,19 @@ fn rasterize_mesh_command(
     let mvp = *view_proj * *model;
     let normal_mat = transform::normal_matrix(model);
     let shaded = pipeline.is_lit();
+    // A cycle can own many phases and strings. Resolve it once per mesh
+    // and pass only the small, copyable lighting payload through clipping.
+    let lighting = environment.filter(|_| shaded).map(|env| {
+        let surface = crate::optimized_lighting::SurfaceLighting {
+            ambient: env.ambient,
+            sun: env.sun,
+            steps: env.settings.sun.shading_steps(),
+            softness: env.softness(),
+            exposure: env.exposure(),
+            grade: env.grade,
+        };
+        (surface, env.inverse_view_projection, env.improved())
+    });
     let two_sided = matches!(
         pipeline,
         BasicPipelineKind::FlatColorTwoSided
@@ -3688,17 +3779,13 @@ fn rasterize_mesh_command(
             colored,
             vp_w,
             vp_h,
-            environment
-                .as_ref()
-                .filter(|_| shaded)
-                .map(|borrowed| {
-                    let mut env = borrowed.clone();
-                    if env.improved() {
-                        let up = (n0.y + n1.y + n2.y) / 3.0;
-                        env.ambient = crate::optimized_lighting::ambient(env.ambient, up);
-                    }
-                    env
-                }),
+            lighting.map(|(mut surface, inverse, improved)| {
+                if improved {
+                    let up = (n0.y + n1.y + n2.y) / 3.0;
+                    surface.ambient = crate::optimized_lighting::ambient(surface.ambient, up);
+                }
+                (surface, inverse)
+            }),
             shadows.filter(|_| shaded),
             entity_lights,
             baked_probe,

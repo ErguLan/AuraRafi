@@ -63,11 +63,14 @@ impl NativeEditorApplication {
                             continue;
                         }
                         remember_project(&project);
+                        let starter = (project_type == raf_core::project::ProjectType::Game)
+                            .then_some(project.id);
                         if with_agent {
                             self.start_hub_agent_build(project, brief);
                         } else {
                             self.request_editor_project(project.path);
                         }
+                        self.new_game_starter = starter;
                     }
                     Err(error) => {
                         tracing::warn!(%error, "native project creation failed");

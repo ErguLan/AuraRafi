@@ -79,6 +79,10 @@ pub struct ParticleEmitter {
     /// When true, drag pulls particles toward the wind velocity instead of
     /// damping absolute velocity while wind is added as acceleration.
     pub wind_affects_drag: bool,
+    /// Receive the scene hemisphere and directional light on billboard sprites.
+    pub lit: bool,
+    /// Smooth fade interval past the near plane in world units. Zero disables it.
+    pub near_fade: f32,
 }
 
 /// Local-space spawn volumes. All shapes are centered at the emitter origin.
@@ -296,6 +300,9 @@ impl ParticleSystemAsset {
                 );
             }
 
+            emitter.near_fade = if emitter.near_fade.is_finite() {
+                emitter.near_fade.clamp(0.0, 1000.0)
+            } else { 0.0 };
             emitter.drag = clamp_with_warning(
                 emitter.drag,
                 0.0,
@@ -499,6 +506,8 @@ impl Default for ParticleEmitter {
             flipbook: None,
             collision: None,
             wind_affects_drag: false,
+            lit: false,
+            near_fade: 0.0,
         }
     }
 }

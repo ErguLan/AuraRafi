@@ -553,6 +553,7 @@ pub(super) fn scene_item(
     item.insert("uuid".to_string(), json!(node.uuid));
     item.insert("ref".to_string(), json!(format!("entity:{}", node.uuid)));
     item.insert("name".to_string(), json!(presentation_name(id, node)));
+    item.insert("label".to_string(), json!(presentation_label(id, node)));
     item.insert("path".to_string(), json!(display_path(scene, id)));
     item.insert("depth".to_string(), json!(depth));
     item.insert(
@@ -672,6 +673,7 @@ pub(super) fn scene_item_reference(scene: &SceneGraph, id: SceneNodeId) -> Optio
         "uuid": node.uuid,
         "ref": format!("entity:{}", node.uuid),
         "name": presentation_name(id, node),
+        "label": presentation_label(id, node),
         "path": display_path(scene, id),
         "semantic_role": node.semantic_role,
         "stable_key": node.stable_key,
@@ -895,6 +897,19 @@ pub fn display_path(scene: &SceneGraph, id: SceneNodeId) -> String {
 /// Return a stable display label without mutating the scene. Control-only or
 /// blank legacy names remain addressable by UUID/ref, while the fallback keeps
 /// counts, paths, queries and diagnostics internally consistent.
+/// Presentation label of a node.
+///
+/// The authored display label wins over the sanitized name. Labels are
+/// presentation only: addressing and duplicate detection keep the authored
+/// name, so two entities may share one readable label without becoming
+/// ambiguous to address.
+pub(super) fn presentation_label(id: SceneNodeId, node: &SceneNode) -> String {
+    node.display_label()
+        .map(|label| display_name(&label))
+        .filter(|label| !label.is_empty())
+        .unwrap_or_else(|| presentation_name(id, node))
+}
+
 pub(super) fn presentation_name(id: SceneNodeId, node: &SceneNode) -> String {
     let cleaned = display_name(&node.name);
     if cleaned.is_empty() {

@@ -10,8 +10,9 @@ use crate::cli::args::{
 };
 use crate::cli::attach::{
     execute_task_cli, launch_editor_if_needed, open_editor_project, project_save_request,
-    run_attached_cli,
+    run_attached_cli, run_live_cli_top_level,
 };
+use crate::cli::live::run_doctor_concurrency;
 use crate::cli::mcp::{run_mcp_stdio, McpHost};
 use crate::cli::output::{print_editors, print_project_path, print_response};
 use crate::cli::{CliResult, PROGRAM};
@@ -89,6 +90,25 @@ pub(crate) fn run_cli(arguments: Vec<String>) -> CliResult<()> {    let options 
     }
     if command == "benchmark" {
         return run_benchmark(&options, format);
+    }
+    // Live collaboration, validation, capture, runtime and watch commands
+    // require an attached editor and share the attach dispatch path.
+    if matches!(
+        command,
+        "agent"
+            | "lease"
+            | "journal"
+            | "collab"
+            | "watch"
+            | "batch"
+            | "validate"
+            | "capture"
+            | "runtime"
+    ) {
+        return run_live_cli_top_level(&options, format);
+    }
+    if command == "doctor" && options.has("concurrency") {
+        return run_doctor_concurrency(&options, format);
     }
     let mut engine = HeadlessEngine::new(project_path.as_deref())?;
 

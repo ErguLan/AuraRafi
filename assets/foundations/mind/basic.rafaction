@@ -1,0 +1,173 @@
+(
+    format_version: 1,
+    actions: [
+        (
+            name: "wander_ambient",
+            base_utility: 0.43,
+            cooldown_seconds: 4.0,
+            weights: {
+                "curiosity": 0.25,
+                "wonder": 0.25,
+                "trust": 0.05,
+                "stress": -0.25,
+                "fear": -0.2,
+                "unease": -0.15
+            },
+            min_utility: 0.0,
+            steps: [
+                (kind: emit_event(name: "mind.thought", payload: "wandering")),
+                (kind: wander(radius: 4.5, speed_scale: 0.6, arrival_distance: 0.4, timeout_seconds: 6.0)),
+                (kind: wait(seconds: 0.35))
+            ],
+            interruptible: true
+        ),
+        (
+            name: "ponder_existential",
+            base_utility: 0.25,
+            cooldown_seconds: 2.0,
+            weights: {
+                "wonder": 0.45,
+                "curiosity": 0.2,
+                "unease": 0.35,
+                "stress": -0.15,
+                "trust": 0.05
+            },
+            min_utility: 0.0,
+            steps: [
+                (kind: emit_event(name: "mind.thought", payload: "pondering_existence")),
+                (kind: wander(radius: 1.2, speed_scale: 0.35, arrival_distance: 0.3, timeout_seconds: 3.5)),
+                (kind: wait(seconds: 1.1))
+            ],
+            interruptible: true
+        ),
+        (
+            name: "nervous_fidget",
+            base_utility: 0.24,
+            cooldown_seconds: 6.0,
+            weights: {
+                "stress": 0.85,
+                "unease": 0.65,
+                "fear": 0.35,
+                "curiosity": 0.1,
+                "wonder": -0.1,
+                "trust": -0.15
+            },
+            min_utility: 0.0,
+            steps: [
+                (kind: emit_event(name: "mind.fidget", payload: "restless_shift")),
+                (kind: wander(radius: 2.0, speed_scale: 0.85, arrival_distance: 0.28, timeout_seconds: 2.2)),
+                (kind: wait(seconds: 0.25))
+            ],
+            interruptible: true
+        ),
+        (
+            name: "observe",
+            base_utility: 0.21,
+            cooldown_seconds: 2.0,
+            weights: {
+                "curiosity": 0.55,
+                "wonder": 0.25,
+                "fear": -0.2,
+                "stress": -0.1
+            },
+            min_utility: 0.0,
+            steps: [
+                (kind: face_focus),
+                (kind: wait(seconds: 0.6)),
+                (kind: look_at_focus),
+                (kind: emit_event(name: "mind.observe", payload: "observed"))
+            ],
+            interruptible: true
+        ),
+        (
+            name: "approach_focus",
+            base_utility: 0.09,
+            cooldown_seconds: 2.5,
+            weights: {
+                "curiosity": 0.85,
+                "trust": 0.35,
+                "wonder": 0.2,
+                "fear": -0.5
+            },
+            min_utility: 0.0,
+            steps: [
+                (kind: move_to_focus(speed_scale: 1.0, arrival_distance: 1.6, timeout_seconds: 4.0)),
+                (kind: face_focus),
+                (kind: wait(seconds: 0.35))
+            ],
+            interruptible: true
+        ),
+        (
+            name: "greet_focus",
+            base_utility: 0.19,
+            cooldown_seconds: 4.5,
+            weights: {
+                "trust": 0.95,
+                "curiosity": 0.2,
+                "wonder": 0.15,
+                "stress": -0.25
+            },
+            min_utility: 0.0,
+            steps: [
+                (kind: move_to_focus(speed_scale: 1.0, arrival_distance: 1.8, timeout_seconds: 4.0)),
+                (kind: face_focus),
+                (kind: interact_target),
+                (kind: emit_event(name: "mind.greet", payload: "greeted"))
+            ],
+            interruptible: true
+        ),
+        (
+            name: "flee_point",
+            base_utility: 0.08,
+            cooldown_seconds: 5.0,
+            weights: {
+                "fear": 1.0,
+                "stress": 0.4,
+                "unease": 0.8
+            },
+            min_utility: 0.55,
+            steps: [
+                (kind: wander(radius: 7.0, speed_scale: 1.5, arrival_distance: 0.8, timeout_seconds: 4.5)),
+                (kind: emit_event(name: "mind.alert", payload: "fleeing")),
+                (kind: wait(seconds: 0.2))
+            ],
+            interruptible: false
+        ),
+        (
+            name: "investigate_noise",
+            base_utility: 0.08,
+            cooldown_seconds: 4.0,
+            weights: {
+                "curiosity": 0.35,
+                "wonder": 0.15,
+                "fear": 0.12,
+                "stress": 0.1
+            },
+            min_utility: 0.0,
+            steps: [
+                (kind: wander(radius: 5.0, speed_scale: 0.9, arrival_distance: 0.6, timeout_seconds: 4.0)),
+                (kind: wait(seconds: 0.4)),
+                (kind: emit_event(name: "mind.investigate", payload: "checked"))
+            ],
+            interruptible: true
+        ),
+        (
+            name: "follow_focus",
+            base_utility: 0.2,
+            cooldown_seconds: 3.0,
+            weights: {
+                "trust": 0.8,
+                "curiosity": 0.15,
+                "wonder": 0.1,
+                "fear": -0.25
+            },
+            min_utility: 0.0,
+            steps: [
+                (kind: follow_focus(speed_scale: 1.15, follow_distance: 2.4, timeout_seconds: 3.0)),
+                (kind: face_focus),
+                (kind: stop)
+            ],
+            interruptible: true
+        )
+    ]
+)

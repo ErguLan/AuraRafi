@@ -255,12 +255,53 @@ fn parse_models(provider: AiProvider, value: &serde_json::Value) -> Result<Vec<S
         {
             continue;
         }
+        if provider == AiProvider::CommandCode && !serves_chat_completions(entry) {
+            continue;
+        }
         if !models.iter().any(|known| known == id) {
             models.push(id.to_string());
         }
     }
     Ok(models)
 }
+/// Command Code serves every model on one route and answers a request
+/// for a model on the wrong route with an error. The Agent transport is the
+/// OpenAI chat-completions route, so a model the catalog does not list for
+/// that route is not selectable here. Missing metadata keeps the model.
+fn serves_chat_completions(entry: &serde_json::Value) -> bool {
+    let Some(endpoints) = entry
+        .get("supported_endpoints")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return true;
+    };
+    if endpoints.is_empty() {
+        return true;
+    }
+    endpoints.iter().any(|endpoint| {
+        let route = endpoint
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| {
+                endpoint
+                    .get("route")
+                    .or_else(|| endpoint.get("endpoint"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        let normalized = route.trim().trim_end_matches('/').to_ascii_lowercase();
+        matches!(
+            normalized.as_str(),
+            "/chat/completions"
+                | "/v1/chat/completions"
+                | "chat/completions"
+                | "v1/chat/completions"
+                | "openai-completions"
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,5 +350,28 @@ mod tests {
             "https://api.openai.com/v1/models"
         );
         assert_eq!(endpoint(AiProvider::OpenRouter, ""), "");
+    }
+
+    #[test]
+    fn catalog_keeps_only_models_served_by_the_chat_completions_route() {
+        let parsed = parse_models(
+            AiProvider::CommandCode,
+            &serde_json::json!({"data":[
+                {"id":"deepseek/deepseek-v4-flash","supported_endpoints":["/chat/completions"]},
+                {"id":"claude-sonnet-4-6","supported_endpoints":["/messages"]},
+                {"id":"gpt-5.1","supported_endpoints":["/responses"]},
+                {"id":"minimax/minimax-m3.1-flash","supported_endpoints":[]},
+                {"id":"model-without-metadata"}
+            ]}),
+        )
+        .unwrap();
+        assert_eq!(
+            parsed,
+            vec![
+                "deepseek/deepseek-v4-flash",
+                "minimax/minimax-m3.1-flash",
+                "model-without-metadata"
+            ]
+        );
     }
 }

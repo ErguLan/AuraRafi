@@ -1268,7 +1268,6 @@ impl NativeEditorRuntime {
             return;
         }
         if self.target_size == target_size && self.scale_factor == scale_factor.max(0.25) {
-            self.graphics.request_frame(FrameInvalidation::WINDOW);
             return;
         }
         self.target_size = target_size;
@@ -1528,7 +1527,11 @@ impl NativeEditorRuntime {
     /// Stops scheduling frames while the window is minimized and requests a
     /// fresh frame when it is restored.
     pub fn set_suspended(&mut self, suspended: bool) {
+        if self.window_suspended() == suspended {
+            return;
+        }
         self.graphics.set_suspended(suspended);
+        tracing::debug!(suspended, "Editor presentation suspension changed");
         if !suspended {
             self.request_ui_frame();
         }

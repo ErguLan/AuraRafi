@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 mod actions;
 mod contacts;
+pub(crate) use contacts::apply_chain;
 mod impact_layers;
 mod motion_matching;
 mod physics_follow;

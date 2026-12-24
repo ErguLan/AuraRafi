@@ -48,6 +48,7 @@ pub(crate) fn apply_settings_toggle(settings: &mut EngineSettings, key: &str, va
         "settings.agent_show_reasoning" => settings.agent_show_reasoning = value,
         "settings.agent_vision_enabled" => settings.agent_vision_enabled = value,
         "settings.external_studio.enabled" => settings.external_asset_studio.enabled = value,
+        "settings.show_agent_cursors" => settings.show_agent_cursors = value,
         "settings.hierarchy_show_icons" => settings.hierarchy_show_icons = value,
         "settings.hierarchy_show_script_links" => settings.hierarchy_show_script_links = value,
         "settings.hierarchy_show_script_indicators" => {
@@ -359,7 +360,9 @@ pub(crate) fn apply_settings_command(settings: &mut EngineSettings, key: &str) -
                 return false;
             };
             let base_url = match provider {
-                AiProvider::OpenRouter | AiProvider::OpenAI => config.base_url.clone(),
+                AiProvider::OpenRouter | AiProvider::OpenAI | AiProvider::CommandCode => {
+                    config.base_url.clone()
+                }
                 _ => String::new(),
             };
             raf_ai::provider_catalog::refresh(provider, &base_url, &config.api_key);
@@ -372,6 +375,7 @@ pub(crate) fn apply_settings_command(settings: &mut EngineSettings, key: &str) -
 pub(crate) fn apply_settings_reset(settings: &mut EngineSettings, key: &str) -> bool {
     let defaults = EngineSettings::default();
     match key {
+        "settings.rafui_quality" => settings.rafui_quality = defaults.rafui_quality,
         "settings.theme" => settings.theme = defaults.theme,
         "settings.font_size" => settings.font_size = defaults.font_size,
         "settings.auto-ui-scale" => settings.auto_ui_scale = defaults.auto_ui_scale,
@@ -504,6 +508,15 @@ pub(crate) fn apply_settings_select(settings: &mut EngineSettings, key: &str, va
                 "stop" => raf_core::runtime_config::RuntimeErrorPolicy::Stop,
                 _ => return false,
             }
+        }
+        "settings.rafui_quality" => {
+            use raf_core::config::RafUiQuality;
+            settings.rafui_quality = match value {
+                "efficient" => RafUiQuality::Efficient,
+                "balanced" => RafUiQuality::Balanced,
+                "precision" => RafUiQuality::Precision,
+                _ => return false,
+            };
         }
         "settings.quality" => {
             settings.render_quality = match value {
@@ -648,8 +661,12 @@ pub(crate) fn apply_settings_range(settings: &mut EngineSettings, key: &str, val
                 raf_core::config::AGENT_MAX_RESPONSE_TOKENS_MAX as f32,
             ) as u32;
         }
-        "settings.agent_max_image_attachments" => settings.agent_max_image_attachments = value.round().clamp(0.0, 128.0) as u32,
-        "settings.agent_attachment_image_edge" => settings.agent_attachment_image_edge = value.round().clamp(0.0, 8192.0) as u32,
+        "settings.agent_max_image_attachments" => {
+            settings.agent_max_image_attachments = value.round().clamp(0.0, 128.0) as u32
+        }
+        "settings.agent_attachment_image_edge" => {
+            settings.agent_attachment_image_edge = value.round().clamp(0.0, 8192.0) as u32
+        }
         "settings.agent_max_tool_calls" => {
             settings.agent_max_tool_calls = value.round().clamp(
                 raf_core::config::AGENT_MAX_TOOL_CALLS_MIN as f32,
@@ -709,9 +726,13 @@ pub(crate) fn apply_settings_text(settings: &mut EngineSettings, key: &str, valu
             "directory" => settings.external_asset_studio.directory = value.to_string(),
             "program" => settings.external_asset_studio.program = value.to_string(),
             "entry_point" => settings.external_asset_studio.entry_point = value.to_string(),
-            "model_http_config" => settings.external_asset_studio.model_http_config = value.to_string(),
+            "model_http_config" => {
+                settings.external_asset_studio.model_http_config = value.to_string()
+            }
             "source_program" => settings.external_asset_studio.source_program = value.to_string(),
-            "source_directory" => settings.external_asset_studio.source_directory = value.to_string(),
+            "source_directory" => {
+                settings.external_asset_studio.source_directory = value.to_string()
+            }
             _ => return false,
         }
         return true;
@@ -764,6 +785,7 @@ pub(crate) fn ai_provider_from_id(id: &str) -> Option<AiProvider> {
         "openai" => Some(AiProvider::OpenAI),
         "opencode" => Some(AiProvider::OpenCode),
         "opencode_go" => Some(AiProvider::OpenCodeGo),
+        "commandcode" => Some(AiProvider::CommandCode),
         "genai" => Some(AiProvider::GenAI),
         "claude" => Some(AiProvider::Claude),
         _ => None,
@@ -940,6 +962,7 @@ mod tests {
             AiProvider::OpenAI => "openai",
             AiProvider::OpenCode => "opencode",
             AiProvider::OpenCodeGo => "opencode_go",
+            AiProvider::CommandCode => "commandcode",
             AiProvider::GenAI => "genai",
             AiProvider::Claude => "claude",
         };

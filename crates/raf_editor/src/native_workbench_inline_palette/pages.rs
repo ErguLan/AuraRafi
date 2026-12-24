@@ -26,8 +26,8 @@ pub(super) fn build_page_body(
     )
     .with_layout(UiLayout {
         flow: UiFlow::Column,
-        gap: 5.0,
-        padding: UiSpacing::same(8.0),
+        gap: 4.0,
+        padding: UiSpacing::same(6.0),
         ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
     });
     let attach = has_selection && style.attach_to_selection();
@@ -268,8 +268,8 @@ pub(super) fn build_page_body(
 }
 
 fn page_hint(id: &str, key: &str) -> UiNode {
-    label_key(id, key, MUTED, 10.5).with_layout(UiLayout {
-        padding: UiSpacing::xy(6.0, 2.0),
+    label_key(id, key, MUTED, 9.5).with_layout(UiLayout {
+        padding: UiSpacing::xy(5.0, 1.0),
         ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
     })
 }

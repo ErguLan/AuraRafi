@@ -92,6 +92,21 @@ impl Default for PerformanceEnvironment {
     }
 }
 
+/// Resolves GPU timing availability from backend capabilities, the latest
+/// scene frame metrics, or a recorded sample that carries real GPU time.
+///
+/// A native handoff may report conservative capabilities while the active
+/// compositor already exposes completed GPU queries in recorded samples.
+pub fn gpu_timing_supported(
+    capabilities_timestamp_queries: bool,
+    metrics_gpu_timing_supported: bool,
+    observed_gpu_ms: Option<f32>,
+) -> bool {
+    capabilities_timestamp_queries
+        || metrics_gpu_timing_supported
+        || observed_gpu_ms.is_some_and(|ms| ms.is_finite() && ms > 0.0)
+}
+
 /// Automatic bottleneck classification derived from one window.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct PerformanceDiagnosis {
@@ -201,7 +216,10 @@ impl PerformanceWindow {
             diagnosis: PerformanceDiagnosis::default(),
         };
         let diagnosis = diagnose(&window);
-        Self { diagnosis, ..window }
+        Self {
+            diagnosis,
+            ..window
+        }
     }
 }
 
@@ -367,11 +385,8 @@ impl BenchmarkRun {
     pub fn progress(&self, now: Instant) -> BenchmarkProgress {
         let elapsed = now.duration_since(self.started_at);
         let measured = self.measured_elapsed(now).as_secs_f32();
-        let window = PerformanceWindow::from_samples(
-            &self.samples,
-            measured.max(0.5),
-            &self.environment,
-        );
+        let window =
+            PerformanceWindow::from_samples(&self.samples, measured.max(0.5), &self.environment);
         BenchmarkProgress {
             id: self.id.clone(),
             label: self.label.clone(),
@@ -403,8 +418,7 @@ impl BenchmarkRun {
                 measured
             ));
         }
-        let window =
-            PerformanceWindow::from_samples(&self.samples, measured, &self.environment);
+        let window = PerformanceWindow::from_samples(&self.samples, measured, &self.environment);
         self.phase = BenchmarkPhase::Completed;
         Ok(BenchmarkReport {
             id: self.id.clone(),
@@ -628,12 +642,10 @@ pub fn compare_reports(left: &BenchmarkReport, right: &BenchmarkReport) -> Bench
     }
     let comparable = warnings.is_empty();
     let fps = BenchmarkDelta::new(left.window.fps.avg, right.window.fps.avg);
-    let frame_p95 =
-        BenchmarkDelta::new(left.window.frame_ms.p95, right.window.frame_ms.p95);
+    let frame_p95 = BenchmarkDelta::new(left.window.frame_ms.p95, right.window.frame_ms.p95);
     let cpu_ms = BenchmarkDelta::new(left.window.cpu_ms.avg, right.window.cpu_ms.avg);
     let gpu_ms = BenchmarkDelta::new(left.window.gpu_ms.avg, right.window.gpu_ms.avg);
-    let draw_calls =
-        BenchmarkDelta::new(left.window.draw_calls.avg, right.window.draw_calls.avg);
+    let draw_calls = BenchmarkDelta::new(left.window.draw_calls.avg, right.window.draw_calls.avg);
     let verdict = if !comparable {
         "incomparable".to_string()
     } else if fps.delta_percent >= 3.0 && frame_p95.delta_percent <= 5.0 {
@@ -759,10 +771,7 @@ pub fn diagnose(window: &PerformanceWindow) -> PerformanceDiagnosis {
         "balanced"
     };
     if window.mesh_cache_misses > 0 {
-        evidence.push(format!(
-            "{} mesh cache miss(es).",
-            window.mesh_cache_misses
-        ));
+        evidence.push(format!("{} mesh cache miss(es).", window.mesh_cache_misses));
     }
     if window.shadow_prepare_cpu_ms > 0.0 {
         evidence.push(format!(
@@ -784,10 +793,7 @@ fn metric(values: impl Iterator<Item = f32>) -> MetricStats {
     }
     let sum: f32 = values.iter().sum();
     let avg = sum / values.len() as f32;
-    values.sort_by(|left, right| {
-        left.partial_cmp(right)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    values.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
     MetricStats {
         avg,
         min: values[0],
@@ -870,12 +876,25 @@ mod tests {
     #[test]
     fn window_aggregates_percentiles_and_hitch_delta() {
         let samples = vec![
-            PerformanceSample { hitches: 2, ..sample(0.0, 60.0, 4.0, 8.0) },
-            PerformanceSample { hitches: 2, ..sample(0.25, 50.0, 5.0, 9.0) },
-            PerformanceSample { hitches: 4, ..sample(0.5, 40.0, 6.0, 10.0) },
-            PerformanceSample { hitches: 4, ..sample(0.75, 30.0, 7.0, 11.0) },
+            PerformanceSample {
+                hitches: 2,
+                ..sample(0.0, 60.0, 4.0, 8.0)
+            },
+            PerformanceSample {
+                hitches: 2,
+                ..sample(0.25, 50.0, 5.0, 9.0)
+            },
+            PerformanceSample {
+                hitches: 4,
+                ..sample(0.5, 40.0, 6.0, 10.0)
+            },
+            PerformanceSample {
+                hitches: 4,
+                ..sample(0.75, 30.0, 7.0, 11.0)
+            },
         ];
-        let window = PerformanceWindow::from_samples(&samples, 1.0, &PerformanceEnvironment::default());
+        let window =
+            PerformanceWindow::from_samples(&samples, 1.0, &PerformanceEnvironment::default());
         assert_eq!(window.sample_count, 4);
         assert!((window.fps.avg - 45.0).abs() < 0.01);
         assert!((window.fps.p95 - 60.0).abs() < 0.01);
@@ -896,12 +915,19 @@ mod tests {
             target_fps: 120,
             ..PerformanceEnvironment::default()
         };
-        let samples = vec![
-            sample(0.0, 60.0, 2.0, 15.0),
-            sample(0.25, 60.0, 2.0, 15.5),
-        ];
+        let samples = vec![sample(0.0, 60.0, 2.0, 15.0), sample(0.25, 60.0, 2.0, 15.5)];
         let window = PerformanceWindow::from_samples(&samples, 1.0, &environment);
         assert_eq!(window.diagnosis.verdict, "gpu_bound");
+    }
+
+    #[test]
+    fn gpu_timing_flag_accepts_observed_gpu_samples_when_capabilities_are_conservative() {
+        assert!(!gpu_timing_supported(false, false, None));
+        assert!(!gpu_timing_supported(false, false, Some(0.0)));
+        assert!(!gpu_timing_supported(false, false, Some(f32::NAN)));
+        assert!(gpu_timing_supported(false, false, Some(0.5)));
+        assert!(gpu_timing_supported(true, false, None));
+        assert!(gpu_timing_supported(false, true, None));
     }
 
     #[test]

@@ -195,9 +195,7 @@ impl OpenAiClient {
             .agent
             .post(&url)
             .set("Content-Type", "application/json");
-        if self.config.base_url.starts_with("https://opencode.ai/inference/") {
-            req = req.set("User-Agent", "AuraRafi-Agent/1.0").set("x-opencode-session", &self.session_id);
-        }
+        req = self.with_session_headers(req);
         if !self.config.api_key.is_empty() {
             req = req.set("Authorization", &format!("Bearer {}", self.config.api_key));
         }
@@ -257,9 +255,7 @@ impl OpenAiClient {
             .post(&url)
             .set("Content-Type", "application/json")
             .set("Accept", "text/event-stream");
-        if self.config.base_url.starts_with("https://opencode.ai/inference/") {
-            req = req.set("User-Agent", "AuraRafi-Agent/1.0").set("x-opencode-session", &self.session_id);
-        }
+        req = self.with_session_headers(req);
         if !self.config.api_key.is_empty() {
             req = req.set("Authorization", &format!("Bearer {}", self.config.api_key));
         }
@@ -272,6 +268,25 @@ impl OpenAiClient {
             }
             Err(e) => Err(format!("Request failed: {}", e)),
         }
+    }
+
+    /// Headers that bind a request to a provider conversation session.
+    ///
+    /// Services that route or meter by conversation reject a request without a
+    /// session id, so the client sends one stable value per conversation.
+    fn with_session_headers(&self, request: ureq::Request) -> ureq::Request {
+        let base = self.config.base_url.as_str();
+        if base.starts_with("https://opencode.ai/inference/") {
+            return request
+                .set("User-Agent", "AuraRafi-Agent/1.0")
+                .set("x-opencode-session", &self.session_id);
+        }
+        if base.starts_with("https://api.commandcode.ai/provider") {
+            return request
+                .set("User-Agent", "AuraRafi-Agent/1.0")
+                .set("CommandCode-Session-Id", &self.session_id);
+        }
+        request
     }
 
     fn request_body(
@@ -678,6 +693,32 @@ mod tests {
         assert_ne!(first, config.reasoning_transport());
         config.chatgpt_plan = false;
         assert!(config.reasoning_transport().is_empty());
+    }
+
+    #[test]
+    fn conversation_session_headers_follow_the_provider_contract() {
+        let command_code = OpenAiClient::new(OpenAiConfig {
+            base_url: "https://api.commandcode.ai/provider/v1".into(),
+            ..OpenAiConfig::default()
+        });
+        let request =
+            command_code.with_session_headers(ureq::get("https://api.commandcode.ai/provider/v1"));
+        assert!(request.header("CommandCode-Session-Id").is_some());
+        assert!(request.header("x-opencode-session").is_none());
+
+        let open_code = OpenAiClient::new(OpenAiConfig {
+            base_url: "https://opencode.ai/inference/openai/v1".into(),
+            ..OpenAiConfig::default()
+        });
+        let request =
+            open_code.with_session_headers(ureq::get("https://opencode.ai/inference/openai/v1"));
+        assert!(request.header("x-opencode-session").is_some());
+        assert!(request.header("CommandCode-Session-Id").is_none());
+
+        let generic = OpenAiClient::new(OpenAiConfig::default());
+        let request = generic.with_session_headers(ureq::get("https://openrouter.ai/api/v1"));
+        assert!(request.header("CommandCode-Session-Id").is_none());
+        assert!(request.header("x-opencode-session").is_none());
     }
 
     #[test]

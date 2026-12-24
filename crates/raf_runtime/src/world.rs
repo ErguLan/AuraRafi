@@ -11,6 +11,7 @@ use raf_core::scene::vehicle::{VehicleIssue, VehicleTelemetry, MAX_VEHICLE_TELEM
 use raf_core::{
     config::{ScriptExecutionMode, ScriptLanguage},
     project::ProjectSettings,
+    scene::VariableValue,
     SceneGraph,
 };
 use raf_script::{
@@ -56,6 +57,8 @@ pub struct RuntimeStatus {
 }
 /// Owns an isolated scene and all its simulation state. It never saves authoring data.
 pub struct RuntimeWorld {
+    starter: starter::Gameplay,
+    other_players: Vec<starter::Gameplay>,
     previous_camera: Option<(Option<Uuid>, RuntimeCameraPose)>,
     pub scene: SceneGraph,
     status: RuntimeStatus,
@@ -66,6 +69,10 @@ pub struct RuntimeWorld {
     pending_input: InputSnapshot,
     physics: PhysicsWorld,
     animation: AnimationPlayback,
+    /// Standalone RafMind agents driven every fixed tick.
+    mind: crate::mind::MindRuntime,
+    /// Standalone RafMotion timelines, tweens and procedural layer.
+    motion: crate::motion::MotionRuntime,
     /// Per-node terrain streaming, LOD0 collision cache, and snapshots.
     terrain: RuntimeTerrainSet,
     /// Deterministic navigation, crowd and traffic state for this instance.
@@ -97,6 +104,20 @@ pub struct PhysicsDebugLoad {
 }
 
 const MAX_DEBUG_LOADS: usize = 512;
+
+fn node_text_matches(node: &raf_core::scene::SceneNode, name: &str, expected: &str) -> bool {
+    matches!(
+        node.get_variable(name),
+        Some(VariableValue::Text(value)) if value.as_str() == expected
+    )
+}
+
+fn node_number_matches(node: &raf_core::scene::SceneNode, name: &str, expected: f32) -> bool {
+    matches!(
+        node.get_variable(name),
+        Some(VariableValue::Number(value)) if *value == expected
+    )
+}
 
 fn script_error_diagnostic(error: &str) -> (String, String, Option<String>) {
     let Some((prefix, remainder)) = error.split_once(": ") else {
@@ -170,6 +191,10 @@ impl RuntimeWorld {
                 AnimationPlayback::default()
             }
         };
+        let (mind, mind_warnings) = crate::mind::MindRuntime::prepare(&scene, root);
+        preparation_warnings.extend(mind_warnings);
+        let (motion, motion_warnings) = crate::motion::MotionRuntime::prepare(&scene, root);
+        preparation_warnings.extend(motion_warnings);
         let (scripts, report) = if settings.enable_scripting
             && settings.script_execution_mode != ScriptExecutionMode::Disabled
         {
@@ -215,7 +240,10 @@ impl RuntimeWorld {
             .configure_project(root);
         let script_navigation: Arc<dyn NavigationHost + Send + Sync> =
             Arc::new(RuntimeNavigationHost::new(Arc::clone(&navigation)));
+        let starter = starter::Gameplay::new(&scene);
         let mut world = Self {
+            other_players: starter.others(&scene),
+            starter,
             previous_camera: None,
             status: RuntimeStatus {
                 instance,
@@ -234,6 +262,8 @@ impl RuntimeWorld {
             pending_input: InputSnapshot::default(),
             physics,
             animation,
+            mind,
+            motion,
             terrain,
             navigation,
             physics_debug_loads: Vec::new(),
@@ -285,6 +315,50 @@ impl RuntimeWorld {
         &self.status
     }
 
+    pub fn starter_active(&self) -> bool {
+        self.starter.active()
+    }
+    pub fn interaction_token(&self) -> Option<Uuid> {
+        self.starter.target_uuid()
+    }
+    pub fn interaction_prompt(&self) -> Option<&str> {
+        self.starter.prompt.as_ref().map(|v|v.summary.as_str())
+    }
+    pub fn interaction_details(&self) -> Option<&std::sync::Arc<InteractionPrompt>> {
+        self.starter.prompt.as_ref()
+    }
+    /// Interaction prompt with authored presentation labels.
+    ///
+    /// The starter composes the prompt from the authored entity names. A scene
+    /// may hold many entities that share one readable label, so the prompt
+    /// resolves the authored display label instead of the identity name. The
+    /// identity never changes: only the text a player reads does.
+    pub fn interaction_prompt_with_labels(&self) -> Option<std::sync::Arc<InteractionPrompt>> {
+        let prompt = self.starter.prompt.as_ref()?.clone();
+        let scene = &self.scene;
+        let label_for = |uuid: Uuid| -> Option<String> {
+            scene
+                .iter()
+                .find(|(id, node)| scene.is_valid_node(*id) && node.uuid == uuid)
+                .and_then(|(_, node)| node.display_label())
+        };
+        let mut resolved = (*prompt).clone();
+        for candidate in resolved.candidates.iter_mut() {
+            if let Some(label) = label_for(candidate.uuid) {
+                candidate.name = label;
+            }
+        }
+        if let Some(uuid) = self.starter.target_uuid() {
+            if let Some(label) = label_for(uuid) {
+                if resolved.summary.starts_with(&resolved.name) {
+                    resolved.summary =
+                        format!("{}{}", label, &resolved.summary[resolved.name.len()..]);
+                }
+                resolved.name = label;
+            }
+        }
+        Some(std::sync::Arc::new(resolved))
+    }
     pub fn physics_spatial_metrics(&self) -> crate::physics::SpatialMetrics {
         self.physics.spatial_metrics()
     }
@@ -387,6 +461,22 @@ impl RuntimeWorld {
     pub fn animation_bones(&self) -> &[(raf_core::scene::SceneNodeId, Uuid)] {
         self.animation.bone_nodes()
     }
+    /// Read-only borrow of the deterministic RafMind runtime.
+    pub fn mind(&self) -> &crate::mind::MindRuntime {
+        &self.mind
+    }
+    /// Read-only borrow of the deterministic RafMotion runtime.
+    pub fn motion(&self) -> &crate::motion::MotionRuntime {
+        &self.motion
+    }
+    /// JSON snapshot of all RafMind agents for evidence reports.
+    pub fn mind_snapshot(&self) -> serde_json::Value {
+        self.mind.snapshot(&self.scene)
+    }
+    /// Deterministic JSON diagnostic snapshot of all RafMotion state.
+    pub fn motion_snapshot(&self) -> serde_json::Value {
+        self.motion.snapshot()
+    }
     /// Read-only borrow of the deterministic navigation state.
     pub fn navigation(&self) -> std::sync::MutexGuard<'_, RuntimeNavigation> {
         self.navigation
@@ -447,6 +537,75 @@ impl RuntimeWorld {
             .as_mut()
             .map(|s| &mut s.view.game_ui)
             .unwrap_or(&mut self.fallback_ui)
+    }
+    fn with_motion_ui<R>(
+        &mut self,
+        logic: impl FnOnce(
+            &mut crate::motion::MotionRuntime,
+            &mut SceneGraph,
+            &mut raf_ui::game_ui::UiGameRuntime,
+        ) -> R,
+    ) -> R {
+        let motion = &mut self.motion;
+        let scene = &mut self.scene;
+        let fallback_ui = &mut self.fallback_ui;
+        let scripts = self.scripts.as_mut();
+        let ui = match scripts {
+            Some(scripts) => &mut scripts.view.game_ui,
+            None => fallback_ui,
+        };
+        logic(motion, scene, ui)
+    }
+    fn sync_mind_state_variables(&mut self) {
+        let targets: Vec<(raf_core::scene::SceneNodeId, Uuid)> = self
+            .scene
+            .iter()
+            .filter(|(id, node)| self.scene.is_valid_node(*id) && node.mind.is_some())
+            .map(|(id, node)| (id, node.uuid))
+            .collect();
+        for (id, uuid) in targets {
+            let Some(view) = self.mind.state(uuid) else {
+                continue;
+            };
+            let action = view.action.unwrap_or_default();
+            let focus = view
+                .focus
+                .map(|focus| focus.to_string())
+                .unwrap_or_default();
+            let profile = view.profile;
+            let emotions: Vec<(String, f32)> = view
+                .emotions
+                .into_iter()
+                .map(|(channel, value)| (format!("mind.emotion.{channel}"), value))
+                .collect();
+            let Some(node) = self.scene.get(id) else {
+                continue;
+            };
+            if node.uuid != uuid || node.mind.is_none() {
+                continue;
+            }
+            let unchanged = node_text_matches(node, "mind.action", &action)
+                && node_text_matches(node, "mind.focus", &focus)
+                && node_text_matches(node, "mind.profile", &profile)
+                && emotions
+                    .iter()
+                    .all(|(name, value)| node_number_matches(node, name, *value));
+            if unchanged {
+                continue;
+            }
+            let Some(node) = self.scene.get_mut(id) else {
+                continue;
+            };
+            if node.uuid != uuid || node.mind.is_none() {
+                continue;
+            }
+            node.set_variable("mind.action", VariableValue::Text(action));
+            node.set_variable("mind.focus", VariableValue::Text(focus));
+            node.set_variable("mind.profile", VariableValue::Text(profile));
+            for (name, value) in emotions {
+                node.set_variable(&name, VariableValue::Number(value));
+            }
+        }
     }
     pub fn services(&self) -> &raf_script::services::RuntimeServices {
         self.scripts
@@ -769,6 +928,8 @@ impl RuntimeWorld {
                 .scripts
                 .as_ref()
                 .is_some_and(|s| s.active_script_count() > 0)
+                || self.mind.has_active()
+                || self.motion.has_active()
                 || self.physics.has_dynamic_bodies()
                 || self.terrain.has_nodes()
                 || self.navigation().is_active()
@@ -803,6 +964,12 @@ impl RuntimeWorld {
             .map(|scripts| scripts.view.quality())
             .unwrap_or_else(|| RuntimeQuality::from_settings(&self.settings))
     }
+    /// Revision token for retained presentation caches. Combines scene
+    /// document changes, script environment and quality overrides, physics
+    /// debug overlays and the RafMotion revision. Motion advances its
+    /// revision per accepted command and active tick, so timelines, tweens,
+    /// procedural poses and UI motion rebuild the retained packet while idle
+    /// motion keeps the previous revision.
     pub fn presentation_revision(&self) -> u64 {
         self.scene.document_revision()
             ^ self
@@ -815,6 +982,7 @@ impl RuntimeWorld {
                 .as_ref()
                 .map(|scripts| scripts.view.quality_revision().rotate_left(47))
                 .unwrap_or(0)
+            ^ self.motion.revision().rotate_left(23)
             ^ if self.settings.enable_physics && self.settings.runtime.physics_debug_draw {
                 self.status.fixed_ticks.rotate_left(33)
             } else {
@@ -1050,6 +1218,11 @@ impl RuntimeWorld {
                 crate::wind::step(&mut self.scene, self.status.elapsed_seconds, dt);
             }
             self.sample_physics_debug_loads();
+            self.starter
+                .drive(&mut self.scene, &input, dt, &mut self.physics);
+            for controller in &mut self.other_players {
+                controller.drive(&mut self.scene, &input, dt, &mut self.physics);
+            }
             self.step_vehicles(dt, &input);
             let collision = self.terrain.collision();
             let result = self.physics.step_with_terrain(
@@ -1067,6 +1240,25 @@ impl RuntimeWorld {
                     return;
                 }
             }
+        }
+        let starter_camera = self.active_camera_uuid();
+        self.starter.pose(
+            &mut self.scene,
+            &input,
+            dt,
+            &mut self.physics,
+            self.settings.runtime.proximity,
+            starter_camera,
+        );
+        for controller in &mut self.other_players {
+            controller.pose(
+                &mut self.scene,
+                &input,
+                dt,
+                &mut self.physics,
+                self.settings.runtime.proximity,
+                None,
+            );
         }
         let impacts = if self.settings.enable_physics {
             self.physics.impacts()
@@ -1102,6 +1294,60 @@ impl RuntimeWorld {
             // Bound crowd agents drive their scene entities in the same
             // fixed tick, before late_update scripts read transforms.
             navigation.sync_bound_entities(&mut self.scene);
+        }
+        // RafMind and RafMotion consume queued script commands after physics,
+        // animation and navigation settle, then advance before late_update.
+        let mut mind_commands = Vec::new();
+        let mut motion_commands = Vec::new();
+        let mut procedural_commands = Vec::new();
+        if let Some(scripts) = self.scripts.as_mut() {
+            mind_commands = std::mem::take(&mut scripts.view.mind_commands);
+            motion_commands = std::mem::take(&mut scripts.view.motion_commands);
+            procedural_commands = std::mem::take(&mut scripts.view.procedural_commands);
+        }
+        for cmd in mind_commands {
+            if let Err(error) = self.mind.apply_command(cmd, &mut self.scene) {
+                self.note_warning(format!("mind: {error}"));
+            }
+        }
+        for cmd in motion_commands {
+            let result =
+                self.with_motion_ui(|motion, scene, ui| motion.apply_command(cmd, scene, ui));
+            if let Err(error) = result {
+                self.note_warning(format!("motion: {error}"));
+            }
+        }
+        for cmd in procedural_commands {
+            if let Err(error) = self.motion.apply_procedural(cmd, &mut self.scene) {
+                self.note_warning(format!("motion: {error}"));
+            }
+        }
+        let mind_events = self.mind.tick(dt, &mut self.scene);
+        let motion_events = self.with_motion_ui(|motion, scene, ui| motion.tick(dt, scene, ui));
+        self.sync_mind_state_variables();
+        let mut event_warnings = Vec::new();
+        if let Some(scripts) = &mut self.scripts {
+            for event in mind_events {
+                let name = event.name;
+                let payload = event.payload;
+                if let Err(error) =
+                    scripts.emit_event(&name, raf_script::ScriptValue::String(payload))
+                {
+                    event_warnings.push(format!("mind: {error}"));
+                }
+            }
+            for event in motion_events {
+                let name = event.name;
+                let payload = event.payload;
+                if let Err(error) =
+                    scripts.emit_event(&name, raf_script::ScriptValue::String(payload))
+                {
+                    event_warnings.push(format!("motion: {error}"));
+                }
+            }
+        }
+        for warning in event_warnings {
+            self.note_warning(warning);
         }
         if self.settings.enable_physics {
             if let Some(scripts) = &mut self.scripts {
@@ -2327,3 +2573,6 @@ fn on_late_update(dt) { let me=self_node(); me.set_property("enters",enters); me
         require_send::<RuntimeWorld>();
     }
 }
+
+mod starter;
+pub use starter::{InteractionMode, InteractionPrompt};

@@ -12,6 +12,49 @@ pub(super) fn generate_prefab(
         .arg("kind")
         .unwrap_or("platform")
         .to_ascii_lowercase();
+    if kind == "stick" || kind == "interactable" {
+        use raf_core::project::starter::{bind, Starter, JUMPS, STYLES};
+        let root = if kind == "stick" {
+            let Ok(patch) = parse_transform_patch(command) else {
+                return CommandOutput::error("Starter", "Invalid transform");
+            };
+            let mut spec = Starter::suggested();
+            let Some(jump) = JUMPS
+                .iter()
+                .position(|v| *v == command.arg("jump").unwrap_or("natural"))
+            else {
+                return CommandOutput::error("Starter", "Invalid jump");
+            };
+            let Some(style) = STYLES
+                .iter()
+                .position(|v| *v == command.arg("style").unwrap_or("balanced"))
+            else {
+                return CommandOutput::error("Starter", "Invalid style");
+            };
+            spec.jump = jump;
+            spec.style = style;
+            match spec.spawn(
+                ctx.scene,
+                command.arg("name").unwrap_or("Stick"),
+                patch.position_or(Vec3::new(0., 1.02, 0.)),
+            ) {
+                Ok(id) => id,
+                Err(err) => return CommandOutput::error("Starter", err),
+            }
+        } else {
+            let Some(id) = resolve_target(command, ctx.scene, ctx.selection) else {
+                return CommandOutput::error("Starter", "Missing interaction target");
+            };
+            bind(ctx.scene, id);
+            id
+        };
+        select_ids(ctx, vec![root]);
+        return CommandOutput::changed(
+            "Starter".to_string(),
+            vec![kind.clone()],
+            serde_json::json!({"ok":true,"kind":kind,"root_ids":[root.0],"uuid":ctx.scene.get(root).unwrap().uuid}),
+        );
+    }
     let manifest = match PrimitiveModelManifest::builtin(&kind) {
         Ok(Some(manifest)) => manifest,
         Ok(None) => {

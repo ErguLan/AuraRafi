@@ -70,12 +70,14 @@ impl LightingBakeQuality {
                 settings.texels_per_meter = 4.0;
                 settings.rays = 64;
                 settings.sky_rays = 32;
+                settings.bounce_rays = 8;
                 settings.probe_spacing = 1.0;
             }
             Self::High => {
                 settings.texels_per_meter = 8.0;
                 settings.rays = 128;
                 settings.sky_rays = 64;
+                settings.bounce_rays = 32;
                 settings.probe_spacing = 0.75;
             }
         }
@@ -97,9 +99,18 @@ pub struct LightingBakeRequest {
     pub config: BakeConfig,
     pub quality: LightingBakeQuality,
     pub overwrite: bool,
+    pub hardware_rays: bool,
 }
 
 impl LightingBakeRequest {
+    pub(crate) fn control(&self, control: raf_assets::lighting::BakeControl) -> raf_assets::lighting::BakeControl {
+        if self.hardware_rays {
+            control.with_visibility(raf_render::api_graphic_basic::probe_visibility)
+        } else {
+            control
+        }
+    }
+
     pub fn config_json(&self) -> Value {
         json!({
             "scene_name": self.config.scene_name,
@@ -110,6 +121,8 @@ impl LightingBakeRequest {
             "texels_per_meter": self.config.settings.texels_per_meter,
             "rays": self.config.settings.rays,
             "sky_rays": self.config.settings.sky_rays,
+            "hardware_rays": self.hardware_rays,
+            "bounce_rays": self.config.settings.bounce_rays,
             "page_size": self.config.settings.atlas_page_size,
             "probe_spacing": self.config.settings.probe_spacing,
         })
@@ -214,7 +227,7 @@ fn execute_inner(
         &request.assets_root,
         &request.prefix,
         &request.config,
-        &raf_assets::lighting::BakeControl::new(),
+        &request.control(raf_assets::lighting::BakeControl::new()),
     )
     .map_err(|error| format!("Lighting bake failed: {error}"))?;
     let summary = summarize_report(&request.assets_root, &report)?;
@@ -263,6 +276,9 @@ pub fn request_from_command(
     if let Some(value) = u64_arg(command, &["rays"])? {
         settings.rays = value.min(u32::MAX as u64) as u32;
     }
+    if let Some(value) = u64_arg(command, &["bounce_rays"])? {
+        settings.bounce_rays = value.min(u32::MAX as u64) as u32;
+    }
     if let Some(value) = u64_arg(command, &["sky_rays"])? {
         settings.sky_rays = value.min(u32::MAX as u64) as u32;
     }
@@ -304,7 +320,12 @@ pub fn request_from_command(
     config
         .validate()
         .map_err(|error| format!("Invalid lighting bake configuration: {error}"))?;
+    let hardware_rays = bool_arg(command, &["hardware_rays"])?.unwrap_or(false);
+    if hardware_rays && config.settings.rays == 0 {
+        return Err("Hardware ray queries require at least one ray per probe".into());
+    }
     Ok(LightingBakeRequest {
+        hardware_rays,
         assets_root,
         reference,
         prefix,

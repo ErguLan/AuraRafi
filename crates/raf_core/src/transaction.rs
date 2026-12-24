@@ -48,7 +48,7 @@ impl Default for UndoToken {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct ExecutionBudget {
     #[serde(default)]
     pub max_tool_calls: Option<u32>,

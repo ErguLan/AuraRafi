@@ -28,6 +28,10 @@ The sidebar can be toggled open/closed with the `<` / `>` button.
 2. Choose the provider you want to use:
    - **OpenRouter**: enter your API key and choose a model from the catalog.
    - **OpenAI API**: enter your API key, refresh its catalog and choose a model.
+   - **Command Code**: enter your Command Code API key, refresh its catalog and
+     choose a model served by the chat-completions route. The agent sends the
+     saved conversation id as the provider session, so one conversation keeps
+     one session.
    - **ChatGPT plan**: connect an eligible account, enable its plan route and
      choose a model returned by that account's live catalog. API-key billing is
      separate. Missing access does not trigger an automatic API fallback.

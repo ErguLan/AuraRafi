@@ -74,7 +74,7 @@ impl UiTextureCache {
         &mut self,
         atlas: &UiTextAtlas,
         height: u32,
-    ) -> (&Texture, Option<UiTextAtlasRect>) {
+    ) -> (&Texture, Option<(u64, UiTextAtlasRect)>) {
         let size = atlas.size();
         let height = height.clamp(1, u32::from(size[1].max(1)));
         let key = UiTextureKey::Atlas {
@@ -95,20 +95,15 @@ impl UiTextureCache {
                 entry.atlas_revision != Some(revision)
             };
             if patch {
-                let rebuild = dirty.is_none();
+                let rebuild = dirty.is_none() || self.entries.get(&key)
+                    .is_none_or(|entry| entry.atlas_revision != Some(atlas.dirty_base_revision()));
                 if rebuild {
                     let texture = text_atlas_texture(atlas, height);
                     self.insert(key.clone(), texture, Some(revision));
-                    updated = Some(UiTextAtlasRect {
-                        x: 0,
-                        y: 0,
-                        width: size[0],
-                        height: u16::try_from(height).unwrap_or(size[1]),
-                    });
                 } else if let Some(entry) = self.entries.get_mut(&key) {
                     if let Some(rect) = dirty {
                         patch_atlas_texture(&mut entry.texture, atlas, rect);
-                        updated = Some(rect);
+                        updated = Some((atlas.dirty_base_revision(), rect));
                     }
                     entry.atlas_revision = Some(revision);
                 }
@@ -313,6 +308,22 @@ mod tests {
         assert_eq!(cache.conversions(), 1);
         assert_eq!(cache.entry_count(), 1);
         assert_eq!(cache.resident_bytes(), 8 * 2 * 4);
+    }
+
+    #[test]
+    fn a_skipped_generation_rebuilds_the_cpu_page_from_current_pixels() {
+        let mut atlas = UiTextAtlas::new([128, 64]);
+        let req = raf_ui::UiTextAtlasRequest::new(
+            "label", "Label", raf_ui::UiTextStyle::body([255; 4]), 120.,
+        );
+        let mut cache = UiTextureCache::with_budget(GraphicsMemoryBudget::potato());
+        atlas.sync_resolved([(&req, "first")]);
+        let _ = cache.atlas(&atlas, 64);
+        atlas.sync_resolved([(&req, "skipped")]);
+        atlas.sync_resolved([(&req, "final")]);
+        let (texture, delta) = cache.atlas(&atlas, 64);
+        assert!(delta.is_none());
+        assert_eq!(texture.rgba, text_atlas_texture(&atlas, 64).rgba);
     }
 
     /// A new glyph keeps the same resident page and refreshes it in place.

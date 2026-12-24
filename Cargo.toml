@@ -12,6 +12,7 @@ members = [
     "crates/raf_particles",
     "crates/raf_navigation",
     "crates/raf_ai",
+    "crates/raf_agent_cursors",
     "crates/raf_net",
     "crates/raf_hardware",
     "crates/raf_script",

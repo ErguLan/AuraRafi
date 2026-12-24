@@ -1,8 +1,8 @@
 //! Lighting workbench presentation. World data, never synthetic hierarchy entities.
 use raf_core::config::Language;
 use raf_core::environment::{
-    environment_presets, EnvironmentMode, EnvironmentPropertyKind as Kind, EnvironmentSettings,
-    LightingTechnology, SkyMode, SunControl, ENVIRONMENT_PROPERTIES,
+    EnvironmentMode, EnvironmentPropertyKind as Kind, EnvironmentSettings, LightingTechnology,
+    SkyMode, SunControl, ENVIRONMENT_PROPERTIES,
 };
 use raf_render::api_graphic_basic::ui_surface::{StudioUiPalette, UiSurface};
 use raf_ui::{
@@ -93,114 +93,6 @@ fn section_icon(section: &str) -> UiIconId {
         "bake" => UiIconId::Shaded,
         _ => UiIconId::Settings,
     }
-}
-
-/// Live vertical gradient strip pair: zenith→horizon above the eye line and
-/// horizon→ground below it. Source colors come from the authored environment,
-/// so the Inspector always previews the exact sky the scene will render.
-fn preset_block(palette: StudioUiPalette, env: &EnvironmentSettings) -> UiNode {
-    let tokens = palette.tokens();
-    let mut block = UiNode::new("lighting.presets", UiNodeKind::Panel)
-        .with_layout(UiLayout {
-            flow: UiFlow::Column,
-            gap: 5.0,
-            ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
-        })
-        .with_child(
-            UiNode::new("lighting.presets.title", UiNodeKind::Label)
-                .with_text_key("lighting.presets")
-                .with_text_style(UiTextStyle::panel_title(tokens.text))
-                .with_layout(UiLayout::fixed(0.0, 22.0).with_width_mode(UiSizeMode::Fill)),
-        );
-    let presets = environment_presets();
-    for (row_index, chunk) in presets.chunks(2).enumerate() {
-        let mut row = UiNode::new(
-            format!("lighting.presets.row.{row_index}"),
-            UiNodeKind::Panel,
-        )
-        .with_layout(UiLayout {
-            flow: UiFlow::Row,
-            align_items: UiAlign::Center,
-            gap: 4.0,
-            ..UiLayout::fixed(0.0, 28.0).with_width_mode(UiSizeMode::Fill)
-        });
-        for preset in chunk {
-            let sky = preset.settings.sky;
-            let mut expected = preset.settings.clone();
-            expected.wind = env.wind;
-            let is_active = *env == expected;
-            let mut button =
-                UiNode::new(format!("lighting.preset.{}", preset.id), UiNodeKind::Button)
-                    .with_class(if is_active {
-                        "lighting-preset lighting-preset-active"
-                    } else {
-                        "lighting-preset"
-                    })
-                    .with_text_style(UiTextStyle::button(tokens.text))
-                    .with_tooltip_key(preset.description_key.clone())
-                    .with_accessibility_label_key(preset.name_key.clone())
-                    .with_layout(UiLayout {
-                        flow: UiFlow::Row,
-                        align_items: UiAlign::Center,
-                        gap: 5.0,
-                        padding: UiSpacing::xy(5.0, 0.0),
-                        grow: 1.0,
-                        min_size: [0.0, 26.0],
-                        width_mode: UiSizeMode::Fill,
-                        ..UiLayout::fixed(0.0, 28.0)
-                    })
-                    .focusable()
-                    .with_event(UiEventBinding::command(
-                        UiEventKind::Click,
-                        format!("lighting.preset:{}", preset.id),
-                    ))
-                    .with_child(
-                        UiNode::new(
-                            format!("lighting.preset.{}.preview", preset.id),
-                            UiNodeKind::Panel,
-                        )
-                        .with_layout(UiLayout::fixed(22.0, 16.0))
-                        .with_visual(raf_ui::UiVisual {
-                            gradient: Some(raf_ui::UiLinearGradient {
-                                start: [sky.top_color[0], sky.top_color[1], sky.top_color[2], 255],
-                                end: [
-                                    sky.horizon_color[0],
-                                    sky.horizon_color[1],
-                                    sky.horizon_color[2],
-                                    255,
-                                ],
-                                direction: [0.0, 1.0],
-                            }),
-                            corners: Some([3.0; 4]),
-                            ..raf_ui::UiVisual::default()
-                        })
-                        .with_style(UiStyle {
-                            border: tokens.border,
-                            text: tokens.text,
-                            border_width: 1.0,
-                            radius: 3.0,
-                            ..UiStyle::transparent()
-                        }),
-                    );
-            button.text_key = None;
-            button = button.with_child(
-                UiNode::new(
-                    format!("lighting.preset.{}.name", preset.id),
-                    UiNodeKind::Label,
-                )
-                .with_text_key(preset.name_key.clone())
-                .with_text_overflow(UiTextOverflow::Ellipsis)
-                .with_text_style(UiTextStyle::button(tokens.text))
-                .with_layout(UiLayout {
-                    grow: 1.0,
-                    ..UiLayout::fit_content()
-                }),
-            );
-            row = row.with_child(button);
-        }
-        block = block.with_child(row);
-    }
-    block
 }
 
 fn selected_phase(env: &EnvironmentSettings, ui: &LightingUiState<'_>) -> usize {
@@ -1242,9 +1134,6 @@ pub fn inspector_with_state(
         root = root.with_child(sky_preview(palette, env, ui));
         root = root.with_child(cycle_block(palette, env, ui));
     }
-    if section == "overview" {
-        root = root.with_child(preset_block(palette, env));
-    }
     if section == "sun" && env.sun.control == SunControl::Manual {
         root = root.with_child(sun_dial(palette, env));
     }
@@ -1318,6 +1207,23 @@ pub fn inspector_with_state(
             palette, bake, 320.0, language,
         ));
     }
+    if section == "technologies" {
+        root = root.with_child(label(palette, "lighting.looks.title", "lighting.looks"));
+        for (index, pair) in raf_core::environment::environment_presets().chunks(2).enumerate() {
+            let mut row = UiNode::new(format!("lighting.looks.{index}"), UiNodeKind::Panel)
+                .with_layout(UiLayout { flow: UiFlow::Row, gap: 6.0,
+                    ..UiLayout::fixed(0.0, 30.0).with_width_mode(UiSizeMode::Fill) });
+            for look in pair {
+                let active = look.patch.iter().all(|(path, _)| env.get_property(path).ok() == look.settings.get_property(path).ok());
+                row = row.with_child(button(palette, format!("lighting.look.{}", look.id),
+                    &look.name_key, format!("lighting.look:{}", look.id), active)
+                    .with_layout(UiLayout { grow: 1.0, width_mode: UiSizeMode::Fill, ..UiLayout::fixed(0.0, 30.0) })
+                    .with_tooltip_key(look.description_key.clone())
+                    .with_text_overflow(UiTextOverflow::Ellipsis));
+            }
+            root = root.with_child(row);
+        }
+    }
     for property in ENVIRONMENT_PROPERTIES.iter().filter(|p| match section {
         "sun" => p.path.starts_with("sun.") || p.path.starts_with("cycle.moon_"),
         "sky" => {
@@ -1328,10 +1234,10 @@ pub fn inspector_with_state(
                 && !(env.sky.mode == SkyMode::Solid
                     && matches!(p.path, "sky.horizon_color" | "sky.ground_color"))
         }
-        "shadows" => p.path.starts_with("shadows."),
+        "shadows" => p.path.starts_with("shadows.") || p.path == "near_cascade",
         "time" => p.path.starts_with("clock.") || p.path == "sun.control",
         "wind" => p.path.starts_with("wind."),
-        "technologies" => p.path == "technology",
+        "technologies" => matches!(p.path, "technology" | "ssao" | "screen_gi" | "volumetric_fog" | "auto_exposure" | "temporal" | "edge_filter" | "sky_reflections" | "thin_glass" | "filmic" | "contrast" | "saturation" | "vibrance" | "warmth" | "bloom" | "lift"),
         "overview" => matches!(
             p.path,
             "mode" | "ambient_color" | "ambient_intensity" | "exposure"
@@ -1412,8 +1318,14 @@ fn property_field(
     let value = env.get_property(path).expect("Core property catalog");
     let needs_improved = env.technology
         == raf_core::environment::LightingTechnology::OptimizedCurrent
-        && matches!(property.path, "exposure" | "sun.toon_softness");
+        && matches!(property.path, "exposure" | "sun.toon_softness" | "filmic" | "edge_filter"
+            | "ssao" | "screen_gi" | "volumetric_fog" | "auto_exposure" | "temporal" | "sky_reflections" | "thin_glass" | "contrast" | "saturation" | "vibrance"
+            | "warmth" | "bloom" | "lift");
     let disabled = needs_improved
+        || !env.temporal && path == "auto_exposure"
+        || !env.sky_reflections && path == "thin_glass"
+        || !env.filmic && matches!(path, "contrast" | "saturation" | "vibrance" | "warmth" | "bloom" | "lift")
+        || env.sky.mode == SkyMode::Solid && path == "sky.cloud_cover"
         || env.sun.control == SunControl::Clock
             && matches!(path, "sun.azimuth" | "sun.elevation");
     let modified = property_is_modified(env, path);
@@ -1438,6 +1350,7 @@ fn property_field(
                     UiToggle::new(value_key(path), value.as_bool().unwrap()),
                 )
                 .with_accessibility_label_key(property.label)
+                .disabled(disabled)
                 .with_layout(UiLayout::fixed(32.0, 26.0)),
             );
         }
@@ -1556,6 +1469,14 @@ fn property_field(
             format!("lighting.driver.{path}"),
             if needs_improved {
                 "lighting.requires_improved"
+            } else if path == "auto_exposure" {
+                "lighting.requires_temporal"
+            } else if path == "thin_glass" {
+                "lighting.requires_reflections"
+            } else if path == "sky.cloud_cover" {
+                "lighting.requires_gradient"
+            } else if !path.starts_with("sun.") {
+                "lighting.requires_filmic"
             } else {
                 "lighting.clock_controls_angles"
             },
@@ -2244,7 +2165,7 @@ mod tests {
     }
 
     #[test]
-    fn overview_renders_data_driven_environment_presets() {
+    fn overview_does_not_render_sky_presets() {
         let surface = inspector(
             StudioUiPalette::IndustrialDark,
             &EnvironmentSettings::default(),
@@ -2253,23 +2174,10 @@ mod tests {
             false,
         );
         let nodes = collect_exact(&surface);
-        for preset in environment_presets() {
-            let id = format!("lighting.preset.{}", preset.id);
-            let button = nodes
-                .iter()
-                .find(|node| node.id == id)
-                .unwrap_or_else(|| panic!("{id} missing"));
-            assert!(button.event_handlers.iter().any(|binding| matches!(
-                &binding.action,
-                raf_ui::UiAction::Command { name }
-                    if name == &format!("lighting.preset:{}", preset.id)
-            )));
-            let label = nodes
-                .iter()
-                .find(|node| node.id == format!("lighting.preset.{}.name", preset.id))
-                .expect("preset label");
-            assert_eq!(label.text_key.as_deref(), Some(preset.name_key.as_str()));
-        }
+        assert!(!nodes
+            .iter()
+            .any(|node| node.id.starts_with("lighting.presets")
+                || node.id.starts_with("lighting.preset.")));
     }
 
     #[test]
@@ -2391,27 +2299,6 @@ mod tests {
             &binding.action,
             raf_ui::UiAction::Command { name } if name == "lighting.eyedropper.cancel"
         )));
-    }
-
-    #[test]
-    fn active_preset_is_marked_when_the_world_matches_it() {
-        let preset = environment_presets().first().expect("preset");
-        let surface = inspector(
-            StudioUiPalette::IndustrialDark,
-            &preset.settings,
-            "overview",
-            false,
-            false,
-        );
-        let nodes = collect_exact(&surface);
-        let button = nodes
-            .iter()
-            .find(|node| node.id == format!("lighting.preset.{}", preset.id))
-            .expect("active preset");
-        assert!(button
-            .classes
-            .iter()
-            .any(|class| class == "lighting-preset-active"));
     }
 
     #[test]

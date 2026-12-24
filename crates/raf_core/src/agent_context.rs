@@ -27,7 +27,7 @@ pub const MAX_PAGE_SIZE: usize = 128;
 
 pub use assets::{
     asset_inspect, assets_catalog, assets_recommend, assets_recommend_with_metadata,
-    AssetRecommendationMetadata, AssetPreviewReference,
+    AssetPreviewReference, AssetRecommendationMetadata,
 };
 pub use audit::{scene_design_audit, scene_navigation_audit};
 pub use compact::{compact_result_data, compact_result_lines};

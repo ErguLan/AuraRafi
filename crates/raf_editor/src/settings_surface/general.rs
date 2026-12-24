@@ -19,7 +19,31 @@ pub(super) fn appearance(
 ) -> UiNode {
     let defaults = EngineSettings::default();
     let mut node = card(palette, "settings.appearance");
+    use raf_core::config::RafUiQuality;
     node = node.with_child(group_label(palette, "settings.group.display"));
+    node = node.with_child(row_with_reset(
+        palette,
+        select_row_with_description(
+            palette,
+            "settings.rafui_quality",
+            "settings.rafui_quality",
+            "settings.rafui_quality",
+            vec![
+                UiSelectOption::new("efficient", "settings.rafui_efficient"),
+                UiSelectOption::new("balanced", "settings.rafui_balanced"),
+                UiSelectOption::new("precision", "settings.rafui_precision"),
+            ],
+            match settings.rafui_quality {
+                RafUiQuality::Efficient => 0,
+                RafUiQuality::Balanced => 1,
+                RafUiQuality::Precision => 2,
+            },
+            open_select,
+            "settings.rafui_quality_desc",
+        ),
+        settings.rafui_quality != defaults.rafui_quality,
+        "settings.rafui_quality",
+    ));
     node = node.with_child(row_with_reset(
         palette,
         select_row_with_description(
@@ -176,6 +200,18 @@ pub(super) fn appearance(
         ),
         settings.reduce_transparency != defaults.reduce_transparency,
         "settings.reduce-transparency",
+    ));
+    node = node.with_child(row_with_reset(
+        palette,
+        toggle_row_with_description(
+            palette,
+            "settings.show-agent-cursors",
+            "settings.show_agent_cursors",
+            settings.show_agent_cursors,
+            "settings.show_agent_cursors_desc",
+        ),
+        settings.show_agent_cursors != defaults.show_agent_cursors,
+        "settings.show-agent-cursors",
     ));
 
     node = node.with_child(row_with_reset(

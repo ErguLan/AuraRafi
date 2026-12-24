@@ -572,10 +572,12 @@ impl NativeGameWorkbench {
         self.interface
             .set_viewport([layout.canvas.width, layout.canvas.height]);
         if let Some((project, session)) = project.zip(self.inspector_sessions.active()) {
-            if self
-                .interface
-                .sync(&project.path, &session.ui_document_file)
-            {
+            let loaded = self.interface.sync(&project.path, &session.ui_document_file);
+            let seeded = project.settings.runtime.proximity
+                && session.kind == raf_core::session::ProjectSessionKind::World
+                && session.presentation != raf_core::session::SessionPresentation::UiOnly
+                && self.interface.ensure_interaction(&project.path, &session.ui_document_file);
+            if loaded || seeded {
                 self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
             }
         }
@@ -952,6 +954,11 @@ impl NativeGameWorkbench {
         self.host.session_mut().interaction.controls.set_text(
             "assets.particle-name",
             &self.assets_surface.particle_name,
+            64,
+        );
+        self.host.session_mut().interaction.controls.set_text(
+            "assets.billboard-name",
+            &self.assets_surface.billboard_name,
             64,
         );
         self.host.session_mut().interaction.controls.set_text(
@@ -1347,6 +1354,15 @@ impl NativeGameWorkbench {
                 .and_then(|material| serde_json::to_string(material).ok())
                 .unwrap_or_default();
             controls.set_text(material_key, value, 32768);
+        }
+        let billboard_key = "inspector.billboard.json";
+        if focused.as_deref() != Some(billboard_key) || !controls.has_text(billboard_key) {
+            let value = node
+                .billboard
+                .as_ref()
+                .and_then(|billboard| serde_json::to_string(billboard).ok())
+                .unwrap_or_default();
+            controls.set_text(billboard_key, value, 32768);
         }
         let material_document_key = "inspector.material.document.text";
         if focused.as_deref() != Some(material_document_key)

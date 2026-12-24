@@ -22,6 +22,12 @@ camera, or selects a player, character, rig or controller. When no authored
 camera is available, the scene presents black with the no-camera diagnostic;
 scripts may still run.
 
+A session may bind its own camera. `session.use camera=<entity>` stores that
+camera in the session registry, and every launch of that session presents it
+instead of inheriting the project-wide startup camera from another session. A
+session without a bound camera keeps the project-wide startup camera as its
+default, so a project with a single session behaves exactly as before.
+
 New Game projects now seed one editable root `Camera` in their Main session
 and persist its UUID as the startup camera. The template uses a perspective
 lens, position (0,2,6) meters and pitch -15 degrees. It attaches no script,

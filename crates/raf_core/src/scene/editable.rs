@@ -6,14 +6,14 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::material::MaterialAlphaMode;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
-use super::material::MaterialAlphaMode;
 
-pub mod procedural;
-pub mod selection;
 pub mod bevel;
 pub mod materials;
+pub mod procedural;
+pub mod selection;
 
 pub const MAX_EDITABLE_VERTICES: usize = 32_768;
 pub const MAX_EDITABLE_TRIANGLES: usize = 65_536;
@@ -27,7 +27,7 @@ pub struct EditableMeshData {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uvs: Vec<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub uv1s: Vec<[f32;2]>,
+    pub uv1s: Vec<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub normals: Vec<[f32; 3]>,
     /// Named face regions produced by a recipe, resolved afresh before each edit.
@@ -105,7 +105,9 @@ impl EditableMeshData {
         if self.uvs.len() != self.vertices.len() {
             self.uvs.clear();
         }
-        if self.uv1s.len()!=self.vertices.len(){self.uv1s.clear();}
+        if self.uv1s.len() != self.vertices.len() {
+            self.uv1s.clear();
+        }
         if self.normals.len() != self.vertices.len() {
             self.normals.clear();
         }
@@ -115,8 +117,8 @@ impl EditableMeshData {
     fn validate_attributes(&self) -> Result<(), String> {
         self.validate_materials()?;
         if (!self.uvs.is_empty() && self.uvs.len() != self.vertices.len())
-            || (!self.uv1s.is_empty() && self.uv1s.len()!=self.vertices.len())
-            || self.uv1s.iter().flatten().any(|v|!v.is_finite())
+            || (!self.uv1s.is_empty() && self.uv1s.len() != self.vertices.len())
+            || self.uv1s.iter().flatten().any(|v| !v.is_finite())
             || (!self.normals.is_empty() && self.normals.len() != self.vertices.len())
             || self
                 .uvs
@@ -148,7 +150,10 @@ impl EditableMeshData {
         self.face_groups.clear();
         self.recipe = None;
         // Existing face indices remain stable during append-only operations.
-        if !self.face_materials.is_empty() { self.face_materials.resize(self.face_count(), materials::DEFAULT_SLOT); }
+        if !self.face_materials.is_empty() {
+            self.face_materials
+                .resize(self.face_count(), materials::DEFAULT_SLOT);
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -394,7 +399,9 @@ impl EditableMeshData {
             self.indices.extend_from_slice(triangle);
         }
         let created_faces = (first_new_face..self.face_count() as u32).collect::<Vec<_>>();
-        if !self.face_materials.is_empty() { self.face_materials.extend(side_slots); }
+        if !self.face_materials.is_empty() {
+            self.face_materials.extend(side_slots);
+        }
         self.invalidate_topology_attributes();
         self.validate_budget()?;
         self.touch();
@@ -447,7 +454,10 @@ impl EditableMeshData {
                 self.indices.extend_from_slice(&[a, b, b_inner]);
                 created_faces.push(self.face_count() as u32);
                 self.indices.extend_from_slice(&[a, b_inner, a_inner]);
-                if !self.face_materials.is_empty(){let slot=self.face_material_slot(face);self.face_materials.extend([slot;2]);}
+                if !self.face_materials.is_empty() {
+                    let slot = self.face_material_slot(face);
+                    self.face_materials.extend([slot; 2]);
+                }
             }
         }
         self.invalidate_topology_attributes();
@@ -508,7 +518,10 @@ impl EditableMeshData {
         }
         let created_faces = (first_new_face..self.face_count() as u32).collect();
         if !self.face_materials.is_empty() {
-            let inherited: Vec<_> = selected.iter().flat_map(|f| [self.face_material_slot(*f); 3]).collect();
+            let inherited: Vec<_> = selected
+                .iter()
+                .flat_map(|f| [self.face_material_slot(*f); 3])
+                .collect();
             self.face_materials.extend(inherited);
         }
         self.invalidate_topology_attributes();
@@ -548,7 +561,10 @@ impl EditableMeshData {
             .extend_from_slice(&[corners[1], corners[2], new_vertex]);
         self.indices
             .extend_from_slice(&[corners[2], corners[0], new_vertex]);
-        if !self.face_materials.is_empty() { let slot=self.face_material_slot(face);self.face_materials.extend([slot;2]); }
+        if !self.face_materials.is_empty() {
+            let slot = self.face_material_slot(face);
+            self.face_materials.extend([slot; 2]);
+        }
         self.invalidate_topology_attributes();
         self.touch();
         Ok(new_vertex)
@@ -569,7 +585,9 @@ impl EditableMeshData {
         for &face in selected.iter().rev() {
             let start = face * 3;
             self.indices.drain(start..start + 3);
-            if !self.face_materials.is_empty() {self.face_materials.remove(face);}
+            if !self.face_materials.is_empty() {
+                self.face_materials.remove(face);
+            }
         }
         self.compact_vertices();
         self.touch();

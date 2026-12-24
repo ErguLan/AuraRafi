@@ -42,6 +42,8 @@ pub const MAX_BAKED_PROBE_RECORDS: usize = 32_768;
 pub const MAX_BAKED_SLOTS: usize = 256;
 /// Vec4 words stored per probe record: SH R, SH G, SH B, visibility/meta.
 pub const BAKED_PROBE_VECS: usize = 4;
+// Capture position and three six-face images, in spare space after SH records.
+const REFLECTION_WORDS: usize = 1 + 6 * (16*16 + 8*8 + 4*4);
 /// Bytes of one resident probe volume at the hard record bound. Each record
 /// is four vec4 words, not four scalars.
 pub const BAKED_PROBE_VOLUME_BYTES: u64 =
@@ -107,7 +109,7 @@ impl BakedPage {
 /// One decoded SH L1 probe volume in GPU record layout.
 ///
 /// Records are four `vec4` words: SH red, SH green, SH blue (coefficients in
-/// `[Y00, Y1-1, Y10, Y11]` order) and `[sky_visibility, valid, 0, 0]`.
+/// `[Y00, Y1-1, Y10, Y11]` order) and `[sky_visibility, valid, sky_transfer_rgb8, 0]`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BakedProbeVolume {
     pub dims: [u32; 3],
@@ -138,7 +140,9 @@ impl BakedProbeVolume {
                 "baked probe volume exceeds the record bound",
             ));
         }
-        if self.records.len() as u64 != count * BAKED_PROBE_VECS as u64 {
+        let words = count as usize * BAKED_PROBE_VECS;
+        if self.records.len() > MAX_BAKED_PROBE_RECORDS * BAKED_PROBE_VECS
+            || (self.records.len() != words && self.records.len() != words + REFLECTION_WORDS) {
             return Err(Error::Invalid(
                 "baked probe volume record table does not match its dimensions",
             ));
@@ -285,6 +289,14 @@ impl BakedLighting {
         }
         for probe in self.probes.iter().flatten() {
             probe.validate()?;
+        }
+        let capture = self.slots[BAKED_SLOT_PROBE_BASE as usize];
+        if capture.mode() == BAKED_MODE_PROBE && capture.uv_rect[3] != 0. {
+            let valid = self.probes[0].as_ref().is_some_and(|probe| {
+                let words = probe.record_count() as usize * BAKED_PROBE_VECS;
+                capture.uv_rect[3] == words as f32 && probe.records.len() == words + REFLECTION_WORDS
+            });
+            if !valid { return Err(Error::Invalid("invalid reflection capture offset")); }
         }
         for (index, slot) in self.slots.iter().enumerate() {
             slot.validate()

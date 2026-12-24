@@ -167,7 +167,7 @@ fn dynamic_goal(scene: &SceneGraph, owner: SceneNodeId, root: Uuid) -> Option<(V
 
 /// Convert solved segment directions back to local rotations without moving
 /// the root or changing bone lengths. Commit only after every rotation validates.
-fn apply_chain(
+pub(crate) fn apply_chain(
     scene: &mut SceneGraph,
     chain: &[(SceneNodeId, Uuid)],
     cache: &mut Option<IkChain>,

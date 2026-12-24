@@ -32,6 +32,7 @@ pub struct LightingBakePanelHost {
     rays: u32,
     page_size: u32,
     dry_run: bool,
+    pub(crate) hardware_rays: bool,
     overwrite: bool,
     runtime: LightingBakeRuntimeView,
 }
@@ -49,6 +50,7 @@ impl Default for LightingBakePanelHost {
             rays: settings.rays,
             page_size: settings.atlas_page_size,
             dry_run: false,
+            hardware_rays: false,
             overwrite: false,
             runtime: LightingBakeRuntimeView::default(),
         }
@@ -349,7 +351,7 @@ fn input_section(
             &format!("lighting.bake.quality.{}", quality.slug()),
             &format!("lighting.bake.panel.quality.{}", quality.slug()),
             host.quality() == quality,
-            84.0,
+            ((width - 136.) / 3.).clamp(52., 84.),
         ));
     }
     section = section.with_child(quality_row);
@@ -397,7 +399,8 @@ fn input_section(
             "lighting.bake.panel.refresh",
             false,
             78.0,
-        ))
+        ));
+    let switches = row("lighting.bake.switches", 28.)
         .with_child(
             UiNode::toggle(
                 "lighting.bake.dry-run",
@@ -420,8 +423,24 @@ fn input_section(
             .with_layout(UiLayout::fixed(96.0, 24.0).with_text_safe_area(true))
             .with_accessibility_label_key("lighting.bake.overwrite"),
         );
-    section = section.with_child(actions);
-    let _ = (width, language);
+    let accel_key = "commands.lighting.bake.hardware_rays";
+    let hardware = row("lighting.bake.hardware-row", 80.)
+        .with_child(UiNode::toggle(
+            "lighting.bake.hardware-rays",
+            UiToggle::new("lighting.bake.hardware-rays", host.hardware_rays),
+        )
+        .with_class("lighting-bake-toggle")
+        .with_layout(UiLayout::fixed(32., 26.))
+        .with_accessibility_label_key(accel_key)
+        .disabled(host.runtime().status == LightingBakeJobStatus::Running))
+        .with_child(UiNode::new("lighting.bake.hardware-label", UiNodeKind::Label)
+            .with_text_key(accel_key)
+            .with_tooltip_key(accel_key)
+            .with_text_overflow(UiTextOverflow::Wrap)
+            .with_text_style(UiTextStyle::body(tokens.text_muted))
+            .with_layout(UiLayout::fixed(0., 78.).fill_width().grow(1.)));
+    section = section.with_child(switches).with_child(hardware).with_child(actions);
+    let _ = language;
     section
 }
 

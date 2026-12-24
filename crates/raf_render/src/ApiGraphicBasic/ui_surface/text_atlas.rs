@@ -6,6 +6,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+fn next_atlas_revision() -> u64 {
+    static REVISION: AtomicU64 = AtomicU64::new(1);
+    REVISION.fetch_add(1, Ordering::Relaxed)
+}
 
 use ab_glyph::{point, Font, FontArc, ScaleFont};
 use raf_ui::{UiFontWeight, UiTextAtlasRequest, UiTextOverflow, UiTextRole, UiTextStyle};
@@ -38,6 +44,30 @@ pub struct UiTextAtlasSyncStats {
     pub evicted: usize,
 }
 
+/// On-demand authoring diagnostics. No scans or allocations in normal frame submission.
+#[derive(Debug,Clone,Copy,PartialEq)]
+pub struct UiTextFit {
+    pub natural_width: f32,
+    pub exceeds_width: bool,
+    pub first_missing_glyph: Option<char>,
+}
+
+impl UiTextAtlas {
+    pub fn inspect_text(request: &UiTextAtlasRequest, resolved: &str) -> UiTextFit {
+        let font = atlas_font(request.style.role, request.style.weight);
+        let scale = font.as_scaled(request.style.size_px.max(6.0));
+        let tracking = brand_tracking(request.style.role);
+        let natural_width = resolved.lines()
+            .map(|line| appended_text_width(&scale, 0., None, line, tracking))
+            .fold(0.0_f32, f32::max);
+        UiTextFit {
+            natural_width,
+            exceeds_width: request.max_width > 0. && natural_width > request.max_width,
+            first_missing_glyph: resolved.chars().find(|&c| !c.is_whitespace() && scale.glyph_id(c).0 == 0),
+        }
+    }
+}
+
 /// Bounded alpha atlas used by both the GPU compositor and CPU recovery path.
 #[derive(Debug, Clone)]
 pub struct UiTextAtlas {
@@ -55,6 +85,8 @@ pub struct UiTextAtlas {
     dirty: bool,
     dirty_region: Option<UiTextAtlasRect>,
     revision: u64,
+    dirty_base_revision: u64,
+    last_failed_pack: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -111,7 +143,9 @@ impl UiTextAtlas {
                 width: size[0],
                 height: size[1],
             }),
-            revision: 1,
+            dirty_base_revision: 0,
+            last_failed_pack: None,
+            revision: next_atlas_revision(),
         }
     }
 
@@ -142,7 +176,7 @@ impl UiTextAtlas {
             width: self.size[0],
             height: self.size[1],
         });
-        self.revision = self.revision.wrapping_add(1).max(1);
+        self.revision = next_atlas_revision();
     }
 
     pub fn pixels(&self) -> &[u8] {
@@ -162,15 +196,10 @@ impl UiTextAtlas {
         self.dirty_region = None;
     }
 
+    pub(super) fn dirty_base_revision(&self) -> u64 { self.dirty_base_revision }
+
     pub fn dirty_region(&self) -> Option<UiTextAtlasRect> {
         self.dirty_region
-    }
-
-    pub(super) fn merge_frame_writes(&mut self, earlier: Option<UiTextAtlasRect>) {
-        if let Some(rect) = earlier {
-            self.dirty = true;
-            self.dirty_region = Some(merge_rects(self.dirty_region, rect, self.size));
-        }
     }
 
     pub fn sync(&mut self, requests: &[UiTextAtlasRequest]) -> UiTextAtlasSyncStats {
@@ -189,6 +218,7 @@ impl UiTextAtlas {
         // synchronization pass. Keeping writes from every earlier frame made
         // the rectangle grow to the whole page and prevented rectangular
         // atlas uploads from ever becoming small again.
+        self.dirty_base_revision = self.revision;
         self.dirty = false;
         self.dirty_region = None;
         let requests = requests.into_iter().collect::<Vec<_>>();
@@ -203,13 +233,32 @@ impl UiTextAtlas {
         // frame, which makes labels disappear depending on their order in the
         // retained tree. Repack only after the first pass has finished, then
         // resolve the complete request set against the fresh atlas.
-        if stats.overflowed > 0 {
+        if stats.overflowed > 0 && self.should_repack(&requests) {
+            let signature = self.last_failed_pack;
             let evicted = stats.evicted.saturating_add(self.slots.len());
             self.clear();
+            self.last_failed_pack = signature;
             stats = self.sync_resolved_pass(&requests, frame);
             stats.evicted = stats.evicted.saturating_add(evicted);
         }
         stats
+    }
+
+    fn should_repack(&mut self, requests: &[(&UiTextAtlasRequest, &str)]) -> bool {
+        // Retry a fragmented page once for this working set. An intrinsically
+        // oversized label or a page with too many visible requests must not
+        // cause a full synchronous reraster on every paint.
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        for (request, text) in requests {
+            UiTextAtlasKey::from_request(request, text).hash(&mut hash);
+        }
+        let signature = hash.finish();
+        if self.last_failed_pack == Some(signature) {
+            return false;
+        }
+        self.last_failed_pack = Some(signature);
+        true
     }
 
     /// Reclaims shelf space left by text that no longer belongs to the current
@@ -451,12 +500,33 @@ impl UiTextAtlas {
             width: next_size[0],
             height: next_size[1],
         });
-        self.revision = self.revision.wrapping_add(1).max(1);
+        self.revision = next_atlas_revision();
         true
     }
 
     fn write_raster(&mut self, rect: UiTextAtlasRect, raster: &RasterizedText) {
         let atlas_width = usize::from(self.size[0]);
+        let padding = UiTextAtlasRect {
+            x: rect.x.saturating_sub(1),
+            y: rect.y.saturating_sub(1),
+            width: rect.width.saturating_add(2),
+            height: rect.height.saturating_add(2),
+        };
+        // Recycled shelf borders can contain pixels from a previous label.
+        // Keep the one-pixel sampling gutter transparent after each write.
+        let x = usize::from(padding.x);
+        let span = usize::from(padding.width);
+        let top = usize::from(padding.y);
+        let bottom = top + usize::from(padding.height) - 1;
+        for y in top..=bottom {
+            let offset = y * atlas_width + x;
+            if y == top || y == bottom {
+                self.pixels[offset..offset + span].fill(0);
+            } else {
+                self.pixels[offset] = 0;
+                self.pixels[offset + span - 1] = 0;
+            }
+        }
         let copy_width = usize::from(rect.width).min(raster.width);
         let copy_height = usize::from(rect.height).min(raster.height);
         for row in 0..copy_height {
@@ -466,8 +536,8 @@ impl UiTextAtlas {
                 .copy_from_slice(&raster.pixels[source_start..source_start + copy_width]);
         }
         self.dirty = true;
-        self.dirty_region = Some(merge_rects(self.dirty_region, rect, self.size));
-        self.revision = self.revision.wrapping_add(1).max(1);
+        self.dirty_region = Some(merge_rects(self.dirty_region, padding, self.size));
+        self.revision = next_atlas_revision();
     }
 }
 
@@ -554,15 +624,7 @@ struct RasterizedText {
     pixels: Vec<u8>,
 }
 
-fn rasterize_text(request: &UiTextAtlasRequest, text: &str) -> RasterizedText {
-    if text.len() > 64 * 1024 {
-        tracing::warn!(node=%request.node_id,"RafUI text must be split into bounded tiles");
-        return RasterizedText {
-            width: 0,
-            height: 0,
-            pixels: Vec::new(),
-        };
-    }
+fn text_tile_layout(request: &UiTextAtlasRequest, text: &str) -> (usize, usize, f32, Arc<Vec<RasterLine>>) {
     let font = atlas_font(request.style.role, request.style.weight);
     let scale = font.as_scaled(request.style.size_px.max(6.0));
     let line_height = raster_line_height(&request.style, &scale);
@@ -583,8 +645,28 @@ fn rasterize_text(request: &UiTextAtlasRequest, text: &str) -> RasterizedText {
     let height = ((lines.len().max(1) as f32 * line_height) + TEXT_RASTER_PADDING * 2.0)
         .ceil()
         .max(1.0) as usize;
-    if width > 2048 || height > 2048 {
-        tracing::warn!(node=%request.node_id,width,height,"RafUI text tile exceeds atlas dimensions");
+    (width, height, line_height, lines)
+}
+
+pub(super) fn text_tile_size(request: &UiTextAtlasRequest, text: &str) -> Option<[f32; 2]> {
+    if text.len() > 64 * 1024 { return None; }
+    let (width, height, _, _) = text_tile_layout(request, text);
+    (width <= 2046 && height <= 2046).then_some([width as f32, height as f32])
+}
+
+fn rasterize_text(request: &UiTextAtlasRequest, text: &str) -> RasterizedText {
+    if text.len() > 64 * 1024 {
+        tracing::warn!(node=%request.node_id,"RafUI text must be split into bounded tiles");
+        return RasterizedText {
+            width: 0,
+            height: 0,
+            pixels: Vec::new(),
+        };
+    }
+    let font = atlas_font(request.style.role, request.style.weight);
+    let scale = font.as_scaled(request.style.size_px.max(6.0));
+    let (width, height, line_height, lines) = text_tile_layout(request, text);
+    if width > 2046 || height > 2046 {
         return RasterizedText {
             width,
             height,
@@ -1138,6 +1220,21 @@ fn resolved_glyph_id<F: Font>(scale: &impl ScaleFont<F>, character: char) -> ab_
         return if space.0 != 0 { space } else { glyph };
     }
 
+    // Try a readable equivalent only on a font miss. Measurement and paint use this same path.
+    let equivalent = match character {
+        '→' | '›' | '❯' | '▶' => '>',
+        '←' | '‹' | '❮' | '◀' => '<',
+        '×' | '✕' | '✖' => 'x',
+        '−' | '–' | '—' => '-',
+        '•' | '·' => '.',
+        '“' | '”' => '"',
+        '’' | '‘' => '\'',
+        _ => '\0',
+    };
+    if equivalent != '\0' {
+        let alias = scale.glyph_id(equivalent);
+        if alias.0 != 0 { return alias; }
+    }
     let replacement = scale.glyph_id('\u{fffd}');
     if replacement.0 != 0 {
         return replacement;
@@ -1535,6 +1632,12 @@ mod tests {
 
         assert!(stats.overflowed > 0);
         assert!(stats.evicted > 0);
-        assert!(atlas.slot_for(&first, "Header").is_some());
+        let slot = atlas.slot_for(&first, "Header").unwrap().rect;
+        let revision = atlas.revision();
+        let stats = atlas.sync_resolved([(&first, "Header"), (&oversized, oversized_text.as_str())]);
+        assert_eq!(stats.allocated, 0);
+        assert_eq!(stats.evicted, 0);
+        assert_eq!(atlas.revision(), revision);
+        assert_eq!(atlas.slot_for(&first, "Header").unwrap().rect, slot);
     }
 }

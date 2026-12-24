@@ -40,6 +40,12 @@ pub fn build_assets_create_menu_surface(palette: StudioUiPalette) -> UiSurface {
             "assets.create-particle",
         ),
         (
+            "billboard",
+            UiIconId::Shaded,
+            "assets.create_billboard",
+            "assets.create-billboard",
+        ),
+        (
             "material",
             UiIconId::File,
             "assets.create_material",
@@ -252,6 +258,87 @@ pub fn build_assets_particle_popover_surface(
                 )),
         );
     overlay_surface("editor.assets.particle-popover", palette, root)
+}
+
+pub fn build_assets_billboard_popover_surface(
+    palette: StudioUiPalette,
+    billboard_name: &str,
+    texture_label: &str,
+) -> UiSurface {
+    let tokens = palette.tokens();
+    let root = overlay_popover_root(
+        palette,
+        "assets.billboard-popover",
+        "assets.create_billboard",
+    )
+    .with_child(
+        UiNode::text_input(
+            "assets.billboard-name",
+            raf_ui::UiTextInput {
+                value_key: "assets.billboard-name".to_string(),
+                placeholder_key: Some("app.billboard_name".to_string()),
+                max_length: 64,
+                multiline: false,
+                password: false,
+                submit_command: Some("assets.billboard.create".to_string()),
+            },
+        )
+        .with_class("asset-script-name")
+        .with_accessibility_label_key("app.billboard_name")
+        .with_layout(UiLayout::fixed(0.0, 28.0).with_width_mode(UiSizeMode::Fill))
+        .with_text_value(billboard_name.to_string())
+        .with_event(UiEventBinding::command(
+            UiEventKind::KeyPress("escape".to_string()),
+            "assets.billboard.cancel",
+        )),
+    )
+    .with_child(
+        UiNode::new("assets.billboard-popover.hint", UiNodeKind::Label)
+            .with_text_key("app.billboard_create_hint")
+            .with_text_style(UiTextStyle::body(tokens.text_muted))
+            .with_layout(UiLayout::fit_content()),
+    )
+    .with_child(
+        UiNode::new("assets.billboard-popover.texture", UiNodeKind::Label)
+            .with_text_style(UiTextStyle::body(tokens.text_muted))
+            .with_text_overflow(UiTextOverflow::Ellipsis)
+            .with_text_value(texture_label.to_string())
+            .with_layout(UiLayout::fit_content()),
+    )
+    .with_child(
+        UiNode::new("assets.billboard-popover.actions", UiNodeKind::Toolbar)
+            .with_layout(UiLayout {
+                flow: UiFlow::Row,
+                justify_content: UiJustify::End,
+                gap: 6.0,
+                ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+            })
+            .with_child(
+                UiNode::new("assets.billboard.cancel", UiNodeKind::Button)
+                    .with_class("asset-script-cancel")
+                    .with_text_key("app.cancel")
+                    .with_text_style(UiTextStyle::button(tokens.text))
+                    .with_layout(UiLayout::fit_content().with_text_safe_area(true))
+                    .focusable()
+                    .with_event(UiEventBinding::command(
+                        UiEventKind::Click,
+                        "assets.billboard.cancel",
+                    )),
+            )
+            .with_child(
+                UiNode::new("assets.billboard.create", UiNodeKind::Button)
+                    .with_class("asset-script-template")
+                    .with_text_key("app.create")
+                    .with_text_style(UiTextStyle::button(tokens.text))
+                    .with_layout(UiLayout::fit_content().with_text_safe_area(true))
+                    .focusable()
+                    .with_event(UiEventBinding::command(
+                        UiEventKind::Click,
+                        "assets.billboard.create",
+                    )),
+            ),
+    );
+    overlay_surface("editor.assets.billboard-popover", palette, root)
 }
 
 pub fn build_assets_file_popover_surface(palette: StudioUiPalette, file_name: &str) -> UiSurface {

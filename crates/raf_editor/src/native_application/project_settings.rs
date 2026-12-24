@@ -102,6 +102,11 @@ pub(super) fn apply_project_setting_toggle(
             settings.enable_audio = value;
             changed
         }
+        "project-settings.proximity" => {
+            let changed = settings.runtime.proximity != value;
+            settings.runtime.proximity = value;
+            changed
+        }
         "project-settings.enable-physics" => {
             let changed = settings.enable_physics != value;
             settings.enable_physics = value;

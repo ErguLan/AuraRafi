@@ -20,6 +20,16 @@ impl Default for CursorIntent {
     }
 }
 
+/// Compact description of a project session exposed to gameplay scripts.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SessionSummary {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub presentation: String,
+    pub active: bool,
+}
+
 pub const PROGRESS_FORMAT_VERSION: u32 = 1;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProgressDocument {
@@ -373,8 +383,35 @@ pub struct RuntimeServices {
     pub progress: ProgressState,
     pub current_session: Option<Uuid>,
     pub requested_session: Option<Uuid>,
+    pub available_sessions: Vec<SessionSummary>,
+    pub quit_requested: bool,
     pub transition_status: &'static str,
     pub transition_error: Option<String>,
+}
+
+impl RuntimeServices {
+    /// Requests an orderly runtime shutdown; the player host consumes this
+    /// flag after advancing the world and stops the session cleanly.
+    pub fn request_quit(&mut self) {
+        self.quit_requested = true;
+    }
+
+    /// Lists the sessions currently available in this runtime instance.
+    pub fn session_list(&self) -> &[SessionSummary] {
+        &self.available_sessions
+    }
+
+    /// Resolves a session ID by its display name (case-insensitive).
+    pub fn session_resolve_name(&self, name: &str) -> Option<String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        self.available_sessions
+            .iter()
+            .find(|session| session.name.eq_ignore_ascii_case(trimmed))
+            .map(|session| session.id.clone())
+    }
 }
 impl ScriptContext<'_> {
     pub fn set_cursor(&mut self, capture: CursorCapture, visible: bool) -> ScriptResult<()> {
@@ -419,11 +456,68 @@ impl ScriptContext<'_> {
             ),
         ]))
     }
+    pub fn request_quit(&mut self) {
+        self.view.services.request_quit();
+    }
+    pub fn session_list_report(&self) -> Vec<BTreeMap<String, ScriptValue>> {
+        self.view
+            .services
+            .session_list()
+            .iter()
+            .map(|session| {
+                BTreeMap::from([
+                    ("id".into(), ScriptValue::String(session.id.clone())),
+                    ("name".into(), ScriptValue::String(session.name.clone())),
+                    ("kind".into(), ScriptValue::String(session.kind.clone())),
+                    (
+                        "presentation".into(),
+                        ScriptValue::String(session.presentation.clone()),
+                    ),
+                    ("active".into(), ScriptValue::Bool(session.active)),
+                ])
+            })
+            .collect()
+    }
+    pub fn session_resolve(&self, name: &str) -> ScriptResult<String> {
+        self.view
+            .services
+            .session_resolve_name(name)
+            .ok_or_else(|| invalid("runtime.session_missing"))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn runtime_services_list_and_resolve_sessions_without_registering_rhai() {
+        let mut services = RuntimeServices::default();
+        services.available_sessions = vec![
+            SessionSummary {
+                id: "a".into(),
+                name: "Main".into(),
+                kind: "world".into(),
+                presentation: "world".into(),
+                active: true,
+            },
+            SessionSummary {
+                id: "b".into(),
+                name: "Menu".into(),
+                kind: "interface".into(),
+                presentation: "ui_only".into(),
+                active: false,
+            },
+        ];
+        assert_eq!(services.session_list().len(), 2);
+        assert_eq!(services.session_resolve_name("menu").as_deref(), Some("b"));
+        assert_eq!(services.session_resolve_name("  MAIN ").as_deref(), Some("a"));
+        assert_eq!(services.session_resolve_name(""), None);
+        assert_eq!(services.session_resolve_name("missing"), None);
+        assert!(!services.quit_requested);
+        services.request_quit();
+        assert!(services.quit_requested);
+    }
+
     #[test]
     fn runtime_services_progress_is_explicit_bounded_and_preserves_new_dirty_data() {
         let mut state = ProgressState::default();

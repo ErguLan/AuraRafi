@@ -8,6 +8,7 @@ description = "Scripting runtime and Host API for AuraRafi (Rhai + WASM + Visual
 [dependencies]
 raf_ui.workspace = true
 raf_core = { workspace = true }
+raf_assets = { workspace = true }
 raf_nodes = { workspace = true }
 raf_navigation = { workspace = true }
 rhai = { workspace = true }

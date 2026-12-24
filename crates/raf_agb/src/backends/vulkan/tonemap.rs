@@ -20,6 +20,7 @@ pub(super) const TONEMAP_PARAMS_BYTES: u64 = 16;
 pub(super) struct TonemapPass {
     gpu: Rc<Gpu>,
     pub source: vk::ImageView,
+    pub history: Option<super::temporal::History>,
     uniform: Buffer,
     pass: vk::RenderPass,
     framebuffers: Vec<vk::Framebuffer>,
@@ -37,11 +38,17 @@ impl TonemapPass {
         extent: [u32; 2],
         color_views: &[vk::ImageView],
         source: vk::ImageView,
+        depth: Option<vk::ImageView>,
+        temporal: bool,
     ) -> Result<Self> {
+        let history = depth
+            .map(|_| super::temporal::History::new(gpu, extent, pipelines.scene_format, temporal))
+            .transpose()?;
         let pass = render_pass(&gpu.device, pipelines.format)?;
         let mut tonemap = Self {
             gpu: Rc::clone(gpu),
             source,
+            history,
             uniform: Buffer::host(
                 gpu,
                 TONEMAP_PARAMS_BYTES,
@@ -74,21 +81,26 @@ impl TonemapPass {
         }
         let ty = vk::DescriptorType::SAMPLED_IMAGE;
         let uniform = vk::DescriptorType::UNIFORM_BUFFER;
+        let binding = |index, kind| {
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(index)
+                .descriptor_type(kind)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+        };
+        let storage = vk::DescriptorType::STORAGE_BUFFER;
+        let bindings = [
+            binding(0, uniform),
+            binding(1, ty),
+            binding(2, ty),
+            binding(3, storage),
+            binding(4, uniform),
+        ];
+        let slots = if depth.is_some() { 5 } else { 2 };
         unsafe {
             tonemap.set_layout = device
                 .create_descriptor_set_layout(
-                    &vk::DescriptorSetLayoutCreateInfo::default().bindings(&[
-                        vk::DescriptorSetLayoutBinding::default()
-                            .binding(0)
-                            .descriptor_type(uniform)
-                            .descriptor_count(1)
-                            .stage_flags(vk::ShaderStageFlags::FRAGMENT),
-                        vk::DescriptorSetLayoutBinding::default()
-                            .binding(1)
-                            .descriptor_type(ty)
-                            .descriptor_count(1)
-                            .stage_flags(vk::ShaderStageFlags::FRAGMENT),
-                    ]),
+                    &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings[..slots]),
                     None,
                 )
                 .map_err(vk_error)?;
@@ -104,12 +116,16 @@ impl TonemapPass {
                         .max_sets(1)
                         .pool_sizes(&[
                             vk::DescriptorPoolSize {
-                                ty: uniform,
+                                ty: storage,
                                 descriptor_count: 1,
                             },
                             vk::DescriptorPoolSize {
+                                ty: uniform,
+                                descriptor_count: 2,
+                            },
+                            vk::DescriptorPoolSize {
                                 ty,
-                                descriptor_count: 1,
+                                descriptor_count: 2,
                             },
                         ]),
                     None,
@@ -143,8 +159,40 @@ impl TonemapPass {
                 ],
                 &[],
             );
+            if let (Some(history), Some(depth)) = (&tonemap.history, depth) {
+                let image = [vk::DescriptorImageInfo::default()
+                    .image_view(depth)
+                    .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+                let buffers = [
+                    vk::DescriptorBufferInfo::default()
+                        .buffer(history.banks.raw)
+                        .range(history.banks.size),
+                    vk::DescriptorBufferInfo::default()
+                        .buffer(history.params.raw)
+                        .range(history.params.size),
+                ];
+                let write = |i, kind| {
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(tonemap.set)
+                        .dst_binding(i)
+                        .descriptor_type(kind)
+                };
+                device.update_descriptor_sets(
+                    &[
+                        write(2, ty).image_info(&image),
+                        write(3, storage).buffer_info(&buffers[..1]),
+                        write(4, uniform).buffer_info(&buffers[1..]),
+                    ],
+                    &[],
+                );
+            }
         }
-        let (module, info) = super::super::shaders::parse(TONEMAP_SHADER)?;
+        let source = if depth.is_some() {
+            super::temporal::SOURCE
+        } else {
+            TONEMAP_SHADER
+        };
+        let (module, info) = super::super::shaders::parse(source)?;
         let vertex = Shader::new(gpu, &module, &info, "vs_main", naga::ShaderStage::Vertex)?;
         let fragment = Shader::new(gpu, &module, &info, "fs_main", naga::ShaderStage::Fragment)?;
         tonemap.pipeline = pipelines.create_for(
@@ -165,8 +213,7 @@ impl TonemapPass {
         Ok(tonemap)
     }
 
-    pub fn prepare(&mut self, exposure: f32, improved: bool) -> u64 {
-        let params = [exposure, f32::from(improved), 0.0, 0.0];
+    pub fn prepare(&mut self, params: [f32; 4]) -> u64 {
         self.uniform.write(0, bytemuck::cast_slice(&params));
         TONEMAP_PARAMS_BYTES
     }

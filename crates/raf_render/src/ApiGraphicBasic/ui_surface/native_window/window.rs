@@ -195,6 +195,7 @@ impl NativeUiWindowHost {
             device,
             api,
             extent,
+            configured_extent: extent,
             headless: false,
             host_config,
             presentation: PresentationRecovery::default(),
@@ -348,13 +349,9 @@ impl NativeUiWindowHost {
         if self.extent == [width, height] {
             return;
         }
+        // OS resize events can arrive in bursts and also while the window is
+        // being restored. Configure only the last extent at presentation.
         self.extent = [width, height];
-        let output = if self.headless {
-            Output::Capture
-        } else {
-            Output::Present
-        };
-        let _ = self.device.configure(self.extent, output);
     }
 
     pub fn presentation_health(&self) -> super::super::presentation_lifecycle::PresentationHealth {
@@ -374,9 +371,15 @@ impl NativeUiWindowHost {
         } else {
             Output::Present
         };
-        self.device
-            .configure(self.extent, output)
-            .map_err(|error| format!("native surface reconfigure: {error}"))?;
+        let start = Instant::now();
+        let result = self.device.configure(self.extent, output);
+        let elapsed = start.elapsed();
+        if elapsed.as_millis() >= 16 || result.is_err() {
+            tracing::warn!(width = self.extent[0], height = self.extent[1],
+                duration_us = elapsed.as_micros() as u64, "AGB surface configure");
+        }
+        result.map_err(|error| format!("native surface reconfigure: {error}"))?;
+        self.configured_extent = self.extent;
         self.presentation.record_success(Instant::now());
         Ok(())
     }
@@ -412,6 +415,16 @@ impl NativeUiWindowHost {
     where
         F: FnMut(&str) -> String,
     {
+        if self.configured_extent != self.extent {
+            if let Err(error) = self.recover_surface() {
+                if self.device_fault(&error) == Some(PresentationFault::Lost) {
+                    self.reopen_device()?;
+                    compositor.release_canvas();
+                } else {
+                    return Err(error);
+                }
+            }
+        }
         let mut attempt = 0;
         loop {
             attempt += 1;
@@ -476,7 +489,7 @@ impl NativeUiWindowHost {
         };
         let backend = match self.window.as_ref() {
             Some(window) => open_window_backend(window)?,
-            None => NativeBackend::headless(NativeRequest::Auto)
+            None => NativeBackend::headless(NativeRequest::from_environment().map_err(|e| e.to_string())?)
                 .map_err(|error| format!("headless native executor: {error}"))?,
         };
         self.api = backend.api();
@@ -486,6 +499,7 @@ impl NativeUiWindowHost {
             .configure(self.extent, output)
             .map_err(|error| format!("native target configure: {error}"))?;
         self.device = device;
+        self.configured_extent = self.extent;
         self.presentation.record_success(Instant::now());
         Ok(())
     }
@@ -505,6 +519,7 @@ impl NativeUiWindowHost {
 }
 
 fn open_window_backend(window: &Arc<Window>) -> Result<NativeBackend, String> {
+    let request = NativeRequest::from_environment().map_err(|e| format!("RAF_GRAPHICS_BACKEND: {e}"))?;
     let display = window
         .display_handle()
         .map_err(|error| format!("native display handle: {error}"))?
@@ -515,7 +530,7 @@ fn open_window_backend(window: &Arc<Window>) -> Result<NativeBackend, String> {
         .as_raw();
     // SAFETY: the host keeps the Winit window alive for the whole lifetime of
     // the backend and drops the backend before the window.
-    unsafe { NativeBackend::window(NativeRequest::Auto, display, handle) }
+    unsafe { NativeBackend::window(request, display, handle) }
         .map_err(|error| format!("native window executor: {error}"))
 }
 

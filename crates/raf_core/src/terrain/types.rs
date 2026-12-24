@@ -68,11 +68,7 @@ impl TerrainAssetRef {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        validate_asset_path(
-            &self.path,
-            &[TERRAIN_MANIFEST_EXTENSION],
-            "Terrain asset",
-        )
+        validate_asset_path(&self.path, &[TERRAIN_MANIFEST_EXTENSION], "Terrain asset")
     }
 }
 
@@ -273,8 +269,9 @@ impl Default for TerrainGeneratorParams {
 impl TerrainGeneratorParams {
     pub fn validate(&self) -> Result<(), String> {
         if !self.frequency.is_finite() || !(0.0001..=1.0).contains(&self.frequency) {
-            return Err("generator.frequency must be finite and within 0.0001..=1.0 cycles/m."
-                .to_string());
+            return Err(
+                "generator.frequency must be finite and within 0.0001..=1.0 cycles/m.".to_string(),
+            );
         }
         if !(1..=12).contains(&self.octaves) {
             return Err("generator.octaves must be within 1..=12.".to_string());
@@ -286,12 +283,9 @@ impl TerrainGeneratorParams {
             return Err("generator.gain must be finite and within 0.0..=1.0.".to_string());
         }
         if let Some(warp) = self.warp {
-            if !warp.amplitude_m.is_finite()
-                || !(0.0..=1024.0).contains(&warp.amplitude_m)
-            {
+            if !warp.amplitude_m.is_finite() || !(0.0..=1024.0).contains(&warp.amplitude_m) {
                 return Err(
-                    "generator.warp.amplitude_m must be finite and within 0.0..=1024."
-                        .to_string(),
+                    "generator.warp.amplitude_m must be finite and within 0.0..=1024.".to_string(),
                 );
             }
             if !warp.frequency.is_finite() || !(0.0001..=2.0).contains(&warp.frequency) {

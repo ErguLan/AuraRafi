@@ -17,6 +17,7 @@ pub fn camera(extent: [u32; 2], orbit: f32) -> Frame {
         light: [0.0, 1.0, 0.0, 1.0],
         light_color: [1.0; 4],
         environment: [1.; 4],
+        color_grade: [0.; 2],
         lighting_style: [0.; 4],
         lights: [[0.; 4]; crate::product::LOCAL_LIGHT_VECS],
         light_counts: [0.; 4],
@@ -28,6 +29,9 @@ pub fn camera(extent: [u32; 2], orbit: f32) -> Frame {
         local_shadows: None,
         local_shadow_records: [[0.; 4]; crate::device::LOCAL_SHADOW_RECORD_VECS],
         scene_filter: false,
+        temporal: false,
+        auto_exposure: false,
+        screen_lighting: Default::default(),
     }
 }
 

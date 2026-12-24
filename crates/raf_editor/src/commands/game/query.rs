@@ -311,6 +311,16 @@ pub(super) fn node_detail_lines(
             mesh.path, mesh.import_scale
         ));
     }
+    if let Some(billboard) = &node.billboard {
+        lines.push(format!(
+            "billboard: {} facing={} size=[{:.2},{:.2}] visible={}",
+            billboard.asset,
+            billboard.snapshot.facing.slug(),
+            billboard.snapshot.size[0],
+            billboard.snapshot.size[1],
+            billboard.visible
+        ));
+    }
     lines
 }
 
@@ -349,6 +359,21 @@ pub(super) fn node_json(
                 "emissive": material.asset.emissive_texture,
                 "occlusion": material.asset.occlusion_texture,
             }
+        })
+    });
+    let billboard_json = node.billboard.as_ref().map(|component| {
+        serde_json::json!({
+            "asset": component.asset,
+            "visible": component.visible,
+            "tint": component.tint,
+            "texture": component.snapshot.texture,
+            "facing": component.snapshot.facing.slug(),
+            "size": component.snapshot.size,
+            "pivot": component.snapshot.pivot,
+            "alpha_mode": component.snapshot.alpha_mode.gltf_label(),
+            "alpha_cutoff": component.snapshot.alpha_cutoff,
+            "double_sided": component.snapshot.double_sided,
+            "lit": component.snapshot.lit,
         })
     });
     let terrain_json = node.terrain.as_ref().map(|terrain| {
@@ -448,6 +473,8 @@ pub(super) fn node_json(
             "editable_mesh": editable_mesh_json,
             "has_material": node.material.is_some(),
             "material": material_json,
+            "has_billboard": node.billboard.is_some(),
+            "billboard": billboard_json,
             "has_terrain": node.terrain.is_some(),
             "terrain": terrain_json,
             "has_vehicle": node.vehicle.is_some(),

@@ -21,6 +21,10 @@ pub fn execute(command: &ParsedCommand, scene: &mut SceneGraph) -> CommandOutput
 }
 fn execute_inner(command: &ParsedCommand, scene: &mut SceneGraph) -> Result<CommandOutput, String> {
     let before = scene.environment().clone();
+    let looks = raf_core::environment::environment_presets();
+    let preset = command.arg("preset").map(|id| {
+        looks.iter().find(|look| look.id == id).ok_or_else(|| format!("Unknown lighting preset {id}"))
+    }).transpose()?;
     if command.name == "lighting.inspect" {
         let properties: Vec<_> = ENVIRONMENT_PROPERTIES
             .iter()
@@ -40,7 +44,22 @@ fn execute_inner(command: &ParsedCommand, scene: &mut SceneGraph) -> Result<Comm
                 json!({"property":p.path,"schema":kind})
             })
             .collect();
-        let mut data = json!({"environment":before,"properties":properties,"scope":"world","technologies":["optimized_current","optimized_improved"],"shadows_supported":true,"shadow_resolutions":[256,512,1024],"shadow_cpu_max_resolution":256,"shadow_transparent_casters":false,"shadow_soft_filter_taps":{"optimized_current":4,"optimized_improved":9},"optimized_filter":{"samples":5,"extra_rgba8_targets":1,"max_bytes":67108864,"graphics_budget_fraction":0.0625,"budget_denial":"skip_filter_and_report"}});
+        let mut data = json!({"environment":before,"properties":properties,"scope":"world","technologies":["optimized_current","optimized_improved"],"shadows_supported":true,"shadow_resolutions":[256,512,1024],"shadow_cpu_max_resolution":256,"shadow_transparent_casters":false,"shadow_soft_filter_taps":{"optimized_current":4,"optimized_improved":9},"optimized_filter":{"samples":7,"flat_samples":5,"extra_rgba8_targets":1,"extra_hdr_targets":0,"budget_denial":"skip_filter_and_report"}});
+        data["optional_effects"] = json!({
+            "temporal": {"backend":"vulkan","requires_hdr":true,"history_limit_bytes":67108864,
+                "bytes_per_pixel":16,"metering_bytes":16,"reprojection":"camera_depth"},
+            "ssao":{"requires":"vulkan_hdr_depth","samples":8},
+            "screen_gi":{"requires":"vulkan_hdr_depth","source":"visible_radiance"},
+            "volumetric_fog":{"requires":"vulkan_hdr_depth","steps":6},
+            "auto_exposure":{"requires":"temporal","meter_samples":48},
+            "local_shadows":{"property":"casts_shadows","spot_capacity":4,"point_capacity":1,"shared_tiles":4,"tile_side":512},
+            "near_cascade":{"backend":"vulkan","solar_tiles":2},
+            "thin_glass":{"requires":"sky_reflections","alpha_mode":"blend","roughness_below":0.3,"metallic_below":0.1}
+        });
+        data["presets"] = json!(looks.iter().map(|look| &look.id).collect::<Vec<_>>());
+        if let Some(look) = preset {
+            data["preview"] = json!({"preset":look.id, "patch":look.patch, "after":before.patched(&look.patch)?});
+        }
         let sample = if let Some(value) = command.structured_arg("wind_sample") {
             Some(serde_json::from_value::<WindSampleQuery>(value.clone()))
         } else {
@@ -64,11 +83,16 @@ fn execute_inner(command: &ParsedCommand, scene: &mut SceneGraph) -> Result<Comm
                 "velocity_mps": before.wind.velocity_at(position, f64::from(query.seconds)).to_array(),
             });
         }
-        return Ok(CommandOutput::info("Lighting", vec!["World environment. Sun angles use radians; wind uses degrees and meters per second. One directional shadow map; GPU 256/512/1024, CPU capped at 256. Hard: one comparison; Soft: four in optimized_current, nine in optimized_improved. Shadow distance/bias use world units. Improved adds an optional budget-admitted five-tap scene filter, not FXAA/MSAA.".into()], data));
+        return Ok(CommandOutput::info("Lighting", vec!["World environment. Sun angles use radians; wind uses degrees and meters per second. One directional shadow map; GPU 256/512/1024, CPU capped at 256. Hard: one comparison; Soft: four in optimized_current, nine in optimized_improved. Shadow distance/bias use world units. Improved adds an optional budget-admitted directional scene filter (5–7 samples), not FXAA/MSAA.".into()], data));
     }
     let next = match command.name.as_str() {
         "lighting.set" => {
-            let patch = if let Some(patch) = command.structured_arg("patch") {
+            let patch = if let Some(look) = preset {
+                if ["property", "value", "patch"].iter().any(|k| command.arg(k).is_some() || command.structured_arg(k).is_some()) {
+                    return Err("Use preset or an explicit lighting patch".into());
+                }
+                look.patch.clone()
+            } else if let Some(patch) = command.structured_arg("patch") {
                 patch
                     .as_object()
                     .cloned()
@@ -127,6 +151,24 @@ fn execute_inner(command: &ParsedCommand, scene: &mut SceneGraph) -> Result<Comm
 mod tests {
     use super::*;
     use crate::commands::{parse_console_input, ParsedInput};
+    #[test]
+    fn lighting_presets_preview_and_apply_without_touching_geometry() {
+        let mut scene=SceneGraph::new();
+        let original=scene.environment().clone();
+        let geometry=scene.geometry_revision();
+        let run=|scene:&mut SceneGraph, text:&str| {
+            let ParsedInput::Command(cmd)=parse_console_input(text).unwrap() else {panic!()};
+            execute(&cmd,scene)
+        };
+        let preview=run(&mut scene,"/lighting.inspect preset=commercial_interior");
+        assert_eq!(scene.environment(), &original);
+        assert!(run(&mut scene,"/lighting.set preset=commercial_interior").changed);
+        assert_eq!(preview.json["preview"]["after"],json!(scene.environment()));
+        assert!(scene.environment().filmic);
+        assert_eq!(geometry,scene.geometry_revision());
+        assert!(!run(&mut scene,"/lighting.set preset=missing").changed);
+    }
+
     #[test]
     fn lighting_commands_are_atomic_persistent_and_do_not_touch_geometry() {
         let mut scene = SceneGraph::new();

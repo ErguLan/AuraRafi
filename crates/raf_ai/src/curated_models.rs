@@ -39,6 +39,9 @@ pub fn curated(provider: AiProvider) -> &'static [&'static str] {
             "kimi-k2",
             "glm-4.6",
         ],
+        // Command Code model ids are namespaced and the catalog changes often;
+        // the live list supersedes this one as soon as a key is configured.
+        AiProvider::CommandCode => &["deepseek/deepseek-v4-flash", "minimax/minimax-m3.1-flash"],
         _ => &[],
     }
 }
@@ -48,11 +51,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn curated_catalogs_cover_the_four_supported_gateways() {
+    fn curated_catalogs_cover_the_supported_gateways() {
         assert!(curated(AiProvider::OpenRouter).len() >= 8);
         assert!(curated(AiProvider::OpenAI).is_empty());
         assert!(curated(AiProvider::OpenCode).len() >= 4);
         assert!(curated(AiProvider::OpenCodeGo).len() >= 4);
+        assert!(curated(AiProvider::CommandCode).len() >= 2);
         assert!(curated(AiProvider::Claude).is_empty());
         assert_eq!(curated(AiProvider::Puerto), Vec::<&str>::new().as_slice());
         for id in curated(AiProvider::OpenRouter) {

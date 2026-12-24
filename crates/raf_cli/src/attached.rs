@@ -4,6 +4,7 @@
 //! project-scoped descriptor and sends the same command frames used by the
 //! editor's internal Agent and MCP adapter.
 
+use raf_core::collab::{is_control_command, ResourceExpectation};
 use raf_core::ipc::{
     decode_frame, encode_frame, AttachHello, AttachWelcome, EndpointDescriptor, IpcFrame,
 };
@@ -14,10 +15,112 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// Collaboration identity and request context applied to attached requests.
+///
+/// Fields are only filled when the request does not already specify them.
+/// Control commands receive identity/lane but never resource claims, while
+/// mutations receive repeatable resource claims and per-resource CAS stamps.
+#[derive(Debug, Clone, Default)]
+pub struct CollabContext {
+    pub agent_id: Option<String>,
+    pub lane: Option<String>,
+    pub resources: Vec<String>,
+    pub expected_resources: Vec<ResourceExpectation>,
+}
+
+impl CollabContext {
+    /// Environment-driven context used by long-lived MCP hosts.
+    pub fn from_env() -> Self {
+        let non_empty = |key: &str| {
+            std::env::var(key)
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        };
+        Self {
+            agent_id: non_empty("RAF_AGENT_ID"),
+            lane: non_empty("RAF_AGENT_LANE"),
+            resources: Vec::new(),
+            expected_resources: Vec::new(),
+        }
+    }
+
+    /// Fill empty identity fields and, for non-control commands, resource
+    /// claims and compare-and-swap expectations.
+    pub fn apply_to_request(&self, request: &mut EngineCommandRequest) {
+        let normalized = request
+            .name
+            .trim()
+            .trim_start_matches('/')
+            .to_ascii_lowercase();
+        // agent.register only takes an explicit desired ID from the caller;
+        // the ambient context must not auto-register an identity for it.
+        let skip_ambient_agent = normalized == "agent.register";
+        let has_agent = request
+            .agent_id
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty());
+        if skip_ambient_agent && !has_agent {
+            // Generic command payloads may carry the desired id in params.
+            // Forward it explicitly so the editor sees the same id whether
+            // the caller passed --id, top-level agent_id, or params.id.
+            if let Some(id) = request
+                .params
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                request.agent_id = Some(id.to_string());
+            }
+        }
+        if !request
+            .agent_id
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+            && !skip_ambient_agent
+        {
+            if let Some(agent_id) = self
+                .agent_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                request.agent_id = Some(agent_id.to_string());
+            }
+        }
+        let has_lane = request
+            .lane
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty());
+        if !has_lane {
+            if let Some(lane) = self
+                .lane
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                request.lane = Some(lane.to_string());
+            }
+        }
+        if is_control_command(&normalized) {
+            return;
+        }
+        if request.resources.is_empty() && !self.resources.is_empty() {
+            request.resources = self.resources.clone();
+        }
+        if request.expected_resources.is_empty() && !self.expected_resources.is_empty() {
+            request.expected_resources = self.expected_resources.clone();
+        }
+    }
+}
+
+/// Fallback timeout for the transport before a request budget is known.
+///
 /// The editor queues attached commands onto its frame loop and allows a
-/// command up to 120 s. The transport must not give up earlier: a 5 s client
-/// timeout turned a busy editor into a reported transport failure while the
-/// server was still processing the same command.
+/// command up to its declared budget. The transport must not give up earlier:
+/// a 5 s client timeout turned a busy editor into a reported transport failure
+/// while the server was still processing the same command.
 const IO_TIMEOUT: Duration = Duration::from_secs(130);
 
 pub struct AttachedClient {
@@ -26,6 +129,7 @@ pub struct AttachedClient {
     project_path: PathBuf,
     client_name: String,
     last_context: Option<Value>,
+    collab: CollabContext,
 }
 
 impl std::fmt::Debug for AttachedClient {
@@ -44,6 +148,10 @@ impl AttachedClient {
         &self.project_path
     }
 
+    pub fn set_collab_context(&mut self, context: CollabContext) {
+        self.collab = context;
+    }
+
     pub fn connect(project_path: &Path, client_name: &str) -> Result<Self, String> {
         let project_path = if project_path.is_file() {
             project_path.parent().unwrap_or(project_path).to_path_buf()
@@ -57,6 +165,7 @@ impl AttachedClient {
             project_path,
             client_name: client_name.to_string(),
             last_context: None,
+            collab: CollabContext::default(),
         })
     }
 
@@ -149,6 +258,15 @@ impl AttachedClient {
         &mut self,
         request: &EngineCommandRequest,
     ) -> Result<EngineCommandResponse, String> {
+        // The read deadline follows the request budget, so a long capture is
+        // not reported as a transport failure while the editor still works on
+        // it. A request without a budget keeps the historical default.
+        let deadline = raf_core::command_budget::transport_deadline(
+            raf_core::command_budget::resolve_budget_ms(request.budget.as_ref()),
+        );
+        self.stream
+            .set_read_timeout(Some(deadline))
+            .map_err(|error| format!("Configure attached read timeout: {error}"))?;
         {
             let mut writer: &TcpStream = &self.stream;
             write_frame(&mut writer, IpcFrame::Command(request.clone()))?;
@@ -308,12 +426,29 @@ impl AttachedClient {
     }
 }
 
-impl CommandEndpoint for AttachedClient {
-    fn execute(&mut self, mut request: EngineCommandRequest) -> EngineCommandResponse {
+impl AttachedClient {
+    /// Executes a request without applying the client's collaboration context.
+    /// Used by agent.register, whose identity comes only from explicit
+    /// arguments, and by raw MCP control calls.
+    pub fn execute_without_context(
+        &mut self,
+        request: EngineCommandRequest,
+    ) -> EngineCommandResponse {
+        self.execute_scoped(request, false)
+    }
+
+    fn execute_scoped(
+        &mut self,
+        mut request: EngineCommandRequest,
+        apply_collab: bool,
+    ) -> EngineCommandResponse {
         request.source = match request.source {
             CommandSource::Mcp => CommandSource::Mcp,
             _ => CommandSource::Cli,
         };
+        if apply_collab {
+            self.collab.apply_to_request(&mut request);
+        }
         match self.exchange(&request) {
             Ok(response) => response,
             Err(error) => {
@@ -352,6 +487,12 @@ impl CommandEndpoint for AttachedClient {
                 )
             }
         }
+    }
+}
+
+impl CommandEndpoint for AttachedClient {
+    fn execute(&mut self, request: EngineCommandRequest) -> EngineCommandResponse {
+        self.execute_scoped(request, true)
     }
 }
 

@@ -20,15 +20,18 @@ pub struct AssetRecommendationMetadata {
     pub style: Option<String>,
     pub tags: Vec<String>,
     pub materials: Vec<String>,
-    pub up_axis: Option<[f32;3]>,
-    pub forward_axis: Option<[f32;3]>,
-    pub support_points: Vec<[f32;3]>,
+    pub up_axis: Option<[f32; 3]>,
+    pub forward_axis: Option<[f32; 3]>,
+    pub support_points: Vec<[f32; 3]>,
     pub previews: Vec<AssetPreviewReference>,
 }
 
-#[derive(Debug,Clone,Default,serde::Serialize,serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
-pub struct AssetPreviewReference { pub file:String, pub view:String }
+pub struct AssetPreviewReference {
+    pub file: String,
+    pub view: String,
+}
 
 mod placement;
 
@@ -348,9 +351,22 @@ pub fn assets_recommend_with_metadata(
             .then_with(|| left["path"].as_str().cmp(&right["path"].as_str()))
     });
     ranked.truncate(limit);
-    let visual_evidence:Vec<Value>=if args.get("with_previews").and_then(Value::as_bool).unwrap_or(true) {
-        ranked.iter().filter_map(|item|item["metadata"]["previews"].as_array()).flatten().filter(|p|p["file"].as_str().is_some_and(|s|s.ends_with(".png"))).take(4).map(|p|json!({"file":p["file"],"label":p["view"]})).collect()
-    }else{Vec::new()};
+    let visual_evidence: Vec<Value> = if args
+        .get("with_previews")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+    {
+        ranked
+            .iter()
+            .filter_map(|item| item["metadata"]["previews"].as_array())
+            .flatten()
+            .filter(|p| p["file"].as_str().is_some_and(|s| s.ends_with(".png")))
+            .take(4)
+            .map(|p| json!({"file":p["file"],"label":p["view"]}))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut result = AgentObservationResult::new(
         "Asset recommendations",
         format!(

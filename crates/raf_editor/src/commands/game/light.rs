@@ -1,6 +1,6 @@
 //! Entity-scoped point and spot light commands.
 
-use super::query::{resolve_text_target, select_ids, text_argument};
+use super::query::{bool_argument, resolve_text_target, select_ids, text_argument};
 use super::*;
 
 pub(super) fn execute(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>) -> CommandOutput {
@@ -64,7 +64,12 @@ pub(super) fn execute(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>)
             ("inner_cone", &mut light.inner_cone_degrees),
             ("outer_cone", &mut light.outer_cone_degrees),
         ] {
-            if let Some(text) = text_argument(command, key) {
+            let value = text_argument(command, key).or_else(|| match key {
+                "inner_cone" => text_argument(command, "inner_cone_degrees"),
+                "outer_cone" => text_argument(command, "outer_cone_degrees"),
+                _ => None,
+            });
+            if let Some(text) = value {
                 *slot = text
                     .parse::<f32>()
                     .map_err(|_| format!("{key} must be a finite number."))?;
@@ -73,18 +78,9 @@ pub(super) fn execute(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>)
         if let Some(value) = command.structured_arg("color") {
             light.color = parse_light_color(value)?;
         }
-        if let Some(value) = text_argument(command, "enabled") {
-            light.enabled = !matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "false" | "0" | "off" | "no"
-            );
-        }
-        if let Some(value) = text_argument(command, "casts_shadows") {
-            light.casts_shadows = !matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "false" | "0" | "off" | "no"
-            );
-        }
+        light.enabled = bool_argument(command, "enabled", light.enabled)?;
+        light.casts_shadows = bool_argument(command, "casts_shadows", light.casts_shadows)?;
+        light.baked = bool_argument(command, "baked", light.baked)?;
         light.validate().map_err(str::to_string)?;
 
         let id = if let Some(id) = target {

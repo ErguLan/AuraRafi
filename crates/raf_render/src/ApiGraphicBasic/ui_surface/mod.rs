@@ -95,7 +95,7 @@ pub use raf_ui::{
 };
 use render::effective_accessibility_role;
 pub use render::{UiLayoutBox, UiScrollMetrics, UiSurfaceFrame};
-pub use text_atlas::{UiTextAtlas, UiTextAtlasRect, UiTextAtlasSlot, UiTextAtlasSyncStats};
+pub use text_atlas::{UiTextAtlas, UiTextAtlasRect, UiTextAtlasSlot, UiTextAtlasSyncStats, UiTextFit};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UiSurface {
@@ -1147,9 +1147,9 @@ impl UiSurfaceSession {
         let frame =
             self.build_layout_frame_at_scale(surface, width, height, clear_color, raster_scale);
         let resolved_text = self.resolve_text_requests(&frame, |key| resolve(key));
-        self.sync_resolved_text(&frame, &resolved_text);
         let intrinsic_sizes = self.intrinsic_sizes_for_frame(&frame, &resolved_text, raster_scale);
         if intrinsic_sizes.is_empty() {
+            self.sync_resolved_text(&frame, &resolved_text);
             return frame;
         }
         let rebuilt = self.rebuild_layout_with_intrinsic_sizes(
@@ -1160,10 +1160,12 @@ impl UiSurfaceSession {
             raster_scale,
             &intrinsic_sizes,
         );
-        if rebuilt.text_requests != frame.text_requests {
-            let resolved_text = self.resolve_text_requests(&rebuilt, |key| resolve(key));
-            self.sync_resolved_text(&rebuilt, &resolved_text);
-        }
+        let resolved_text = if rebuilt.text_requests != frame.text_requests {
+            self.resolve_text_requests(&rebuilt, |key| resolve(key))
+        } else {
+            resolved_text
+        };
+        self.sync_resolved_text(&rebuilt, &resolved_text);
         rebuilt
     }
 
@@ -1196,11 +1198,13 @@ impl UiSurfaceSession {
                 ) {
                     return None;
                 }
-                let slot = self.text_atlas.slot_for(request, resolved.as_str())?;
+                let [text_width, text_height] = self.text_atlas.slot_for(request, resolved)
+                    .map(|slot| [f32::from(slot.rect.width), f32::from(slot.rect.height)])
+                    .or_else(|| text_atlas::text_tile_size(request, resolved))?;
                 Some((
                     request.node_id.clone(),
                     [
-                        f32::from(slot.rect.width) / raster_scale
+                        text_width / raster_scale
                             + (layout.rect.width - layout.content_rect.width).max(0.0)
                             + layout
                                 .icon
@@ -1209,7 +1213,7 @@ impl UiSurfaceSession {
                                         + layout.visual.content.gap.max(0.0)
                                 })
                                 .unwrap_or(0.0),
-                        f32::from(slot.rect.height) / raster_scale
+                        text_height / raster_scale
                             + (layout.rect.height - layout.content_rect.height).max(0.0),
                     ],
                 ))
@@ -1307,14 +1311,18 @@ impl UiSurfaceSession {
 
     /// Synchronizes cached glyphs for values previously resolved by
     /// `resolve_text_requests`.
-    pub fn sync_resolved_text(&mut self, frame: &UiSurfaceFrame, resolved_text: &[String]) {
-        self.text_atlas.sync_resolved(
-            frame
-                .text_requests
-                .iter()
-                .zip(resolved_text.iter())
-                .map(|(request, text)| (request, text.as_str())),
-        );
+    pub fn sync_resolved_text(
+        &mut self,
+        frame: &UiSurfaceFrame,
+        resolved_text: &[String],
+    ) -> UiTextAtlasSyncStats {
+        let visible: std::collections::HashSet<_> = frame.layout_boxes.iter()
+            .filter(|node| !node.content_rect.intersection(node.clip_rect).is_empty())
+            .map(|node| node.id.as_str())
+            .collect();
+        self.text_atlas.sync_resolved(frame.text_requests.iter().zip(resolved_text)
+            .filter(|(request, text)| !text.is_empty() && visible.contains(request.node_id.as_str()))
+            .map(|(request, text)| (request, text.as_str())))
     }
 
     /// Applies the measured atlas bounds to nodes authored with an intrinsic

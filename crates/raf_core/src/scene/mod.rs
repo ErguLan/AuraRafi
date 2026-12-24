@@ -2,6 +2,7 @@
 
 pub mod anim_collider;
 pub mod animation;
+pub mod billboard;
 pub mod character;
 pub mod collider;
 pub mod editable;
@@ -21,6 +22,11 @@ pub mod vehicle;
 
 pub use anim_collider::{
     AnimCollider, AnimCollisionConfig, AnimCollisionHit, AnimCollisionResponse,
+};
+pub use billboard::{
+    BillboardAsset, BillboardComponent, BILLBOARD_DOCUMENT_EXTENSION, BILLBOARD_STARTER_TEXTURE,
+    MAX_BILLBOARD_CONTENT_HASH_BYTES, MAX_BILLBOARD_NAME_BYTES, MAX_BILLBOARD_SIZE_METERS,
+    MAX_BILLBOARD_TEXTURE_PATH_BYTES,
 };
 pub use character::{CharacterController, CharacterState};
 pub use collider::{Aabb, Collider, ColliderType};
@@ -45,5 +51,12 @@ pub use particles::{
     ParticleSystemComponent,
 };
 pub use runtime::{AudioBus, AudioSource, RigidBody, RigidBodyType, SceneVariable, VariableValue};
+
+/// Node variable that carries the authored display label of an entity.
+///
+/// A label is presentation only. It never changes how an entity is addressed,
+/// so many entities may share one readable label while their authored names
+/// stay unique.
+pub const DISPLAY_LABEL_VARIABLE: &str = "display_name";
 pub use transforms::WorldTransformCache;
 pub mod joint;

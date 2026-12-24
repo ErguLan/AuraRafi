@@ -103,6 +103,9 @@ pub struct BakedChartEntry {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProbeFileReference {
+    /// Optional capture point followed by three filtered six-face images.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reflection: Vec<[f32; 4]>,
     pub path: String,
     pub spacing: f32,
     pub dims: [u32; 3],
@@ -141,6 +144,13 @@ impl BakeSetDocument {
             return Err("Bakeset scene name must be 1..=256 printable ASCII bytes.".to_string());
         }
         self.region.validate()?;
+        let cube = &self.probes.reflection;
+        if !cube.is_empty() && (cube.len() != 1 + super::reflection::TEXELS
+            || cube.iter().flatten().any(|c| !c.is_finite())
+            || cube[1..].iter().any(|p| !(0.0..=1.0).contains(&p[3])
+                || p[..3].iter().any(|c| !(0.0..=64.0).contains(c)))) {
+            return Err("Invalid reflection probe image.".into());
+        }
         validate_hash(&self.input_hash, "input_hash")?;
         self.settings.validate()?;
 
@@ -591,6 +601,7 @@ mod tests {
                 projection: ChartProjection::Uv,
             }],
             probes: ProbeFileReference {
+                reflection: Vec::new(),
                 path: "lightmaps/test.rafprobe".to_string(),
                 spacing: 1.0,
                 dims: [2, 2, 2],

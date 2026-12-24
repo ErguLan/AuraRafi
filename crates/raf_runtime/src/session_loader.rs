@@ -2,7 +2,9 @@
 use crate::manifest::{RuntimeHostSettings, RuntimeManifest, MANIFEST_LIMIT};
 use raf_core::{
     project::ProjectSettings,
-    session::{ProjectSessionKind, ProjectSessionRegistry, SessionId},
+    session::{
+        ProjectSessionKind, ProjectSessionRegistry, SessionId, SessionPresentation,
+    },
 };
 use std::{
     fs::File,
@@ -57,8 +59,16 @@ impl SessionSource {
             .iter()
             .find(|s| s.id == SessionId(session))
             .ok_or("runtime.session_missing")?;
-        if selected.kind != ProjectSessionKind::World {
-            return Err("runtime.session_not_world".into());
+        match selected.kind {
+            ProjectSessionKind::World => {}
+            ProjectSessionKind::Interface
+                if selected.presentation == SessionPresentation::UiOnly => {}
+            ProjectSessionKind::Interface => {
+                return Err("runtime.session_not_ui_only".into());
+            }
+            ProjectSessionKind::ElectronicsDesign => {
+                return Err("runtime.session_not_world".into());
+            }
         }
         for relative in [
             &selected.scene_file,
@@ -67,9 +77,10 @@ impl SessionSource {
         ] {
             validate_relative(relative)?;
         }
-        let scene =
+        let mut scene =
             ron::de::from_bytes(&read_confined(&root, &selected.scene_file, MANIFEST_LIMIT)?)
                 .map_err(|e| format!("runtime.session_scene: {e}"))?;
+        raf_assets::material_document::resolve_scene_materials(&root, &mut scene);
         let node_graph = if root.join(&selected.nodes_file).exists() {
             Some(
                 ron::de::from_bytes(&read_confined(&root, &selected.nodes_file, 1024 * 1024)?)
@@ -81,6 +92,7 @@ impl SessionSource {
         Ok(RuntimeManifest {
             project_id: self.project_id,
             session_id: Some(session),
+            presentation: selected.presentation,
             development_slot: self.development_slot,
             save_root_grant: self.save_root_grant.clone(),
             protocol: 1,

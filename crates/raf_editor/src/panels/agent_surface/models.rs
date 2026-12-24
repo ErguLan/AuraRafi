@@ -172,7 +172,7 @@ pub(super) fn build_model_menu(
                     .with_width_mode(UiSizeMode::Fill)
                     .padding_xy(10.0, 4.0),
             )
-            .with_text_value(provider.display_name())
+            .with_text_value(provider.localized_name(settings.language))
             .with_text_overflow(UiTextOverflow::Ellipsis)
             .with_text_style(UiTextStyle::button(tokens.text)),
         );

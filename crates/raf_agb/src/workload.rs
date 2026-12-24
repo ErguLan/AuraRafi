@@ -115,6 +115,9 @@ impl Texture {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TextureUpdate {
     pub texture: u32,
+    /// May reuse this predecessor only if it is still resident and idle.
+    #[serde(default)]
+    pub previous_id: u64,
     pub origin: [u32; 2],
     pub size: [u32; 2],
     pub rgba: Vec<u8>,

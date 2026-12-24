@@ -345,18 +345,11 @@ pub fn scene_verify(
             collisions_truncated = true;
             candidates.truncate(MAX_COLLISION_NODES);
         }
-        let candidate_ids = candidates
-            .iter()
-            .map(|(id, _)| *id)
-            .collect::<HashSet<_>>();
+        let candidate_ids = candidates.iter().map(|(id, _)| *id).collect::<HashSet<_>>();
         for pair in &mut ignored_pairs {
             pair.in_scope = pair.valid
-                && pair
-                    .a_id
-                    .is_some_and(|id| candidate_ids.contains(&id))
-                && pair
-                    .b_id
-                    .is_some_and(|id| candidate_ids.contains(&id));
+                && pair.a_id.is_some_and(|id| candidate_ids.contains(&id))
+                && pair.b_id.is_some_and(|id| candidate_ids.contains(&id));
         }
         'pairs: for (index, (left, left_bounds)) in candidates.iter().enumerate() {
             for (right, right_bounds) in candidates.iter().skip(index + 1) {
@@ -531,17 +524,17 @@ fn parse_ignored_pairs(
         };
         let declared_a = a_value.cloned().unwrap_or(Value::Null);
         let declared_b = b_value.cloned().unwrap_or(Value::Null);
-        let (Some(a), Some(b)) = (a_value.and_then(Value::as_str), b_value.and_then(Value::as_str))
-        else {
+        let (Some(a), Some(b)) = (
+            a_value.and_then(Value::as_str),
+            b_value.and_then(Value::as_str),
+        ) else {
             failures.push(format!(
                 "ignore_pairs[{index}] must contain string UUIDs or entity:<UUID> references as a and b."
             ));
             output.push(IgnoredPair::invalid(declared_a, declared_b));
             continue;
         };
-        let (Some(a_uuid), Some(b_uuid)) =
-            (stable_entity_uuid(a), stable_entity_uuid(b))
-        else {
+        let (Some(a_uuid), Some(b_uuid)) = (stable_entity_uuid(a), stable_entity_uuid(b)) else {
             failures.push(format!(
                 "ignore_pairs[{index}] must use UUIDs or entity:<UUID> references; names and ambiguous targets are not accepted."
             ));
@@ -667,11 +660,7 @@ fn transformed_collider_bounds(
     matrix: glam::Mat4,
 ) -> Option<(Vec3, Vec3)> {
     let (min, max) = bounds;
-    if !min.is_finite()
-        || !max.is_finite()
-        || !offset.is_finite()
-        || min.cmpgt(max).any()
-    {
+    if !min.is_finite() || !max.is_finite() || !offset.is_finite() || min.cmpgt(max).any() {
         return None;
     }
     let mut world_min = Vec3::splat(f32::INFINITY);

@@ -23,7 +23,9 @@ pub const TERRAIN_PAGE_HALO: usize = 1;
 pub const TERRAIN_MAX_PAGE_GRID: usize = TERRAIN_MAX_SAMPLES_PER_CHUNK + 8 * 2;
 
 /// Integer chunk coordinates on the terrain XZ plane.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 pub struct ChunkCoord {
     pub x: i32,
     pub z: i32,
@@ -130,10 +132,7 @@ impl HeightField {
                 "origin coordinates must be finite".to_string(),
             ));
         }
-        if !base_height_m.is_finite()
-            || !height_scale_m.is_finite()
-            || height_scale_m <= 0.0
-        {
+        if !base_height_m.is_finite() || !height_scale_m.is_finite() || height_scale_m <= 0.0 {
             return Err(HeightFieldError::Invalid(
                 "base_height_m and height_scale_m must be finite, with scale positive".to_string(),
             ));
@@ -453,7 +452,10 @@ pub fn heightfield_hash(field: &HeightField) -> u64 {
 /// Stable chunk point hash used by cache keys.
 pub fn chunk_point_hash(seed: u64, chunk: ChunkCoord, lod: u8) -> u64 {
     mix_seed(
-        mix_seed(seed, ((chunk.x as i64 as u64) << 32) | (chunk.z as i64 as u32 as u64)),
+        mix_seed(
+            seed,
+            ((chunk.x as i64 as u64) << 32) | (chunk.z as i64 as u32 as u64),
+        ),
         lod as u64,
     )
 }

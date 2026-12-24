@@ -2441,6 +2441,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "raf_agent_cursors"
+version = "0.12.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "raf_ai"
 version = "0.12.0"
 dependencies = [
@@ -2676,6 +2684,7 @@ name = "raf_script"
 version = "0.12.0"
 dependencies = [
  "glam",
+ "raf_assets",
  "raf_core",
  "raf_navigation",
  "raf_nodes",

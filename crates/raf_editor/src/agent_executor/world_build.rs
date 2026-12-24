@@ -1288,7 +1288,7 @@ pub(super) fn add_game_mutation_tools(pack: &mut AgentToolPack, intent: PromptIn
     if intent.lighting || intent.gameplay {
         pack.push_native(
             "light_create",
-            "Create a point or spot light entity using the shared entity-light component. Point lights emit in every direction; spot lights follow the entity frame with inner/outer cones. Entity lights do not cast shadows. For sun, sky or ambient light use the world environment instead.",
+            "Create a point or spot light entity using the shared entity-light component. Point lights emit in every direction; spot lights follow the entity frame with inner/outer cones. Request dynamic shadows with casts_shadows. Baked lights require a lighting bake. For sun, sky or ambient light use the world environment instead.",
         object_schema(
             Map::from_iter([
                 (
@@ -1316,6 +1316,8 @@ pub(super) fn add_game_mutation_tools(pack: &mut AgentToolPack, intent: PromptIn
                     number_schema("Spot outer cone in degrees.", 0.0, 179.0),
                 ),
                 ("enabled".to_string(), boolean_schema("Light enabled state.")),
+                ("casts_shadows".to_string(), boolean_schema("Request the shared shadow atlas for a dynamic light.")),
+                ("baked".to_string(), boolean_schema("Include in the static lighting bake and exclude from dynamic lights.")),
                 ("semantic_role".to_string(), string_schema("Optional semantic role.")),
                 ("tags".to_string(), semantic_tags_schema()),
             ]),
@@ -1349,6 +1351,8 @@ pub(super) fn add_game_mutation_tools(pack: &mut AgentToolPack, intent: PromptIn
                     number_schema("Spot outer cone in degrees.", 0.0, 179.0),
                 ),
                 ("enabled".to_string(), boolean_schema("Light enabled state.")),
+                ("casts_shadows".to_string(), boolean_schema("Request the shared shadow atlas for a dynamic light.")),
+                ("baked".to_string(), boolean_schema("Include in the static lighting bake and exclude from dynamic lights.")),
             ]),
             &["target"],
         ),
@@ -1686,7 +1690,7 @@ fn translate_light_update(arguments: &mut Value) -> Result<(), String> {
 }
 
 fn take_light_fields(object: &mut Map<String, Value>) -> Map<String, Value> {
-    const LIGHT_FIELDS: [&str; 7] = [
+    const LIGHT_FIELDS: [&str; 9] = [
         "kind",
         "color",
         "intensity",
@@ -1694,6 +1698,8 @@ fn take_light_fields(object: &mut Map<String, Value>) -> Map<String, Value> {
         "inner_cone_degrees",
         "outer_cone_degrees",
         "enabled",
+        "casts_shadows",
+        "baked",
     ];
     let mut light = Map::new();
     for field in LIGHT_FIELDS {

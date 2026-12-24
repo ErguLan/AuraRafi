@@ -5,6 +5,7 @@ mod game_ui;
 mod graphics;
 pub mod headless;
 mod loading;
+pub mod observation;
 mod physics_debug;
 pub mod runtime_log;
 pub mod session;

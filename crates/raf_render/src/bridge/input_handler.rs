@@ -618,7 +618,15 @@ impl ViewportEditSession {
             if !node.visible || node.name.is_empty() {
                 continue;
             }
-            if matches!(node.primitive, Primitive::Empty)
+            if node
+                .billboard
+                .as_ref()
+                .is_some_and(|component| !component.visible)
+            {
+                continue;
+            }
+            if node.billboard.is_none()
+                && matches!(node.primitive, Primitive::Empty)
                 && node.editable_mesh.is_none()
                 && node.mesh_asset.is_none()
             {
@@ -663,7 +671,7 @@ impl ViewportEditSession {
             let Some(node) = scene.get(candidate.id) else {
                 continue;
             };
-            let hit_t = if policy.ray_triangle_narrow_phase {
+            let hit_t = if policy.ray_triangle_narrow_phase && node.billboard.is_none() {
                 let triangle_hit = self.with_pick_mesh(candidate.id, node, |mesh| {
                     ray_hit_mesh(&ray, mesh, &candidate.model)
                 });
@@ -698,6 +706,23 @@ impl ViewportEditSession {
     }
 
     fn pick_mesh_radius(&self, id: SceneNodeId, node: &SceneNode) -> f32 {
+        if let Some(component) = &node.billboard {
+            let width = component
+                .snapshot
+                .size
+                .first()
+                .copied()
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .unwrap_or(1.0);
+            let height = component
+                .snapshot
+                .size
+                .get(1)
+                .copied()
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .unwrap_or(1.0);
+            return width.hypot(height);
+        }
         self.with_pick_mesh(id, node, MeshData::bounding_radius)
     }
 }

@@ -40,6 +40,7 @@ mod optimized_coverage_tests {
             steps: 0.0,
             softness: 0.0,
             exposure: 1.0,
+            grade: Default::default(),
         };
         let mut fb = Framebuffer::new(8, 8);
         fb.clear(0, 0, 0, 255);
@@ -263,7 +264,7 @@ pub fn rasterize_triangle_lighting_shadowed(
                 sampled[i] * tint_linear[i] * light[i]
             }));
             if let Some(l) = lighting.filter(|l| l.exposure > 0.0) {
-                rgb = crate::optimized_lighting::expose(rgb, l.exposure);
+                rgb = l.grade.apply(rgb, l.exposure);
             }
             let [red, green, blue] = rgb.to_array().map(linear_to_srgb);
             fb.blend_pixel(x, y, z, red, green, blue, alpha);
@@ -658,26 +659,34 @@ pub fn rasterize_triangle_material_shadowed(
                     .unwrap_or(glam::Vec3::ZERO);
                 let ambient = (lighting.ambient + baked) * occlusion;
                 let local = entity_lights.shade(normal, world);
-                let diffuse =
-                    base_rgb * (ambient + sun + glam::Vec3::splat(local)) * (1.0 - metallic);
                 let view = (camera_eye - world).normalize_or_zero();
-                let half_vector = (light_dir + view).normalize_or_zero();
-                let shininess = 4.0 + (1.0 - roughness.clamp(0.0, 1.0)).powi(2) * 124.0;
-                let specular_strength = (0.04 + 0.96 * metallic.clamp(0.0, 1.0))
-                    * (0.25 + 0.75 * (1.0 - roughness.clamp(0.0, 1.0)));
-                let specular_tint = glam::Vec3::from_array(albedo)
-                    .lerp(glam::Vec3::ONE, metallic.clamp(0.0, 1.0));
-                let specular = specular_tint
-                    * lighting.sun
-                    * (normal
-                        .dot(half_vector)
-                        .max(0.0)
-                        .powf(shininess)
-                        * (specular_strength * visibility));
-                color = diffuse + specular + emissive;
+                if lighting.exposure > 0.0 {
+                    let (kd, ks) = crate::optimized_lighting::ggx(normal, view, light_dir, base_rgb, metallic, roughness);
+                    let solar = crate::optimized_lighting::direct(ndl, lighting.steps, lighting.softness);
+                    let f0 = glam::Vec3::splat(0.04).lerp(base_rgb, metallic);
+                    color = kd * (ambient + lighting.sun * (solar * visibility) + glam::Vec3::splat(local))
+                        + ks * lighting.sun * visibility + f0 * ambient * (1.0 - 0.65 * roughness) + emissive;
+                } else {
+                    let diffuse =
+                        base_rgb * (ambient + sun + glam::Vec3::splat(local)) * (1.0 - metallic);
+                    let half_vector = (light_dir + view).normalize_or_zero();
+                    let shininess = 4.0 + (1.0 - roughness.clamp(0.0, 1.0)).powi(2) * 124.0;
+                    let specular_strength = (0.04 + 0.96 * metallic.clamp(0.0, 1.0))
+                        * (0.25 + 0.75 * (1.0 - roughness.clamp(0.0, 1.0)));
+                    let specular_tint = glam::Vec3::from_array(albedo)
+                        .lerp(glam::Vec3::ONE, metallic.clamp(0.0, 1.0));
+                    let specular = specular_tint
+                        * lighting.sun
+                        * (normal
+                            .dot(half_vector)
+                            .max(0.0)
+                            .powf(shininess)
+                            * (specular_strength * visibility));
+                    color = diffuse + specular + emissive;
+                }
             }
             if lighting.exposure > 0.0 {
-                color = crate::optimized_lighting::expose(color, lighting.exposure);
+                color = lighting.grade.apply(color, lighting.exposure);
             }
             let [red, green, blue] = color.to_array().map(linear_to_srgb);
             if blend {
@@ -1470,14 +1479,16 @@ mod tests {
         }
     }
 
-    const UNLIT: crate::optimized_lighting::SurfaceLighting =
+    fn unlit() -> crate::optimized_lighting::SurfaceLighting {
         crate::optimized_lighting::SurfaceLighting {
             ambient: glam::Vec3::ZERO,
             sun: glam::Vec3::ZERO,
             steps: 0.0,
             softness: 0.0,
             exposure: 0.0,
-        };
+            grade: Default::default(),
+        }
+    }
 
     #[test]
     fn material_mask_discards_below_the_cutoff() {
@@ -1506,7 +1517,7 @@ mod tests {
                 glam::Vec3::Y,
                 glam::Vec3::new(16.0, 16.0, 16.0),
                 false,
-                UNLIT,
+                unlit(),
                 None,
                 &crate::entity_lights_frame::EntityLightFrame::default(),
                 None,
@@ -1549,7 +1560,7 @@ mod tests {
                 glam::Vec3::Y,
                 glam::Vec3::new(16.0, 16.0, 16.0),
                 false,
-                UNLIT,
+                unlit(),
                 None,
                 &crate::entity_lights_frame::EntityLightFrame::default(),
                 None,
@@ -1582,6 +1593,7 @@ mod tests {
             steps: 0.0,
             softness: 0.0,
             exposure: 0.0,
+            grade: Default::default(),
         };
         let sample = |uv0: [f32; 2], uv1: [f32; 2]| {
             let material = material_sample(
@@ -1641,6 +1653,7 @@ mod tests {
             steps: 0.0,
             softness: 0.0,
             exposure: 0.0,
+            grade: Default::default(),
         };
         let sample = |normal: &CpuTexture| {
             let material =

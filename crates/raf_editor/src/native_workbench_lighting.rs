@@ -2,8 +2,7 @@
 use super::*;
 use crate::panels::lighting_surface::{self, value_key};
 use raf_core::environment::{
-    environment_presets, environment_field, EnvironmentPropertyKind, EnvironmentSettings,
-    ENVIRONMENT_PROPERTIES,
+    environment_field, EnvironmentPropertyKind, EnvironmentSettings, ENVIRONMENT_PROPERTIES,
 };
 use raf_ui::UiColorPicker;
 use serde_json::{json, Map, Value};
@@ -253,6 +252,15 @@ impl NativeGameWorkbench {
                 }
                 return true;
             }
+            UiAction::Command { name } if name.starts_with("lighting.look:") => {
+                if let Some(look) = raf_core::environment::environment_presets().iter()
+                    .find(|look| name.strip_prefix("lighting.look:") == Some(look.id.as_str())) {
+                    self.end_text_gesture(intents);
+                    self.end_environment_gesture(intents);
+                    self.queue_lighting_patch(scene, look.patch.clone(), intents);
+                }
+                return true;
+            }
             UiAction::Command { name } if name.starts_with("lighting.reset:") => {
                 let path = name.strip_prefix("lighting.reset:").unwrap_or_default();
                 if let Ok(value) = EnvironmentSettings::default().get_property(path) {
@@ -313,22 +321,6 @@ impl NativeGameWorkbench {
             UiAction::Command { name } if name.starts_with("lighting.paste:") => {
                 let path = name.strip_prefix("lighting.paste:").unwrap_or_default();
                 self.paste_lighting_value(scene, path, intents);
-                return true;
-            }
-            UiAction::Command { name } if name.starts_with("lighting.preset:") => {
-                let id = name.strip_prefix("lighting.preset:").unwrap_or_default();
-                if let Some(preset) = environment_presets().iter().find(|preset| preset.id == id) {
-                    self.end_text_gesture(intents);
-                    self.end_environment_gesture(intents);
-                    intents.push(NativeWorkbenchIntent::ReplaceEnvironment {
-                        settings: preset.settings.clone(),
-                    });
-                    self.lighting_phase = None;
-                    self.lighting_section = "overview".to_string();
-                    self.lighting_color_editor = None;
-                    self.lighting_eyedropper = None;
-                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
-                }
                 return true;
             }
             UiAction::Command { name } if name.starts_with("lighting.cycle.phase_") => {

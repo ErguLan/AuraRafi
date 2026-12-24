@@ -4,6 +4,7 @@ use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::mind::MindComponent;
 use crate::scene::{AudioSource, Collider, MaterialRef, RigidBody, SceneVariable, VariableValue};
 
 /// Unique identifier for a scene node (index into the graph's node vec).
@@ -197,6 +198,9 @@ pub struct SceneNode {
     /// Optional data-driven particle system instance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub particle_system: Option<crate::scene::ParticleSystemComponent>,
+    /// Optional data-driven camera-facing billboard instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billboard: Option<crate::scene::BillboardComponent>,
     /// Optional static imported mesh geometry source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh_asset: Option<crate::scene::MeshAssetRef>,
@@ -260,6 +264,9 @@ pub struct SceneNode {
     /// Task or tool that created the node, when known.
     #[serde(default)]
     pub agent_origin: Option<String>,
+    /// Optional data-driven RafMind agent component referencing a profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mind: Option<MindComponent>,
 }
 
 impl SceneNode {
@@ -304,6 +311,7 @@ impl SceneNode {
             game_camera: None,
             light: None,
             particle_system: None,
+            billboard: None,
             mesh_asset: None,
             editable_mesh: None,
             surface: Default::default(),
@@ -317,6 +325,7 @@ impl SceneNode {
             stable_key: None,
             tags: Vec::new(),
             agent_origin: None,
+            mind: None,
         }
     }
 
@@ -361,6 +370,7 @@ impl SceneNode {
             game_camera: None,
             light: None,
             particle_system: None,
+            billboard: None,
             mesh_asset: None,
             editable_mesh: None,
             surface: Default::default(),
@@ -374,6 +384,7 @@ impl SceneNode {
             stable_key: None,
             tags: Vec::new(),
             agent_origin: None,
+            mind: None,
         };
         if primitive == Primitive::Sphere2D {
             // The billboard disk uses spherical normals on flat depth. It must
@@ -401,6 +412,20 @@ impl SceneNode {
             self.rotation.z.to_radians(),
         );
         Mat4::from_scale_rotation_translation(self.scale, rotation_quat, self.position)
+    }
+
+    /// Authored display label of this entity.
+    ///
+    /// The label is the readable name shown to a player, while the authored
+    /// name stays the identity used for addressing. It is `None` when the
+    /// entity never declared one.
+    pub fn display_label(&self) -> Option<String> {
+        self.get_variable(crate::scene::DISPLAY_LABEL_VARIABLE)
+            .and_then(|value| match value {
+                VariableValue::Text(text) => Some(text.trim().to_string()),
+                _ => None,
+            })
+            .filter(|text| !text.is_empty())
     }
 
     pub fn get_variable(&self, name: &str) -> Option<&VariableValue> {

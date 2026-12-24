@@ -520,6 +520,7 @@ fn project_file_icon(name: &str) -> UiIconId {
     {
         Some("ron") | Some("scene") => UiIconId::Scene,
         Some("rafparticle") => UiIconId::Sun,
+        Some("rafbillboard") => UiIconId::Frame,
         Some("rhai") | Some("rs") | Some("lua") | Some("cpp") => UiIconId::Node,
         // The current semantic icon registry does not yet expose dedicated
         // image/audio IDs. Keep the classification truthful without inventing

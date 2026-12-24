@@ -220,11 +220,7 @@ impl SceneGraph {
         if !self.subtree_has_protected_terrain(id) {
             return None;
         }
-        if self
-            .nodes
-            .get(id.0)
-            .is_some_and(|node| node.terrain_root)
-        {
+        if self.nodes.get(id.0).is_some_and(|node| node.terrain_root) {
             Some(
                 "Terrain Root nodes cannot be deleted normally. Use terrain.root.remove with confirm=true."
                     .to_string(),

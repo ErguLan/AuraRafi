@@ -217,6 +217,16 @@ que compruebe que el siguiente hermano comienza despues del borde final del
 anterior. La prueba automatica cubre geometria; la aceptacion visual en la
 ventana GPU, DPI y tema reales sigue siendo una puerta separada.
 
+### Solapamiento declarado y push-up
+
+?raf_ui::overlap::report? calcula el solapamiento declarado de las superficies
+ancladas o absolutas de una raiz retenida. Las superficies flexibles o
+responsivas se mueven hacia arriba para despejar el solapamiento y las que
+declaran la clase ?report-overlap? producen un aviso de runtime. El
+comportamiento es configurable por clase: ?push-on-overlap? habilita el
+desplazamiento, ?no-push-on-overlap? lo desactiva y ?report-overlap? pide el
+aviso.
+
 ## Controls
 
 RafUI controls are retained node data, not hard-coded editor widgets:

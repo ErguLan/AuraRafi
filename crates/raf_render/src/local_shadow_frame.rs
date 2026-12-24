@@ -1,9 +1,5 @@
-//! Bounded local spot-light shadows.
-//!
-//! The runtime never shadows every authored light. A spot must opt in with
-//! `SceneLight::casts_shadows`, fit the range budget and win one of four
-//! slots. Point lights stay unshadowed: a cube atlas needs six faces per light
-//! and would not fit the single 2 x 2 atlas this pass owns.
+//! Bounded local shadows. Four spot views or one tetrahedral point light
+//! share one fixed depth atlas. No faces are allocated for unselected lights.
 //!
 //! The atlas is a fixed 1024 squared depth image split into four 512 squared
 //! tiles. Slot order is the deterministic priority order (influence, then
@@ -355,11 +351,39 @@ impl LocalShadowFrame {
     }
 }
 
-/// Select at most four shadow-casting spots by influence and camera priority.
-///
-/// Ordering is deterministic: influence descending, then node UUID ascending.
-/// Only spots that opt in, are enabled, are not baked and whose range sphere
-/// intersects the camera frustum compete for a slot.
+// The closest of the four tetrahedral directions has cosine >= 1/3.
+// A 144 degree square perspective therefore covers the complete spherical
+// cell, including a small guard band for filtering at the boundaries.
+fn point_faces(light: &LocalShadowLight) -> Vec<LocalShadowLight> {
+    let near = (light.range * 0.006).clamp(0.001, 0.05);
+    let projection = Mat4::perspective_rh(144f32.to_radians(), 1., near, light.range);
+    [
+        Vec3::new(1.,1.,1.), Vec3::new(1.,-1.,-1.),
+        Vec3::new(-1.,1.,-1.), Vec3::new(-1.,-1.,1.),
+    ].into_iter().enumerate().map(|(slot, axis)| {
+        let direction = axis.normalize();
+        LocalShadowLight {
+            slot: slot as u32,
+            direction,
+            view_projection: projection * Mat4::look_to_rh(light.position, direction, Vec3::Y),
+            outer_cos: 0.32,
+            inner_cos: 1.,
+            ..light.clone()
+        }
+    }).collect()
+}
+
+pub(crate) fn point_face(v: Vec3) -> u32 {
+    let scores = [v.x+v.y+v.z, v.x-v.y-v.z, -v.x+v.y-v.z, -v.x-v.y+v.z];
+    let mut slot = 0;
+    for i in 1..4 {
+        if scores[i] > scores[slot] { slot = i; }
+    }
+    slot as u32
+}
+
+/// Allocate a whole point-light atlas only if it wins the first slot.
+/// Otherwise keep the four strongest spot lights. UUID breaks ties.
 pub fn select_local_shadow_lights(
     scene: &SceneGraph,
     camera: Vec3,
@@ -367,6 +391,7 @@ pub fn select_local_shadow_lights(
 ) -> Vec<LocalShadowLight> {
     struct Candidate {
         uuid: Uuid,
+        point: bool,
         influence: f32,
         light: LocalShadowLight,
     }
@@ -379,9 +404,8 @@ pub fn select_local_shadow_lights(
         if !light.enabled
             || light.baked
             || !light.casts_shadows
-            || light.kind != LightKind::Spot
             || light.intensity <= 0.0
-            || light.range <= 0.0
+            || light.range <= 0.05
             || light.range > LOCAL_SHADOW_MAX_RANGE
         {
             continue;
@@ -415,6 +439,7 @@ pub fn select_local_shadow_lights(
         let view = Mat4::look_to_rh(position, direction, up);
         let projection = Mat4::perspective_rh(fov, 1.0, near, far);
         candidates.push(Candidate {
+            point: light.kind == LightKind::Point,
             uuid: node.uuid,
             influence,
             light: LocalShadowLight {
@@ -434,8 +459,12 @@ pub fn select_local_shadow_lights(
             .total_cmp(&a.influence)
             .then_with(|| a.uuid.cmp(&b.uuid))
     });
+    if let Some(winner) = candidates.first().filter(|c| c.point) {
+        return point_faces(&winner.light);
+    }
     candidates
         .into_iter()
+        .filter(|c| !c.point)
         .take(MAX_LOCAL_SHADOW_LIGHTS)
         .enumerate()
         .map(|(slot, mut candidate)| {
@@ -633,6 +662,26 @@ mod local_shadow_tests {
         for (slot, light) in first.iter().enumerate() {
             assert_eq!(light.slot, slot as u32);
             assert!(light.uuid != Uuid::nil());
+        }
+    }
+
+    #[test]
+    fn point_shadow_covers_all_directions_and_stays_in_four_tiles() {
+        let mut scene = SceneGraph::new();
+        let id = spot(&mut scene, "Point", Vec3::new(0., 2., 0.), 16., true);
+        scene.get_mut(id).unwrap().light.as_mut().unwrap().kind = LightKind::Point;
+        let faces = select_local_shadow_lights(&scene, Camera::default().position, &frustum());
+        assert_eq!(faces.len(), 4);
+        for i in -5..=5 {
+            for j in -5..=5 {
+                for k in -5..=5 {
+                    let v = Vec3::new(i as f32,j as f32,k as f32).normalize_or_zero();
+                    if v == Vec3::ZERO { continue; }
+                    let face = &faces[point_face(v) as usize];
+                    let xy = face.view_projection.project_point3(face.position+v).truncate();
+                    assert!(v.dot(face.direction) >= face.outer_cos && xy.abs().max_element() <= 1.);
+                }
+            }
         }
     }
 

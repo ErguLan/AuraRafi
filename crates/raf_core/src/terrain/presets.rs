@@ -6,9 +6,7 @@
 
 use std::sync::OnceLock;
 
-use super::brush::{
-    apply_height_brush, TerrainBrushFalloff, TerrainBrushMode, TerrainBrushStroke,
-};
+use super::brush::{apply_height_brush, TerrainBrushFalloff, TerrainBrushMode, TerrainBrushStroke};
 use super::regions::TerrainRegionBounds;
 
 /// Smallest accepted preview edge, in pixels.
@@ -144,7 +142,13 @@ pub fn terrain_preset_rows() -> Vec<serde_json::Value> {
         .collect()
 }
 
-fn stroke(x: f32, z: f32, radius: f32, strength: f32, mode: TerrainBrushMode) -> TerrainBrushStroke {
+fn stroke(
+    x: f32,
+    z: f32,
+    radius: f32,
+    strength: f32,
+    mode: TerrainBrushMode,
+) -> TerrainBrushStroke {
     TerrainBrushStroke {
         center_x: x,
         center_z: z,
@@ -167,7 +171,8 @@ fn build_presets() -> Vec<TerrainPreset> {
             dabs: vec![
                 stroke(0.0, 0.0, 1.0, 14.0, TerrainBrushMode::Raise).with_falloff(smooth.clone()),
                 stroke(-0.2, 0.15, 0.62, 9.0, TerrainBrushMode::Raise).with_falloff(smooth.clone()),
-                stroke(0.22, -0.18, 0.46, 7.0, TerrainBrushMode::Raise).with_falloff(smooth.clone()),
+                stroke(0.22, -0.18, 0.46, 7.0, TerrainBrushMode::Raise)
+                    .with_falloff(smooth.clone()),
                 stroke(
                     0.0,
                     0.0,
@@ -229,10 +234,16 @@ fn build_presets() -> Vec<TerrainPreset> {
                     },
                 )
                 .with_falloff(linear.clone()),
-                stroke(0.0, 0.0, 1.0, 0.5, TerrainBrushMode::Terrace {
-                    step_m: 0.5,
-                    strength: 0.25,
-                })
+                stroke(
+                    0.0,
+                    0.0,
+                    1.0,
+                    0.5,
+                    TerrainBrushMode::Terrace {
+                        step_m: 0.5,
+                        strength: 0.25,
+                    },
+                )
                 .with_falloff(smooth.clone()),
             ],
         },
@@ -283,15 +294,19 @@ fn build_presets() -> Vec<TerrainPreset> {
             default_radius_m: 34.0,
             dabs: vec![
                 stroke(0.0, 0.0, 0.95, 7.0, TerrainBrushMode::Lower).with_falloff(smooth.clone()),
-                stroke(-0.45, 0.0, 0.55, 4.5, TerrainBrushMode::Lower)
-                    .with_falloff(smooth.clone()),
-                stroke(0.45, 0.0, 0.55, 4.5, TerrainBrushMode::Lower)
-                    .with_falloff(smooth.clone()),
-                stroke(0.0, 0.0, 1.0, 1.1, TerrainBrushMode::Noise {
-                    amplitude_m: 1.1,
-                    frequency: 0.1,
-                    seed: 0x7A_11,
-                })
+                stroke(-0.45, 0.0, 0.55, 4.5, TerrainBrushMode::Lower).with_falloff(smooth.clone()),
+                stroke(0.45, 0.0, 0.55, 4.5, TerrainBrushMode::Lower).with_falloff(smooth.clone()),
+                stroke(
+                    0.0,
+                    0.0,
+                    1.0,
+                    1.1,
+                    TerrainBrushMode::Noise {
+                        amplitude_m: 1.1,
+                        frequency: 0.1,
+                        seed: 0x7A_11,
+                    },
+                )
                 .with_falloff(linear.clone()),
                 stroke(0.0, 0.0, 0.9, 0.45, TerrainBrushMode::Smooth).with_falloff(smooth.clone()),
             ],
@@ -343,8 +358,14 @@ fn build_presets() -> Vec<TerrainPreset> {
                     dab.bounds = Some(TerrainRegionBounds::new(0.0, -1.2, 1.2, 1.2));
                     dab
                 },
-                stroke(0.0, 0.0, 0.35, 0.8, TerrainBrushMode::Erode { strength: 0.8 })
-                    .with_falloff(sharp.clone()),
+                stroke(
+                    0.0,
+                    0.0,
+                    0.35,
+                    0.8,
+                    TerrainBrushMode::Erode { strength: 0.8 },
+                )
+                .with_falloff(sharp.clone()),
             ],
         },
         TerrainPreset {
@@ -432,12 +453,7 @@ fn build_presets() -> Vec<TerrainPreset> {
                         },
                     )
                     .with_falloff(linear.clone());
-                    dab.bounds = Some(TerrainRegionBounds::new(
-                        -1.2,
-                        -0.16,
-                        1.2,
-                        0.16,
-                    ));
+                    dab.bounds = Some(TerrainRegionBounds::new(-1.2, -0.16, 1.2, 0.16));
                     dabs.push(dab);
                 }
                 dabs.push(
@@ -452,8 +468,7 @@ fn build_presets() -> Vec<TerrainPreset> {
 
 /// Render a deterministic CPU shaded-relief preview for one preset.
 pub fn render_preset_preview(id: &str, size_px: u32) -> Result<TerrainPresetPreview, String> {
-    let preset = terrain_preset(id)
-        .ok_or_else(|| format!("Unknown terrain preset '{id}'."))?;
+    let preset = terrain_preset(id).ok_or_else(|| format!("Unknown terrain preset '{id}'."))?;
     let size = size_px.clamp(TERRAIN_PREVIEW_MIN_PX, TERRAIN_PREVIEW_MAX_PX) as usize;
     let span = preset.default_radius_m * 3.2;
     let step = span / (size.saturating_sub(1)).max(1) as f32;
@@ -496,13 +511,12 @@ pub fn render_preset_preview(id: &str, size_px: u32) -> Result<TerrainPresetPrev
             let normalized = ((height - min_height) / range).clamp(0.0, 1.0);
             let slope = (1.0 - normal[1]).clamp(0.0, 1.0);
             let (r, g, b) = terrain_color(normalized, slope, height, min_height, range);
-            let contour = if (height / 2.0).fract().abs() < 0.045
-                || (height / 2.0).fract().abs() > 0.955
-            {
-                0.90
-            } else {
-                1.0
-            };
+            let contour =
+                if (height / 2.0).fract().abs() < 0.045 || (height / 2.0).fract().abs() > 0.955 {
+                    0.90
+                } else {
+                    1.0
+                };
             rgba.push((r as f32 * shade * contour).clamp(0.0, 255.0) as u8);
             rgba.push((g as f32 * shade * contour).clamp(0.0, 255.0) as u8);
             rgba.push((b as f32 * shade * contour).clamp(0.0, 255.0) as u8);
@@ -521,7 +535,13 @@ pub fn render_preset_preview(id: &str, size_px: u32) -> Result<TerrainPresetPrev
     })
 }
 
-fn terrain_color(normalized: f32, slope: f32, height: f32, min_height: f32, range: f32) -> (u8, u8, u8) {
+fn terrain_color(
+    normalized: f32,
+    slope: f32,
+    height: f32,
+    min_height: f32,
+    range: f32,
+) -> (u8, u8, u8) {
     let water = [48u8, 92, 122];
     let sand = [196u8, 180, 132];
     let grass = [82u8, 128, 72];

@@ -2,6 +2,8 @@
 
 use raf_assets::asset_paths;
 use raf_assets::importer::ModelImportMetadata;
+use raf_assets::mind_asset::normalize_mind_reference;
+use raf_core::mind::MindComponent;
 use raf_core::scene::MeshAssetRef;
 
 use super::material::*;
@@ -328,13 +330,23 @@ fn apply_scene_components(
         mesh.revision = previous.wrapping_add(1).max(1);
         node.editable_mesh = Some(mesh);
     }
-    let slots=structured_or_json_value(command,"material_slots",label)?;
-    let face_materials=structured_or_json_value(command,"face_materials",label)?;
-    if slots.is_some()||face_materials.is_some(){
-        let mesh=node.editable_mesh.as_mut().ok_or("mesh.editable_required")?;
-        if let Some(value)=slots {mesh.material_slots=serde_json::from_value(value).map_err(|_|"mesh.materials.invalid_assignment")?;}
-        if let Some(value)=face_materials {mesh.face_materials=serde_json::from_value(value).map_err(|_|"mesh.materials.invalid_assignment")?;}
-        mesh.validate()?;mesh.touch();
+    let slots = structured_or_json_value(command, "material_slots", label)?;
+    let face_materials = structured_or_json_value(command, "face_materials", label)?;
+    if slots.is_some() || face_materials.is_some() {
+        let mesh = node
+            .editable_mesh
+            .as_mut()
+            .ok_or("mesh.editable_required")?;
+        if let Some(value) = slots {
+            mesh.material_slots =
+                serde_json::from_value(value).map_err(|_| "mesh.materials.invalid_assignment")?;
+        }
+        if let Some(value) = face_materials {
+            mesh.face_materials =
+                serde_json::from_value(value).map_err(|_| "mesh.materials.invalid_assignment")?;
+        }
+        mesh.validate()?;
+        mesh.touch();
     }
     let surface_value = if let Some(value) = command.structured_arg("surface") {
         Some(value.clone())
@@ -459,6 +471,22 @@ fn apply_scene_components(
             return Err(format!("{label}.variables accepts at most 64 entries."));
         }
         node.variables = variables;
+    }
+    if let Some(value) = component_value_including_null(command, "mind", label)? {
+        if value.is_null() {
+            node.mind = None;
+        } else {
+            let mind: MindComponent = serde_json::from_value(value)
+                .map_err(|error| format!("{label}.mind is invalid: {error}"))?;
+            let profile = mind.profile.trim();
+            if profile.is_empty() {
+                node.mind = None;
+            } else {
+                let normalized = normalize_mind_reference(profile)
+                    .map_err(|error| format!("{label}.mind profile is invalid: {error}"))?;
+                node.mind = Some(MindComponent::new(normalized));
+            }
+        }
     }
     // Vehicles and constraints are staged before assignment so a bad entry
     // cannot leave a half-authored physics component behind.
@@ -1390,6 +1418,7 @@ pub(super) fn update_entity(
     node.game_camera = staged_components.game_camera;
     node.scripts = staged_components.scripts;
     node.variables = staged_components.variables;
+    node.mind = staged_components.mind;
     node.vehicle = staged_components.vehicle;
     node.physics_joints = staged_components.physics_joints;
     node.editable_mesh = staged_components.editable_mesh;

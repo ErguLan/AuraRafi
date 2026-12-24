@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::Language;
+
 /// Permission mode for the Agent panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum AgentMode {
@@ -67,6 +69,8 @@ pub enum AiProvider {
     /// OpenCode Console and its separate Go subscription use API keys.
     OpenCode,
     OpenCodeGo,
+    /// Command Code provider API. OpenAI-compatible chat completions.
+    CommandCode,
     /// Google Gemini models.
     GenAI,
     /// Anthropic Claude models.
@@ -82,6 +86,7 @@ impl AiProvider {
             Self::OpenAI => "OpenAI",
             Self::OpenCode => "OpenCode Console",
             Self::OpenCodeGo => "OpenCode Go",
+            Self::CommandCode => "Command Code",
             Self::GenAI => "GenAI (Google)",
             Self::Claude => "Claude (Anthropic)",
         }
@@ -95,6 +100,7 @@ impl AiProvider {
             Self::OpenAI => "GPT models via OpenAI API",
             Self::OpenCode => "OpenCode Console, charged per request",
             Self::OpenCodeGo => "OpenCode Go subscription",
+            Self::CommandCode => "Command Code provider API, charged per request",
             Self::GenAI => "Google Gemini models",
             Self::Claude => "Anthropic Claude models",
         }
@@ -108,6 +114,7 @@ impl AiProvider {
             Self::OpenAI => "Modelos GPT via OpenAI",
             Self::OpenCode => "OpenCode Console, pago por uso",
             Self::OpenCodeGo => "Suscripcion OpenCode Go",
+            Self::CommandCode => "API de Command Code, cobro por uso",
             Self::GenAI => "Modelos Google Gemini",
             Self::Claude => "Modelos Anthropic Claude",
         }
@@ -123,6 +130,7 @@ impl AiProvider {
             AiProvider::OpenAI,
             AiProvider::OpenCode,
             AiProvider::OpenCodeGo,
+            AiProvider::CommandCode,
             AiProvider::GenAI,
             AiProvider::Claude,
         ]
@@ -135,11 +143,31 @@ impl AiProvider {
             AiProvider::OpenAI,
             AiProvider::OpenCode,
             AiProvider::OpenCodeGo,
+            AiProvider::CommandCode,
         ]
     }
 
     pub fn is_editor_supported(self) -> bool {
         Self::editor_supported().contains(&self)
+    }
+
+    /// Localization key for the provider name shown in user-facing surfaces.
+    pub fn name_key(&self) -> &'static str {
+        match self {
+            Self::Puerto => "settings.value.puerto",
+            Self::OpenRouter => "settings.value.openrouter",
+            Self::OpenAI => "settings.value.openai",
+            Self::OpenCode => "settings.value.opencode",
+            Self::OpenCodeGo => "settings.value.opencode_go",
+            Self::CommandCode => "settings.value.commandcode",
+            Self::GenAI => "settings.value.genai",
+            Self::Claude => "settings.value.claude",
+        }
+    }
+
+    /// Localized provider name for user-facing surfaces.
+    pub fn localized_name(&self, language: Language) -> String {
+        crate::i18n::t(self.name_key(), language)
     }
 }
 
@@ -174,6 +202,7 @@ impl AiProviderConfig {
             AiProvider::OpenAI => ("https://api.openai.com/v1".to_string(), false),
             AiProvider::OpenCode => ("https://opencode.ai/inference/openai/v1".into(), false),
             AiProvider::OpenCodeGo => ("https://opencode.ai/inference/go/openai/v1".into(), false),
+            AiProvider::CommandCode => ("https://api.commandcode.ai/provider/v1".into(), false),
             AiProvider::GenAI => (
                 "https://generativelanguage.googleapis.com/v1beta".to_string(),
                 false,

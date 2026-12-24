@@ -82,7 +82,7 @@ impl NativeGameWorkbench {
         let Some(pointer) = snapshot.pointer_position else {
             return;
         };
-        if !self.inline_palette_contains_pointer(pointer) {
+        if !self.inline_palette_pointer_inside(pointer) {
             return;
         }
         let owner = self.owner();
@@ -134,6 +134,22 @@ impl NativeGameWorkbench {
         ))
     }
 
+    /// Pure rectangle test for pointer ownership. Unlike the dismissal check
+    /// it ignores stale hover ids, so a press that lands outside the menu while
+    /// the previous frame hovered it still reaches the viewport underneath.
+    pub(crate) fn inline_palette_pointer_inside(&self, pointer: [f32; 2]) -> bool {
+        if !self.inline_palette.is_open() {
+            return false;
+        }
+        self.inline_palette_layout().is_some_and(|layout| {
+            let rect = layout.rect;
+            pointer[0] >= rect.x
+                && pointer[0] <= rect.x + rect.width
+                && pointer[1] >= rect.y
+                && pointer[1] <= rect.y + rect.height
+        })
+    }
+
     pub(crate) fn inline_palette_contains_pointer(&self, pointer: [f32; 2]) -> bool {
         if !self.inline_palette.is_open() {
             return false;
@@ -149,13 +165,7 @@ impl NativeGameWorkbench {
         {
             return true;
         }
-        self.inline_palette_layout().is_some_and(|layout| {
-            let rect = layout.rect;
-            pointer[0] >= rect.x
-                && pointer[0] <= rect.x + rect.width
-                && pointer[1] >= rect.y
-                && pointer[1] <= rect.y + rect.height
-        })
+        self.inline_palette_pointer_inside(pointer)
     }
 
     pub(crate) fn dismiss_inline_palette_if_outside(&mut self, native_input: &NativeUiInputBridge) {
@@ -743,6 +753,7 @@ impl NativeGameWorkbench {
             match spec.action {
                 BetaActionSpec::OpenFaceImage => {
                     self.inline_palette.enter_page(InlinePalettePage::FaceImage);
+                    self.reset_inline_palette_scroll();
                     self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                 }
                 BetaActionSpec::AttachSpawnMarker => {

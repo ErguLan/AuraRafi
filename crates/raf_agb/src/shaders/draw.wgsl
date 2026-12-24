@@ -67,7 +67,7 @@ struct BakedSlot {
 struct BakedSample {
     // Linear radiance of static baked local lights.
     direct: vec4<f32>,
-    // Multiplier applied to the ambient term; lightmap visibility or one.
+    // x is sky visibility, yzw is low-frequency local reflection radiance.
     ambient: vec4<f32>,
 };
 
@@ -169,6 +169,12 @@ fn normal_paint(
         normal, world, uv1, material, flags, layers);
 }
 
+fn unpack_radiance(value: f32) -> vec3<f32> {
+    let bits = u32(value);
+    let c = vec3<f32>(vec3<u32>(bits, bits >> 8u, bits >> 16u) & vec3<u32>(255u)) / 127.5;
+    return c*c;
+}
+
 fn ambient_light(normal_y: f32) -> vec3<f32> {
     // environment.rgb is the ambient tint and light.w the authored fraction.
     // The product guarantees tint * fraction equals the authored ambient.
@@ -263,7 +269,7 @@ fn baked_rgbm(sample: vec4<f32>, range: f32) -> vec3<f32> {
 }
 
 fn baked_no_sample() -> BakedSample {
-    return BakedSample(vec4<f32>(0.0), vec4<f32>(1.0));
+    return BakedSample(vec4<f32>(0.0), vec4<f32>(1.0, 0.0, 0.0, 0.0));
 }
 
 fn baked_lightmap(slot: BakedSlot, uv: vec2<f32>) -> BakedSample {
@@ -281,7 +287,7 @@ fn baked_lightmap(slot: BakedSlot, uv: vec2<f32>) -> BakedSample {
 
 /// Trilinear SH L1 probe sample with validity-renormalized weights. Mirrors
 /// `ProbeGrid::sample_trilinear` and `sh_irradiance` on the CPU.
-fn baked_probe(slot: BakedSlot, world: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
+fn baked_probe(slot: BakedSlot, world: vec3<f32>, normal: vec3<f32>, reflected: vec3<f32>) -> BakedSample {
     let dims = vec3<u32>(
         u32(max(slot.probe_dims.x, 1.0)),
         u32(max(slot.probe_dims.y, 1.0)),
@@ -297,6 +303,8 @@ fn baked_probe(slot: BakedSlot, world: vec3<f32>, normal: vec3<f32>) -> vec4<f32
     var sh_g = vec4<f32>(0.0);
     var sh_b = vec4<f32>(0.0);
     var weight_total = 0.0;
+    var sky_visibility = 0.0;
+    var transfer = vec3<f32>(0.0);
     for (var z = 0u; z < 2u; z = z + 1u) {
         for (var y = 0u; y < 2u; y = y + 1u) {
             for (var x = 0u; x < 2u; x = x + 1u) {
@@ -320,6 +328,11 @@ fn baked_probe(slot: BakedSlot, world: vec3<f32>, normal: vec3<f32>) -> vec4<f32
                     continue;
                 }
                 weight_total = weight_total + weight;
+                sky_visibility += probe_meta.x * weight;
+                if probe_meta.z > 0.0 {
+                    let bits = u32(probe_meta.z);
+                    transfer += vec3<f32>(vec3<u32>(bits, bits >> 8u, bits >> 16u) & vec3<u32>(255u)) * (weight / 255.0);
+                }
                 sh_r = sh_r + baked_probes[record] * weight;
                 sh_g = sh_g + baked_probes[record + 1u] * weight;
                 sh_b = sh_b + baked_probes[record + 2u] * weight;
@@ -327,7 +340,7 @@ fn baked_probe(slot: BakedSlot, world: vec3<f32>, normal: vec3<f32>) -> vec4<f32
         }
     }
     if weight_total <= 0.000001 {
-        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        return baked_no_sample();
     }
     let inverse = 1.0 / weight_total;
     sh_r = sh_r * inverse;
@@ -341,11 +354,70 @@ fn baked_probe(slot: BakedSlot, world: vec3<f32>, normal: vec3<f32>) -> vec4<f32
         2.09439510 * 0.48860252 * direction.x,
     );
     let irradiance = vec3<f32>(dot(sh_r, weights), dot(sh_g, weights), dot(sh_b, weights));
-    return vec4<f32>(max(irradiance, vec3<f32>(0.0)), 1.0);
+    let sky_bounce = transfer * inverse * frame.environment.rgb * frame.light.w;
+    // Reuse the same eight trilinear probe fetches for broad glossy lobes.
+    // No material or reflection probe lookup is paid by the vertex path.
+    var specular = vec3<f32>(0.0);
+    if dot(reflected,reflected) > 0.0 {
+        let basis = vec4<f32>(0.28209479, reflected.yzx * 0.48860252);
+        specular = max(vec3<f32>(dot(sh_r,basis),dot(sh_g,basis),dot(sh_b,basis)),vec3<f32>(0.0));
+    }
+    return BakedSample(vec4<f32>(max(irradiance, vec3<f32>(0.0)) + sky_bounce,1.0),
+        vec4<f32>(clamp(sky_visibility * inverse, 0.0, 1.0),specular));
+}
+
+// Match the bake worker's face orientation. All six faces of each mip
+// are consecutive. Filter within a face so a fetch cannot cross into SH.
+fn cube_level(base: u32, side: u32, face: u32, uv: vec2<f32>) -> vec4<f32> {
+    let start = base + face*side*side;
+    let xy = clamp(uv*f32(side)-vec2<f32>(0.5),vec2<f32>(0.0),vec2<f32>(f32(side-1u)));
+    let lo = vec2<u32>(xy);
+    let hi = min(lo+vec2<u32>(1u),vec2<u32>(side-1u));
+    let f = fract(xy);
+    let a = start + lo.y*side;
+    let b = start + hi.y*side;
+    return mix(mix(baked_probes[a+lo.x],baked_probes[a+hi.x],f.x),
+        mix(baked_probes[b+lo.x],baked_probes[b+hi.x],f.x),f.y);
+}
+
+fn probe_reflection(world: vec3<f32>, direction: vec3<f32>, roughness: f32,
+                    sky: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+    let slot = baked_slot_at(1u);
+    if slot.pages.z != BAKED_MODE_PROBE || slot.uv_rect.w <= 0.0 { return fallback; }
+    let offset = u32(slot.uv_rect.w);
+    let half_size = slot.uv_map.xyz;
+    let local = world-slot.uv_rect.xyz;
+    if any(abs(local) > half_size) { return fallback; }
+    let safe = select(vec3<f32>(-1.0),vec3<f32>(1.0),direction>=vec3<f32>(0.0));
+    let distances = (half_size-safe*local)/max(abs(direction),vec3<f32>(0.00001));
+    let hit = world+direction*min(distances.x,min(distances.y,distances.z));
+    let ray = hit-baked_probes[offset].xyz;
+    let a = abs(ray);
+    var face = 0u;
+    var coords = vec2<f32>(0.0);
+    if a.x >= a.y && a.x >= a.z {
+        face = select(1u,0u,ray.x>=0.0);
+        coords = vec2<f32>(-sign(ray.x)*ray.z,ray.y);
+    } else if a.y >= a.z {
+        face = select(3u,2u,ray.y>=0.0);
+        coords = vec2<f32>(ray.x,-sign(ray.y)*ray.z);
+    } else {
+        face = select(5u,4u,ray.z>=0.0);
+        coords = vec2<f32>(sign(ray.z)*ray.x,ray.y);
+    }
+    let uv = coords*(0.5/max(0.00001,max(a.x,max(a.y,a.z))))+vec2<f32>(0.5);
+    let middle = cube_level(offset+1537u,8u,face,uv);
+    var image: vec4<f32>;
+    if roughness <= 0.45 {
+        image = mix(cube_level(offset+1u,16u,face,uv),middle,roughness/0.45);
+    } else {
+        image = mix(middle,cube_level(offset+1921u,4u,face,uv),min(1.0,(roughness-0.45)/0.45));
+    }
+    return image.rgb + sky*image.a;
 }
 
 /// Selects lightmap, probe or the dynamic-only path for one instance.
-fn baked_sample(slot_index: u32, uv: vec2<f32>, world: vec3<f32>, normal: vec3<f32>) -> BakedSample {
+fn baked_sample(slot_index: u32, uv: vec2<f32>, world: vec3<f32>, normal: vec3<f32>, reflected: vec3<f32>) -> BakedSample {
     if slot_index == 0u || slot_index >= 256u {
         return baked_no_sample();
     }
@@ -354,12 +426,7 @@ fn baked_sample(slot_index: u32, uv: vec2<f32>, world: vec3<f32>, normal: vec3<f
         return baked_lightmap(slot, uv);
     }
     if slot.pages.z > 0.5 {
-        let probe = baked_probe(slot, world, normal);
-        if probe.w <= 0.5 {
-            // No valid probe corner: explicit ambient fallback.
-            return baked_no_sample();
-        }
-        return BakedSample(vec4<f32>(probe.rgb, 1.0), vec4<f32>(1.0));
+        return baked_probe(slot, world, normal, reflected);
     }
     return baked_no_sample();
 }
@@ -542,12 +609,46 @@ fn local_shadow_visibility(
     return total * 0.25;
 }
 
+// The vertex and classic paths only request scalar diffuse attenuation.
+// Enhanced materials share the solar and local microfacet evaluation.
+struct Surface {
+    view: vec3<f32>,
+    f0: vec3<f32>,
+    base: vec3<f32>,
+    alpha2: f32,
+    nv: f32,
+}
+
+fn surface_brdf(s: Surface, n: vec3<f32>, light_dir: vec3<f32>, nl: f32) -> mat2x3<f32> {
+    let half_sum = light_dir + s.view;
+    let h = half_sum * inverseSqrt(max(dot(half_sum,half_sum),0.000001));
+    let nh = clamp(dot(n,h),0.0,1.0);
+    let vh = clamp(dot(s.view,h),0.0,1.0);
+    let denominator = nh*nh*(s.alpha2-1.0)+1.0;
+    let distribution = s.alpha2/(3.14159265*denominator*denominator);
+    let visibility = 0.5/max(0.0001,nl*sqrt(s.nv*s.nv*(1.0-s.alpha2)+s.alpha2)
+        + s.nv*sqrt(nl*nl*(1.0-s.alpha2)+s.alpha2));
+    let f = mix(s.f0,vec3<f32>(1.0),pow(1.0-vh,5.0));
+    return mat2x3<f32>(s.base*(vec3<f32>(1.0)-f), f*(distribution*visibility));
+}
+
+// Keep face order and tie breaking identical to local_shadow_frame::point_face.
+fn point_shadow_face(v: vec3<f32>) -> u32 {
+    let scores = vec4<f32>(v.x+v.y+v.z, v.x-v.y-v.z, -v.x+v.y-v.z, -v.x-v.y+v.z);
+    var face = 0u;
+    for (var i=1u; i<4u; i++) {
+        if scores[i] > scores[face] { face = i; }
+    }
+    return face;
+}
+
 /// One point/spot record. Hero and clustered lights share this function so the
 /// attenuation, cone and two-sided behavior cannot drift between them.
 fn local_light(
     n: vec3<f32>,
     world_position: vec3<f32>,
     two_sided: bool,
+    surface: Surface,
     position_range: vec4<f32>,
     color_intensity: vec4<f32>,
     direction_kind: vec4<f32>,
@@ -562,13 +663,14 @@ fn local_light(
     let direction = to_light / max(distance, 0.0001);
     let ndl = dot(n, direction);
     let diffuse = select(max(ndl, 0.0), abs(ndl), two_sided);
-    var factor = falloff * diffuse;
+    var factor = falloff;
+    var indirect = 0.0;
     // Approximate diffuse return from the lower hemisphere for point lights.
     // Keep the light's range, tint and energy bound. No spot cone leakage.
     if frame.lighting.x > 0.5 && frame.lighting.y > 0.5 && direction_kind.w <= 0.5 {
         let floor_weight = clamp(0.5 - 0.5 * n.y, 0.0, 1.0);
         let bounce = 0.14 * floor_weight * max(direction.y, 0.0) * attenuation;
-        factor += falloff * (1.0 - diffuse) * bounce;
+        indirect = (1.0 - diffuse) * bounce;
     }
     if direction_kind.w > 0.5 {
         let spot = direction_kind.xyz;
@@ -581,17 +683,23 @@ fn local_light(
             let slot = u32(cone.w) - 1u;
             factor *= local_shadow_visibility(world_position, slot, n, two_sided);
         }
+    } else if cone.w >= 1.0 && diffuse > 0.0 {
+        factor *= local_shadow_visibility(world_position, point_shadow_face(-direction), n, two_sided);
     }
-    return color_intensity.rgb * (color_intensity.w * factor);
+    let incident = color_intensity.rgb * (color_intensity.w * factor);
+    if surface.nv <= 0.0 { return incident*(diffuse+indirect); }
+    if factor <= 0.0 || diffuse <= 0.0 { return incident*surface.base*indirect; }
+    let lobes = surface_brdf(surface,select(n,-n,ndl < 0.0),direction,diffuse);
+    return incident * (lobes[0]*(diffuse+indirect) + lobes[1]*diffuse);
 }
 
-/// Point and spot lights, without shadows. Inactive lights cost nothing.
-fn hero_lights(n: vec3<f32>, world_position: vec3<f32>, two_sided: bool) -> vec3<f32> {
+/// Point lights and shadowed spots. Inactive lights cost nothing.
+fn hero_lights(n: vec3<f32>, world_position: vec3<f32>, two_sided: bool, surface: Surface) -> vec3<f32> {
     let count = u32(clamp(frame.light_counts.x, 0.0, 16.0));
     var sum = vec3<f32>(0.0);
     for (var index = 0u; index < count; index = index + 1u) {
         let base = index * 4u;
-        sum += local_light(n, world_position, two_sided,
+        sum += local_light(n, world_position, two_sided, surface,
             frame.lights[base], frame.lights[base + 1u],
             frame.lights[base + 2u], frame.lights[base + 3u]);
     }
@@ -646,7 +754,7 @@ fn cluster_cell(world_position: vec3<f32>) -> u32 {
 /// Bounded clustered candidates for the cell that contains `world_position`.
 /// Every read is guarded by the validated `cluster_count`/`max_per_cluster`
 /// bounds, so the dispatched buffers never need an out-of-range access.
-fn clustered_lights(n: vec3<f32>, world_position: vec3<f32>, two_sided: bool) -> vec3<f32> {
+fn clustered_lights(n: vec3<f32>, world_position: vec3<f32>, two_sided: bool, surface: Surface) -> vec3<f32> {
     let cluster_count = u32(clamp(frame.cluster_params.w, 0.0, 13824.0));
     let per_cluster = u32(clamp(frame.cluster_params.z, 0.0, 12.0));
     if cluster_count == 0u || per_cluster == 0u {
@@ -665,7 +773,7 @@ fn clustered_lights(n: vec3<f32>, world_position: vec3<f32>, two_sided: bool) ->
             continue;
         }
         let base = index * 4u;
-        sum += local_light(n, world_position, two_sided,
+        sum += local_light(n, world_position, two_sided, surface,
             cluster_lights[base], cluster_lights[base + 1u],
             cluster_lights[base + 2u], cluster_lights[base + 3u]);
     }
@@ -687,17 +795,17 @@ fn scene_paint(vertex: Vertex) -> Paint {
         // vertex-stage baked/cluster work avoids applying the sun twice and
         // keeps the per-chunk vertex cost bounded. Road vertices inside a
         // terrain chunk keep their flat authored color through `rgba`.
-        if !terrain_layers(vertex) {
+        if material_index(vertex) == 0u && !terrain_layers(vertex) {
             let ndl = dot(n, frame.light.xyz);
             let diffuse = select(max(ndl, 0.0), abs(ndl), two_sided);
             let solar_weight = select(1.0 - frame.light.w, 1.0, frame.lighting.x > 0.5);
             let sky_normal = select(n.y, abs(n.y), two_sided);
             // Static nodes sample their lightmap; dynamic or unbaked nodes use the
             // probe SH L1 plus the normal ambient fallback.
-            let baked = baked_sample(baked_slot_of(vertex), vertex.uv, world.xyz, n);
+            let baked = baked_sample(baked_slot_of(vertex), vertex.uv, world.xyz, n, vec3<f32>(0.0));
             let shade = baked_radiance(ambient_light(sky_normal), baked) +
                 frame.light_color.xyz * (sun_band(diffuse) * solar_weight) +
-                hero_lights(n, world.xyz, two_sided) + clustered_lights(n, world.xyz, two_sided);
+                hero_lights(n, world.xyz, two_sided, Surface()) + clustered_lights(n, world.xyz, two_sided, Surface());
             // Free-form meshes must remain readable even when a moved face points
             // away from every light. This is a visibility floor, not a lighting model.
             let safe_shade = select(shade, max(shade, vec3<f32>(0.35)), two_sided);
@@ -841,6 +949,32 @@ fn shade_sky(input: Paint) -> vec4<f32> {
     return vec4<f32>(expose_scene(shade_sky_linear(input)), 1.0);
 }
 
+// A thin cloud layer evaluated only for visible sky pixels. The horizon
+// fade bounds the projected frequency and removes distant subpixel noise.
+fn cloud_hash(p: vec2<f32>) -> f32 {
+    var h = fract(p.xyx * vec3<f32>(0.1031,0.1030,0.0973));
+    h += vec3<f32>(dot(h, h.yzx + vec3<f32>(33.33)));
+    return fract((h.x + h.y)*h.z);
+}
+
+fn cloud_noise(p: vec2<f32>) -> f32 {
+    let cell = floor(p);
+    let f = fract(p);
+    let t = f*f*(vec2<f32>(3.0)-2.0*f);
+    return mix(mix(cloud_hash(cell),cloud_hash(cell+vec2<f32>(1.0,0.0)),t.x),
+               mix(cloud_hash(cell+vec2<f32>(0.0,1.0)),cloud_hash(cell+vec2<f32>(1.0)),t.x),t.y);
+}
+
+fn cloud_layer(ray: vec3<f32>, cover: f32, alignment: f32, sky: vec3<f32>, horizon: vec3<f32>) -> vec3<f32> {
+    let p = ray.xz * (1.45 / (ray.y+0.1)) + frame.light_counts.y * vec2<f32>(0.008,0.003);
+    let field = 0.60*cloud_noise(p) + 0.28*cloud_noise(p*2.14) + 0.12*cloud_noise(p*4.37);
+    let density = smoothstep(0.0,0.23,field+cover-0.89);
+    let edge = 1.0-density;
+    let forward = pow(max(0.0,alignment),8.0);
+    let layer = horizon*(0.50+0.28*edge) + frame.light_color.rgb*(0.18+edge*(0.20+forward));
+    return mix(sky,layer,density*smoothstep(0.02,0.21,ray.y)*min(1.0,cover*5.0));
+}
+
 /// Linear procedural or equirectangular sky radiance for the HDR scene pass.
 fn shade_sky_linear(input: Paint) -> vec3<f32> {
     let ray = normalize(input.ray);
@@ -873,6 +1007,9 @@ fn shade_sky_linear(input: Paint) -> vec3<f32> {
         var amount = clamp((dot(ray, input.normal) - moon.w) / max(1.0 - moon.w, 0.0000001), 0.0, 1.0);
         if frame.lighting.y > 0.5 { amount = smoothstep(0.0, 1.0, amount); }
         color = mix(color, moon.rgb, amount);
+    }
+    if input.stars.w > 0.0 && ray.y > 0.02 {
+        color = cloud_layer(ray,input.stars.w,alignment,color,input.horizon.rgb);
     }
     return color;
 }
@@ -956,7 +1093,12 @@ fn shade_material_linear(input: Paint, sun_visibility: f32) -> vec4<f32> {
     let tiling = material.params.xy;
     let uv = input.uv * tiling;
     let ao_uv = input.uv1 * tiling;
-    let base_sample = textureSampleLevel(color_texture, color_sampler, uv, 0.0);
+    // Capture gradients before divergent layer weights and alpha discard.
+    let dx = dpdx(input.uv);
+    let dy = dpdy(input.uv);
+    let ao_dx = dpdx(ao_uv);
+    let ao_dy = dpdy(ao_uv);
+    let base_sample = textureSampleGrad(color_texture, color_sampler, uv, dx * tiling, dy * tiling);
     let alpha_mode = material.params.w;
     let texture_flags = u32(material.emissive.w);
     let terrain = (input.flags & 4u) != 0u;
@@ -974,20 +1116,24 @@ fn shade_material_linear(input: Paint, sun_visibility: f32) -> vec4<f32> {
             let layer_tiling = max(material.terrain, vec4<f32>(0.0001));
             var blended = vec3<f32>(0.0);
             if weights.x > 0.0 {
-                blended += srgb_to_linear(textureSampleLevel(
-                    terrain_layer_0, color_sampler, input.uv / layer_tiling.x, 0.0).rgb) * weights.x;
+                blended += srgb_to_linear(textureSampleGrad(
+                    terrain_layer_0, color_sampler, input.uv / layer_tiling.x,
+                    dx / layer_tiling.x, dy / layer_tiling.x).rgb) * weights.x;
             }
             if weights.y > 0.0 {
-                blended += srgb_to_linear(textureSampleLevel(
-                    terrain_layer_1, color_sampler, input.uv / layer_tiling.y, 0.0).rgb) * weights.y;
+                blended += srgb_to_linear(textureSampleGrad(
+                    terrain_layer_1, color_sampler, input.uv / layer_tiling.y,
+                    dx / layer_tiling.y, dy / layer_tiling.y).rgb) * weights.y;
             }
             if weights.z > 0.0 {
-                blended += srgb_to_linear(textureSampleLevel(
-                    terrain_layer_2, color_sampler, input.uv / layer_tiling.z, 0.0).rgb) * weights.z;
+                blended += srgb_to_linear(textureSampleGrad(
+                    terrain_layer_2, color_sampler, input.uv / layer_tiling.z,
+                    dx / layer_tiling.z, dy / layer_tiling.z).rgb) * weights.z;
             }
             if weights.w > 0.0 {
-                blended += srgb_to_linear(textureSampleLevel(
-                    terrain_layer_3, color_sampler, input.uv / layer_tiling.w, 0.0).rgb) * weights.w;
+                blended += srgb_to_linear(textureSampleGrad(
+                    terrain_layer_3, color_sampler, input.uv / layer_tiling.w,
+                    dx / layer_tiling.w, dy / layer_tiling.w).rgb) * weights.w;
             }
             albedo = blended;
             sampled_alpha = input.rgba.a;
@@ -1000,7 +1146,7 @@ fn shade_material_linear(input: Paint, sun_visibility: f32) -> vec4<f32> {
     }
     var tangent_normal = vec3<f32>(0.0, 0.0, 1.0);
     if (texture_flags & 2u) != 0u {
-        let mapped = textureSampleLevel(normal_texture, color_sampler, uv, 0.0).xyz * 2.0 - vec3<f32>(1.0);
+        let mapped = textureSampleGrad(normal_texture, color_sampler, uv, dx * tiling, dy * tiling).xyz * 2.0 - vec3<f32>(1.0);
         let normal_scale = material.factors.z;
         let magnitude = abs(normal_scale);
         let green_sign = select(1.0, -1.0, normal_scale < 0.0);
@@ -1024,21 +1170,22 @@ fn shade_material_linear(input: Paint, sun_visibility: f32) -> vec4<f32> {
     var metallic = clamp(material.factors.x, 0.0, 1.0);
     var roughness = clamp(material.factors.y, 0.0, 1.0);
     if (texture_flags & 4u) != 0u {
-        let mr = textureSampleLevel(metallic_roughness_texture, color_sampler, uv, 0.0);
+        let mr = textureSampleGrad(metallic_roughness_texture, color_sampler, uv, dx * tiling, dy * tiling);
         metallic = clamp(material.factors.x * mr.b, 0.0, 1.0);
         roughness = clamp(material.factors.y * mr.g, 0.0, 1.0);
     }
     var occlusion = 1.0;
     if (texture_flags & 16u) != 0u {
-        let occlusion_sample = textureSampleLevel(occlusion_texture, color_sampler, ao_uv, 0.0).r;
+        let occlusion_sample = textureSampleGrad(occlusion_texture, color_sampler, ao_uv, ao_dx, ao_dy).r;
         occlusion = 1.0 - (1.0 - occlusion_sample) * material.factors.w;
     }
     var emissive = material.emissive.rgb;
     if (texture_flags & 8u) != 0u {
-        let emissive_sample = srgb_to_linear(textureSampleLevel(emissive_texture, color_sampler, uv, 0.0).rgb);
+        let emissive_sample = srgb_to_linear(textureSampleGrad(emissive_texture, color_sampler, uv, dx * tiling, dy * tiling).rgb);
         emissive = emissive * emissive_sample;
     }
     var color = albedo + emissive;
+    var transmission_alpha = sampled_alpha;
     if lit {
         let ndl_raw = dot(n, frame.light.xyz);
         let ndl = select(max(ndl_raw, 0.0), abs(ndl_raw), two_sided);
@@ -1049,34 +1196,80 @@ fn shade_material_linear(input: Paint, sun_visibility: f32) -> vec4<f32> {
         // Baked static radiance and sky visibility follow the same precedence
         // as the generic vertex path. Emissive and occlusion keep their
         // existing meaning.
-        let baked = baked_sample(slot_index, input.uv, input.world, n);
+        let reflection = reflect(-view, n);
+        let reflect_env = abs(frame.light_counts.z) + frame.light_counts.w > 0.0;
+        let baked = baked_sample(slot_index, input.uv, input.world, n,
+            select(vec3<f32>(0.0),reflection,reflect_env));
         let ambient = baked_radiance(ambient_light(sky_normal), baked) * occlusion;
         let sun = frame.light_color.xyz * (direct * solar_weight * sun_visibility);
-        let local = hero_lights(n, input.world, two_sided) +
-            clustered_lights(n, input.world, two_sided);
-        let diffuse = albedo * ((ambient + sun + local) * (1.0 - metallic));
-        let half_sum = frame.light.xyz + view;
-        let half_vector = half_sum * inverseSqrt(max(dot(half_sum, half_sum), 0.000001));
-        let shininess = 4.0 + pow(1.0 - roughness, 2.0) * 124.0;
-        let specular_strength = (0.04 + 0.96 * metallic) * (0.25 + 0.75 * (1.0 - roughness));
-        let specular_tint = mix(vec3<f32>(1.0), albedo, metallic);
-        let specular = specular_tint * (frame.light_color.xyz * solar_weight * sun_visibility) *
-            (pow(max(dot(n, half_vector), 0.0), shininess) * specular_strength);
-        color = diffuse + specular + emissive;
-        if frame.lighting.x > 0.5 && frame.lighting.y > 0.5 {
-            // Hemispherical environment reflection, attenuated by material AO
-            // through ambient. Retain the metallic base tint at normal incidence.
-            let grazing = pow(1.0 - clamp(abs(dot(n, view)), 0.0, 1.0), 5.0);
-            let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+        let nv = clamp(abs(dot(n,view)),0.0001,1.0);
+        let alpha = max(0.025,roughness*roughness);
+        let f0 = mix(vec3<f32>(0.04),albedo,metallic);
+        let surface_data = Surface(view,f0,albedo*(1.0-metallic),alpha*alpha,
+            select(0.0,nv,frame.lighting.y>0.5));
+        let local = hero_lights(n,input.world,two_sided,surface_data) +
+            clustered_lights(n,input.world,two_sided,surface_data);
+        if frame.lighting.y > 0.5 {
+            let lobes = surface_brdf(surface_data,select(n,-n,ndl_raw < 0.0 && two_sided),frame.light.xyz,ndl);
+            let diffuse = lobes[0];
+            let specular = lobes[1]*ndl;
+            let irradiance = frame.light_color.xyz * solar_weight * sun_visibility;
+            let lit_sun = irradiance * sun_band(ndl);
+            let grazing = pow(1.0 - nv, 5.0);
             let fresnel = mix(f0, max(f0, vec3<f32>(1.0 - roughness)), grazing);
-            color += ambient * fresnel * (1.0 - 0.65 * roughness);
+            var reflected = mix(ambient_light(reflection.y) * occlusion, ambient, roughness);
+            if reflect_env {
+                let sky = unpack_radiance(abs(frame.light_counts.z));
+                let ground = unpack_radiance(frame.light_counts.w);
+                let spread = 0.06 + roughness * 0.9;
+                let env = mix(ground, sky, smoothstep(-spread, spread, reflection.y));
+                var lighting = env * baked.ambient.x + baked.ambient.yzw;
+                if slot_index > 0u && roughness < 0.95 {
+                    lighting = probe_reflection(input.world,reflection,roughness,env,lighting);
+                }
+                reflected = mix(lighting * occlusion, ambient, roughness * roughness);
+            }
+            color = diffuse * (ambient + lit_sun) + local + irradiance * specular
+                + reflected * fresnel * (1.0 - 0.65 * roughness) + emissive;
+            // Optional thin glass. Retain straight-alpha scene transmission,
+            // bend only the environmental lobe, and preserve authored cutouts.
+            if frame.light_counts.z < 0.0 && alpha_mode > 1.5 && sampled_alpha > 0.0
+                && roughness < 0.3 && metallic < 0.1 {
+                let face = select(-n,n,dot(n,view) >= 0.0);
+                let ray = refract(-view,face,1.0/1.5);
+                var refracted = mix(unpack_radiance(frame.light_counts.w),
+                    unpack_radiance(-frame.light_counts.z),smoothstep(-0.15,0.15,ray.y));
+                if slot_index > 0u {
+                    refracted = probe_reflection(input.world,ray,roughness,refracted,refracted*baked.ambient.x);
+                } else {
+                    refracted *= baked.ambient.x;
+                }
+                let path = 1.0 / max(0.25,abs(dot(face,ray)));
+                let tint = pow(clamp(albedo,vec3<f32>(0.001),vec3<f32>(1.0)),vec3<f32>(path));
+                let rim = (0.04 + 0.96*grazing)*smoothstep(0.0,0.1,sampled_alpha);
+                let glass = 1.0 - smoothstep(0.08,0.3,roughness);
+                let coverage = mix(sampled_alpha,1.0,rim);
+                let surface = reflected*rim + refracted*tint*(sampled_alpha*(1.0-rim));
+                color = mix(color,surface/max(coverage,0.0001)+irradiance*specular+emissive,glass);
+                transmission_alpha = mix(sampled_alpha,coverage,glass);
+            }
+        } else {
+            let diffuse = albedo * ((ambient + sun + local) * (1.0 - metallic));
+            let half_sum = frame.light.xyz + view;
+            let h = half_sum * inverseSqrt(max(dot(half_sum,half_sum),0.000001));
+            let shininess = 4.0 + pow(1.0 - roughness, 2.0) * 124.0;
+            let specular_strength = (0.04 + 0.96 * metallic) * (0.25 + 0.75 * (1.0 - roughness));
+            let specular_tint = mix(vec3<f32>(1.0), albedo, metallic);
+            let specular = specular_tint * (frame.light_color.xyz * solar_weight * sun_visibility) *
+                (pow(max(dot(n, h), 0.0), shininess) * specular_strength);
+            color = diffuse + specular + emissive;
         }
     }
     color += highlight_addition(material, texture_flags, n, view);
     let exposed = color;
     // Opaque and Mask ignore the sampled alpha after the discard test. Blend
     // keeps straight alpha and relies on the transparent pipeline state.
-    let out_alpha = select(1.0, sampled_alpha, alpha_mode > 1.5);
+    let out_alpha = select(1.0, transmission_alpha, alpha_mode > 1.5);
     return vec4<f32>(exposed, out_alpha);
 }
 
@@ -1084,9 +1277,7 @@ fn shade_material_linear(input: Paint, sun_visibility: f32) -> vec4<f32> {
 fn paint(input: Paint) -> @location(0) vec4<f32> {
     if input.zenith.a > 0.5 { return shade_sky(input); }
     if (input.material & 255u) > 0u { return shade_material(input); }
-    // Product textures currently have one mip. An explicit level lets the
-    // procedural sky bypass the material sample entirely.
-    return textureSampleLevel(color_texture, color_sampler, input.uv, 0.0) * input.rgba;
+    return textureSample(color_texture, color_sampler, input.uv) * input.rgba;
 }
 
 /// Linear-radiance fragment output for the HDR scene target. Generic textured
@@ -1100,6 +1291,6 @@ fn paint_linear(input: Paint) -> @location(0) vec4<f32> {
     if (input.material & 255u) > 0u {
         return shade_material_linear(input, 1.0);
     }
-    let sample = textureSampleLevel(color_texture, color_sampler, input.uv, 0.0);
+    let sample = textureSample(color_texture, color_sampler, input.uv);
     return vec4<f32>(srgb_to_linear(sample.rgb) * input.rgba.rgb, sample.a * input.rgba.a);
 }

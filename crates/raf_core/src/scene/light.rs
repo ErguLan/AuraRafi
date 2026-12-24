@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum LightKind {
     #[default]
+    #[serde(alias = "point")]
     Point,
+    #[serde(alias = "spot")]
     Spot,
 }
 
@@ -48,11 +50,8 @@ pub struct SceneLight {
     pub baked: bool,
     /// Requests a bounded local shadow map for this light.
     ///
-    /// Only spot lights are supported. Point-light cube shadows are deferred
-    /// because they would need a six-face atlas; validation rejects the flag on
-    /// point lights instead of silently ignoring it. The renderer selects at
-    /// most four authored casters per frame, so this flag is a request, not a
-    /// guarantee that the light receives a slot.
+    /// The shared atlas admits four spots or a single point light with
+    /// four tetrahedral views. Selection depends on camera and influence.
     #[serde(default)]
     pub casts_shadows: bool,
 }
@@ -88,9 +87,6 @@ impl SceneLight {
             || self.outer_cone_degrees > 179.0
         {
             return Err("Spot cones require 0 <= inner < outer <= 179 degrees.");
-        }
-        if self.casts_shadows && self.kind != LightKind::Spot {
-            return Err("Only spot lights can cast local shadows.");
         }
         Ok(())
     }
@@ -144,11 +140,11 @@ mod tests {
     }
 
     #[test]
-    fn shadows_are_opt_in_and_spot_only() {
+    fn local_shadows_are_opt_in_for_both_shapes() {
         assert!(!SceneLight::default().casts_shadows);
         let mut point = SceneLight::default();
         point.casts_shadows = true;
-        assert!(point.validate().is_err());
+        assert!(point.validate().is_ok());
         let mut spot = SceneLight {
             kind: LightKind::Spot,
             ..SceneLight::default()

@@ -4,7 +4,7 @@ use crate::cli::args::{Options, OutputFormat};
 use crate::cli::CliResult;
 use crate::discovery::{self, DiscoveredEditor};
 use raf_core::EngineCommandResponse;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::env;
 use std::path::{Path, PathBuf};
 
@@ -14,6 +14,13 @@ pub(super) fn print_response(response: &EngineCommandResponse, format: OutputFor
             println!("{}", response.title);
             for line in raf_core::agent_context::compact_result_lines(&response.lines) {
                 println!("- {line}");
+            }
+            let evidence = evidence_lines(response);
+            if !evidence.is_empty() {
+                println!("Evidence:");
+                for line in &evidence {
+                    println!("- {line}");
+                }
             }
             if !response.data.is_null() {
                 println!(
@@ -52,6 +59,120 @@ pub(super) fn print_response(response: &EngineCommandResponse, format: OutputFor
             response.lines.join(" ")
         } else { response.title.clone() })
     }
+}
+
+/// Surface capture artifact paths and output directories as explicit human
+/// lines instead of relying on the compacted JSON payload alone.
+fn push_evidence_line(
+    lines: &mut Vec<String>,
+    seen: &mut std::collections::HashSet<String>,
+    line: String,
+) {
+    if seen.insert(line.clone()) {
+        lines.push(line);
+    }
+}
+
+fn evidence_lines(response: &EngineCommandResponse) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Some(data) = response.data.as_object() {
+        for key in [
+            "output_dir",
+            "out_dir",
+            "capture_dir",
+            "artifact_dir",
+            "output",
+            "out",
+            "report_path",
+            "report",
+        ] {
+            if let Some(value) = data.get(key).and_then(Value::as_str) {
+                if !value.trim().is_empty() {
+                    push_evidence_line(&mut lines, &mut seen, format!("{key}: {value}"));
+                }
+            }
+        }
+        for key in ["frames", "frame_paths", "display_frames", "visual_evidence", "artifacts"] {
+            let Some(items) = data.get(key).and_then(Value::as_array) else {
+                continue;
+            };
+            for item in items {
+                if let Some(uri) = item.as_str() {
+                    if !uri.trim().is_empty() {
+                        push_evidence_line(&mut lines, &mut seen, format!("frame: {uri}"));
+                    }
+                    continue;
+                }
+                let Some(object) = item.as_object() else {
+                    continue;
+                };
+                let Some(uri) = object
+                    .get("uri")
+                    .or_else(|| object.get("path"))
+                    .or_else(|| object.get("file"))
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                else {
+                    continue;
+                };
+                if let Some(label) = object
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .filter(|label| !label.trim().is_empty())
+                {
+                    push_evidence_line(
+                        &mut lines,
+                        &mut seen,
+                        format!("frame: {uri} ({label})"),
+                    );
+                } else {
+                    push_evidence_line(&mut lines, &mut seen, format!("frame: {uri}"));
+                }
+            }
+        }
+        if let Some(artifact) = data.get("artifact").and_then(Value::as_object) {
+            if let Some(uri) = artifact
+                .get("uri")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+            {
+                let label = artifact
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .filter(|label| !label.trim().is_empty());
+                if let Some(label) = label {
+                    push_evidence_line(
+                        &mut lines,
+                        &mut seen,
+                        format!("artifact: {uri} ({label})"),
+                    );
+                } else {
+                    push_evidence_line(&mut lines, &mut seen, format!("artifact: {uri}"));
+                }
+            }
+        }
+    }
+    for artifact in &response.artifacts {
+        let label = artifact
+            .label
+            .as_deref()
+            .filter(|label| !label.trim().is_empty());
+        if let Some(label) = label {
+            push_evidence_line(
+                &mut lines,
+                &mut seen,
+                format!("artifact: {} ({label})", artifact.uri),
+            );
+        } else {
+            push_evidence_line(
+                &mut lines,
+                &mut seen,
+                format!("artifact: {}", artifact.uri),
+            );
+        }
+    }
+    lines
 }
 
 pub(super) fn print_project_path(options: &Options, format: OutputFormat) -> CliResult<()> {

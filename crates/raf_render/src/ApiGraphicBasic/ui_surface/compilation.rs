@@ -381,35 +381,6 @@ impl UiSurfaceCompilationCache {
         let text_started = Instant::now();
         let atlas_before = session.text_atlas.revision();
         let resolved_text = { session.resolve_text_requests(&cached_frame, |key| resolve(key)) };
-        session.sync_resolved_text(&cached_frame, &resolved_text);
-        super::cost_observation::observe(
-            &mut session.performance,
-            &surface.id,
-            UiWorkPhase::Text,
-            UiWorkCause::Text,
-            text_started.elapsed(),
-            cached_frame.text_requests.len(),
-            0,
-            session.text_atlas.revision() == atlas_before,
-        );
-        let mut atlas_revision = session.text_atlas.revision();
-        self.metrics.paint_cache_hit = self.paint.as_ref().is_some_and(|cached| {
-            cached.layout_revision == layout_revision
-                && cached.paint_revision == paint_revision
-                && cached.atlas_revision == atlas_revision
-                && cached.resolved_text == resolved_text
-        });
-        if self.metrics.paint_cache_hit {
-            let cached = self
-                .paint
-                .as_ref()
-                .expect("paint cache exists after a cache hit");
-            return UiSurfaceCompiledFrame {
-                frame: Arc::clone(&cached.frame),
-                draw_list: Arc::clone(&cached.draw_list),
-                draw_list_revision: cached.draw_list_revision,
-            };
-        }
         let frame =
             if needs_intrinsic_fit && (self.intrinsic_fit_pending || !paint_only_invalidated) {
                 let intrinsic_sizes =
@@ -439,24 +410,20 @@ impl UiSurfaceCompilationCache {
         if !Arc::ptr_eq(&frame, &cached_frame)
             && frame.text_requests != cached_frame.text_requests
         {
-            // The intrinsic rebuild can add, drop, or reorder text requests
-            // (wrapped or newly visible labels, hover tooltips). Resolve again
-            // against the final frame so the atlas and paint commands never pair
-            // a request with a different node's text.
-            let measured_writes = session.text_atlas.dirty_region();
             resolved_text = session.resolve_text_requests(&frame, |key| resolve(key));
-            session.sync_resolved_text(&frame, &resolved_text);
-            // Both passes belong to one paint. Keep the glyph writes from
-            // measurement when the final layout also changes its requests.
-            session.text_atlas.merge_frame_writes(measured_writes);
-            atlas_revision = session.text_atlas.revision();
-            self.metrics.paint_cache_hit = self.paint.as_ref().is_some_and(|cached| {
-                cached.layout_revision == layout_revision
-                    && cached.paint_revision == paint_revision
-                    && cached.atlas_revision == atlas_revision
-                    && cached.resolved_text == resolved_text
-            });
         }
+        let sync = session.sync_resolved_text(&frame, &resolved_text);
+        let atlas_revision = session.text_atlas.revision();
+        super::cost_observation::observe(
+            &mut session.performance,
+            &surface.id,
+            UiWorkPhase::Text,
+            UiWorkCause::Text,
+            text_started.elapsed(),
+            sync.allocated + sync.reused + sync.overflowed,
+            0,
+            atlas_revision == atlas_before,
+        );
         let (draw_list, draw_list_revision) = if let Some(cached) =
             self.paint.as_ref().filter(|cached| {
                 cached.layout_revision == layout_revision

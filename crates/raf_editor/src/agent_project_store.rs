@@ -54,6 +54,10 @@ pub(crate) struct PendingAgentSave {
 pub(crate) struct ProjectSaveQueue {
     receiver: Option<Receiver<Result<SaveReceipt, String>>>,
     request: Option<DocumentSave>,
+    /// Latest snapshot submitted while another save was still running. It is
+    /// started automatically after the in-flight save succeeds, so rapid
+    /// multi-agent saves are coalesced instead of silently dropped.
+    queued: Option<DocumentSave>,
     pub error: Option<String>,
     pub saved_revision: Option<u64>,
     pub expected: BTreeMap<PathBuf, Option<Vec<u8>>>,
@@ -68,17 +72,13 @@ impl ProjectSaveQueue {
         }
     }
     pub fn is_pending(&self) -> bool {
-        self.receiver.is_some() || self.error.is_some()
+        self.receiver.is_some() || self.queued.is_some() || self.error.is_some()
     }
     pub fn is_running(&self) -> bool {
         self.receiver.is_some()
     }
 
-    pub fn submit(&mut self, mut request: DocumentSave) {
-        // Never replace the receiver of an in-flight save with a newer generation.
-        if self.receiver.is_some() {
-            return;
-        }
+    fn start_save(&mut self, mut request: DocumentSave) {
         request.expected = self.expected.clone();
         self.request = Some(request.clone());
         self.error = None;
@@ -87,12 +87,23 @@ impl ProjectSaveQueue {
         if let Err(error) = std::thread::Builder::new()
             .name("raf-agent-save".into())
             .spawn(move || {
-                let _ = sender.send(commit(request));
+                let result = commit(request).map_err(normalize_save_error);
+                let _ = sender.send(result);
             })
         {
             self.receiver = None;
-            self.error = Some(error.to_string());
+            self.error = Some(format!("Could not start the save worker: {error}"));
         }
+    }
+
+    pub fn submit(&mut self, request: DocumentSave) {
+        if self.receiver.is_some() {
+            // Keep the newest complete snapshot; it receives the expected file
+            // set of the in-flight save once that one succeeds.
+            self.queued = Some(request);
+            return;
+        }
+        self.start_save(request);
     }
 
     pub fn poll(&mut self) -> bool {
@@ -113,34 +124,76 @@ impl ProjectSaveQueue {
                 self.expected = receipt.files;
                 self.request = None;
                 self.error = None;
+                if let Some(queued) = self.queued.take() {
+                    self.start_save(queued);
+                }
             }
-            Err(error) => self.error = Some(error),
+            Err(error) => {
+                // Keep both the last attempt and the newer snapshot so the
+                // caller can retry without re-authoring pending edits.
+                self.request = self.request.take();
+                self.error = Some(error);
+            }
         }
         true
     }
 
     pub fn retry(&mut self) {
         if self.receiver.is_none() {
-            if let Some(request) = self.request.clone() {
-                self.submit(request);
+            if let Some(request) = self.queued.take().or_else(|| self.request.clone()) {
+                self.start_save(request);
             }
         }
     }
 
     pub fn wait_for_save(&mut self) -> Result<(), String> {
-        if let Some(receiver) = self.receiver.take() {
+        loop {
+            let Some(receiver) = self.receiver.take() else {
+                if let Some(request) = self.queued.take().or_else(|| self.request.clone()) {
+                    self.start_save(request);
+                    continue;
+                }
+                break;
+            };
             match receiver.recv() {
                 Ok(Ok(receipt)) => {
                     self.saved_revision = Some(receipt.revision);
                     self.expected = receipt.files;
                     self.error = None;
                     self.request = None;
+                    if let Some(queued) = self.queued.take() {
+                        self.start_save(queued);
+                        continue;
+                    }
+                    break;
                 }
-                Ok(Err(error)) => self.error = Some(error),
-                Err(_) => self.error = Some("agent_workspace.save_worker_failed".into()),
+                Ok(Err(error)) => {
+                    self.error = Some(error);
+                    break;
+                }
+                Err(_) => {
+                    self.error = Some("agent_workspace.save_worker_failed".into());
+                    break;
+                }
             }
         }
         self.error.clone().map_or(Ok(()), Err)
+    }
+}
+
+/// Adds an actionable hint to filesystem failures without changing the
+/// stable internal error codes consumed by tests and the Agent surface.
+fn normalize_save_error(error: String) -> String {
+    if error.starts_with("agent_workspace.") || error.starts_with("save journal:") {
+        return error;
+    }
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("os error") || lower.contains("disk") || lower.contains("space") {
+        format!(
+            "Project save failed: {error}. Pending edits are kept; free disk space or fix the file lock and retry."
+        )
+    } else {
+        error
     }
 }
 

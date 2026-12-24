@@ -27,6 +27,21 @@ pub(super) fn buffer(
     create(device, heap, desc, state, ptr::null())
 }
 
+pub(super) fn history_buffer(device: &ID3D12Device, bytes: u64) -> Result<ID3D12Resource> {
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: bytes,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        ..Default::default()
+    };
+    create(device, D3D12_HEAP_TYPE_DEFAULT, desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, ptr::null())
+}
+
 pub(super) fn image(
     device: &ID3D12Device,
     [w, h]: [u32; 2],

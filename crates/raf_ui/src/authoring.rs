@@ -33,6 +33,7 @@ pub enum UiEdit {
         parent: String,
         node: UiNode,
     },
+    ForceRemove { node: String },
     Remove {
         node: String,
     },
@@ -143,6 +144,17 @@ fn apply_one(document: &mut UiDocument, edit: &UiEdit) -> Result<(), String> {
             document.add_node(parent, node)?;
         }
         UiEdit::Add { parent, node } => document.add_node(parent, node.clone())?,
+        UiEdit::ForceRemove { node } => {
+            if node != crate::prompt::BODY { return Err("ui.element_missing".into()); }
+            let removed = document.detach_node(node).ok_or("ui.element_missing")?;
+            document.bindings.retain(|binding|removed.find(&binding.node).is_none());
+            document.root.classes.push(crate::prompt::DISMISSED.into());
+        }
+        UiEdit::Rename { node, .. } | UiEdit::Reparent { node, .. } | UiEdit::Remove { node }
+            if document.find_node(node).is_some_and(|n| n.find(crate::prompt::BODY).is_some()) =>
+        {
+            return Err("ui.protected_prompt".into());
+        }
         UiEdit::Remove { node } => {
             if document.remove_node(node).is_none() {
                 return Err("ui.element_missing".into());

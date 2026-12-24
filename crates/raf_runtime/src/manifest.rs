@@ -2,6 +2,7 @@ use raf_core::runtime_config::RuntimePreferences;
 use raf_core::{
     config::{EngineSettings, Language, RenderExecutionPolicy, Theme},
     project::ProjectSettings,
+    session::SessionPresentation,
     SceneGraph,
 };
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,8 @@ pub struct RuntimeManifest {
     pub project_id: Uuid,
     #[serde(default)]
     pub session_id: Option<Uuid>,
+    #[serde(default)]
+    pub presentation: SessionPresentation,
     #[serde(default)]
     pub development_slot: u32,
     #[serde(default)]
@@ -66,7 +69,7 @@ impl RuntimeManifest {
         if bytes.len() > MANIFEST_LIMIT {
             return Err("runtime snapshot exceeds 64 MiB".into());
         }
-        let manifest: Self =
+        let mut manifest: Self =
             ron::de::from_bytes(&bytes).map_err(|e| format!("runtime snapshot: {e}"))?;
         if manifest.protocol != 1 {
             return Err("unsupported runtime snapshot version".into());
@@ -74,6 +77,7 @@ impl RuntimeManifest {
         if !manifest.project_root.is_dir() {
             return Err("runtime project directory is unavailable".into());
         }
+        raf_assets::material_document::resolve_scene_materials(&manifest.project_root, &mut manifest.scene);
         Ok(manifest)
     }
     pub fn write(&self, path: &Path) -> Result<(), String> {
@@ -98,6 +102,7 @@ mod tests {
         let manifest = RuntimeManifest {
             project_id: Uuid::new_v4(),
             session_id: None,
+            presentation: SessionPresentation::World,
             development_slot: 0,
             save_root_grant: None,
             node_graph: None,
@@ -115,6 +120,7 @@ mod tests {
         assert!(!serialized.contains("ai_providers"));
         let decoded: RuntimeManifest = ron::from_str(&serialized).unwrap();
         assert_eq!(decoded.instance, manifest.instance);
+        assert_eq!(decoded.presentation, SessionPresentation::World);
         let preferences: RuntimePreferences = ron::from_str("()").unwrap();
         assert_eq!(preferences, RuntimePreferences::default());
     }

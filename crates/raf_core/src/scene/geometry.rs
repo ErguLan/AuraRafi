@@ -142,8 +142,15 @@ impl Primitive {
 
 /// Local point that becomes the node transform origin for the authored pivot.
 pub fn node_pivot_offset(node: &SceneNode) -> Vec3 {
+    // Billboard cards own their pivot from the asset descriptor instead of the
+    // primitive pivot preset; the renderer applies that offset per asset.
+    if node.billboard.is_some() {
+        return Vec3::ZERO;
+    }
     // An editable override retains its imported source origin for Center.
-    if node.mesh_asset.is_some() && node.pivot==PivotMode::Center{return Vec3::ZERO;}
+    if node.mesh_asset.is_some() && node.pivot == PivotMode::Center {
+        return Vec3::ZERO;
+    }
     let (min, max) = if let Some(mesh) = &node.editable_mesh {
         mesh.bounds()
             .unwrap_or((-Vec3::splat(0.5), Vec3::splat(0.5)))
@@ -201,6 +208,30 @@ pub fn node_geometry_bounds(scene: &SceneGraph, id: SceneNodeId) -> Option<(Vec3
     let node = scene.get(id)?;
     if node.is_folder {
         return None;
+    }
+    if let Some(component) = &node.billboard {
+        let asset = &component.snapshot;
+        let finite_positive = |value: f32, fallback: f32| {
+            if value.is_finite() && value > 0.0 {
+                value
+            } else {
+                fallback
+            }
+        };
+        let width = finite_positive(asset.size[0], 1.0);
+        let height = finite_positive(asset.size[1], 1.0);
+        let axis = |value: f32, fallback: f32| {
+            if value.is_finite() {
+                value.clamp(0.0, 1.0)
+            } else {
+                fallback
+            }
+        };
+        let pivot_x = axis(asset.pivot[0], 0.5);
+        let pivot_y = axis(asset.pivot[1], 0.0);
+        let center = Vec3::new((0.5 - pivot_x) * width, (0.5 - pivot_y) * height, 0.0);
+        let half = Vec3::new(width * 0.5, height * 0.5, 0.01);
+        return transformed_aabb(center - half, center + half, scene.world_matrix(id));
     }
     let world = node_geometry_matrix(scene.world_matrix(id), node);
     if let Some(mesh) = &node.editable_mesh {

@@ -221,7 +221,7 @@ fn build_main(
 ) -> UiNode {
     let provider_label = panel
         .effective_provider(settings)
-        .map(|provider| provider.provider.display_name().to_string())
+        .map(|provider| provider.provider.localized_name(settings.language))
         .unwrap_or_else(|| t("app.agent_provider_default", settings.language));
     let model_label = {
         let current = panel

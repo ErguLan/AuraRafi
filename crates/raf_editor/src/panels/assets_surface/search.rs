@@ -139,6 +139,7 @@ pub(super) fn asset_sidebar(
         ("scripts", UiIconId::Script, "app.scripts_filter"),
         ("interfaces", UiIconId::Frame, "ui.designer.title"),
         ("animations", UiIconId::Clock, "animation.tab"),
+        ("billboards", UiIconId::Frame, "app.billboards"),
     ] {
         sidebar = sidebar.with_child(asset_category_row(
             palette,
@@ -154,6 +155,7 @@ pub(super) fn asset_sidebar(
                     | ("scripts", AssetFilter::Scripts)
                     | ("interfaces", AssetFilter::Interfaces)
                     | ("animations", AssetFilter::Animations)
+                    | ("billboards", AssetFilter::Billboards)
             ),
         ));
     }

@@ -129,6 +129,9 @@ impl NativeGameWorkbench {
             .has_focus("electronics.inspector.value");
         let search_open = self.search_surface.is_open();
         let mut intents = Vec::new();
+        if self.starter.is_some() && native_input.snapshot().key_pressed(raf_core::InputKey::Escape) {
+            self.starter_action("back", &mut intents);
+        }
         self.flush_lighting_session(scene, &mut intents);
         if self.hierarchy_drag.is_some() {
             if let Some((pointer, rect)) = native_input

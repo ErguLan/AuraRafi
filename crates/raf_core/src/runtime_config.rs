@@ -205,6 +205,8 @@ pub struct ProjectRuntimeSettings {
     /// Enables full dynamic simulation; basic mode retains character movement.
     pub advanced_physics: bool,
     pub physics_debug_draw: bool,
+    #[serde(default)]
+    pub proximity: bool,
     pub animation_debug_draw: bool,
     /// World-space gravitational acceleration in meters per second squared.
     pub gravity: Vec3,
@@ -231,6 +233,7 @@ impl Default for ProjectRuntimeSettings {
             script_operation_limit: 100_000,
             advanced_physics: true,
             physics_debug_draw: false,
+            proximity: false,
             animation_debug_draw: false,
             gravity: Vec3::new(0.0, -9.81, 0.0),
             character_jump_height: 1.5,

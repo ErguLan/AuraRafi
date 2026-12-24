@@ -354,10 +354,10 @@ impl NativeRuntimeController {
             ron::de::from_bytes(&raw).map_err(|e| format!("runtime session scene: {e}"))?
         };
         // Validate the scene that will actually run, not just the editor's
-        // active session. A 2D project must never launch into a blind runtime.
-        if let Some(issue) =
-            raf_core::runtime_config::two_d_camera_issue(&scene, &project.settings.runtime)
-        {
+        // active session. The session presentation selects the camera contract
+        // on a local settings copy; the authored project is never mutated.
+        let presentation = session.presentation;
+        if let Some(issue) = presentation.camera_issue(&scene, &project.settings) {
             let mut diagnostic =
                 RuntimeDiagnostic::error(issue.code(), "editor", issue.message_key());
             if let Some(detail) = issue.detail() {
@@ -365,6 +365,10 @@ impl NativeRuntimeController {
             }
             return Err(RuntimeLaunchFailure::console_only(diagnostic));
         }
+        let mut runtime_project_settings = presentation.project_settings(&project.settings);
+        // The session owns its camera; the project-wide camera is only the
+        // default for sessions that never bound one.
+        session.apply_camera(&mut runtime_project_settings);
         let instance = Uuid::new_v4();
         let development_slot = (0..4)
             .find(|slot| {
@@ -412,6 +416,7 @@ impl NativeRuntimeController {
         let manifest = RuntimeManifest {
             project_id: project.id,
             session_id: Some(session.id.0),
+            presentation,
             development_slot,
             save_root_grant: settings.runtime_save_roots.get(&project.id).cloned(),
             node_graph,
@@ -421,7 +426,7 @@ impl NativeRuntimeController {
             project_name: project.name.clone(),
             ui_document_file: Some(session.ui_document_file.clone()),
             scene,
-            project_settings: project.settings.clone(),
+            project_settings: runtime_project_settings,
             host_settings: safe_settings.clone(),
         };
         let player_version = if settings.runtime.launch_mode == RuntimeLaunchMode::SameWindow {

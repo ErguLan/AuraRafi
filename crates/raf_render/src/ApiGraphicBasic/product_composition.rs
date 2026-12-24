@@ -1009,6 +1009,7 @@ impl ProductFrameBuilder {
         };
         let stars = environment.settings.sky;
         self.packet.commands.push(Command::DrawSky(SkyBackdrop {
+            cloud_cover: if solid {0.} else { stars.cloud_cover },
             zenith,
             horizon,
             ground,
@@ -1822,6 +1823,7 @@ pub fn scene_frame_uniforms(frame: &SceneRenderFrame) -> FrameUniforms {
         uniforms.environment.authored =
             environment.settings.mode == raf_core::environment::EnvironmentMode::Scene;
         uniforms.environment.improved = environment.improved();
+        uniforms.environment.color_grade = environment.color_grade();
         if environment.settings.sun.toon_enabled {
             let steps = environment.settings.sun.toon_steps;
             if steps.is_finite() {
@@ -1838,7 +1840,7 @@ pub fn scene_frame_uniforms(frame: &SceneRenderFrame) -> FrameUniforms {
                 };
         }
         if uniforms.environment.improved {
-            let exposure = environment.settings.exposure;
+            let exposure = environment.exposure();
             if exposure.is_finite() && exposure > 0.0 {
                 uniforms.environment.exposure_ev = exposure.log2().clamp(-16.0, 16.0);
             }
@@ -1876,8 +1878,15 @@ pub fn scene_frame_uniforms(frame: &SceneRenderFrame) -> FrameUniforms {
     }
     uniforms.entity_lights = frame.commands.entity_lights.words;
     uniforms.entity_light_counts[0] = frame.commands.entity_lights.count as f32;
-    // light_counts.y carries frame time for pulse-driven shader terms; the
-    // remaining components stay zero.
+    // z/w store compact linear sky and ground radiance for glossy materials.
+    // Zero retains the previous neutral environment on older packets.
+    if let Some(env) = frame.commands.environment.as_ref().filter(|e| e.improved() && e.settings.sky_reflections) {
+        // The sign enables thin-glass shading. The magnitude is the exact
+        // 24-bit sky payload and remains lossless on all shader targets.
+        let sky = pack_radiance(env.sky_top);
+        uniforms.entity_light_counts[2] = if env.settings.thin_glass { -sky.max(1.) } else { sky };
+        uniforms.entity_light_counts[3] = pack_radiance(env.sky_ground);
+    }
     uniforms.entity_light_counts[1] = frame.commands.time_seconds.max(0.0);
     uniforms.clusters = std::sync::Arc::clone(&frame.commands.entity_lights.cluster.gpu);
     uniforms.baked = std::sync::Arc::clone(&frame.commands.baked.gpu);
@@ -1889,10 +1898,25 @@ pub fn scene_frame_uniforms(frame: &SceneRenderFrame) -> FrameUniforms {
         uniforms.local_shadow_key = local.content_key;
     }
     uniforms.local_shadows = local_shadow_records;
-    // `scene_filter` has no authored environment toggle; the composing host
-    // owns it and the device gate owns capability removal.
-    uniforms.scene_filter = false;
+    uniforms.near_cascade = frame.commands.environment.as_ref().is_some_and(|env| env.settings.near_cascade);
+    if let Some(env) = frame.commands.environment.as_ref().filter(|env| env.improved()) {
+        uniforms.screen_lighting = raf_agb::ScreenLighting {
+            ssao: env.settings.ssao,
+            screen_gi: env.settings.screen_gi,
+            volumetric_fog: env.settings.volumetric_fog,
+        };
+    }
+    uniforms.auto_exposure = frame.commands.environment.as_ref().is_some_and(|env| env.settings.auto_exposure);
+    uniforms.temporal = frame.commands.environment.as_ref().is_some_and(|env| env.improved() && env.settings.temporal);
+    uniforms.scene_filter = frame.commands.optimized_improved
+        && frame.commands.environment.as_ref().is_none_or(|env| env.settings.edge_filter);
     uniforms
+}
+
+/// RGB 8:8:8 in an exact float integer, square-root encoding over [0,4].
+fn pack_radiance(rgb: Vec3) -> f32 {
+    let [r,g,b] = rgb.to_array().map(|v| (v.clamp(0., 4.).sqrt() * 127.5).round() as u32);
+    (r | (g << 8) | (b << 16)) as f32
 }
 
 /// Rec.709 relative luminance, used only to split an authored ambient color

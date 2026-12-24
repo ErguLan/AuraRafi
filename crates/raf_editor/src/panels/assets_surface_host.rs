@@ -24,6 +24,8 @@ pub struct AssetsSurfaceHost {
     pub(crate) file_name: String,
     pub(crate) particle_menu_open: bool,
     pub(crate) particle_name: String,
+    pub(crate) billboard_menu_open: bool,
+    pub(crate) billboard_name: String,
     pub(crate) refresh_requested: bool,
     pub(crate) primitive_menu_open: bool,
     pub(crate) create_menu_open: bool,
@@ -52,6 +54,8 @@ impl Default for AssetsSurfaceHost {
             file_name: "new_file".to_string(),
             particle_menu_open: false,
             particle_name: "new_particle".to_string(),
+            billboard_menu_open: false,
+            billboard_name: "new_billboard".to_string(),
             refresh_requested: false,
             primitive_menu_open: false,
             create_menu_open: false,
@@ -80,6 +84,7 @@ impl AssetsSurfaceHost {
             || self.script_menu_open
             || self.file_menu_open
             || self.particle_menu_open
+            || self.billboard_menu_open
             || self.primitive_menu_open
             || self.open_asset.is_some()
             || self.rename_asset.is_some()
@@ -93,6 +98,7 @@ impl AssetsSurfaceHost {
             || self.script_menu_open
             || self.file_menu_open
             || self.particle_menu_open
+            || self.billboard_menu_open
             || self.primitive_menu_open
             || self.context_menu.is_some()
     }
@@ -103,6 +109,7 @@ impl AssetsSurfaceHost {
         self.script_menu_open = false;
         self.file_menu_open = false;
         self.particle_menu_open = false;
+        self.billboard_menu_open = false;
         self.primitive_menu_open = false;
         self.context_menu = None;
         was_open
@@ -120,12 +127,13 @@ impl AssetsSurfaceHost {
     /// True when `target` belongs to an Assets overlay, so an outside-click
     /// pass must not close it before the overlay itself handles the press.
     pub(crate) fn is_overlay_target(target: &str) -> bool {
-        const PREFIXES: [&str; 13] = [
+        const PREFIXES: [&str; 14] = [
             "assets.create-trigger",
             "assets.create-menu",
             "assets.script-popover",
             "assets.file-popover",
             "assets.particle-popover",
+            "assets.billboard-popover",
             "assets.primitive-popover",
             "assets.context",
             "assets.modal",

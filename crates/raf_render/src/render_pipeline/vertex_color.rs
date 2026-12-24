@@ -168,7 +168,7 @@ pub fn rasterize_triangle_vertex_color_shadowed(
                 color[2] * tint_linear[2] * light[2],
             );
             if let Some(lighting) = lighting.filter(|lighting| lighting.exposure > 0.0) {
-                rgb = crate::optimized_lighting::expose(rgb, lighting.exposure);
+                rgb = lighting.grade.apply(rgb, lighting.exposure);
             }
             let [red, green, blue] = rgb.to_array().map(linear_to_srgb);
             fb.blend_pixel(x, y, z, red, green, blue, alpha);

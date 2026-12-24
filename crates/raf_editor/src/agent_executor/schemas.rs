@@ -102,6 +102,9 @@ pub(super) fn command_to_openai_tool(
             }
             "object" => serde_json::json!({"type": "object", "description": description}),
             "string" if parameter.name == "mesh_asset" => mesh_asset_schema(),
+            "enum" if command.name == "material.create_block" && parameter.name == "primitive" => {
+                enum_schema(&description, &["cube", "plane", "sphere", "capsule", "cylinder"])
+            }
             "enum" if parameter.name == "primitive" => enum_schema(&description, PRIMITIVE_KINDS),
             "enum" if parameter.name == "pivot" => pivot_schema(),
             "enum" if command.name == "game.light" && parameter.name == "kind" => {
@@ -218,6 +221,11 @@ pub(super) fn localized_native_tool_description(
         "external_studio_import_source" => Some("commands.model_import_source.desc"),
         "asset_generate_local_png" => Some("commands.asset_generate_local_png.desc"),
         "particles_generate" => Some("commands.particles_generate.desc"),
+        "billboard_create" => Some("commands.billboard_create.desc"),
+        "billboard_update" => Some("commands.billboard_update.desc"),
+        "billboard_add" => Some("commands.billboard_attach.desc"),
+        "billboard_detach" => Some("commands.billboard_detach.desc"),
+        "material_create_block" => Some("commands.material_create_block.desc"),
         "asset_generate_image" => Some("commands.asset_generate_image_native.desc"),
         "external_studio_install" => Some("commands.external_studio_install.desc"),
         "external_studio_generate" => Some("commands.external_studio_generate.desc"),
@@ -262,6 +270,7 @@ pub(super) fn localized_native_tool_description(
         "scene_instantiate_prefab" | "scene_instantiate_template" => {
             Some("commands.game_generate_prefab.desc")
         }
+        "game.interaction" | "game_interaction" => Some("commands.game_interaction.desc"),
         "scene_batch" => Some("commands.game_batch.desc"),
         "scene_reconcile" => Some("commands.game_reconcile.desc"),
         "scene_repair" => Some("commands.game_repair.desc"),
@@ -685,7 +694,7 @@ pub(super) fn light_schema() -> Value {
             "inner_cone_degrees": number_schema("Spot inner cone in degrees.", 0.0, 179.0),
             "outer_cone_degrees": number_schema("Spot outer cone in degrees; must exceed the inner cone.", 0.0, 179.0),
             "enabled": boolean_schema("Light enabled state."),
-            "casts_shadows": boolean_schema("Requests one of the four bounded local spot-shadow slots. Spot lights only; point-light cube shadows are not supported.")
+            "casts_shadows": boolean_schema("Requests a local shadow. The shared atlas fits up to four spot lights or one omnidirectional point light.")
         },
         "additionalProperties": false
     })

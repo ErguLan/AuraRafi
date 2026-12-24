@@ -6,6 +6,219 @@ use raf_core::scene::RigidBodyType;
 use rhai::{Array, Dynamic, Engine, ImmutableString, INT};
 
 pub(super) fn register(engine: &mut Engine) {
+    for (method, field) in [
+        ("character_set_expression", "expression"),
+        ("character_set_jump_mode", "jump"),
+        ("character_set_profile", "style"),
+        ("interaction_set_label", "action"),
+    ] {
+        engine.register_fn(
+            method,
+            move |h: NodeHandle, v: ImmutableString| -> RhaiResult<()> {
+                with_ctx(|ctx| {
+                    if v.len() > 128
+                        || (field == "jump"
+                            && !raf_core::project::starter::JUMPS.contains(&v.as_str()))
+                        || (field == "style"
+                            && !raf_core::project::starter::STYLES.contains(&v.as_str()))
+                    {
+                        return Err(ScriptError::InvalidArgument(field.into()));
+                    }
+                    let id = h.resolve(ctx)?;
+                    let n = ctx
+                        .scene
+                        .get_mut(id)
+                        .ok_or(ScriptError::InvalidHandle(h.raw()))?;
+                    n.set_variable(field, raf_core::scene::VariableValue::Text(v.to_string()));
+                    Ok(())
+                })
+            },
+        );
+    }
+    for (method, field) in [
+        ("character_set_control_enabled", "movement"),
+        ("interaction_set_enabled", "interactable"),
+    ] {
+        engine.register_fn(method, move |h: NodeHandle, v: bool| -> RhaiResult<()> {
+            with_ctx(|ctx| {
+                let id = h.resolve(ctx)?;
+                if field == "interactable" && v {
+                    raf_core::project::starter::bind(ctx.scene, id);
+                }
+                let n = ctx
+                    .scene
+                    .get_mut(id)
+                    .ok_or(ScriptError::InvalidHandle(h.raw()))?;
+                n.set_variable(field, raf_core::scene::VariableValue::Bool(v));
+                if field == "movement" && !v {
+                    if let Some(c) = &mut n.character_controller {
+                        c.state.desired_velocity = glam::Vec3::ZERO;
+                    }
+                }
+                Ok(())
+            })
+        });
+    }
+    engine.register_fn(
+        "interaction_target",
+        |h: NodeHandle| -> RhaiResult<NodeHandle> {
+            with_ctx(|ctx| {
+                let id = h.resolve(ctx)?;
+                let target = match ctx
+                    .scene
+                    .get(id)
+                    .and_then(|n| n.get_variable("focus_target"))
+                {
+                    Some(raf_core::scene::VariableValue::Entity(Some(uuid))) => ctx
+                        .scene
+                        .iter()
+                        .find(|(i, n)| ctx.scene.is_valid_node(*i) && n.uuid == *uuid)
+                        .map(|(i, _)| NodeHandle::scoped(i, ctx)),
+                    _ => None,
+                };
+                Ok(target.unwrap_or_else(NodeHandle::invalid))
+            })
+        },
+    );
+    engine.register_fn(
+        "player_set_interaction_mode",
+        |h: NodeHandle, mode: ImmutableString| -> RhaiResult<()> {
+            with_ctx(|ctx| {
+                let mode = mode.trim().to_ascii_lowercase();
+                if mode != "focus" && mode != "all" {
+                    return Err(ScriptError::InvalidArgument("interaction_mode".into()));
+                }
+                let id = h.resolve(ctx)?;
+                let n = ctx
+                    .scene
+                    .get_mut(id)
+                    .ok_or(ScriptError::InvalidHandle(h.raw()))?;
+                n.set_variable("interaction_mode", raf_core::scene::VariableValue::Text(mode));
+                Ok(())
+            })
+        },
+    );
+    engine.register_fn(
+        "player_set_interaction_max",
+        |h: NodeHandle, rows: INT| -> RhaiResult<()> {
+            with_ctx(|ctx| {
+                if rows < 1 || rows > 8 {
+                    return Err(ScriptError::InvalidArgument("interaction_max".into()));
+                }
+                let id = h.resolve(ctx)?;
+                let n = ctx
+                    .scene
+                    .get_mut(id)
+                    .ok_or(ScriptError::InvalidHandle(h.raw()))?;
+                n.set_variable(
+                    "interaction_max",
+                    raf_core::scene::VariableValue::Number(rows as f32),
+                );
+                Ok(())
+            })
+        },
+    );
+    engine.register_fn(
+        "player_set_interaction_extra_keys",
+        |h: NodeHandle, keys: ImmutableString| -> RhaiResult<()> {
+            with_ctx(|ctx| {
+                if keys.len() > 128 {
+                    return Err(ScriptError::InvalidArgument("interaction_extra_keys".into()));
+                }
+                let id = h.resolve(ctx)?;
+                let n = ctx
+                    .scene
+                    .get_mut(id)
+                    .ok_or(ScriptError::InvalidHandle(h.raw()))?;
+                n.set_variable(
+                    "interaction_extra_keys",
+                    raf_core::scene::VariableValue::Text(keys.to_string()),
+                );
+                Ok(())
+            })
+        },
+    );
+    engine.register_fn(
+        "interaction_set_key",
+        |h: NodeHandle, key: ImmutableString| -> RhaiResult<()> {
+            with_ctx(|ctx| {
+                let key = key.trim().to_ascii_lowercase();
+                if key.is_empty() || key.len() > 16 {
+                    return Err(ScriptError::InvalidArgument("key".into()));
+                }
+                let id = h.resolve(ctx)?;
+                let n = ctx
+                    .scene
+                    .get_mut(id)
+                    .ok_or(ScriptError::InvalidHandle(h.raw()))?;
+                n.set_variable("key", raf_core::scene::VariableValue::Text(key));
+                Ok(())
+            })
+        },
+    );
+    engine.register_fn(
+        "interaction_set_extra_key",
+        |h: NodeHandle, key: ImmutableString| -> RhaiResult<()> {
+            with_ctx(|ctx| {
+                let key = key.trim().to_ascii_lowercase();
+                if key.len() > 16 {
+                    return Err(ScriptError::InvalidArgument("extra_key".into()));
+                }
+                let id = h.resolve(ctx)?;
+                let n = ctx
+                    .scene
+                    .get_mut(id)
+                    .ok_or(ScriptError::InvalidHandle(h.raw()))?;
+                n.set_variable(
+                    "extra_key",
+                    raf_core::scene::VariableValue::Text(key),
+                );
+                Ok(())
+            })
+        },
+    );
+    engine.register_fn("interaction_candidates", |h: NodeHandle| -> RhaiResult<Array> {
+        with_ctx(|ctx| {
+            let _ = h.resolve(ctx)?;
+            let mut out = Array::new();
+            for (_, node) in ctx.scene.iter() {
+                let interactable = matches!(
+                    node.get_variable("interactable"),
+                    Some(raf_core::scene::VariableValue::Bool(true))
+                );
+                if !interactable {
+                    continue;
+                }
+                let text_of = |key: &str| -> String {
+                    match node.get_variable(key) {
+                        Some(raf_core::scene::VariableValue::Text(value)) => value.clone(),
+                        _ => String::new(),
+                    }
+                };
+                let mut row = Array::new();
+                row.push(Dynamic::from(ImmutableString::from(node.name.clone())));
+                row.push(Dynamic::from(ImmutableString::from(text_of("key"))));
+                row.push(Dynamic::from(ImmutableString::from(text_of("extra_key"))));
+                out.push(Dynamic::from(row));
+            }
+            Ok(out)
+        })
+    });
+    engine.register_fn("interaction_count", |h: NodeHandle| -> RhaiResult<INT> {
+        with_ctx(|ctx| {
+            let id = h.resolve(ctx)?;
+            Ok(
+                match ctx
+                    .scene
+                    .get(id)
+                    .and_then(|n| n.get_variable("interaction_count"))
+                {
+                    Some(raf_core::scene::VariableValue::Number(v)) => *v as INT,
+                    _ => 0,
+                },
+            )
+        })
+    });
     engine.register_fn("get_wind_at", |position: Array| -> RhaiResult<Array> {
         with_ctx(|ctx| Ok(array(ctx.get_wind_at(vector(position)?)?.to_array())))
     });

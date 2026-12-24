@@ -119,10 +119,14 @@ fn shade_record(
     if kind > 0.5 {
         let spot_cos = (-direction).dot(Vec3::new(dx, dy, dz).normalize_or_zero());
         diffuse *= smoothstep(outer_cos, inner_cos, spot_cos);
-        if let Some(atlas) = local_shadows.filter(|_| record[3][3] >= 1.0) {
-            let slot = (record[3][3] as u32).saturating_sub(1);
-            diffuse *= atlas.visibility(slot, position, n);
-        }
+    }
+    if let Some(atlas) = local_shadows.filter(|_| record[3][3] >= 1.0 && diffuse > 0.) {
+        let slot = if kind > 0.5 {
+            (record[3][3] as u32).saturating_sub(1)
+        } else {
+            crate::local_shadow_frame::point_face(-direction)
+        };
+        diffuse *= atlas.visibility(slot, position, n);
     }
     let luminance = r * 0.2126 + g * 0.7152 + b * 0.0722;
     diffuse * attenuation * intensity * luminance

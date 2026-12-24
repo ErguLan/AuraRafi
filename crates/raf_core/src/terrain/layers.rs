@@ -2,9 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::types::{
-    validate_asset_path, TERRAIN_MAX_LAYERS, TERRAIN_MAX_SAMPLES_PER_CHUNK,
-};
+use super::types::{validate_asset_path, TERRAIN_MAX_LAYERS, TERRAIN_MAX_SAMPLES_PER_CHUNK};
 
 /// Audio extensions accepted for impact sound references.
 pub const TERRAIN_IMPACT_SOUND_EXTENSIONS: &[&str] = &["wav", "ogg", "mp3", "flac"];
@@ -145,12 +143,7 @@ impl TerrainAutoRule {
             self.max_slope_deg,
             self.feather,
         );
-        let height = band_weight(
-            height_m,
-            self.min_height_m,
-            self.max_height_m,
-            self.feather,
-        );
+        let height = band_weight(height_m, self.min_height_m, self.max_height_m, self.feather);
         slope.min(height)
     }
 }
@@ -196,7 +189,11 @@ pub fn evaluate_layer_weights(
         }
         weights[index] += rule.weight_at(height_m, slope_degrees);
     }
-    let total: f32 = weights.iter().copied().filter(|value| value.is_finite()).sum();
+    let total: f32 = weights
+        .iter()
+        .copied()
+        .filter(|value| value.is_finite())
+        .sum();
     if total > 1e-6 {
         for weight in &mut weights {
             *weight = (*weight / total).clamp(0.0, 1.0);
@@ -231,11 +228,7 @@ pub fn quantize_layer_weights(weights: &[f32]) -> Vec<u8> {
     }
     let difference = 255 - sum;
     if difference != 0 {
-        if let Some((index, _)) = bytes
-            .iter()
-            .enumerate()
-            .max_by_key(|(_, value)| **value)
-        {
+        if let Some((index, _)) = bytes.iter().enumerate().max_by_key(|(_, value)| **value) {
             bytes[index] = (bytes[index] as i32 + difference).clamp(0, 255) as u8;
         }
     }

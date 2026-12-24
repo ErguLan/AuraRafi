@@ -63,6 +63,15 @@ impl InputSnapshot {
         self.mouse_relative = [0.0; 2];
         self.mouse_wheel = [0.0; 2];
     }
+    /// Keeps the world pointer alive when a retained surface only hovers.
+    ///
+    /// The primary button belongs to the interface, but focus bindings and
+    /// camera steering still need the secondary button and the pointer delta.
+    pub fn suppress_primary_pointer(&mut self) {
+        self.mouse_held.retain(|label| *label != 0);
+        self.mouse_pressed.retain(|label| *label != 0);
+        self.mouse_released.retain(|label| *label != 0);
+    }
     pub fn suppress_keyboard(&mut self) {
         self.keyboard_blocked = true;
         self.keys_held.clear();

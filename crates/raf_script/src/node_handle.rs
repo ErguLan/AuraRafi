@@ -75,6 +75,15 @@ impl NodeHandle {
         Ok(id)
     }
 
+    /// Resolve this handle to its stable serialized entity UUID.
+    pub(crate) fn uuid(&self, ctx: &ScriptContext<'_>) -> ScriptResult<Uuid> {
+        let id = self.resolve(ctx)?;
+        ctx.scene
+            .get(id)
+            .map(|node| node.uuid)
+            .ok_or(ScriptError::InvalidHandle(self.id))
+    }
+
     /// Convert back to a SceneNodeId for internal use.
     pub fn to_scene_id(&self) -> SceneNodeId {
         SceneNodeId(self.id as usize)
@@ -349,6 +358,39 @@ impl NodeHandle {
         Ok(())
     }
 
+    fn billboard_component_mut<'a>(
+        &self,
+        ctx: &'a mut ScriptContext<'_>,
+    ) -> ScriptResult<&'a mut raf_core::scene::BillboardComponent> {
+        let id = self.resolve(ctx)?;
+        ctx.scene
+            .get_mut(id)
+            .ok_or_else(|| ScriptError::InvalidHandle(self.id))?
+            .billboard
+            .as_mut()
+            .ok_or_else(|| ScriptError::InvalidArgument("entity has no billboard component".into()))
+    }
+
+    /// Shows or hides one billboard instance without touching its shared asset.
+    pub fn billboard_set_visible(
+        &self,
+        ctx: &mut ScriptContext<'_>,
+        visible: bool,
+    ) -> ScriptResult<()> {
+        self.billboard_component_mut(ctx)?.visible = visible;
+        Ok(())
+    }
+
+    /// Sets the multiplicative RGBA instance tint; white is the identity.
+    pub fn billboard_set_tint(
+        &self,
+        ctx: &mut ScriptContext<'_>,
+        tint: [u8; 4],
+    ) -> ScriptResult<()> {
+        self.billboard_component_mut(ctx)?.tint = tint;
+        Ok(())
+    }
+
     /// Get a custom property by key.
     pub fn get_property(&self, ctx: &ScriptContext<'_>, key: &str) -> ScriptResult<ScriptValue> {
         let node = ctx
@@ -407,6 +449,16 @@ impl NodeHandle {
                 .particle_system
                 .as_ref()
                 .map(|p| ScriptValue::String(p.asset.clone()))
+                .unwrap_or(ScriptValue::None)),
+            "billboard.visible" => Ok(node
+                .billboard
+                .as_ref()
+                .map(|component| ScriptValue::Bool(component.visible))
+                .unwrap_or(ScriptValue::None)),
+            "billboard.asset" => Ok(node
+                .billboard
+                .as_ref()
+                .map(|component| ScriptValue::String(component.asset.clone()))
                 .unwrap_or(ScriptValue::None)),
             _ => Ok(match node.get_variable(key) {
                 Some(VariableValue::Bool(value)) => ScriptValue::Bool(*value),
@@ -482,6 +534,27 @@ impl NodeHandle {
             node.audio_source
                 .validate()
                 .map_err(|error| ScriptError::InvalidArgument(error.into()))?;
+            return Ok(());
+        }
+        if key.starts_with("billboard.") {
+            let node = ctx
+                .scene
+                .get_mut(id)
+                .ok_or_else(|| ScriptError::InvalidHandle(self.id))?;
+            let Some(component) = node.billboard.as_mut() else {
+                return Err(ScriptError::InvalidArgument(
+                    "entity has no billboard component".into(),
+                ));
+            };
+            match (key, value) {
+                ("billboard.visible", ScriptValue::Bool(visible)) => component.visible = visible,
+                ("billboard.tint", ScriptValue::Color(tint)) => component.tint = tint,
+                _ => {
+                    return Err(ScriptError::InvalidArgument(
+                        "billboard property requires visible:Bool or tint:Color".into(),
+                    ))
+                }
+            }
             return Ok(());
         }
         if key.is_empty()

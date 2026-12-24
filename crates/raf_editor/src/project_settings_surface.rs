@@ -407,6 +407,13 @@ fn runtime(
             "project-settings.enable-physics",
             project.settings.enable_physics,
         ))
+        .with_child(toggle_row(
+            palette,
+            "project-settings.proximity",
+            "starter.proximity",
+            "project-settings.proximity",
+            project.settings.runtime.proximity,
+        ))
         .with_child(toggle_row_disabled(
             palette,
             "project-settings.advanced-physics",
@@ -2905,6 +2912,13 @@ pub fn build_world_system_panel(
                         "app.enable_physics",
                         "project-settings.enable-physics",
                         project.settings.enable_physics,
+                    ))
+                    .with_child(toggle_row(
+                        palette,
+                        "project-settings.proximity",
+                        "starter.proximity",
+                        "project-settings.proximity",
+                        project.settings.runtime.proximity,
                     ))
                     .with_child(toggle_row_disabled(
                         palette,

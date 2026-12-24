@@ -704,6 +704,309 @@ const API_ENTRIES: &[ApiEntry] = &[
         "docs/RHAI_API.md#scene-entities-and-transforms",
         Some("entity.set_visible(false);")
     ),
+    api!(
+        "scene",
+        "billboard_set_visible",
+        ["billboard_set_visible(entity: Handle, visible: bool) -> ()"],
+        "Show or hide one billboard instance without changing its shared asset.",
+        true,
+        true,
+        "docs/BILLBOARD_SYSTEM.md#inspector-and-scripting",
+        Some("billboard_set_visible(entity, false);")
+    ),
+    api!(
+        "scene",
+        "billboard_set_tint",
+        ["billboard_set_tint(entity: Handle, tint: [int; 4]) -> ()"],
+        "Set the multiplicative RGBA tint of one billboard instance.",
+        true,
+        true,
+        "docs/BILLBOARD_SYSTEM.md#inspector-and-scripting",
+        Some("billboard_set_tint(entity, [255, 180, 120, 255]);")
+    ),
+    api!(
+        "material",
+        "set_material",
+        ["set_material(entity: Handle, reference: string) -> ()"],
+        "Bind a project .rafmat document to an entity and replace its Material v2 override. The reference is normalized relative to the project assets root and requires a project root.",
+        true,
+        true,
+        "docs/RHAI_API.md#runtime-materials",
+        Some("set_material(get_node(\"Crate\"), \"materials/oak.rafmat\");")
+    ),
+    api!(
+        "material",
+        "get_material",
+        ["get_material(entity: Handle) -> Map"],
+        "Return a map with path, name and every numeric MaterialAsset parameter for the entity material override, or fail when the entity has no material.",
+        true,
+        true,
+        "docs/RHAI_API.md#runtime-materials",
+        Some("let info = get_material(get_node(\"Crate\"));")
+    ),
+    api!(
+        "material",
+        "clear_material",
+        ["clear_material(entity: Handle) -> ()"],
+        "Remove the Material v2 override from an entity and return to the legacy color and base-color texture path.",
+        true,
+        true,
+        "docs/RHAI_API.md#runtime-materials",
+        Some("clear_material(get_node(\"Crate\"));")
+    ),
+    api!(
+        "material",
+        "set_material_parameter",
+        ["set_material_parameter(entity: Handle, name: string, value: number) -> ()"],
+        "Set one scalar material parameter by schema name. Invalid names or values are rejected without mutating the entity. Creates an inline material named Inline when the entity has no material.",
+        true,
+        true,
+        "docs/RHAI_API.md#runtime-materials",
+        Some("set_material_parameter(get_node(\"Crate\"), \"roughness\", 0.75);")
+    ),
+    api!(
+        "material",
+        "material_parameters",
+        ["material_parameters() -> Array"],
+        "Return the scalar material parameter schema as an array of maps with name, min, max and default values.",
+        true,
+        true,
+        "docs/RHAI_API.md#runtime-materials",
+        Some("let schema = material_parameters();")
+    ),
+    api!(
+        "material",
+        "material_list",
+        ["material_list() -> Array"],
+        "List validated .rafmat documents from the project material catalog as an array of maps with reference and name. Requires a project root.",
+        true,
+        true,
+        "docs/RHAI_API.md#runtime-materials",
+        Some("let materials = material_list();")
+    ),
+    api!(
+        "material",
+        "set_material_texture",
+        ["set_material_texture(entity: Handle, slot: string, reference: string) -> ()"],
+        "Validate a project texture image for one slot (base_color, metallic_roughness, normal, emissive or occlusion) and assign it to the entity material. Creates an inline material when absent and requires a project root.",
+        true,
+        true,
+        "docs/RHAI_API.md#runtime-materials",
+        Some("set_material_texture(get_node(\"Crate\"), \"base_color\", \"textures/oak.png\");")
+    ),
+    api!(
+        "mind",
+        "mind_emit_stimulus",
+        [
+            "mind_emit_stimulus(kind: string, x: number, y: number, z: number, strength: number) -> ()",
+            "mind_emit_stimulus(kind: string, x: number, y: number, z: number, strength: number, radius: number) -> ()"
+        ],
+        "Queue a spatial stimulus for the RafMind runtime. Kind must be 1..64 bytes, coordinates and strength must be finite, and radius must be finite and non-negative; the five-argument form uses radius zero.",
+        true,
+        true,
+        "docs/RHAI_API.md#rafmind",
+        Some("mind_emit_stimulus(\"sound\", 0.0, 1.0, 2.0, 0.8, 12.0);")
+    ),
+    api!(
+        "mind",
+        "mind_emit_noise",
+        ["mind_emit_noise(x: number, y: number, z: number, loudness: number) -> ()"],
+        "Queue a sound stimulus for the RafMind runtime with the supplied loudness as strength and radius zero.",
+        true,
+        true,
+        "docs/RHAI_API.md#rafmind",
+        Some("mind_emit_noise(0.0, 1.0, 2.0, 0.8);")
+    ),
+    api!(
+        "mind",
+        "mind_force_action",
+        ["mind_force_action(entity: Handle, action: string) -> ()"],
+        "Queue a forced RafMind action for one actor entity, bypassing utility selection and cooldown in the runtime.",
+        true,
+        true,
+        "docs/RHAI_API.md#rafmind",
+        Some("mind_force_action(get_node(\"Guard\"), \"investigate\");")
+    ),
+    api!(
+        "mind",
+        "mind_clear",
+        ["mind_clear(entity: Handle) -> ()"],
+        "Queue a command that clears pending stimuli for one RafMind actor entity.",
+        true,
+        true,
+        "docs/RHAI_API.md#rafmind",
+        Some("mind_clear(get_node(\"Guard\"));")
+    ),
+    api!(
+        "mind",
+        "mind_state",
+        ["mind_state(entity: Handle) -> Map"],
+        "Read scene variables whose names start with \"mind.\" into a map; Text becomes string, Number becomes number, Bool becomes bool and Entity becomes a UUID string or unit.",
+        true,
+        true,
+        "docs/RHAI_API.md#rafmind",
+        Some("let state = mind_state(get_node(\"Guard\"));")
+    ),
+    api!(
+        "motion",
+        "motion_play",
+        ["motion_play(path: string) -> ()"],
+        "Queue playback of a project .rafmotion clip for the RafMotion runtime.",
+        true,
+        true,
+        "docs/RHAI_API.md#rafmotion-and-procedural",
+        Some("motion_play(\"motions/door.rafmotion\");")
+    ),
+    api!(
+        "motion",
+        "motion_tween_entity",
+        ["motion_tween_entity(entity: Handle, property: string, values: Array, duration: number, easing: string) -> ()"],
+        "Queue an entity property tween. Values accept 1..4 finite numbers padded with zeros to four components; easing accepts linear, ease_in, ease_out, ease_in_out, step, bezier:x1,y1,x2,y2 or spring:stiffness,damping,mass.",
+        true,
+        true,
+        "docs/RHAI_API.md#rafmotion-and-procedural",
+        Some("motion_tween_entity(get_node(\"Door\"), \"position\", [1.0, 2.0, 0.0], 0.8, \"ease_in_out\");")
+    ),
+    api!(
+        "motion",
+        "motion_tween_ui",
+        ["motion_tween_ui(instance: string, node: string, property: string, values: Array, duration: number, easing: string) -> ()"],
+        "Queue a RafUI node property tween with the same value padding and easing syntax as entity tweens.",
+        true,
+        true,
+        "docs/RHAI_API.md#rafmotion-and-procedural",
+        Some("motion_tween_ui(\"hud\", \"panel\", \"opacity\", [0.0], 0.25, \"linear\");")
+    ),
+    api!(
+        "motion",
+        "motion_stop",
+        ["motion_stop() -> ()"],
+        "Queue a stop command clearing every timeline and tween in the RafMotion runtime.",
+        true,
+        true,
+        "docs/RHAI_API.md#rafmotion-and-procedural",
+        Some("motion_stop();")
+    ),
+    api!(
+        "procedural",
+        "procedural_bind",
+        ["procedural_bind(entity: Handle, profile: string) -> ()"],
+        "Queue binding of a project .rafbody procedural body profile to an actor entity.",
+        true,
+        true,
+        "docs/RHAI_API.md#rafmotion-and-procedural",
+        Some("procedural_bind(get_node(\"Hero\"), \"bodies/hero.rafbody\");")
+    ),
+    api!(
+        "procedural",
+        "procedural_reach",
+        ["procedural_reach(entity: Handle, chain: string, target: Dynamic, weight: number) -> ()"],
+        "Queue a procedural reach task on one body chain. Target is an entity handle or [x, y, z]; an entity target stores zeroed coordinates. Weight must be finite and is clamped to 0..1.",
+        true,
+        true,
+        "docs/RHAI_API.md#rafmotion-and-procedural",
+        Some("procedural_reach(hero, \"RightArm\", get_node(\"Target\"), 1.0);")
+    ),
+    api!(
+        "procedural",
+        "procedural_look_at",
+        ["procedural_look_at(entity: Handle, target: Dynamic, weight: number) -> ()"],
+        "Queue a procedural look-at task. Target is an entity handle or [x, y, z], and weight must be finite and is clamped to 0..1.",
+        true,
+        true,
+        "docs/RHAI_API.md#rafmotion-and-procedural",
+        Some("procedural_look_at(hero, get_node(\"Focus\"), 0.75);")
+    ),
+    api!(
+        "procedural",
+        "procedural_grip",
+        ["procedural_grip(entity: Handle, item: Handle, socket: string) -> ()"],
+        "Queue attachment of an item entity to a named grip socket on the actor body profile.",
+        true,
+        true,
+        "docs/RHAI_API.md#rafmotion-and-procedural",
+        Some("procedural_grip(hero, get_node(\"Key\"), \"hand\");")
+    ),
+    api!(
+        "procedural",
+        "procedural_release",
+        ["procedural_release(entity: Handle, item: Handle) -> ()"],
+        "Queue release of an item held by an actor body profile.",
+        true,
+        true,
+        "docs/RHAI_API.md#rafmotion-and-procedural",
+        Some("procedural_release(hero, get_node(\"Key\"));")
+    ),
+    api!(
+        "procedural",
+        "procedural_avoid",
+        ["procedural_avoid(entity: Handle, target: Dynamic, radius: number, strength: number) -> ()"],
+        "Queue an active avoidance task. Target is an obstacle entity handle or [x, y, z]; radius must be finite and non-negative and strength must be finite.",
+        true,
+        true,
+        "docs/RHAI_API.md#rafmotion-and-procedural",
+        Some("procedural_avoid(hero, [0.0, 0.0, 2.0], 1.5, 1.0);")
+    ),
+    api!(
+        "procedural",
+        "procedural_clear",
+        ["procedural_clear(entity: Handle) -> ()"],
+        "Queue a clear command removing every procedural task and grip from an actor body profile.",
+        true,
+        true,
+        "docs/RHAI_API.md#rafmotion-and-procedural",
+        Some("procedural_clear(hero);")
+    ),
+    api!(
+        "session",
+        "request_quit",
+        ["request_quit() -> ()"],
+        "Mark the runtime quit flag so the player host can stop the session cleanly after advancing the world.",
+        true,
+        true,
+        "docs/RHAI_API.md#sessions-and-quit",
+        Some("request_quit();")
+    ),
+    api!(
+        "session",
+        "session_list",
+        ["session_list() -> Array"],
+        "List runtime sessions as an array of maps with id, name, kind, presentation and active fields.",
+        true,
+        true,
+        "docs/RHAI_API.md#sessions-and-quit",
+        Some("let sessions = session_list();")
+    ),
+    api!(
+        "session",
+        "session_resolve",
+        ["session_resolve(name: string) -> string"],
+        "Resolve a session display name case-insensitively to its runtime session ID. Fails with runtime.session_missing when no session matches.",
+        true,
+        true,
+        "docs/RHAI_API.md#sessions-and-quit",
+        Some("let menu = session_resolve(\"Menu\");")
+    ),
+    api!(
+        "session",
+        "request_session",
+        ["request_session(id: string) -> ()"],
+        "Request a runtime session transition by session UUID. Rejects nil IDs and busy transitions.",
+        true,
+        true,
+        "docs/RHAI_API.md#sessions-and-quit",
+        Some("request_session(session_resolve(\"Menu\"));")
+    ),
+    api!(
+        "session",
+        "session_status",
+        ["session_status() -> Dynamic"],
+        "Return the current session ID, transition status and transition error as a map.",
+        true,
+        true,
+        "docs/RHAI_API.md#sessions-and-quit",
+        Some("let status = session_status();")
+    ),
 ];
 
 /// Search the registered Rhai API without loading a project or scene.
@@ -843,5 +1146,60 @@ mod tests {
             .find(|entry| entry["name"] == "nav_bake")
             .unwrap();
         assert_eq!(nav_bake["signatures"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn catalog_contains_material_mind_motion_procedural_and_session_apis() {
+        let all = search(None, None, None);
+        for (domain, name) in [
+            ("material", "set_material"),
+            ("material", "get_material"),
+            ("material", "clear_material"),
+            ("material", "set_material_parameter"),
+            ("material", "material_parameters"),
+            ("material", "material_list"),
+            ("material", "set_material_texture"),
+            ("mind", "mind_emit_stimulus"),
+            ("mind", "mind_emit_noise"),
+            ("mind", "mind_force_action"),
+            ("mind", "mind_clear"),
+            ("mind", "mind_state"),
+            ("motion", "motion_play"),
+            ("motion", "motion_tween_entity"),
+            ("motion", "motion_tween_ui"),
+            ("motion", "motion_stop"),
+            ("procedural", "procedural_bind"),
+            ("procedural", "procedural_reach"),
+            ("procedural", "procedural_look_at"),
+            ("procedural", "procedural_grip"),
+            ("procedural", "procedural_release"),
+            ("procedural", "procedural_avoid"),
+            ("procedural", "procedural_clear"),
+            ("session", "request_quit"),
+            ("session", "session_list"),
+            ("session", "session_resolve"),
+            ("session", "request_session"),
+            ("session", "session_status"),
+        ] {
+            let entry = all["functions"]
+                .as_array()
+                .expect("catalog functions array")
+                .iter()
+                .find(|entry| entry["name"] == name && entry["domain"] == domain)
+                .unwrap_or_else(|| panic!("missing {domain}.{name}"));
+            assert_eq!(entry["host_availability"]["play"], true);
+            assert_eq!(entry["host_availability"]["script.run"], true);
+            assert!(entry["docs_path"]
+                .as_str()
+                .expect("docs path")
+                .starts_with("docs/RHAI_API.md#"));
+        }
+        let stimulus = all["functions"]
+            .as_array()
+            .expect("catalog functions array")
+            .iter()
+            .find(|entry| entry["name"] == "mind_emit_stimulus")
+            .unwrap();
+        assert_eq!(stimulus["signatures"].as_array().unwrap().len(), 2);
     }
 }

@@ -162,6 +162,18 @@ second renderer or a PBR material system.
   pass, and CPU local lights still use a scalar luminance approximation while
   the shader uses RGB.
 
+## Billboard system v1 (2026-12-18)
+
+Data-driven billboards (`SceneNode.billboard` / `.rafbillboard` assets) reuse the
+Material v2 path. `BillboardAsset::to_material` maps texture, tint, alpha mode,
+alpha cutoff, double-sided and `camera` / `camera_yaw` facing into one material
+row; one shared XY unit quad (`primitives::billboard_quad`) is sized and
+oriented per job around the authored node origin with the asset pivot. Unlit
+billboards use the existing unlit material pipeline, transparent billboards use
+the existing ordered queue, and selection outlines use the cached overlay
+edges. Billboards are excluded from shadow caster passes and are not merged
+into shared primitive batches. See [BILLBOARD_SYSTEM.md](BILLBOARD_SYSTEM.md).
+
 ### Terrain rendering v1
 
 - `BasicMesh` carries an optional per-vertex RGBA stream. When present, the

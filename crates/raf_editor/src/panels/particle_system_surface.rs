@@ -204,20 +204,37 @@ fn context_header(
             ui.pending_save_confirm,
         ));
     if let Some(entity) = preview_entity {
-        actions = actions
+        // Keep the caption and the entity name together at their natural
+        // width. A filling label inside the wrapping toolbar squeezed the
+        // caption into a clipped two-line column beside the Save button.
+        actions = actions.with_child(
+            UiNode::new(
+                "particle_editor.preview-entity",
+                UiNodeKind::Panel,
+            )
+            .with_layout(UiLayout {
+                flow: UiFlow::Row,
+                align_items: UiAlign::Center,
+                gap: 4.0,
+                ..UiLayout::fit_content()
+            })
             .with_child(
                 label(
                     palette,
                     "particle_editor.preview-entity-label",
                     "particle_editor.preview_entity",
                 )
-                .with_layout(UiLayout::fixed(0.0, 22.0).with_width_mode(UiSizeMode::Fill)),
+                .with_layout(UiLayout::fit_content()),
             )
-            .with_child(value_label(
-                palette,
-                "particle_editor.preview-entity-name",
-                entity.to_string(),
-            ));
+            .with_child(
+                value_label(
+                    palette,
+                    "particle_editor.preview-entity-name",
+                    entity.to_string(),
+                )
+                .with_layout(UiLayout::fit_content()),
+            ),
+        );
     } else {
         actions = actions.with_child(header_action(
             palette,

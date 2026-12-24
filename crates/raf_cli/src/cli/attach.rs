@@ -1,8 +1,15 @@
 //! Attached-editor commands and editor bridge calls.
 
 use crate::attached::AttachedClient;
-use crate::cli::args::{named_command_request, observation_command_request, Options, OutputFormat};
+use crate::cli::args::{
+    named_command_request, observation_command_request, parse_collab_context, Options,
+    OutputFormat,
+};
 use crate::cli::commands::run_command_request;
+use crate::cli::live::{
+    execute_agent_cli, execute_batch_cli, execute_capture_cli, execute_collab_cli,
+    execute_journal_cli, execute_lease_cli, execute_runtime_cli, run_validate_cli, run_watch_cli,
+};
 use crate::cli::output::print_response;
 use crate::cli::CliResult;
 use crate::discovery;
@@ -10,6 +17,14 @@ use raf_core::{CommandEndpoint, CommandSource, EngineCommandRequest, EngineComma
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// Top-level live commands accept the same flags as their attach counterparts.
+/// Prefixing the parsed positionals keeps one dispatch path.
+pub(super) fn run_live_cli_top_level(options: &Options, format: OutputFormat) -> CliResult<()> {
+    let mut prefixed = options.clone();
+    prefixed.positionals.insert(0, "attach".to_string());
+    run_attached_cli(&prefixed, format)
+}
 
 pub(super) fn execute_task_cli<H: CommandEndpoint>(
     engine: &mut H,
@@ -54,6 +69,30 @@ pub(super) fn execute_task_cli<H: CommandEndpoint>(
 }
 
 pub(super) fn run_attached_cli(options: &Options, format: OutputFormat) -> CliResult<()> {
+    let action = options
+        .positionals
+        .get(1)
+        .map(String::as_str)
+        .unwrap_or("");
+    let live_action = matches!(
+        action,
+        "agent"
+            | "lease"
+            | "journal"
+            | "collab"
+            | "watch"
+            | "batch"
+            | "validate"
+            | "capture"
+            | "runtime"
+    );
+    let wrap_live_error = |error: String| {
+        if live_action {
+            format!("{action} requires a live attached editor: {error}")
+        } else {
+            error
+        }
+    };
     let explicit_path = options.path("project").or_else(|| {
         options.positionals.get(1).and_then(|value| {
             // A bare positional is only a project path when it exists on
@@ -81,15 +120,29 @@ pub(super) fn run_attached_cli(options: &Options, format: OutputFormat) -> CliRe
                     | "checkpoint"
                     | "session"
                     | "workspace"
+                    | "agent"
+                    | "lease"
+                    | "journal"
+                    | "collab"
+                    | "watch"
+                    | "batch"
+                    | "validate"
+                    | "capture"
+                    | "runtime"
             );
             (path.exists() && !known_action).then_some(path)
         })
     });
+    let collab_context = parse_collab_context(options)?;
     let project_path = match explicit_path {
         Some(path) => path,
-        None => discovery::pick_single_live(None)?.project_path,
+        None => discovery::pick_single_live(None)
+            .map_err(|error| wrap_live_error(error))?
+            .project_path,
     };
-    let mut client = AttachedClient::connect(&project_path, "raf-cli")?;
+    let mut client = AttachedClient::connect(&project_path, "raf-cli")
+        .map_err(|error| wrap_live_error(error))?;
+    client.set_collab_context(collab_context);
     let response = match options.positionals.get(1).map(String::as_str) {
         Some("command") => run_command_request(&mut client, options)?,
         Some("status") | Some("engine.status") => client.execute(EngineCommandRequest::new(
@@ -163,6 +216,15 @@ pub(super) fn run_attached_cli(options: &Options, format: OutputFormat) -> CliRe
             json!({}),
             CommandSource::Cli,
         )),
+        Some("agent") => execute_agent_cli(&mut client, options)?,
+        Some("lease") => execute_lease_cli(&mut client, options)?,
+        Some("journal") => execute_journal_cli(&mut client, options)?,
+        Some("collab") => execute_collab_cli(&mut client, options)?,
+        Some("watch") => return run_watch_cli(&mut client, options),
+        Some("batch") => execute_batch_cli(&mut client, options)?,
+        Some("validate") => return run_validate_cli(&mut client, options, format),
+        Some("capture") => execute_capture_cli(&mut client, options)?,
+        Some("runtime") => execute_runtime_cli(&mut client, options)?,
         Some("viewport") => match options.positionals.get(2).map(String::as_str) {
             Some("capture") | None => {
                 client.execute(observation_command_request(options, "viewport.capture", json!({}))?)

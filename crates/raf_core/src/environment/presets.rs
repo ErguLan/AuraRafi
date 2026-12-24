@@ -66,15 +66,24 @@ mod tests {
 
     #[test]
     fn bundled_presets_are_valid_and_data_driven() {
+        let file: PresetFile = serde_json::from_str(include_str!("presets.json")).unwrap();
+        for template in &file.presets {
+            EnvironmentSettings::default()
+                .patched(&template.patch)
+                .unwrap_or_else(|error| panic!("{}: {error}", template.id));
+        }
+        assert_eq!(file.presets.len(), environment_presets().len());
         let presets = environment_presets();
         assert!(
             presets.len() >= 4,
             "expected Studio, Overcast, Sunset and Night"
         );
+        let mut ids = std::collections::BTreeSet::new();
         for preset in presets {
             assert!(!preset.id.is_empty());
             assert!(!preset.name_key.is_empty());
             assert!(!preset.patch.is_empty());
+            assert!(ids.insert(preset.id.as_str()), "duplicate preset {}", preset.id);
             preset.settings.validate().unwrap();
             assert_ne!(
                 preset.settings.render_fingerprint(),
@@ -82,6 +91,17 @@ mod tests {
                 "{} must produce a distinct look",
                 preset.id
             );
+        }
+        for id in ["smoke_bomb", "dense_fog"] {
+            let preset = presets
+                .iter()
+                .find(|preset| preset.id == id)
+                .unwrap_or_else(|| panic!("missing preset {id}"));
+            assert!(preset.settings.volumetric_fog, "{id} must enable fog");
+            assert!(preset.settings.bloom > 0.0, "{id} must enable bloom");
+            assert!(preset.settings.sky.cloud_cover > 0.0, "{id} must animate clouds");
+            assert!(preset.settings.filmic, "{id} must enable color grading");
+            assert_eq!(preset.settings.mode, crate::environment::EnvironmentMode::Scene);
         }
     }
 

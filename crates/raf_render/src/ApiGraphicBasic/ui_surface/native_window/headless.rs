@@ -37,7 +37,9 @@ impl NativeUiWindowHost {
         // and still reject the capture target, so retry the other compiled
         // executors before failing the whole headless run.
         let mut failures = Vec::new();
+        let request = NativeRequest::from_environment().map_err(|e| e.to_string())?;
         for api in [NativeApi::Dx12, NativeApi::Vulkan, NativeApi::Metal] {
+            if matches!(request, NativeRequest::Exact(chosen) if api != chosen) { continue; }
             if !api.supports(Output::Capture) {
                 continue;
             }
@@ -67,6 +69,7 @@ impl NativeUiWindowHost {
                 device,
                 api,
                 extent: size,
+                configured_extent: size,
                 headless: true,
                 host_config,
                 presentation: super::super::presentation_lifecycle::PresentationRecovery::default(),

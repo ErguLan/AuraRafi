@@ -1,5 +1,8 @@
 pub mod recorder;
 
+#[cfg(any(all(feature="vulkan", not(target_arch="wasm32")), all(feature="dx12", windows)))]
+mod resolve;
+
 #[cfg(any(
     all(feature = "vulkan", not(target_arch = "wasm32")),
     all(feature = "dx12", windows),

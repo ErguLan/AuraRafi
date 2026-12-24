@@ -85,6 +85,7 @@ impl NativeGameWorkbench {
             hierarchy_active_tab: "hierarchy".to_string(),
             world_system: WorldSystem::Environment,
             project_settings_category: ProjectSettingsCategory::General,
+            starter: None,
             inspector_add_component_open: false,
             inspector_particle_query: String::new(),
             inline_palette: Default::default(),
@@ -265,8 +266,7 @@ impl NativeGameWorkbench {
         };
         environment.prefers_reduced_motion = self.agent_settings.prefers_reduced_motion;
         environment.high_contrast = self.agent_settings.high_contrast;
-        environment.reduce_transparency = self.agent_settings.reduce_transparency
-            || self.agent_settings.render_quality == RenderQuality::Potato;
+        environment.reduce_transparency = self.agent_settings.opaque_chrome();
         environment.font_size = self.agent_settings.font_size.clamp(
             if self.project_type == ProjectType::Electronics {
                 14.0
@@ -301,8 +301,7 @@ impl NativeGameWorkbench {
         };
         environment.prefers_reduced_motion = self.agent_settings.prefers_reduced_motion;
         environment.high_contrast = self.agent_settings.high_contrast;
-        environment.reduce_transparency = self.agent_settings.reduce_transparency
-            || self.agent_settings.render_quality == RenderQuality::Potato;
+        environment.reduce_transparency = self.agent_settings.opaque_chrome();
         environment.font_size = self.agent_settings.font_size.clamp(
             if self.project_type == ProjectType::Electronics {
                 14.0

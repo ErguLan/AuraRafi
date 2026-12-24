@@ -289,6 +289,9 @@ fn apply_inspector_commit(
         });
         return None;
     }
+    if field == "billboard" {
+        return crate::native_billboard_ui::apply_inspector_commit(runtime, scene, target, value);
+    }
     if let Some(slot_label) = field.strip_prefix("material.slot.") {
         let Some(slot) = crate::commands::game::material_texture_slot_from_label(slot_label) else {
             return Some(CommandOutput::error(
@@ -829,6 +832,7 @@ fn apply_console_command(
     } else if parsed.name.starts_with("game.")
         || parsed.name.starts_with("world.")
         || parsed.name.starts_with("particles.")
+        || parsed.name.starts_with("billboard.")
         || parsed.name == "material.create"
         || parsed.name == "scene.visual_diff"
     {
@@ -1086,6 +1090,7 @@ pub(crate) fn apply_workbench_intents(
                 // The native application opens the platform file manager after
                 // the retained workbench releases its input borrow.
             }
+            NativeWorkbenchIntent::ApplyStarter => {}
             NativeWorkbenchIntent::ImportAssetFile => {
                 // The native application opens the platform file picker after
                 // the retained workbench releases its input borrow.
@@ -1464,6 +1469,15 @@ pub(crate) fn apply_workbench_intents(
                     ));
                     continue;
                 }
+                if crate::native_billboard_ui::handle_command(
+                    runtime,
+                    scene,
+                    project,
+                    command.as_str(),
+                    &mut console_outputs,
+                ) {
+                    continue;
+                }
                 if let Some(raw) = command.strip_prefix("inspector.attach-particle:") {
                     let Some((raw_id, asset)) = raw.split_once(':') else {
                         continue;
@@ -1623,6 +1637,7 @@ pub(crate) fn apply_workbench_intents(
                         .unwrap_or_default();
                     if output.changed
                         && (console_name.starts_with("game.")
+                            || console_name.starts_with("billboard.")
                             || console_name == "particles.attach")
                     {
                         runtime.record_scene_change(before, scene);
@@ -2097,6 +2112,18 @@ pub(crate) fn apply_workbench_intents(
                                     }
                                 }
                             });
+                            continue;
+                        }
+                        if key.starts_with("inspector.billboard.") {
+                            crate::native_billboard_ui::handle_toggle(
+                                runtime,
+                                scene,
+                                project,
+                                key,
+                                value,
+                                id,
+                                &mut console_outputs,
+                            );
                             continue;
                         }
                         if key == "inspector.physics.body_owner" {
@@ -2620,6 +2647,33 @@ pub(crate) fn apply_workbench_intents(
                             node.position.y = 0.85;
                         }
                     });
+                } else if let Some(raw) = command.strip_prefix("assets.create-billboard:") {
+                    let (raw_name, texture) = raw
+                        .rsplit_once(':')
+                        .map(|(name, texture)| (name, Some(texture)))
+                        .unwrap_or((raw, None));
+                    let name = sanitize_asset_name(raw_name);
+                    let texture = texture.filter(|value| !value.trim().is_empty());
+                    if let Some(project) = project {
+                        match crate::billboard_assets::create_billboard_asset(
+                            &project.path,
+                            &name,
+                            texture,
+                        ) {
+                            Ok(row) => console_outputs.push(CommandOutput::changed(
+                                raf_core::i18n::t("assets.create_billboard", runtime.ui_language),
+                                vec![row],
+                                serde_json::json!({"ok": true}),
+                            )),
+                            Err(error) => {
+                                tracing::warn!(%error, "native billboard asset creation failed");
+                                console_outputs.push(CommandOutput::error(
+                                    raf_core::i18n::t("assets.create_billboard", runtime.ui_language),
+                                    error,
+                                ));
+                            }
+                        }
+                    }
                 } else if let Some(raw) = command.strip_prefix("assets.create-particle:") {
                     let mut parts = raw.splitn(2, ':');
                     let template = parts.next().unwrap_or("blank");
@@ -2969,6 +3023,11 @@ pub(crate) fn asset_file_row(name: &str) -> String {
 /// Catalog row a particle asset creation would publish.
 pub(crate) fn asset_particle_row(name: &str) -> String {
     format!("particles/{}.rafparticle", sanitize_asset_name(name))
+}
+
+/// Catalog row a billboard asset creation would publish.
+pub(crate) fn asset_billboard_row(name: &str) -> String {
+    format!("billboards/{}.rafbillboard", sanitize_asset_name(name))
 }
 
 /// Catalog row a rename would publish, keeping the file in its current folder.

@@ -229,6 +229,20 @@ pub struct LocalShadowFrame {
     pub content_key: u64,
 }
 
+/// Depth-aware effects share one HDR pass and never require temporal storage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct ScreenLighting {
+    pub ssao: bool,
+    pub screen_gi: bool,
+    pub volumetric_fog: bool,
+}
+
+impl ScreenLighting {
+    pub fn enabled(self) -> bool {
+        self.ssao || self.screen_gi || self.volumetric_fog
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Frame {
     pub view_projection: [[f32; 4]; 4],
@@ -242,6 +256,7 @@ pub struct Frame {
     /// Authored environment, improved technology, toon steps, toon softness.
     /// `Frame::uniforms` packs this verbatim into `RasterUniforms::lighting`.
     pub lighting_style: [f32; 4],
+    pub color_grade: [f32; 2],
     /// Local lights packed in groups of four `vec4`s:
     /// `[position.xyz, range]`, `[color.rgb, intensity]`,
     /// `[direction.xyz, kind]` and
@@ -267,6 +282,9 @@ pub struct Frame {
     /// Inactive frames keep the header count at zero.
     pub local_shadow_records: [[f32; 4]; LOCAL_SHADOW_RECORD_VECS],
     pub scene_filter: bool,
+    pub temporal: bool,
+    pub auto_exposure: bool,
+    pub screen_lighting: ScreenLighting,
     /// Fixed-slot baked lightmaps and probes. An empty payload keeps the
     /// dynamic-only path and binds the executor's documented dummy resources.
     pub baked: Arc<BakedLighting>,
@@ -321,6 +339,12 @@ pub struct RasterUniforms {
 }
 
 impl Frame {
+    /// The two 24-bit words fit losslessly in the existing float uniform.
+    pub fn tonemap_params(&self) -> [f32; 4] {
+        let flags = self.lighting_style[1] + 2. * f32::from(self.scene_filter);
+        [self.environment[3], flags, self.color_grade[0], self.color_grade[1]]
+    }
+
     /// Packs the frame for every executor. `lighting` owns the style flags and
     /// toon controls; `viewport` and `eye` keep only their geometric meaning.
     pub fn uniforms(&self, extent: [u32; 2]) -> RasterUniforms {
@@ -369,6 +393,11 @@ pub struct FrameMetrics {
     /// ran the tonemap pass exactly once.
     pub hdr_output: bool,
     pub tonemap_passes: u32,
+    pub temporal_bytes: u64,
+    pub temporal_denied: bool,
+    pub screen_lighting: ScreenLighting,
+    pub screen_lighting_denied: bool,
+    pub cascade_denied: bool,
     /// Resident radiance/visibility page slots used by this submit.
     pub baked_pages: u32,
     /// Resident probe volume slots used by this submit.
@@ -475,6 +504,10 @@ pub trait Backend {
     fn local_shadow_bytes(&self) -> u64 {
         0
     }
+    fn supports_near_cascade(&self) -> bool { false }
+
+    fn supports_temporal(&self) -> bool { false }
+
     fn supports_scene_filter(&self) -> bool {
         false
     }
@@ -629,6 +662,9 @@ impl<R> Resident<R> {
 }
 
 struct ProductEffects {
+    screen_lighting_denied: bool,
+    temporal_denied: bool,
+    cascade_denied: bool,
     side: u32,
     resident_shadow_bytes: u64,
     unsupported: bool,
@@ -703,7 +739,7 @@ impl<B: Backend> Device<B> {
 
     /// The target must be configured before querying its filter support.
     pub fn supports_scene_filter(&self) -> bool {
-        self.backend.supports_scene_filter()
+        self.plan.as_ref().is_some_and(|plan| plan.hdr) || self.backend.supports_scene_filter()
     }
 
     /// True when the configured plan renders through the linear HDR target.
@@ -995,6 +1031,12 @@ impl<B: Backend> Device<B> {
             if ![256, 512, 1024].contains(&side) || side > self.backend.info().max_texture {
                 return Err(Error::Invalid("invalid shadow map resolution"));
             }
+            if frame.shadow.is_some_and(|s| s.sampling[1] > 1.) {
+                if !self.backend.supports_near_cascade() || side * 2 > self.info().max_texture {
+                    return Err(Error::Unsupported("near shadow cascade"));
+                }
+                effect_bytes += shadow_map_bytes(side);
+            }
             effect_bytes += shadow_map_bytes(side);
         }
         if frame.local_shadows.is_some() {
@@ -1004,7 +1046,16 @@ impl<B: Backend> Device<B> {
             effect_bytes +=
                 crate::device::local_shadow_atlas_bytes(crate::device::LOCAL_SHADOW_ATLAS_SIDE);
         }
-        if frame.scene_filter {
+        if frame.screen_lighting.enabled() && (!plan.hdr || !self.backend.supports_temporal()) {
+            return Err(Error::Unsupported("HDR screen lighting"));
+        }
+        if frame.temporal {
+            if !plan.hdr || !self.backend.supports_temporal() {
+                return Err(Error::Unsupported("temporal HDR resolve"));
+            }
+            effect_bytes += temporal_bytes(plan.extent);
+        }
+        if frame.scene_filter && !plan.hdr {
             if !self.backend.supports_scene_filter() {
                 return Err(Error::Unsupported("scene filter on this executor"));
             }
@@ -1157,18 +1208,26 @@ impl<B: Backend> Device<B> {
         if unsupported || denied {
             frame.shadow = None;
         }
-        let resident_shadow_bytes = if frame.shadow.is_some() {
+        let wants_cascade = frame.shadow.is_some_and(|s| s.sampling[1] > 1.);
+        let cascade_denied = wants_cascade && (!self.backend.supports_near_cascade()
+            || side * 2 > self.info().max_texture || shadow_map_bytes(side)*2 > available);
+        if cascade_denied {
+            if let Some(s) = &mut frame.shadow { s.sampling[1..].fill(0.); }
+        }
+        let resident_shadow_bytes = if wants_cascade && !cascade_denied {
+            shadow_map_bytes(side)*2
+        } else if frame.shadow.is_some() {
             shadow_map_bytes(side)
         } else {
             0
         };
         if frame.scene_filter
             && (!self.supports_scene_filter()
-                || filter_bytes(plan.extent) > available.saturating_sub(resident_shadow_bytes))
+                || (!plan.hdr && filter_bytes(plan.extent) > available.saturating_sub(resident_shadow_bytes)))
         {
             frame.scene_filter = false;
         }
-        let filter_resident = if frame.scene_filter {
+        let filter_resident = if frame.scene_filter && !plan.hdr {
             filter_bytes(plan.extent)
         } else {
             0
@@ -1203,7 +1262,23 @@ impl<B: Backend> Device<B> {
             frame.local_shadows = None;
             frame.local_shadow_records[0] = [0.; 4];
         }
+        // Temporal history is last in priority. Never evict baked lighting,
+        // textures or shadow maps to accommodate this optional pass.
+        let history = temporal_bytes(plan.extent);
+        let occupied = resident_shadow_bytes + filter_resident + frame.baked.resident_bytes()
+            + if frame.local_shadows.is_some() { local_bytes } else { 0 };
+        let temporal_denied = frame.temporal && (!plan.hdr || !self.backend.supports_temporal()
+            || history > (64 << 20) || history > available.saturating_sub(occupied));
+        frame.temporal &= !temporal_denied;
+        let screen_lighting_denied = frame.screen_lighting.enabled()
+            && (!plan.hdr || !self.backend.supports_temporal());
+        if screen_lighting_denied {
+            frame.screen_lighting = ScreenLighting::default();
+        }
         ProductEffects {
+            screen_lighting_denied,
+            temporal_denied,
+            cascade_denied,
             side,
             resident_shadow_bytes,
             unsupported,
@@ -1231,6 +1306,9 @@ impl<B: Backend> Device<B> {
             .ok_or(Error::Invalid("configure an output before drawing"))?;
         let effects = self.apply_product_effects(plan, &mut frame);
         let mut metrics = self.draw(handle, &frame)?;
+        metrics.temporal_denied = effects.temporal_denied;
+        metrics.screen_lighting_denied = effects.screen_lighting_denied;
+        metrics.cascade_denied = effects.cascade_denied;
         metrics.shadow_resolution = if effects.resident_shadow_bytes == 0 {
             0
         } else {
@@ -1278,6 +1356,9 @@ impl<B: Backend> Device<B> {
             .ok_or(Error::Invalid("configure an output before drawing"))?;
         let effects = self.apply_product_effects(plan, &mut frame);
         let mut metrics = self.draw_layers(handles, &frame)?;
+        metrics.temporal_denied = effects.temporal_denied;
+        metrics.screen_lighting_denied = effects.screen_lighting_denied;
+        metrics.cascade_denied = effects.cascade_denied;
         metrics.shadow_resolution = if effects.resident_shadow_bytes == 0 {
             0
         } else {
@@ -1313,6 +1394,11 @@ impl<B: Backend> Device<B> {
         }
         self.backend.capture()
     }
+}
+
+pub(crate) fn temporal_bytes([w,h]: [u32;2]) -> u64 {
+    // One exposure record per history bank, after all RGBM/depth pairs.
+    (u64::from(w) * u64::from(h)).saturating_mul(16).saturating_add(16)
 }
 
 pub(crate) fn filter_bytes([width, height]: [u32; 2]) -> u64 {

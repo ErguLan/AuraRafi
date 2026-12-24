@@ -197,9 +197,7 @@ impl PhysicsJoint {
         if !self.local_anchor.is_finite() || !self.target_anchor.is_finite() {
             return Some("Joint anchors must be finite");
         }
-        if self.local_axis.try_normalize().is_none()
-            || self.target_axis.try_normalize().is_none()
-        {
+        if self.local_axis.try_normalize().is_none() || self.target_axis.try_normalize().is_none() {
             return Some("Joint axes must be non-zero and finite");
         }
         if self
@@ -225,10 +223,7 @@ impl PhysicsJoint {
         }) {
             return Some("Joint motor speed/force is invalid");
         }
-        if self
-            .motor_target
-            .is_some_and(|target| !target.is_finite())
-        {
+        if self.motor_target.is_some_and(|target| !target.is_finite()) {
             return Some("Joint motor target must be finite");
         }
         if !nonnegative(self.rest_length) || self.rest_length > MAX_JOINT_REST_LENGTH {
@@ -444,10 +439,7 @@ impl Default for VehicleConfig {
 
 impl VehicleConfig {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if !self.base_torque.is_finite()
-            || self.base_torque < 0.0
-            || self.base_torque > 1.0e7
-        {
+        if !self.base_torque.is_finite() || self.base_torque < 0.0 || self.base_torque > 1.0e7 {
             return Err("Vehicle base torque is outside the supported range");
         }
         if self.torque_curve.len() > MAX_ENGINE_TORQUE_POINTS {
@@ -469,16 +461,14 @@ impl VehicleConfig {
         }
         if self.gears.is_empty()
             || self.gears.len() > MAX_VEHICLE_GEARS
-            || self.gears.iter().any(|gear| {
-                !gear.is_finite() || *gear <= 0.0 || *gear > 100.0
-            })
+            || self
+                .gears
+                .iter()
+                .any(|gear| !gear.is_finite() || *gear <= 0.0 || *gear > 100.0)
         {
             return Err("Vehicle gear ratios are invalid or exceed the gear budget");
         }
-        if !self.final_drive.is_finite()
-            || self.final_drive <= 0.0
-            || self.final_drive > 100.0
-        {
+        if !self.final_drive.is_finite() || self.final_drive <= 0.0 || self.final_drive > 100.0 {
             return Err("Vehicle final drive must be within 0..100");
         }
         if !self.wheelbase.is_finite() || !(0.0..=100.0).contains(&self.wheelbase) {
@@ -620,10 +610,13 @@ mod tests {
             let encoded = ron::to_string(&joint).unwrap();
             let decoded: PhysicsJoint = ron::from_str(&encoded).unwrap();
             assert_eq!(decoded, joint, "{kind:?}");
-            assert_eq!(kind.uses_extended_solver(), !matches!(
-                kind,
-                JointKind::Fixed | JointKind::Hinge | JointKind::Slider | JointKind::Ball
-            ));
+            assert_eq!(
+                kind.uses_extended_solver(),
+                !matches!(
+                    kind,
+                    JointKind::Fixed | JointKind::Hinge | JointKind::Slider | JointKind::Ball
+                )
+            );
         }
     }
 

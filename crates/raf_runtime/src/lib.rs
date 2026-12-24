@@ -2,6 +2,8 @@
 pub mod animation;
 pub mod input;
 pub mod manifest;
+pub mod mind;
+pub mod motion;
 pub mod navigation;
 pub mod navigation_asset;
 pub mod physics;

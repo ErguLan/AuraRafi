@@ -25,6 +25,7 @@ pub struct InterfaceSurfaceHost {
     undo: Vec<UiDocument>,
     redo: Vec<UiDocument>,
     drag: Option<InterfaceDrag>,
+    proximity_seeded: bool,
     seed_needed: bool,
     text_drafts: UiTextDraftBank,
     cancel_field: Option<String>,
@@ -52,6 +53,7 @@ impl Default for InterfaceSurfaceHost {
             undo: Vec::new(),
             redo: Vec::new(),
             drag: None,
+            proximity_seeded: false,
             seed_needed: true,
             text_drafts: UiTextDraftBank::default(),
             cancel_field: None,
@@ -108,6 +110,7 @@ impl InterfaceSurfaceHost {
             self.workspace.parent_box = None;
             self.force_images = true;
         }
+        self.proximity_seeded = false;
         self.path = Some(path.clone());
         self.modified = modified;
         match if path.exists() {
@@ -135,6 +138,36 @@ impl InterfaceSurfaceHost {
         self.note_changed();
         true
     }
+    pub fn ensure_interaction(&mut self, root:&Path, relative:&Path) -> bool {
+        if self.proximity_seeded || self.editing_asset.is_some() || self.diagnostic.is_some()
+            || !self.session_scope.as_ref().is_some_and(|(r, file)| r == root && file == relative)
+        { return false; }
+        self.proximity_seeded = true;
+        if raf_ui::prompt::suppressed(&self.document) || self.document.find_node(raf_ui::prompt::BODY).is_some() { return false; }
+        // Seed the session baseline without adding an ordinary Delete to undo history.
+        let add = UiEdit::Add {
+            parent: self.document.root.id.clone(),
+            node: raf_ui::prompt::preset(),
+        };
+        if let Err(error) = apply_ui_edits(&mut self.document, &[add]) {
+            self.diagnostic = Some(error);
+            return true;
+        }
+        for snapshot in self.undo.iter_mut().chain(&mut self.redo) {
+            if !raf_ui::prompt::suppressed(snapshot) && snapshot.find_node(raf_ui::prompt::BODY).is_none() {
+                snapshot.root.children.push(raf_ui::prompt::preset());
+            }
+        }
+        self.note_changed();
+        if !self.dirty {
+            if let Err(error) = self.save() {
+                self.dirty = true;
+                self.diagnostic = Some(error);
+            }
+        }
+        true
+    }
+
     pub fn save(&mut self) -> Result<(), String> {
         self.finish_gesture();
         let path = self.path.as_ref().ok_or("ui.project_required")?;
@@ -726,7 +759,13 @@ impl InterfaceSurfaceHost {
                     .filter(|v| v.is_finite())
                     .ok_or("ui.invalid_value")?;
                 let mut layout = node.layout.clone();
-                let mut rect = layout.rect.unwrap_or(UiRect::new(0.0, 0.0, 180.0, 44.0));
+                let mut rect = layout.rect.unwrap_or_else(|| {
+                    if let Some(anchor) = layout.anchored {
+                        UiRect::new(anchor.offset[0], anchor.offset[1], anchor.size[0], anchor.size[1])
+                    } else {
+                        UiRect::new(0.0, 0.0, 180.0, 44.0)
+                    }
+                });
                 match field {
                     "x" => {
                         rect.x = number;

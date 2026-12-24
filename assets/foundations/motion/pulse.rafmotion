@@ -1,0 +1,43 @@
+(
+    format_version: 1,
+    clip: (
+        name: "pulse",
+        duration: 1.0,
+        looping: true,
+        tracks: [
+            (
+                target: Entity(uuid: "7b0e4f6a-2f1c-4f4a-9c3a-5f0d1e2b3c4d"),
+                property: "color",
+                keys: [
+                    (time: 0.0, value: [224.0, 116.0, 24.0, 255.0]),
+                    (time: 0.5, value: [255.0, 214.0, 96.0, 255.0]),
+                    (time: 1.0, value: [224.0, 116.0, 24.0, 255.0]),
+                ],
+                easing: EaseInOut,
+            ),
+            (
+                target: Entity(uuid: "7b0e4f6a-2f1c-4f4a-9c3a-5f0d1e2b3c4d"),
+                property: "position",
+                keys: [
+                    (time: 0.0, value: [0.0, 0.0, 0.0, 0.0]),
+                    (time: 0.5, value: [0.0, 0.12, 0.0, 0.0]),
+                    (time: 1.0, value: [0.0, 0.0, 0.0, 0.0]),
+                ],
+                easing: EaseInOut,
+            ),
+            (
+                target: Ui(instance: "main", node: "pulse"),
+                property: "opacity",
+                keys: [
+                    (time: 0.0, value: [1.0, 0.0, 0.0, 0.0]),
+                    (time: 0.5, value: [0.55, 0.0, 0.0, 0.0]),
+                    (time: 1.0, value: [1.0, 0.0, 0.0, 0.0]),
+                ],
+                easing: EaseInOut,
+            ),
+        ],
+        events: [
+            (time: 0.5, name: "pulse.peak", payload: "pulse"),
+        ],
+    ),
+)

@@ -15,9 +15,8 @@
 //!
 //! ## Scope
 //!
-//! Only static direct light from [`raf_core::scene::SceneLight`] entries with
-//! `baked = true` is accumulated. There is no global illumination, no bounce
-//! and no colour bleeding. The sun and ambient colour are not baked; the sky
+//! Static local lights and emissives can contribute one diffuse bounce to
+//! lightmaps and SH probes. The sun and ambient colour are not baked; the sky
 //! pass records geometric visibility only so time-of-day changes do not
 //! require a rebake.
 
@@ -31,6 +30,8 @@ pub mod atlas;
 pub mod bake;
 pub mod bakeset;
 pub mod bvh;
+mod indirect;
+mod reflection;
 pub mod encode;
 pub mod primitive_mesh;
 pub mod probe;
@@ -186,6 +187,8 @@ pub struct BakeSettings {
     pub rays: u32,
     /// Sky-visibility rays per lightmap texel. `0` stores full visibility.
     pub sky_rays: u32,
+    /// One diffuse bounce, with at most one shadow ray per sample.
+    pub bounce_rays: u32,
     /// RGBM multiplier range. The reference range for this integration is 2.0.
     pub rgbm_range: f32,
     /// Square atlas page dimension.
@@ -203,6 +206,7 @@ impl Default for BakeSettings {
             texels_per_meter: 4.0,
             rays: 64,
             sky_rays: 32,
+            bounce_rays: 0,
             rgbm_range: 2.0,
             atlas_page_size: 1024,
             seam_dilation: TEXEL_PADDING,
@@ -221,6 +225,9 @@ impl BakeSettings {
         }
         if self.rays > 4096 {
             return Err("rays must be within 0..=4096.".to_string());
+        }
+        if self.bounce_rays > 128 {
+            return Err("bounce_rays must be within 0..=128.".into());
         }
         if self.sky_rays > 4096 {
             return Err("sky_rays must be within 0..=4096.".to_string());
@@ -317,6 +324,10 @@ pub struct BakeProgress {
     pub total: u64,
 }
 
+/// A worker-local accelerator. Implementations must preserve input order.
+pub type VisibilityQuery = dyn FnMut(&[[f32; 8]]) -> Result<Vec<u8>, BakeError>;
+pub type VisibilityFactory = fn(&scene_soup::SceneSoup) -> Result<Box<VisibilityQuery>, BakeError>;
+
 pub type ProgressSink = dyn Fn(BakeProgress) + Send + Sync;
 
 /// Cancellation flag and optional progress callback shared by every bake stage.
@@ -324,6 +335,7 @@ pub type ProgressSink = dyn Fn(BakeProgress) + Send + Sync;
 pub struct BakeControl {
     cancel: Arc<AtomicBool>,
     progress: Option<Arc<ProgressSink>>,
+    visibility: Option<VisibilityFactory>,
 }
 
 impl fmt::Debug for BakeControl {
@@ -344,7 +356,13 @@ impl BakeControl {
         Self {
             cancel: flag,
             progress: None,
+            visibility: None,
         }
+    }
+
+    pub fn with_visibility(mut self, factory: VisibilityFactory) -> Self {
+        self.visibility = Some(factory);
+        self
     }
 
     pub fn with_progress<F>(mut self, sink: F) -> Self

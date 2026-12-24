@@ -157,16 +157,8 @@ fn triangle_indices_use_counter_clockwise_winding_from_above() {
 #[test]
 fn flat_field_has_up_normals_and_zero_slope() {
     let sample = quantize_height_m(10.0, 0.0, 100.0);
-    let field = HeightField::new(
-        0.0,
-        0.0,
-        4,
-        1.0,
-        0.0,
-        100.0,
-        vec![sample; 16],
-    )
-    .expect("flat field");
+    let field =
+        HeightField::new(0.0, 0.0, 4, 1.0, 0.0, 100.0, vec![sample; 16]).expect("flat field");
     let normal = field.normal_at(2, 2).expect("normal");
     assert!((normal[1] - 1.0).abs() < 1e-5);
     assert!(field.slope_degrees_at(2, 2).unwrap().abs() < 1e-5);
@@ -188,14 +180,8 @@ fn quantization_roundtrips_within_one_step() {
             "height {height} decoded to {decoded}"
         );
     }
-    assert_eq!(
-        quantize_height_m(base - scale, base, scale),
-        u16::MIN
-    );
-    assert_eq!(
-        quantize_height_m(base + scale, base, scale),
-        u16::MAX
-    );
+    assert_eq!(quantize_height_m(base - scale, base, scale), u16::MIN);
+    assert_eq!(quantize_height_m(base + scale, base, scale), u16::MAX);
 }
 
 #[test]
@@ -289,7 +275,10 @@ fn layer_rules_blend_and_quantize() {
     assert!((high[1] - 0.5).abs() < 1e-5);
 
     let quantized = quantize_layer_weights(&high);
-    assert_eq!(quantized.iter().map(|value| *value as u32).sum::<u32>(), 255);
+    assert_eq!(
+        quantized.iter().map(|value| *value as u32).sum::<u32>(),
+        255
+    );
     let decoded = decode_layer_weights(&quantized);
     assert!((decoded.iter().sum::<f32>() - 1.0).abs() < 1e-5);
 }
@@ -389,12 +378,7 @@ fn road_component_roundtrips_and_defaults_are_serializable() {
 #[test]
 fn curved_road_samples_are_finite_and_ordered() {
     let spline = RoadSpline {
-        points: vec![
-            [0.0, 0.0],
-            [30.0, 10.0],
-            [60.0, -15.0],
-            [90.0, 5.0],
-        ],
+        points: vec![[0.0, 0.0], [30.0, 10.0], [60.0, -15.0], [90.0, 5.0]],
         ..RoadSpline::default()
     };
     let path = spline.bake().expect("curved road");
@@ -417,7 +401,6 @@ fn chunk_point_hash_is_stable() {
     assert_ne!(first, chunk_point_hash(9, ChunkCoord::new(-4, 7), 2));
 }
 
-
 #[test]
 fn region_bounds_shapes_and_point_selection_are_stable() {
     let bounds = TerrainRegionBounds::new(0.0, 0.0, 64.0, 64.0);
@@ -435,9 +418,11 @@ fn region_bounds_shapes_and_point_selection_are_stable() {
         5.0
     ));
 
-    let mut left = TerrainRegionRecord::new("left", TerrainRegionBounds::new(0.0, 0.0, 32.0, 64.0), 1);
+    let mut left =
+        TerrainRegionRecord::new("left", TerrainRegionBounds::new(0.0, 0.0, 32.0, 64.0), 1);
     left.uuid = Uuid::from_u128(1);
-    let mut right = TerrainRegionRecord::new("right", TerrainRegionBounds::new(32.0, 0.0, 64.0, 64.0), 2);
+    let mut right =
+        TerrainRegionRecord::new("right", TerrainRegionBounds::new(32.0, 0.0, 64.0, 64.0), 2);
     right.uuid = Uuid::from_u128(2);
     validate_region_layout(&[left.clone(), right.clone()], 64.0).expect("touching regions");
     assert_eq!(region_at(&[left, right], 40.0, 10.0).unwrap().name, "right");
@@ -557,4 +542,3 @@ fn radial_deform_uses_shared_surface_identity() {
     assert_eq!(deform.weight_at(20.0, 0.0), 0.0);
     assert!((deform.solve_height(3.0, 0.0, 0.0) - 5.0).abs() < 1.0e-6);
 }
-

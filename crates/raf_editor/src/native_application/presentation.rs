@@ -454,9 +454,11 @@ impl NativeEditorApplication {
                         ]
                         .into_iter()
                         .any(|button| self.input.snapshot().button_pressed(button));
-                    let palette_press = self.input.snapshot().pointer_position.is_some_and(
-                        |point| workbench.inline_palette_contains_pointer(point),
-                    );
+                    let palette_press = self
+                        .input
+                        .snapshot()
+                        .pointer_position
+                        .is_some_and(|point| workbench.inline_palette_pointer_inside(point));
                     if viewport_press && !workbench.has_interactive_hover() && !palette_press {
                         workbench.clear_input_focus(runtime.input_router_mut());
                     }
@@ -519,6 +521,8 @@ impl NativeEditorApplication {
                             ) => {
                                 self.attached_host
                                     .set_enabled(settings.allow_external_agents);
+                                self.attached_host
+                                    .set_agent_cursors_enabled(settings.show_agent_cursors);
                                 self.settings_state = settings;
                                 persist_agent_settings = true;
                             }
@@ -528,6 +532,13 @@ impl NativeEditorApplication {
                                         %error,
                                         "could not restart the attached editor endpoint"
                                     );
+                                }
+                            }
+                            crate::native_workbench::NativeWorkbenchIntent::ApplyStarter => {
+                                if let Some(project) = self.project.as_ref() {
+                                    if let Some(proximity) = workbench.apply_starter(runtime, &mut self.scene, project) {
+                                        self.pending_project_setting = Some(("project-settings.proximity".into(), proximity));
+                                    }
                                 }
                             }
                             crate::native_workbench::NativeWorkbenchIntent::ImportAssetFile => {
@@ -845,6 +856,18 @@ impl NativeEditorApplication {
                             self.input.snapshot(),
                             &mut domain_intents,
                         );
+                        domain_intents.retain(|intent| {
+                            if matches!(
+                                intent,
+                                crate::native_workbench::NativeWorkbenchIntent::Command(command)
+                                if command == crate::application_menu::command::PROJECT_SAVE
+                            ) {
+                                project_save_requested = true;
+                                false
+                            } else {
+                                true
+                            }
+                        });
                         let (console_outputs, saved_document) = apply_workbench_intents(
                             runtime,
                             &mut self.scene,
@@ -1069,9 +1092,10 @@ impl NativeEditorApplication {
                 // that merely crosses the overlay keeps receiving its events.
                 let inline_palette_holds_pointer =
                     self.workbench.as_ref().is_some_and(|workbench| {
-                        self.input.snapshot().pointer_position.is_some_and(|point| {
-                            workbench.inline_palette_contains_pointer(point)
-                        })
+                        self.input
+                            .snapshot()
+                            .pointer_position
+                            .is_some_and(|point| workbench.inline_palette_pointer_inside(point))
                     });
                 let viewport_owns_pointer = [
                     raf_core::PointerButton::Primary,
@@ -1089,13 +1113,13 @@ impl NativeEditorApplication {
                         )
                     )
                 });
-                let viewport_update =
-                    if terrain_pointer_consumed || (inline_palette_holds_pointer && !viewport_owns_pointer)
-                    {
-                        crate::panels::viewport_controller::NativeViewportUpdate::default()
-                    } else {
-                        runtime.update_game_input(self.input.snapshot(), &mut self.scene)
-                    };
+                let viewport_update = if terrain_pointer_consumed
+                    || (inline_palette_holds_pointer && !viewport_owns_pointer)
+                {
+                    crate::panels::viewport_controller::NativeViewportUpdate::default()
+                } else {
+                    runtime.update_game_input(self.input.snapshot(), &mut self.scene)
+                };
                 if let Some(key) = runtime.game_viewport_mut().placement_notice.take() {
                     if let Some(workbench) = self.workbench.as_mut() {
                         workbench.authoring_status(key);
@@ -1213,6 +1237,10 @@ impl NativeEditorApplication {
             if let Some(canvas) = runtime.render_game_canvas(&self.scene, preview) {
                 let mut layer =
                     studio.compositor_layer(self.input.scale_factor() as f32, target_size);
+                layer.raster_scale = self
+                    .settings_state
+                    .rafui_quality
+                    .raster_scale(layer.raster_scale);
                 let rendered = host.render_editor_layers(
                     compositor,
                     Some(canvas),
@@ -1244,7 +1272,13 @@ impl NativeEditorApplication {
                 };
                 let presented_at = self.started_at.elapsed().as_secs_f64();
                 let total_cpu_ms = redraw_started_at.elapsed().as_secs_f32() * 1000.0;
-                runtime.finish_composed_frame(presented_at, frame_cpu_ms, frame_gpu_ms, total_cpu_ms, composed);
+                runtime.finish_composed_frame(
+                    presented_at,
+                    frame_cpu_ms,
+                    frame_gpu_ms,
+                    total_cpu_ms,
+                    composed,
+                );
                 self.input.begin_frame();
                 if let Some(window) = self.window.as_ref() {
                     window.request_redraw();
@@ -1278,9 +1312,7 @@ impl NativeEditorApplication {
             None
         } else if project_open && runtime.project_type() == ProjectType::Game {
             if let Some(workbench) = self.workbench.as_ref() {
-                runtime.set_particle_preview_override(
-                    workbench.particle_preview_snapshot(),
-                );
+                runtime.set_particle_preview_override(workbench.particle_preview_snapshot());
             }
             let preview = self.workbench.as_ref().and_then(|workbench| {
                 workbench.animation_preview_scene(&self.scene, &runtime.game_viewport().selected)
@@ -1335,6 +1367,10 @@ impl NativeEditorApplication {
                 self.settings_state.language,
             );
             let mut layer = loading.compositor_layer(self.input.scale_factor() as f32, target_size);
+            layer.raster_scale = self
+                .settings_state
+                .rafui_quality
+                .raster_scale(layer.raster_scale);
             let rendered = host.render_editor_layers(
                 compositor,
                 None,
@@ -1392,6 +1428,12 @@ impl NativeEditorApplication {
                             .compositor_layer(self.input.scale_factor() as f32, target_size),
                     );
                 }
+            }
+            for layer in &mut layers {
+                layer.raster_scale = self
+                    .settings_state
+                    .rafui_quality
+                    .raster_scale(layer.raster_scale);
             }
             let rendered =
                 host.render_editor_layers(compositor, preview_layer, &mut layers, |key| {
@@ -1488,6 +1530,12 @@ impl NativeEditorApplication {
                     );
                 }
             }
+            for layer in &mut layers {
+                layer.raster_scale = self
+                    .settings_state
+                    .rafui_quality
+                    .raster_scale(layer.raster_scale);
+            }
             let rendered =
                 host.render_editor_layers(compositor, canvas_layer, &mut layers, |key| {
                     studio_model
@@ -1535,6 +1583,12 @@ impl NativeEditorApplication {
                         surface.compositor_layer(self.input.scale_factor() as f32, target_size),
                     );
                 }
+            }
+            for layer in &mut layers {
+                layer.raster_scale = self
+                    .settings_state
+                    .rafui_quality
+                    .raster_scale(layer.raster_scale);
             }
             let rendered =
                 host.render_editor_layers(compositor, canvas_layer, &mut layers, |key| {
@@ -1592,7 +1646,13 @@ impl NativeEditorApplication {
         };
         let presented_at = self.started_at.elapsed().as_secs_f64();
         let total_cpu_ms = redraw_started_at.elapsed().as_secs_f32() * 1000.0;
-        runtime.finish_composed_frame(presented_at, frame_cpu_ms, frame_gpu_ms, total_cpu_ms, composed);
+        runtime.finish_composed_frame(
+            presented_at,
+            frame_cpu_ms,
+            frame_gpu_ms,
+            total_cpu_ms,
+            composed,
+        );
         if queue_hierarchy_refresh {
             // The workbench was synchronized before viewport input so
             // retained UI keeps ownership of the pointer first. Low, Medium

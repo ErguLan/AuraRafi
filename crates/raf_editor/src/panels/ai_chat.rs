@@ -285,12 +285,15 @@ impl AgentPanel {
                         | AiProvider::OpenAI
                         | AiProvider::OpenCode
                         | AiProvider::OpenCodeGo
+                        | AiProvider::CommandCode
                 )
             {
                 // OpenCode services keep their dedicated catalog endpoints; the
                 // generic gateways fetch from the configured base URL.
                 let base_url = match provider.provider {
-                    AiProvider::OpenRouter | AiProvider::OpenAI => provider.base_url.clone(),
+                    AiProvider::OpenRouter | AiProvider::OpenAI | AiProvider::CommandCode => {
+                        provider.base_url.clone()
+                    }
                     _ => String::new(),
                 };
                 raf_ai::provider_catalog::ensure_requested(
@@ -317,7 +320,8 @@ impl AgentPanel {
             AiProvider::OpenRouter
             | AiProvider::OpenAI
             | AiProvider::OpenCode
-            | AiProvider::OpenCodeGo => {
+            | AiProvider::OpenCodeGo
+            | AiProvider::CommandCode => {
                 let view = self
                     .effective_provider(settings)
                     .map(|p| {
@@ -607,12 +611,13 @@ impl AgentPanel {
                     AiProvider::OpenRouter
                     | AiProvider::OpenAI
                     | AiProvider::OpenCode
-                    | AiProvider::OpenCodeGo => {
+                    | AiProvider::OpenCodeGo
+                    | AiProvider::CommandCode => {
                         if let Some(provider) = self.effective_provider(settings) {
                             let base_url = match provider.provider {
-                                AiProvider::OpenRouter | AiProvider::OpenAI => {
-                                    provider.base_url.clone()
-                                }
+                                AiProvider::OpenRouter
+                                | AiProvider::OpenAI
+                                | AiProvider::CommandCode => provider.base_url.clone(),
                                 _ => String::new(),
                             };
                             raf_ai::provider_catalog::refresh(
@@ -1403,6 +1408,16 @@ impl AgentPanel {
         }
     }
 
+    /// Bind the provider session to the loaded conversation so services that
+    /// require one session id per conversation keep a stable value across
+    /// runtime rebuilds.
+    fn bind_conversation_session(&mut self) {
+        let Some(id) = self.loaded_conversation.clone() else {
+            return;
+        };
+        self.runtime.client.set_session_id(&id);
+    }
+
     fn ensure_runtime_config(&mut self, settings: &EngineSettings) {
         // A settings change applies to the next turn, never interrupts work.
         if self.runtime.status.blocks_input() {
@@ -1473,6 +1488,7 @@ impl AgentPanel {
             16 * 1024,
         );
         self.runtime.set_system_prompt(self.system_prompt.clone());
+        self.bind_conversation_session();
         self.runtime_key = Some(key);
         self.visual_revision = self.visual_revision.wrapping_add(1);
     }
@@ -1484,6 +1500,7 @@ impl AgentPanel {
         let default_title = t("app.agent_new_chat_default", self.language);
         let index = self.history.start_session(&default_title);
         self.loaded_conversation = Some(self.history.sessions[index].id.clone());
+        self.bind_conversation_session();
         self.runtime.set_system_prompt(self.system_prompt.clone());
         self.input_text.clear();
         self.last_saved_message_count = 0;
@@ -1557,6 +1574,7 @@ impl AgentPanel {
             self.save_error = run.save_error;
             self.saving = run.saving;
             self.loaded_conversation = Some(id);
+            self.bind_conversation_session();
             self.visual_revision = self.visual_revision.wrapping_add(1);
             return;
         }
@@ -1583,6 +1601,7 @@ impl AgentPanel {
         self.last_saved_message_count = self.runtime.messages.len();
         self.visual_revision = self.visual_revision.wrapping_add(1);
         self.loaded_conversation = Some(id);
+        self.bind_conversation_session();
         self.opening = true;
         self.context_requested = false;
         self.runtime_key = None;

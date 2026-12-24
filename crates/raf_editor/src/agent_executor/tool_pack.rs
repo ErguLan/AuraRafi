@@ -993,7 +993,8 @@ impl AgentToolExecutor<'_> {
         if matches!(command.name.as_str(), "game.add" | "game.update") {
             normalize_scene_arguments(&mut params)?;
         }
-        self.execute_gateway(call_id, &command.name, params, kind, mode)
+        let routed_name = agent_routed_command_name(&command.name);
+        self.execute_gateway(call_id, routed_name, params, kind, mode)
     }
 
     pub(super) fn execute_capabilities_search(
@@ -1059,8 +1060,9 @@ impl AgentToolExecutor<'_> {
             if command.domain != "shared" && Some(command.domain.as_str()) != domain {
                 continue;
             }
+            let routed_name = agent_routed_command_name(&command.name);
             let enabled = self.routes.iter().find_map(|(tool, route)| {
-                (route.command_name.as_deref() == Some(command.name.as_str())).then_some(tool)
+                (route.command_name.as_deref() == Some(routed_name)).then_some(tool)
             });
             let kind = catalog_tool_kind(command);
             items.push(serde_json::json!({
@@ -1405,6 +1407,146 @@ fn add_build_contract_tools(
         AgentToolKind::Mutation,
         None,
     );
+    pack.push_native(
+        "billboard_create",
+        "Create a data-driven .rafbillboard asset under assets/billboards from a project texture or the bundled starter texture. Validates size, pivot, tint, alpha and facing; never overwrites unless overwrite=true. Then call billboard_add to place it in the scene.",
+        object_schema(
+            Map::from_iter([
+                ("name".to_string(), string_schema("Billboard asset display name.")),
+                ("texture".to_string(), string_schema("Project-relative image under assets; omit to copy the starter texture.")),
+                ("facing".to_string(), enum_schema("Camera-facing mode.", &["camera", "camera_yaw"])),
+                ("width".to_string(), number_schema("Card width in metres.", 0.001, 1000.0)),
+                ("height".to_string(), number_schema("Card height in metres.", 0.001, 1000.0)),
+                ("pivot".to_string(), serde_json::json!({"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2,"description":"Normalized anchor [u, v]; [0.5, 0] is bottom-center."})),
+                ("tint".to_string(), serde_json::json!({"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4,"description":"Linear RGBA tint in 0..1."})),
+                ("alpha_mode".to_string(), enum_schema("Alpha handling.", &["opaque", "mask", "blend"])),
+                ("alpha_cutoff".to_string(), number_schema("Mask discard threshold.", 0.0, 1.0)),
+                ("double_sided".to_string(), boolean_schema("Disable back-face culling.")),
+                ("lit".to_string(), boolean_schema("Apply scene lighting; false keeps the texture unlit.")),
+                ("path".to_string(), string_schema("Optional project-relative .rafbillboard destination.")),
+                ("overwrite".to_string(), boolean_schema("Replace an existing document.")),
+            ]),
+            &["name"],
+        ),
+        AgentToolKind::Mutation,
+        Some("billboard.create"),
+    );
+    pack.push_native(
+        "billboard_update",
+        "Update an existing .rafbillboard document with a complete definition or field patches. Requires expected_revision and confirmation outside preview; dry_run previews without writing.",
+        object_schema(
+            Map::from_iter([
+                ("asset".to_string(), string_schema("Project-relative .rafbillboard path.")),
+                ("definition".to_string(), serde_json::json!({"type":"object","description":"Complete BillboardAsset JSON."})),
+                ("texture".to_string(), string_schema("Replacement project-relative texture.")),
+                ("facing".to_string(), enum_schema("Camera-facing mode.", &["camera", "camera_yaw"])),
+                ("width".to_string(), number_schema("Card width in metres.", 0.001, 1000.0)),
+                ("height".to_string(), number_schema("Card height in metres.", 0.001, 1000.0)),
+                ("pivot".to_string(), serde_json::json!({"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2})),
+                ("tint".to_string(), serde_json::json!({"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4})),
+                ("alpha_mode".to_string(), enum_schema("Alpha handling.", &["opaque", "mask", "blend"])),
+                ("alpha_cutoff".to_string(), number_schema("Mask discard threshold.", 0.0, 1.0)),
+                ("double_sided".to_string(), boolean_schema("Disable back-face culling.")),
+                ("lit".to_string(), boolean_schema("Apply scene lighting.")),
+            ]),
+            &["asset"],
+        ),
+        AgentToolKind::Mutation,
+        Some("billboard.update"),
+    );
+    pack.push_native(
+        "billboard_add",
+        "Create a scene entity from an existing project .rafbillboard asset. Call billboard_create first when the asset does not exist yet; the instance stores a resolved snapshot plus optional visibility and tint overrides.",
+        object_schema(
+            Map::from_iter([
+                ("asset".to_string(), string_schema("Project-relative .rafbillboard path, for example billboards/shop_sign.rafbillboard.")),
+                ("name".to_string(), string_schema("Optional entity name.")),
+                ("parent".to_string(), string_schema("Optional parent id, UUID, name or path.")),
+                ("position".to_string(), serde_json::json!({"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3})),
+                ("color_tint".to_string(), serde_json::json!({"type":"array","items":{"type":"integer","minimum":0,"maximum":255},"minItems":4,"maxItems":4})),
+                ("visible".to_string(), boolean_schema("Instance visibility; defaults to true.")),
+            ]),
+            &["asset"],
+        ),
+        AgentToolKind::Mutation,
+        Some("billboard.attach"),
+    );
+
+    pack.push_native(
+        "billboard_detach",
+        "Remove the billboard component from an existing entity without deleting the entity or its shared asset.",
+        object_schema(
+            Map::from_iter([("target".to_string(), string_schema("Entity id, UUID, name, path or selected."))]),
+            &["target"],
+        ),
+        AgentToolKind::Mutation,
+        Some("billboard.detach"),
+    );
+    pack.push_native(
+        "material_create_block",
+        "Create a primitive block entity (cube by default) with an existing project .rafmat material. Supports transform, position, rotation, scale and optional name; returns root ids, uuid and material.",
+        object_schema(
+            Map::from_iter([
+                (
+                    "material".to_string(),
+                    string_schema("Project-relative .rafmat path under assets, for example materials/steel.rafmat."),
+                ),
+                (
+                    "reference".to_string(),
+                    string_schema("Optional alias for material."),
+                ),
+                (
+                    "primitive".to_string(),
+                    enum_schema(
+                        "Primitive to create.",
+                        &["cube", "plane", "sphere", "capsule", "cylinder"],
+                    ),
+                ),
+                ("name".to_string(), string_schema("Optional entity name.")),
+                (
+                    "transform".to_string(),
+                    serde_json::json!({
+                        "type": "object",
+                        "description": "Local transform with optional position, rotation/rotation_deg and scale arrays.",
+                        "properties": {
+                            "position": {"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},
+                            "rotation": {"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},
+                            "rotation_deg": {"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},
+                            "scale": {"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}
+                        }
+                    }),
+                ),
+                (
+                    "position".to_string(),
+                    serde_json::json!({"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}),
+                ),
+                (
+                    "rotation".to_string(),
+                    serde_json::json!({"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}),
+                ),
+                (
+                    "rotation_deg".to_string(),
+                    serde_json::json!({"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}),
+                ),
+                (
+                    "scale".to_string(),
+                    serde_json::json!({"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}),
+                ),
+            ]),
+            &["material"],
+        ),
+        AgentToolKind::Mutation,
+        Some("game.material.create_block"),
+    );
+}
+
+/// Agent command routing name for catalog commands whose canonical authoring
+/// name does not begin with "game."; the game executor accepts both aliases.
+fn agent_routed_command_name(name: &str) -> &str {
+    match name {
+        "material.create_block" | "block.create" => "game.material.create_block",
+        other => other,
+    }
 }
 
 fn add_agent_question_tool(pack: &mut AgentToolPack) {

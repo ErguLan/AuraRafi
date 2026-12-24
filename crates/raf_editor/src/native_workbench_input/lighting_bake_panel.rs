@@ -35,6 +35,7 @@ impl NativeGameWorkbench {
                             .control_u32("lighting.bake.page_size")
                             .unwrap_or(self.lighting_bake_panel.page_size()),
                         dry_run: self.lighting_bake_panel.dry_run(),
+                        hardware_rays: self.lighting_bake_panel.hardware_rays,
                         overwrite: self.lighting_bake_panel.overwrite(),
                     },
                 ));
@@ -60,6 +61,11 @@ impl NativeGameWorkbench {
 
     pub(super) fn handle_lighting_bake_panel_toggle(&mut self, key: &str, value: bool) -> bool {
         match key {
+            "lighting.bake.hardware-rays" => {
+                self.lighting_bake_panel.hardware_rays = value;
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                true
+            }
             "lighting.bake.dry-run" => {
                 if self.lighting_bake_panel.set_dry_run(value) {
                     self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);

@@ -1,7 +1,8 @@
 //! Staged asset placement. Preparation/preview are isolated; commit is one history edit.
 use glam::{Mat4, Vec3};
 use raf_core::scene::{
-    geometry::subtree_geometry_bounds, prefab::ScenePrefab, LinkedAssembly, SceneGraph, SceneNodeId,
+    geometry::subtree_geometry_bounds, prefab::ScenePrefab, BillboardComponent, LinkedAssembly,
+    SceneGraph, SceneNodeId,
 };
 use raf_render::api_graphic_basic::command_list::GraphicCommand;
 use raf_render::{
@@ -236,6 +237,37 @@ impl AssetPlacement {
                         reference.import_scale = metadata.import_scale;
                     }
                     node.mesh_asset = Some(reference);
+                    node.source_asset = Some(normalized);
+                }
+                root
+            }
+            AssetClass::Billboard => {
+                if Path::new(path)
+                    .components()
+                    .any(|c| !matches!(c, Component::Normal(_)))
+                {
+                    return Err("assets.invalid_path".into());
+                }
+                let normalized = raf_assets::asset_paths::normalize_reference(path)
+                    .map_err(|_| "assets.invalid_path")?;
+                if !raf_assets::billboard_asset::is_billboard_document_reference(&normalized) {
+                    return Err("assets.invalid_path".into());
+                }
+                let document =
+                    raf_assets::billboard_asset::load_billboard_document(project, &normalized)
+                        .map_err(|_| "assets.invalid_billboard")?;
+                let name = Path::new(&normalized)
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .map(|stem| stem.replace('_', " "))
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| "Billboard".to_string());
+                let root = temporary.add_root(&name);
+                if let Some(node) = temporary.get_mut(root) {
+                    node.billboard = Some(BillboardComponent::resolved(
+                        normalized.clone(),
+                        document.asset,
+                    ));
                     node.source_asset = Some(normalized);
                 }
                 root

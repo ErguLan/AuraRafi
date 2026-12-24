@@ -191,7 +191,7 @@ impl NativeGameWorkbench {
         self.activate_interface_authoring();
     }
     pub(super) fn interface_overlay_visible(&self) -> bool {
-        !self.interface.document.root.children.is_empty()
+        self.interface.document.root.children.iter().any(|n| n.id != raf_ui::prompt::BODY)
             && self.interface.document.mounts.first().is_none_or(|mount| {
                 matches!(
                     mount.kind,

@@ -2,6 +2,40 @@
 
 This document outlines the development roadmap for AuraRafi.
 
+## Command Code provider (2026-12-20)
+
+- [x] `AiProvider::CommandCode` in `raf_core` with the OpenAI-compatible base
+  URL `https://api.commandcode.ai/provider/v1`, its own provider card in
+  Settings > AI Providers, enable toggle, model picker, live catalog at
+  `<base>/models` and API key handling.
+- [x] Provider session header `CommandCode-Session-Id` bound to the saved
+  conversation id, because the provider API rejects a request without a
+  conversation session.
+- [x] Live catalog filtered by the provider `supported_endpoints` metadata: only
+  models served by the chat-completions route are offered, since Command Code
+  answers every other route with an error.
+- [x] EN/ES localization for the provider name and provider parity between the
+  Settings cards, the model picker and the Agent surfaces.
+
+## Billboard system v1 (2026-12-18)
+
+- [x] Data-driven `.rafbillboard` assets in `raf_assets` with validated
+  `BillboardAsset` payloads, content hash, atomic RON/JSON IO and catalog class.
+- [x] `SceneNode.billboard` snapshots plus instance visibility/tint overrides;
+  renderer mapping through Material v2, shared billboard quad, `camera` and
+  `camera_yaw` facing, asset pivot/size, lit/unlit, alpha queues, CPU recovery,
+  selection outline and picking bounds.
+- [x] Assets panel Billboards filter, Create Billboard popover, thumbnail
+  previews, catalog usage counts and staged `authoring.asset` placement.
+- [x] Inspector component section with real asset controls, shared-document
+  propagation across instances, Add Component billboard list and JSON editor.
+- [x] Shared `billboard.create/update/attach/detach` commands with preview,
+  confirmation and revision gating; catalog, Rhai/Agent/CLI/MCP exposure.
+- [x] EN/ES localization and `docs/BILLBOARD_SYSTEM.md` contract.
+- [ ] Billboard follow-ups (deferred, not simulated in v1): orientation flip,
+  atlas/flipbook animation, per-billboard sorting layer/order, depth-test/write
+  toggles, billboard shadow casting and real visual/performance capture evidence.
+
 ## TEMP — Pendientes técnicos post-0.12 (diferidos, no ejecutar en 0.12)
 
 Estos puntos se retoman **después** del cierre 0.12, en este orden. No forman
@@ -594,7 +628,7 @@ The 0.9.0 target establishes the editor IDE as the native "home" for the AI agen
 - [x] Synaptic workspace foundation: standard tool keys and definitions registered via `ToolRegistry` (`crates/raf_ai/src/tool_registry.rs`) mapping directly to command execution.
 
 ### Integration & Agentic Control (done)
-- [x] LLM provider connection (OpenRouter, OpenAI, GenAI, Claude, Puerto via OpenAI-compatible `/chat/completions`)
+- [x] LLM provider connection (OpenRouter, OpenAI, OpenCode Console, OpenCode Go and Command Code via OpenAI-compatible `/chat/completions`; GenAI, Claude and Puerto remain legacy values)
 - [x] Tool-calling execution pipeline: `AgentToolExecutor` routes tool calls to command handlers (`game`, `electronics`, `script`, `workspace`)
 - [x] Non-blocking runtime: HTTP requests run on a background thread, UI stays responsive via `poll()` state machine
 - [x] Tool name sanitization: dots and invalid characters in command names are sanitized for provider compatibility (e.g., `project.info` -> `project_info`)

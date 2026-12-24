@@ -1,4 +1,3 @@
-
 use super::audit::navigation_text;
 use super::scene::scene_item;
 use super::*;
@@ -345,7 +344,10 @@ fn scene_verification_reports_missing_ignored_pair_entities() {
 
     assert!(!result.is_success());
     assert_eq!(result.data["ignored_pairs"][0]["exists"], false);
-    assert_eq!(result.data["ignored_pairs"][0]["a_uuid"], first_uuid.to_string());
+    assert_eq!(
+        result.data["ignored_pairs"][0]["a_uuid"],
+        first_uuid.to_string()
+    );
     assert!(result.data["ignored_pairs"][0]["b_uuid"].is_null());
     assert!(result.data["failures"]
         .as_array()

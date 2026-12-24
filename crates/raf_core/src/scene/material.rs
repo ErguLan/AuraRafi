@@ -6,6 +6,8 @@
 //! through the normal asset ingress. Channel-packed metallic/roughness data is
 //! optional; scalar `metallic`/`roughness` factors are always sufficient.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// Maximum number of texture slots a single material may reference.
@@ -19,6 +21,8 @@ pub const MAX_MATERIAL_TEXTURE_PATH_BYTES: usize = 512;
 pub const MAX_MATERIAL_NAME_BYTES: usize = 128;
 /// Maximum byte length of an opaque content hash.
 pub const MAX_MATERIAL_CONTENT_HASH_BYTES: usize = 128;
+/// Minimum UV tiling multiplier per axis.
+pub const MIN_MATERIAL_TILING: f32 = 0.01;
 /// Maximum UV tiling multiplier per axis.
 pub const MAX_MATERIAL_TILING: f32 = 128.0;
 /// Maximum absolute normal-map scale. Negative values flip the green channel
@@ -28,6 +32,152 @@ pub const MAX_MATERIAL_NORMAL_SCALE: f32 = 100.0;
 pub const MAX_MATERIAL_HIGHLIGHT_INTENSITY: f32 = 8.0;
 /// Maximum highlight pulse speed in cycles per second.
 pub const MAX_MATERIAL_HIGHLIGHT_PULSE_SPEED: f32 = 16.0;
+
+/// Inspectable scalar parameter of a [`MaterialAsset`].
+///
+/// Inspector controls, script bridges and documentation read this schema so
+/// ranges and defaults stay centralized. Boolean toggles are exposed as
+/// `0`/`1` values in `min..=max`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MaterialParameterSpec {
+    /// Stable lower_snake_case parameter name.
+    pub name: &'static str,
+    /// Inclusive minimum accepted value.
+    pub min: f32,
+    /// Inclusive maximum accepted value.
+    pub max: f32,
+    /// Default value matching [`MaterialAsset::default`].
+    pub default: f32,
+}
+
+static PARAMETER_SPECS: [MaterialParameterSpec; 21] = [
+    MaterialParameterSpec {
+        name: "albedo_r",
+        min: 0.0,
+        max: 1.0,
+        default: 0.8,
+    },
+    MaterialParameterSpec {
+        name: "albedo_g",
+        min: 0.0,
+        max: 1.0,
+        default: 0.8,
+    },
+    MaterialParameterSpec {
+        name: "albedo_b",
+        min: 0.0,
+        max: 1.0,
+        default: 0.8,
+    },
+    MaterialParameterSpec {
+        name: "albedo_a",
+        min: 0.0,
+        max: 1.0,
+        default: 1.0,
+    },
+    MaterialParameterSpec {
+        name: "metallic",
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+    },
+    MaterialParameterSpec {
+        name: "roughness",
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+    },
+    MaterialParameterSpec {
+        name: "normal_scale",
+        min: -MAX_MATERIAL_NORMAL_SCALE,
+        max: MAX_MATERIAL_NORMAL_SCALE,
+        default: 1.0,
+    },
+    MaterialParameterSpec {
+        name: "emissive_r",
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+    },
+    MaterialParameterSpec {
+        name: "emissive_g",
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+    },
+    MaterialParameterSpec {
+        name: "emissive_b",
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+    },
+    MaterialParameterSpec {
+        name: "occlusion_strength",
+        min: 0.0,
+        max: 1.0,
+        default: 1.0,
+    },
+    MaterialParameterSpec {
+        name: "alpha_cutoff",
+        min: 0.0,
+        max: 1.0,
+        default: 0.5,
+    },
+    MaterialParameterSpec {
+        name: "double_sided",
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+    },
+    MaterialParameterSpec {
+        name: "texture_tiling_u",
+        min: MIN_MATERIAL_TILING,
+        max: MAX_MATERIAL_TILING,
+        default: 1.0,
+    },
+    MaterialParameterSpec {
+        name: "texture_tiling_v",
+        min: MIN_MATERIAL_TILING,
+        max: MAX_MATERIAL_TILING,
+        default: 1.0,
+    },
+    MaterialParameterSpec {
+        name: "highlight_enabled",
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+    },
+    MaterialParameterSpec {
+        name: "highlight_color_r",
+        min: 0.0,
+        max: 1.0,
+        default: 1.0,
+    },
+    MaterialParameterSpec {
+        name: "highlight_color_g",
+        min: 0.0,
+        max: 1.0,
+        default: 1.0,
+    },
+    MaterialParameterSpec {
+        name: "highlight_color_b",
+        min: 0.0,
+        max: 1.0,
+        default: 1.0,
+    },
+    MaterialParameterSpec {
+        name: "highlight_intensity",
+        min: 0.0,
+        max: MAX_MATERIAL_HIGHLIGHT_INTENSITY,
+        default: 1.0,
+    },
+    MaterialParameterSpec {
+        name: "highlight_pulse_speed",
+        min: 0.0,
+        max: MAX_MATERIAL_HIGHLIGHT_PULSE_SPEED,
+        default: 1.0,
+    },
+];
 
 /// How a material handles alpha.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -164,7 +314,11 @@ impl Default for HighlightSettings {
 impl HighlightSettings {
     /// Validate finite/range values following the material asset rules.
     pub fn validate(&self) -> Result<(), String> {
-        if self.color.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)) {
+        if self
+            .color
+            .iter()
+            .any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
+        {
             return Err("Material highlight color must be finite and within 0..1.".to_string());
         }
         if !self.intensity.is_finite()
@@ -332,13 +486,11 @@ impl MaterialAsset {
         if !self.alpha_cutoff.is_finite() || !(0.0..=1.0).contains(&self.alpha_cutoff) {
             return Err("Material alpha cutoff must be finite and within 0..1.".to_string());
         }
-        if self
-            .texture_tiling
-            .iter()
-            .any(|value| !value.is_finite() || *value <= 0.0 || *value > MAX_MATERIAL_TILING)
-        {
+        if self.texture_tiling.iter().any(|value| {
+            !value.is_finite() || *value < MIN_MATERIAL_TILING || *value > MAX_MATERIAL_TILING
+        }) {
             return Err(format!(
-                "Material texture tiling must be finite and within 0..{MAX_MATERIAL_TILING}."
+                "Material texture tiling must be finite and within {MIN_MATERIAL_TILING}..{MAX_MATERIAL_TILING}."
             ));
         }
 
@@ -363,6 +515,194 @@ impl MaterialAsset {
                     "Material content hash must be 1..={MAX_MATERIAL_CONTENT_HASH_BYTES} printable ASCII bytes."
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// Scalar parameter schema for Inspector controls, scripting and docs.
+    pub fn parameter_specs() -> &'static [MaterialParameterSpec] {
+        &PARAMETER_SPECS
+    }
+
+    /// Read one scalar parameter by its stable name.
+    ///
+    /// Boolean parameters are returned as `0.0` or `1.0`. Unknown names return
+    /// `None` instead of guessing a field.
+    pub fn parameter(&self, name: &str) -> Option<f32> {
+        Some(match name {
+            "albedo_r" => self.albedo[0],
+            "albedo_g" => self.albedo[1],
+            "albedo_b" => self.albedo[2],
+            "albedo_a" => self.albedo[3],
+            "metallic" => self.metallic,
+            "roughness" => self.roughness,
+            "normal_scale" => self.normal_scale,
+            "emissive_r" => self.emissive[0],
+            "emissive_g" => self.emissive[1],
+            "emissive_b" => self.emissive[2],
+            "occlusion_strength" => self.occlusion_strength,
+            "alpha_cutoff" => self.alpha_cutoff,
+            "double_sided" => {
+                if self.double_sided {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            "texture_tiling_u" => self.texture_tiling[0],
+            "texture_tiling_v" => self.texture_tiling[1],
+            "highlight_enabled" => {
+                if self.highlight.enabled {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            "highlight_color_r" => self.highlight.color[0],
+            "highlight_color_g" => self.highlight.color[1],
+            "highlight_color_b" => self.highlight.color[2],
+            "highlight_intensity" => self.highlight.intensity,
+            "highlight_pulse_speed" => self.highlight.pulse_speed,
+            _ => return None,
+        })
+    }
+
+    /// Set one scalar parameter after validating a copy of the whole asset.
+    ///
+    /// The asset is never partially mutated: unknown names, non-finite
+    /// numbers, out-of-range values and non-binary toggle values leave `self`
+    /// untouched. Boolean parameters accept exactly `0.0` or `1.0`.
+    pub fn set_parameter(&mut self, name: &str, value: f32) -> Result<(), String> {
+        let mut candidate = self.clone();
+        candidate.write_validated_parameter(name, value)?;
+        candidate.validate()?;
+        *self = candidate;
+        Ok(())
+    }
+
+    /// Apply a batch of scalar parameters atomically.
+    ///
+    /// Every entry is validated against the same schema as [`Self::set_parameter`]
+    /// and the resulting asset is validated once before assignment. Any error
+    /// leaves `self` untouched. The `BTreeMap` order is deterministic.
+    pub fn apply_parameters_map(
+        &mut self,
+        parameters: &BTreeMap<String, f32>,
+    ) -> Result<(), String> {
+        let mut candidate = self.clone();
+        for (name, value) in parameters {
+            candidate.write_validated_parameter(name, *value)?;
+        }
+        candidate.validate()?;
+        *self = candidate;
+        Ok(())
+    }
+
+    fn write_validated_parameter(&mut self, name: &str, value: f32) -> Result<(), String> {
+        let Some(spec) = PARAMETER_SPECS.iter().find(|spec| spec.name == name) else {
+            return Err(format!("Unknown material parameter '{name}'."));
+        };
+        if !value.is_finite() {
+            return Err(format!("Material parameter '{name}' must be finite."));
+        }
+        if value < spec.min || value > spec.max {
+            return Err(format!(
+                "Material parameter '{name}' must be within {}..{}.",
+                spec.min, spec.max
+            ));
+        }
+        if matches!(name, "double_sided" | "highlight_enabled") && value != 0.0 && value != 1.0 {
+            return Err(format!("Material parameter '{name}' must be 0 or 1."));
+        }
+        let assigned = match name {
+            "albedo_r" => {
+                self.albedo[0] = value;
+                true
+            }
+            "albedo_g" => {
+                self.albedo[1] = value;
+                true
+            }
+            "albedo_b" => {
+                self.albedo[2] = value;
+                true
+            }
+            "albedo_a" => {
+                self.albedo[3] = value;
+                true
+            }
+            "metallic" => {
+                self.metallic = value;
+                true
+            }
+            "roughness" => {
+                self.roughness = value;
+                true
+            }
+            "normal_scale" => {
+                self.normal_scale = value;
+                true
+            }
+            "emissive_r" => {
+                self.emissive[0] = value;
+                true
+            }
+            "emissive_g" => {
+                self.emissive[1] = value;
+                true
+            }
+            "emissive_b" => {
+                self.emissive[2] = value;
+                true
+            }
+            "occlusion_strength" => {
+                self.occlusion_strength = value;
+                true
+            }
+            "alpha_cutoff" => {
+                self.alpha_cutoff = value;
+                true
+            }
+            "double_sided" => {
+                self.double_sided = value != 0.0;
+                true
+            }
+            "texture_tiling_u" => {
+                self.texture_tiling[0] = value;
+                true
+            }
+            "texture_tiling_v" => {
+                self.texture_tiling[1] = value;
+                true
+            }
+            "highlight_enabled" => {
+                self.highlight.enabled = value != 0.0;
+                true
+            }
+            "highlight_color_r" => {
+                self.highlight.color[0] = value;
+                true
+            }
+            "highlight_color_g" => {
+                self.highlight.color[1] = value;
+                true
+            }
+            "highlight_color_b" => {
+                self.highlight.color[2] = value;
+                true
+            }
+            "highlight_intensity" => {
+                self.highlight.intensity = value;
+                true
+            }
+            "highlight_pulse_speed" => {
+                self.highlight.pulse_speed = value;
+                true
+            }
+            _ => false,
+        };
+        if !assigned {
+            return Err(format!("Unknown material parameter '{name}'."));
         }
         Ok(())
     }
@@ -486,3 +826,197 @@ fn validate_project_relative(reference: &str, label: &str) -> Result<(), String>
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod parameter_tests {
+    use super::*;
+
+    const EXPECTED_PARAMETERS: [&str; 21] = [
+        "albedo_r",
+        "albedo_g",
+        "albedo_b",
+        "albedo_a",
+        "metallic",
+        "roughness",
+        "normal_scale",
+        "emissive_r",
+        "emissive_g",
+        "emissive_b",
+        "occlusion_strength",
+        "alpha_cutoff",
+        "double_sided",
+        "texture_tiling_u",
+        "texture_tiling_v",
+        "highlight_enabled",
+        "highlight_color_r",
+        "highlight_color_g",
+        "highlight_color_b",
+        "highlight_intensity",
+        "highlight_pulse_speed",
+    ];
+
+    fn is_toggle(name: &str) -> bool {
+        matches!(name, "double_sided" | "highlight_enabled")
+    }
+
+    fn sample_value(spec: &MaterialParameterSpec) -> f32 {
+        if is_toggle(spec.name) {
+            if spec.default == 0.0 {
+                1.0
+            } else {
+                0.0
+            }
+        } else {
+            (spec.min + spec.max) * 0.5
+        }
+    }
+
+    #[test]
+    fn parameter_specs_cover_the_documented_names_and_defaults() {
+        let specs = MaterialAsset::parameter_specs();
+        assert_eq!(specs.len(), EXPECTED_PARAMETERS.len());
+        let material = MaterialAsset::default();
+        for (spec, expected) in specs.iter().zip(EXPECTED_PARAMETERS) {
+            assert_eq!(spec.name, expected);
+            assert!(spec.min.is_finite());
+            assert!(spec.max.is_finite());
+            assert!(spec.default.is_finite());
+            assert!(spec.min <= spec.default);
+            assert!(spec.default <= spec.max);
+            assert_eq!(
+                material.parameter(spec.name),
+                Some(spec.default),
+                "{} default must match MaterialAsset::default",
+                spec.name
+            );
+            assert!(
+                material.validate().is_ok(),
+                "default material must validate"
+            );
+        }
+        assert_eq!(material.parameter("unknown"), None);
+    }
+
+    #[test]
+    fn every_parameter_roundtrips_through_set_and_parameter() {
+        let mut material = MaterialAsset::default();
+        let specs = MaterialAsset::parameter_specs();
+        for spec in specs {
+            let target = sample_value(spec);
+            material
+                .set_parameter(spec.name, target)
+                .unwrap_or_else(|error| panic!("{} failed: {error}", spec.name));
+            assert_eq!(
+                material.parameter(spec.name),
+                Some(target),
+                "{} readback",
+                spec.name
+            );
+            material
+                .validate()
+                .unwrap_or_else(|error| panic!("{} invalidated asset: {error}", spec.name));
+        }
+    }
+
+    #[test]
+    fn parameter_name_coverage_matches_the_spec_schema() {
+        let specs = MaterialAsset::parameter_specs();
+        let material = MaterialAsset::default();
+        for name in EXPECTED_PARAMETERS {
+            assert!(
+                specs.iter().any(|spec| spec.name == name),
+                "{name} must have a parameter spec"
+            );
+            assert!(
+                material.parameter(name).is_some(),
+                "{name} must be readable"
+            );
+        }
+    }
+
+    #[test]
+    fn set_parameter_rejects_unknown_non_finite_and_out_of_range_values() {
+        let original = MaterialAsset::default();
+        let invalid_cases: [(&str, f32); 14] = [
+            ("unknown", 1.0),
+            ("roughness", f32::NAN),
+            ("metallic", f32::INFINITY),
+            ("albedo_r", f32::NEG_INFINITY),
+            ("albedo_r", 1.5),
+            ("albedo_a", -0.1),
+            ("normal_scale", MAX_MATERIAL_NORMAL_SCALE + 1.0),
+            ("texture_tiling_u", 0.0),
+            ("texture_tiling_v", MAX_MATERIAL_TILING + 1.0),
+            (
+                "highlight_intensity",
+                MAX_MATERIAL_HIGHLIGHT_INTENSITY + 1.0,
+            ),
+            (
+                "highlight_pulse_speed",
+                MAX_MATERIAL_HIGHLIGHT_PULSE_SPEED + 1.0,
+            ),
+            ("double_sided", 0.5),
+            ("double_sided", 2.0),
+            ("highlight_enabled", -1.0),
+        ];
+        for (name, value) in invalid_cases {
+            let mut material = original.clone();
+            assert!(
+                material.set_parameter(name, value).is_err(),
+                "{name}={value} must be rejected"
+            );
+            assert_eq!(material, original, "{name}={value} must not mutate");
+        }
+    }
+
+    #[test]
+    fn boolean_toggles_accept_only_zero_or_one() {
+        let mut material = MaterialAsset::default();
+        material.set_parameter("double_sided", 1.0).unwrap();
+        assert!(material.double_sided);
+        assert_eq!(material.parameter("double_sided"), Some(1.0));
+        material.set_parameter("double_sided", 0.0).unwrap();
+        assert!(!material.double_sided);
+        assert_eq!(material.parameter("double_sided"), Some(0.0));
+
+        material.set_parameter("highlight_enabled", 1.0).unwrap();
+        assert!(material.highlight.enabled);
+        material.set_parameter("highlight_enabled", 0.0).unwrap();
+        assert!(!material.highlight.enabled);
+    }
+
+    #[test]
+    fn set_parameter_validates_the_whole_asset_on_a_copy() {
+        let mut material = MaterialAsset::default();
+        material.base_color_texture = Some("../escape.png".to_string());
+        let before = material.clone();
+        assert!(material.set_parameter("roughness", 0.25).is_err());
+        assert_eq!(material, before);
+    }
+
+    #[test]
+    fn apply_parameters_map_is_atomic_and_deterministic() {
+        let mut material = MaterialAsset::default();
+        let parameters = BTreeMap::from([
+            ("double_sided".to_string(), 1.0),
+            ("highlight_color_b".to_string(), 0.3),
+            ("highlight_enabled".to_string(), 1.0),
+            ("metallic".to_string(), 1.0),
+            ("roughness".to_string(), 0.25),
+        ]);
+        material.apply_parameters_map(&parameters).unwrap();
+        assert_eq!(material.metallic, 1.0);
+        assert_eq!(material.roughness, 0.25);
+        assert!(material.double_sided);
+        assert!(material.highlight.enabled);
+        assert_eq!(material.highlight.color, [1.0, 1.0, 0.3]);
+
+        let before = material.clone();
+        let invalid = BTreeMap::from([
+            ("metallic".to_string(), 0.5),
+            ("roughness".to_string(), 4.0),
+        ]);
+        assert!(material.apply_parameters_map(&invalid).is_err());
+        assert_eq!(material, before);
+    }
+}

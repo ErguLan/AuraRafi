@@ -20,7 +20,9 @@ mod tests;
 pub use editor::{
     AgentTransitionStyle, Language, ScriptExecutionMode, ScriptLanguage, ScriptLanguageFlags, Theme,
 };
-pub use graphics::{RenderExecutionPolicy, RenderPreset, RenderQuality, ViewportRenderMode};
+pub use graphics::{
+    RafUiQuality, RenderExecutionPolicy, RenderPreset, RenderQuality, ViewportRenderMode,
+};
 pub use runtime::TargetPlatform;
 
 /// Persisted compatibility bounds for the retired manual Agent page control.
@@ -156,6 +158,8 @@ pub struct EngineSettings {
     /// Replaces translucent editor chrome with opaque semantic surfaces.
     #[serde(default)]
     pub reduce_transparency: bool,
+    #[serde(default)]
+    pub rafui_quality: RafUiQuality,
     pub font_size: f32,
     pub ui_scale: f32,
     /// When true, the editor detects the system DPI at startup and applies
@@ -369,6 +373,12 @@ pub struct EngineSettings {
     /// Allows local CLI and MCP clients to attach to this editor.
     #[serde(default = "default_true")]
     pub allow_external_agents: bool,
+
+    /// Shows the standalone-process agent cursor overlay over the editor
+    /// client area while at least two agents are active. Old settings files
+    /// default to enabled; the overlay also honors .aura_rafi/agent_cursors.json.
+    #[serde(default = "default_true")]
+    pub show_agent_cursors: bool,
 
     /// Retained compatibility preference from the former manual page control.
     /// Native Agent rendering is now automatic and scroll-driven.

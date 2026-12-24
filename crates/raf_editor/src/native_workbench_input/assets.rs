@@ -1,7 +1,8 @@
 use super::*;
 
 use crate::native_editor_commands::{
-    asset_duplicate_row, asset_file_row, asset_particle_row, asset_rename_row, asset_script_row,
+    asset_billboard_row, asset_duplicate_row, asset_file_row, asset_particle_row,
+    asset_rename_row, asset_script_row,
 };
 use crate::panels::assets_surface::{
     asset_file_name, is_builtin_asset_row, AssetFilter, AssetSort, AssetViewMode,
@@ -92,6 +93,12 @@ impl NativeGameWorkbench {
                 self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                 return true;
             }
+            "assets.create-billboard" => {
+                self.assets_surface.close_menus();
+                self.assets_surface.billboard_menu_open = true;
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                return true;
+            }
             "assets.create-material" => {
                 self.assets_surface.close_menus();
                 self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
@@ -122,6 +129,11 @@ impl NativeGameWorkbench {
             }
             "assets.particle.cancel" => {
                 self.assets_surface.particle_menu_open = false;
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                return true;
+            }
+            "assets.billboard.cancel" => {
+                self.assets_surface.billboard_menu_open = false;
                 self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                 return true;
             }
@@ -195,6 +207,7 @@ impl NativeGameWorkbench {
                 "scripts" => AssetFilter::Scripts,
                 "interfaces" => AssetFilter::Interfaces,
                 "animations" => AssetFilter::Animations,
+                "billboards" => AssetFilter::Billboards,
                 _ => AssetFilter::All,
             };
             self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
@@ -536,6 +549,36 @@ impl NativeGameWorkbench {
             );
             intents.push(NativeWorkbenchIntent::Command(format!(
                 "assets.create-particle:{template}:{asset_name}"
+            )));
+            self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+            return true;
+        }
+        if name == "assets.billboard.create" {
+            self.assets_surface.billboard_menu_open = false;
+            let asset_name = self.assets_surface.billboard_name.trim().to_string();
+            let texture = self
+                .assets_surface
+                .selected_asset
+                .as_deref()
+                .filter(|row| {
+                    let lower = row.to_ascii_lowercase();
+                    lower.ends_with(".png")
+                        || lower.ends_with(".jpg")
+                        || lower.ends_with(".jpeg")
+                        || lower.ends_with(".bmp")
+                        || lower.ends_with(".tga")
+                        || lower.ends_with(".webp")
+                })
+                .unwrap_or_default()
+                .to_string();
+            self.begin_assets_operation(
+                asset_billboard_row(&asset_name),
+                true,
+                "app.assets_status_billboard_created",
+                "app.assets_status_billboard_create_failed",
+            );
+            intents.push(NativeWorkbenchIntent::Command(format!(
+                "assets.create-billboard:{asset_name}:{texture}"
             )));
             self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
             return true;

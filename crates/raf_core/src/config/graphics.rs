@@ -99,3 +99,31 @@ impl Default for RenderPreset {
         Self::Potato
     }
 }
+
+/// Editor text atlas policy. Logical sizes, authored game HUD and world
+/// resolution are independent of the selected raster density.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RafUiQuality {
+    Efficient,
+    #[default]
+    Balanced,
+    Precision,
+}
+
+impl RafUiQuality {
+    pub fn raster_scale(self, dpi: f32) -> f32 {
+        let physical = dpi.clamp(1.0, 4.0);
+        match self {
+            Self::Precision => physical.max((physical * 1.5).min(2.0)),
+            Self::Balanced | Self::Efficient => physical,
+        }
+    }
+}
+
+impl super::EngineSettings {
+    pub fn opaque_chrome(&self) -> bool {
+        self.reduce_transparency
+            || self.rafui_quality == RafUiQuality::Efficient
+            || self.render_quality == RenderQuality::Potato
+    }
+}

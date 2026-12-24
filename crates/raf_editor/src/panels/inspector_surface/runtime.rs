@@ -1023,6 +1023,26 @@ pub(super) fn material_section(
     resolution: Option<&MaterialSectionResolution>,
     open_dropdown: Option<InspectorDropdown>,
 ) -> UiNode {
+    material_section_with_project(
+        palette,
+        id,
+        node,
+        project_assets,
+        resolution,
+        open_dropdown,
+        None,
+    )
+}
+
+pub(super) fn material_section_with_project(
+    palette: StudioUiPalette,
+    id: SceneNodeId,
+    node: &raf_core::scene::SceneNode,
+    project_assets: &[String],
+    resolution: Option<&MaterialSectionResolution>,
+    open_dropdown: Option<InspectorDropdown>,
+    project_root: Option<&std::path::Path>,
+) -> UiNode {
     let node_id = id.0;
     let document = node
         .material
@@ -1100,6 +1120,110 @@ pub(super) fn material_section(
                     format!("inspector.material.detach-document:{node_id}"),
                 )),
         );
+
+    if let Some(project_root) = project_root {
+        let (entries, _) = raf_assets::material_catalog::list_material_documents(project_root);
+        let tokens = palette.tokens();
+        let current_document = resolved_document.or(document).map(|reference| {
+            raf_assets::material_document::normalize_material_document_reference(reference)
+                .unwrap_or_else(|_| reference.to_string())
+        });
+        let mut library = UiNode::new("inspector.material.library", UiNodeKind::Panel)
+            .with_layout(UiLayout {
+                flow: UiFlow::Column,
+                gap: 3.0,
+                ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+            })
+            .with_child(section_label(palette, "app.materials"));
+        if entries.is_empty() {
+            library = library.with_child(
+                UiNode::new("inspector.material.library.empty", UiNodeKind::Label)
+                    .with_text_key("app.material_library_empty")
+                    .with_text_style(UiTextStyle::body(tokens.text_muted))
+                    .with_layout(UiLayout::fit_content()),
+            );
+        } else {
+            for (index, entry) in entries.iter().enumerate() {
+                let selected = current_document.as_deref() == Some(entry.reference.as_str());
+                library = library.with_child(
+                    UiNode::new(
+                        format!("inspector.material.pick.{index}"),
+                        UiNodeKind::Button,
+                    )
+                    .with_class(if selected {
+                        "inspector-button inspector-material-pick-active"
+                    } else {
+                        "inspector-button"
+                    })
+                    .with_layout(UiLayout {
+                        flow: UiFlow::Row,
+                        align_items: UiAlign::Center,
+                        gap: 6.0,
+                        padding: UiSpacing::xy(6.0, 2.0),
+                        ..UiLayout::fixed(0.0, 36.0).with_width_mode(UiSizeMode::Fill)
+                    })
+                    .with_style(UiStyle {
+                        fill: if selected {
+                            tokens.surface_raised
+                        } else {
+                            tokens.surface_alt
+                        },
+                        border: if selected { tokens.accent } else { tokens.border },
+                        text: tokens.text,
+                        border_width: 1.0,
+                        radius: 3.0,
+                        opacity: 1.0,
+                    })
+                    .with_accessibility_selected(selected)
+                    .focusable()
+                    .with_event(UiEventBinding::command(
+                        UiEventKind::Click,
+                        format!("inspector.material.pick:{index}"),
+                    ))
+                    .with_child(
+                        UiNode::new(
+                            format!("inspector.material.pick.{index}.swatch"),
+                            UiNodeKind::Panel,
+                        )
+                        .with_layout(UiLayout::fixed(24.0, 18.0))
+                        .with_style(UiStyle {
+                            fill: material_swatch_color(entry.asset.albedo),
+                            border: tokens.border,
+                            text: tokens.text,
+                            border_width: 1.0,
+                            radius: 3.0,
+                            opacity: 1.0,
+                        }),
+                    )
+                    .with_child(
+                        UiNode::new(
+                            format!("inspector.material.pick.{index}.name"),
+                            UiNodeKind::Label,
+                        )
+                        .with_text_value(entry.name.clone())
+                        .with_text_style(UiTextStyle::button(tokens.text))
+                        .with_layout(UiLayout {
+                            grow: 1.0,
+                            ..UiLayout::fit_content().with_text_safe_area(true)
+                        }),
+                    )
+                    .with_child(
+                        UiNode::new(
+                            format!("inspector.material.pick.{index}.reference"),
+                            UiNodeKind::Label,
+                        )
+                        .with_text_value(entry.reference.clone())
+                        .with_text_style(UiTextStyle::body(tokens.text_muted))
+                        .with_text_overflow(UiTextOverflow::Ellipsis)
+                        .with_layout(
+                            UiLayout::fixed(110.0, 22.0).with_text_safe_area(true),
+                        ),
+                    ),
+                );
+            }
+        }
+        section = section.with_child(library);
+    }
 
     if let Some(material) = &node.material {
         let asset = resolution
@@ -1334,6 +1458,201 @@ pub(super) fn material_section(
         )
 }
 
+pub(super) fn billboard_section(
+    palette: StudioUiPalette,
+    id: SceneNodeId,
+    node: &raf_core::scene::SceneNode,
+    project_assets: &[String],
+) -> UiNode {
+    let node_id = id.0;
+    let mut section = UiNode::new("inspector.billboard", UiNodeKind::Panel)
+        .with_layout(UiLayout {
+            flow: UiFlow::Column,
+            gap: 4.0,
+            ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+        })
+        .with_child(section_label(palette, "app.billboard_component"));
+    let Some(component) = node.billboard.as_ref() else {
+        return section.with_child(
+            UiNode::new("inspector.billboard.status", UiNodeKind::Label)
+                .with_text_key("app.billboard_status_absent")
+                .with_text_style(UiTextStyle::body(palette.tokens().text_muted))
+                .with_layout(UiLayout::fit_content()),
+        );
+    };
+    let asset = &component.snapshot;
+    let texture_missing = !project_assets.is_empty()
+        && !asset.texture.trim().is_empty()
+        && !project_assets.iter().any(|row| row == &asset.texture);
+    section = section
+        .with_child(
+            UiNode::new("inspector.billboard.status", UiNodeKind::Label)
+                .with_text_key("app.billboard_status_attached")
+                .with_text_style(UiTextStyle::body(palette.tokens().text_muted))
+                .with_layout(UiLayout::fit_content()),
+        )
+        .with_child(metadata_line(
+            palette,
+            "app.billboard_asset",
+            &component.asset,
+        ))
+        .with_child(metadata_line(
+            palette,
+            "app.billboard_texture",
+            &asset.texture,
+        ));
+    if texture_missing {
+        section = section.with_child(
+            UiNode::new("inspector.billboard.texture.warning", UiNodeKind::Label)
+                .with_text_key("app.billboard_missing_texture")
+                .with_tooltip_key("app.billboard_missing_texture")
+                .with_text_style(UiTextStyle::body(palette.tokens().warning))
+                .with_layout(UiLayout::fit_content()),
+        );
+    }
+    section = section
+        .with_child(metadata_line(
+            palette,
+            "app.billboard_size",
+            &format!("{:.2} × {:.2} m", asset.size[0], asset.size[1]),
+        ))
+        .with_child(metadata_line(
+            palette,
+            "app.billboard_pivot",
+            &format!("[{:.2}, {:.2}]", asset.pivot[0], asset.pivot[1]),
+        ))
+        .with_child(metadata_line(
+            palette,
+            "app.billboard_tint",
+            &format!(
+                "r={:.2} g={:.2} b={:.2} a={:.2}",
+                asset.tint[0], asset.tint[1], asset.tint[2], asset.tint[3]
+            ),
+        ))
+        .with_child(metadata_key_line(
+            palette,
+            "app.material_alpha_mode",
+            material_alpha_mode_key(asset.alpha_mode),
+        ))
+        .with_child(metadata_line(
+            palette,
+            "app.billboard_alpha_cutoff",
+            &format!("{:.2}", asset.alpha_cutoff),
+        ))
+        .with_child(toggle_row(
+            palette,
+            "app.billboard_visible",
+            "inspector.billboard.visible",
+            component.visible,
+        ))
+        .with_child(toggle_row(
+            palette,
+            "app.billboard_lit",
+            "inspector.billboard.lit",
+            asset.lit,
+        ))
+        .with_child(toggle_row(
+            palette,
+            "app.billboard_double_sided",
+            "inspector.billboard.double_sided",
+            asset.double_sided,
+        ))
+        .with_child(section_label(palette, "app.billboard_facing"));
+    let mut facing_row = UiNode::new("inspector.billboard.facing-row", UiNodeKind::Toolbar)
+        .with_layout(UiLayout {
+            flow: UiFlow::Row,
+            compact: UiCompactMode::Wrap,
+            gap: 4.0,
+            ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+        });
+    for (slug, key) in [
+        ("camera", "app.material_billboard_camera"),
+        ("camera_yaw", "app.material_billboard_camera_yaw"),
+    ] {
+        let class = if asset.facing.slug() == slug {
+            "inspector-material-mode inspector-material-mode-active"
+        } else {
+            "inspector-material-mode"
+        };
+        facing_row = facing_row.with_child(
+            UiNode::new(
+                format!("inspector.billboard.facing-row.{slug}"),
+                UiNodeKind::Button,
+            )
+            .with_class(class)
+            .with_text_key(key)
+            .with_text_style(UiTextStyle::button(palette.tokens().text))
+            .with_layout(UiLayout::fit_content().with_text_safe_area(true))
+            .focusable()
+            .with_event(UiEventBinding::command(
+                UiEventKind::Click,
+                format!("inspector.billboard.facing:{slug}:{node_id}"),
+            )),
+        );
+    }
+    section = section.with_child(facing_row);
+    let mut alpha_row = UiNode::new("inspector.billboard.alpha-row", UiNodeKind::Toolbar)
+        .with_layout(UiLayout {
+            flow: UiFlow::Row,
+            compact: UiCompactMode::Wrap,
+            gap: 4.0,
+            ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+        });
+    for (slug, key) in [
+        ("opaque", "app.material_alpha_opaque"),
+        ("mask", "app.material_alpha_mask"),
+        ("blend", "app.material_alpha_blend"),
+    ] {
+        let class = if asset.alpha_mode.gltf_label().eq_ignore_ascii_case(slug) {
+            "inspector-material-mode inspector-material-mode-active"
+        } else {
+            "inspector-material-mode"
+        };
+        alpha_row = alpha_row.with_child(
+            UiNode::new(
+                format!("inspector.billboard.alpha-row.{slug}"),
+                UiNodeKind::Button,
+            )
+            .with_class(class)
+            .with_text_key(key)
+            .with_text_style(UiTextStyle::button(palette.tokens().text))
+            .with_layout(UiLayout::fit_content().with_text_safe_area(true))
+            .focusable()
+            .with_event(UiEventBinding::command(
+                UiEventKind::Click,
+                format!("inspector.billboard.alpha:{slug}:{node_id}"),
+            )),
+        );
+    }
+    section = section
+        .with_child(alpha_row)
+        .with_child(action_button(
+            palette,
+            "inspector.billboard.remove",
+            "app.billboard_remove",
+            format!("inspector.billboard.remove:{node_id}"),
+        ));
+    section
+        .with_child(section_label(palette, "runtime.billboard_json"))
+        .with_child(
+            UiNode::text_input(
+                "inspector.billboard.json",
+                UiTextInput {
+                    value_key: "inspector.billboard.json".into(),
+                    placeholder_key: Some("runtime.billboard_hint".into()),
+                    max_length: 32768,
+                    multiline: false,
+                    password: false,
+                    submit_command: Some("inspector.billboard.commit".into()),
+                },
+            )
+            .with_class("inspector-input")
+            .with_tooltip_key("runtime.billboard_hint")
+            .with_layout(UiLayout::fixed(0.0, 28.0).with_width_mode(UiSizeMode::Fill))
+            .focusable(),
+        )
+}
+
 fn material_source_key(source: MaterialSourceView) -> &'static str {
     match source {
         MaterialSourceView::Inline => "app.material_source_inline",
@@ -1478,7 +1797,16 @@ fn is_safe_material_document_path(value: &str) -> bool {
 
 fn material_preview(palette: StudioUiPalette, asset: &raf_core::scene::MaterialAsset) -> UiNode {
     let tokens = palette.tokens();
-    UiNode::new("inspector.material.preview", UiNodeKind::Toolbar)
+    let [r, g, b, _] = asset.albedo;
+    let [er, eg, eb] = asset.emissive;
+    let source = format!("builtin://material/{r:.4}/{g:.4}/{b:.4}/{:.4}/{:.4}/{er:.4}/{eg:.4}/{eb:.4}", asset.metallic, asset.roughness);
+    UiNode::new("inspector.material.preview.group", UiNodeKind::Panel)
+        .with_layout(UiLayout { flow: UiFlow::Column, gap: 4.0, align_items: UiAlign::Center,
+            ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill) })
+        .with_child(UiNode::image("inspector.material.preview.study", UiImage {
+            options: Default::default(), source: UiImageSource::new(source), fit: UiImageFit::Contain, tint: None,
+        }).with_layout(UiLayout::fixed(128.0, 64.0)).with_accessibility_label_key("app.material_study"))
+        .with_child(UiNode::new("inspector.material.preview", UiNodeKind::Toolbar)
         .with_layout(UiLayout {
             flow: UiFlow::Row,
             align_items: UiAlign::Center,
@@ -1511,7 +1839,7 @@ fn material_preview(palette: StudioUiPalette, asset: &raf_core::scene::MaterialA
                 .with_text_value(material_albedo_hex(asset.albedo))
                 .with_text_style(UiTextStyle::button(tokens.text))
                 .with_layout(UiLayout::fixed(78.0, 24.0).with_text_safe_area(true)),
-        )
+        ))
 }
 
 fn material_swatch_color(albedo: [f32; 4]) -> [u8; 4] {

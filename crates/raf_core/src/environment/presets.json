@@ -210,6 +210,958 @@
         "shadows.bias": 0.035,
         "shadows.strength": 0.7
       }
+    },
+    {
+      "id": "vivid",
+      "name_key": "lighting.preset_vivid",
+      "description_key": "lighting.preset_vivid",
+      "patch": {
+        "mode": "scene",
+        "technology": "optimized_improved",
+        "exposure": 1.04,
+        "ambient_color": [
+          244,
+          249,
+          255
+        ],
+        "ambient_intensity": 0.5,
+        "sun.control": "manual",
+        "sun.azimuth": 0.9,
+        "sun.elevation": 0.75,
+        "sun.color": [
+          244,
+          251,
+          255
+        ],
+        "sun.intensity": 1.12,
+        "sun.disk_visible": true,
+        "sun.halo": 0.35,
+        "sky.mode": "gradient",
+        "sky.top_color": [
+          55,
+          139,
+          244
+        ],
+        "sky.horizon_color": [
+          195,
+          235,
+          255
+        ],
+        "sky.ground_color": [
+          86,
+          92,
+          100
+        ],
+        "sky.intensity": 1.0,
+        "sky.cloud_cover": 0,
+        "sky.haze": 0.35,
+        "sky.stars_enabled": false,
+        "shadows.enabled": true,
+        "shadows.resolution": 512,
+        "shadows.distance": 32,
+        "shadows.soft_filter": true,
+        "shadows.bias": 0.025,
+        "shadows.strength": 0.9,
+        "clock.running": false,
+        "cycle.enabled": false,
+        "sun.toon_enabled": false,
+        "filmic": true,
+        "thin_glass": false,
+        "sky_reflections": true,
+        "edge_filter": true,
+        "contrast": 1.05,
+        "saturation": 1.13,
+        "vibrance": 0.28,
+        "warmth": -0.04,
+        "bloom": 0,
+        "lift": 0.05
+      }
+    },
+    {
+      "id": "playful",
+      "name_key": "lighting.preset_playful",
+      "description_key": "lighting.preset_playful",
+      "patch": {
+        "mode": "scene",
+        "technology": "optimized_improved",
+        "exposure": 1.09,
+        "ambient_color": [
+          244,
+          249,
+          255
+        ],
+        "ambient_intensity": 0.58,
+        "sun.control": "manual",
+        "sun.azimuth": 0.9,
+        "sun.elevation": 0.75,
+        "sun.color": [
+          255,
+          251,
+          232
+        ],
+        "sun.intensity": 1.08,
+        "sun.disk_visible": true,
+        "sun.halo": 0.35,
+        "sky.mode": "gradient",
+        "sky.top_color": [
+          101,
+          170,
+          255
+        ],
+        "sky.horizon_color": [
+          214,
+          242,
+          255
+        ],
+        "sky.ground_color": [
+          86,
+          92,
+          100
+        ],
+        "sky.intensity": 1.0,
+        "sky.cloud_cover": 0,
+        "sky.haze": 0.35,
+        "sky.stars_enabled": false,
+        "shadows.enabled": true,
+        "shadows.resolution": 512,
+        "shadows.distance": 32,
+        "shadows.soft_filter": true,
+        "shadows.bias": 0.025,
+        "shadows.strength": 0.9,
+        "clock.running": false,
+        "cycle.enabled": false,
+        "sun.toon_enabled": false,
+        "filmic": true,
+        "thin_glass": false,
+        "sky_reflections": true,
+        "edge_filter": true,
+        "contrast": 0.98,
+        "saturation": 1.2,
+        "vibrance": 0.25,
+        "warmth": 0.04,
+        "bloom": 0,
+        "lift": 0.08
+      }
+    },
+    {
+      "id": "natural",
+      "name_key": "lighting.preset_natural",
+      "description_key": "lighting.preset_natural",
+      "patch": {
+        "mode": "scene",
+        "technology": "optimized_improved",
+        "exposure": 1.0,
+        "ambient_color": [
+          244,
+          249,
+          255
+        ],
+        "ambient_intensity": 0.34,
+        "sun.control": "manual",
+        "sun.azimuth": 0.9,
+        "sun.elevation": 0.75,
+        "sun.color": [
+          255,
+          241,
+          221
+        ],
+        "sun.intensity": 1.09,
+        "sun.disk_visible": true,
+        "sun.halo": 0.35,
+        "sky.mode": "gradient",
+        "sky.top_color": [
+          86,
+          137,
+          199
+        ],
+        "sky.horizon_color": [
+          215,
+          228,
+          237
+        ],
+        "sky.ground_color": [
+          86,
+          92,
+          100
+        ],
+        "sky.intensity": 1.0,
+        "sky.cloud_cover": 0.31,
+        "sky.haze": 0.35,
+        "sky.stars_enabled": false,
+        "shadows.enabled": true,
+        "shadows.resolution": 512,
+        "shadows.distance": 32,
+        "shadows.soft_filter": true,
+        "shadows.bias": 0.025,
+        "shadows.strength": 0.9,
+        "clock.running": false,
+        "cycle.enabled": false,
+        "sun.toon_enabled": false,
+        "filmic": true,
+        "thin_glass": false,
+        "sky_reflections": true,
+        "edge_filter": true,
+        "contrast": 1.0,
+        "saturation": 1.0,
+        "vibrance": 0.05,
+        "warmth": 0.0,
+        "bloom": 0.0,
+        "lift": 0.0
+      }
+    },
+    {
+      "id": "cinematic",
+      "name_key": "lighting.preset_cinematic",
+      "description_key": "lighting.preset_cinematic",
+      "patch": {
+        "mode": "scene",
+        "technology": "optimized_improved",
+        "exposure": 0.92,
+        "ambient_color": [
+          244,
+          249,
+          255
+        ],
+        "ambient_intensity": 0.28,
+        "sun.control": "manual",
+        "sun.azimuth": 0.9,
+        "sun.elevation": 0.75,
+        "sun.color": [
+          255,
+          223,
+          188
+        ],
+        "sun.intensity": 1.26,
+        "sun.disk_visible": true,
+        "sun.halo": 0.35,
+        "sky.mode": "gradient",
+        "sky.top_color": [
+          55,
+          76,
+          114
+        ],
+        "sky.horizon_color": [
+          254,
+          191,
+          153
+        ],
+        "sky.ground_color": [
+          86,
+          92,
+          100
+        ],
+        "sky.intensity": 1.0,
+        "sky.cloud_cover": 0.44,
+        "sky.haze": 0.35,
+        "sky.stars_enabled": false,
+        "shadows.enabled": true,
+        "shadows.resolution": 512,
+        "shadows.distance": 32,
+        "shadows.soft_filter": true,
+        "shadows.bias": 0.025,
+        "shadows.strength": 0.9,
+        "clock.running": false,
+        "cycle.enabled": false,
+        "sun.toon_enabled": false,
+        "filmic": true,
+        "thin_glass": false,
+        "sky_reflections": true,
+        "edge_filter": true,
+        "contrast": 1.16,
+        "saturation": 0.91,
+        "vibrance": 0.12,
+        "warmth": 0.08,
+        "bloom": 0.18,
+        "lift": 0.06
+      }
+    },
+    {
+      "id": "realistic",
+      "name_key": "lighting.preset_realistic",
+      "description_key": "lighting.preset_realistic",
+      "patch": {
+        "mode": "scene",
+        "technology": "optimized_improved",
+        "exposure": 0.96,
+        "ambient_color": [
+          244,
+          249,
+          255
+        ],
+        "ambient_intensity": 0.31,
+        "sun.control": "manual",
+        "sun.azimuth": 0.9,
+        "sun.elevation": 0.75,
+        "sun.color": [
+          255,
+          250,
+          238
+        ],
+        "sun.intensity": 1.32,
+        "sun.disk_visible": true,
+        "sun.halo": 0.35,
+        "sky.mode": "gradient",
+        "sky.top_color": [
+          66,
+          108,
+          159
+        ],
+        "sky.horizon_color": [
+          202,
+          216,
+          226
+        ],
+        "sky.ground_color": [
+          86,
+          92,
+          100
+        ],
+        "sky.intensity": 1.0,
+        "sky.cloud_cover": 0.43,
+        "sky.haze": 0.35,
+        "sky.stars_enabled": false,
+        "shadows.enabled": true,
+        "shadows.resolution": 512,
+        "shadows.distance": 32,
+        "shadows.soft_filter": true,
+        "shadows.bias": 0.025,
+        "shadows.strength": 0.9,
+        "clock.running": false,
+        "cycle.enabled": false,
+        "sun.toon_enabled": false,
+        "filmic": true,
+        "thin_glass": true,
+        "sky_reflections": true,
+        "edge_filter": true,
+        "contrast": 1.05,
+        "saturation": 0.97,
+        "vibrance": 0.06,
+        "warmth": 0.0,
+        "bloom": 0.0,
+        "lift": 0.0
+      }
+    },
+    {
+      "id": "urban",
+      "name_key": "lighting.preset_urban",
+      "description_key": "lighting.preset_urban",
+      "patch": {
+        "mode": "scene",
+        "technology": "optimized_improved",
+        "exposure": 0.94,
+        "ambient_color": [
+          244,
+          249,
+          255
+        ],
+        "ambient_intensity": 0.32,
+        "sun.control": "manual",
+        "sun.azimuth": 0.9,
+        "sun.elevation": 0.75,
+        "sun.color": [
+          255,
+          245,
+          223
+        ],
+        "sun.intensity": 1.24,
+        "sun.disk_visible": true,
+        "sun.halo": 0.35,
+        "sky.mode": "gradient",
+        "sky.top_color": [
+          64,
+          117,
+          162
+        ],
+        "sky.horizon_color": [
+          199,
+          211,
+          223
+        ],
+        "sky.ground_color": [
+          86,
+          92,
+          100
+        ],
+        "sky.intensity": 1.0,
+        "sky.cloud_cover": 0.24,
+        "sky.haze": 0.35,
+        "sky.stars_enabled": false,
+        "shadows.enabled": true,
+        "shadows.resolution": 512,
+        "shadows.distance": 32,
+        "shadows.soft_filter": true,
+        "shadows.bias": 0.025,
+        "shadows.strength": 0.9,
+        "clock.running": false,
+        "cycle.enabled": false,
+        "sun.toon_enabled": false,
+        "filmic": true,
+        "thin_glass": true,
+        "sky_reflections": true,
+        "edge_filter": true,
+        "contrast": 1.1,
+        "saturation": 0.96,
+        "vibrance": 0.08,
+        "warmth": -0.09,
+        "bloom": 0.06,
+        "lift": -0.02
+      }
+    },
+    {
+      "id": "commercial_interior",
+      "name_key": "lighting.preset_commercial_interior",
+      "description_key": "lighting.preset_commercial_interior",
+      "patch": {
+        "mode": "scene",
+        "technology": "optimized_improved",
+        "exposure": 1.06,
+        "ambient_color": [
+          244,
+          249,
+          255
+        ],
+        "ambient_intensity": 0.68,
+        "sun.control": "manual",
+        "sun.azimuth": 0.9,
+        "sun.elevation": 0.75,
+        "sun.color": [
+          252,
+          254,
+          255
+        ],
+        "sun.intensity": 0.62,
+        "sun.disk_visible": true,
+        "sun.halo": 0.35,
+        "sky.mode": "gradient",
+        "sky.top_color": [
+          73,
+          150,
+          238
+        ],
+        "sky.horizon_color": [
+          225,
+          242,
+          255
+        ],
+        "sky.ground_color": [
+          86,
+          92,
+          100
+        ],
+        "sky.intensity": 1.0,
+        "sky.cloud_cover": 0,
+        "sky.haze": 0.35,
+        "sky.stars_enabled": false,
+        "shadows.enabled": true,
+        "shadows.resolution": 512,
+        "shadows.distance": 32,
+        "shadows.soft_filter": true,
+        "shadows.bias": 0.025,
+        "shadows.strength": 0.9,
+        "clock.running": false,
+        "cycle.enabled": false,
+        "sun.toon_enabled": false,
+        "filmic": true,
+        "thin_glass": true,
+        "sky_reflections": true,
+        "edge_filter": true,
+        "contrast": 1.04,
+        "saturation": 1.04,
+        "vibrance": 0.24,
+        "warmth": -0.08,
+        "bloom": 0.05,
+        "lift": 0.04
+      }
+    },
+    {
+      "id": "architecture",
+      "name_key": "lighting.preset_architecture",
+      "description_key": "lighting.preset_architecture",
+      "patch": {
+        "mode": "scene",
+        "technology": "optimized_improved",
+        "exposure": 1.0,
+        "ambient_color": [
+          244,
+          249,
+          255
+        ],
+        "ambient_intensity": 0.51,
+        "sun.control": "manual",
+        "sun.azimuth": 0.9,
+        "sun.elevation": 0.75,
+        "sun.color": [
+          255,
+          244,
+          225
+        ],
+        "sun.intensity": 0.93,
+        "sun.disk_visible": true,
+        "sun.halo": 0.35,
+        "sky.mode": "gradient",
+        "sky.top_color": [
+          117,
+          163,
+          206
+        ],
+        "sky.horizon_color": [
+          240,
+          245,
+          250
+        ],
+        "sky.ground_color": [
+          86,
+          92,
+          100
+        ],
+        "sky.intensity": 1.0,
+        "sky.cloud_cover": 0,
+        "sky.haze": 0.35,
+        "sky.stars_enabled": false,
+        "shadows.enabled": true,
+        "shadows.resolution": 512,
+        "shadows.distance": 32,
+        "shadows.soft_filter": true,
+        "shadows.bias": 0.025,
+        "shadows.strength": 0.9,
+        "clock.running": false,
+        "cycle.enabled": false,
+        "sun.toon_enabled": false,
+        "filmic": true,
+        "thin_glass": true,
+        "sky_reflections": true,
+        "edge_filter": true,
+        "contrast": 1.02,
+        "saturation": 0.92,
+        "vibrance": 0.08,
+        "warmth": 0.02,
+        "bloom": 0.0,
+        "lift": 0.03
+      }
+    },
+    {
+      "id": "golden_hour",
+      "name_key": "lighting.preset_golden_hour",
+      "description_key": "lighting.preset_golden_hour",
+      "patch": {
+        "mode": "scene",
+        "technology": "optimized_improved",
+        "exposure": 1.0,
+        "ambient_color": [
+          244,
+          249,
+          255
+        ],
+        "ambient_intensity": 0.3,
+        "sun.control": "manual",
+        "sun.azimuth": 0.9,
+        "sun.elevation": 0.19,
+        "sun.color": [
+          255,
+          180,
+          104
+        ],
+        "sun.intensity": 1.38,
+        "sun.disk_visible": true,
+        "sun.halo": 0.35,
+        "sky.mode": "gradient",
+        "sky.top_color": [
+          83,
+          92,
+          151
+        ],
+        "sky.horizon_color": [
+          255,
+          173,
+          101
+        ],
+        "sky.ground_color": [
+          86,
+          92,
+          100
+        ],
+        "sky.intensity": 1.0,
+        "sky.cloud_cover": 0.37,
+        "sky.haze": 0.35,
+        "sky.stars_enabled": false,
+        "shadows.enabled": true,
+        "shadows.resolution": 512,
+        "shadows.distance": 32,
+        "shadows.soft_filter": true,
+        "shadows.bias": 0.025,
+        "shadows.strength": 0.9,
+        "clock.running": false,
+        "cycle.enabled": false,
+        "sun.toon_enabled": false,
+        "filmic": true,
+        "thin_glass": false,
+        "sky_reflections": true,
+        "edge_filter": true,
+        "contrast": 1.05,
+        "saturation": 1.02,
+        "vibrance": 0.14,
+        "warmth": 0.2,
+        "bloom": 0.2,
+        "lift": 0.04
+      }
+    },
+    {
+      "id": "neon_night",
+      "name_key": "lighting.preset_neon_night",
+      "description_key": "lighting.preset_neon_night",
+      "patch": {
+        "mode": "scene",
+        "technology": "optimized_improved",
+        "exposure": 0.82,
+        "ambient_color": [
+          155,
+          171,
+          227
+        ],
+        "ambient_intensity": 0.21,
+        "sun.control": "manual",
+        "sun.azimuth": 0.9,
+        "sun.elevation": 0.75,
+        "sun.color": [
+          148,
+          190,
+          255
+        ],
+        "sun.intensity": 0.22,
+        "sun.disk_visible": false,
+        "sun.halo": 0.35,
+        "sky.mode": "gradient",
+        "sky.top_color": [
+          12,
+          16,
+          44
+        ],
+        "sky.horizon_color": [
+          81,
+          57,
+          129
+        ],
+        "sky.ground_color": [
+          86,
+          92,
+          100
+        ],
+        "sky.intensity": 1.0,
+        "sky.cloud_cover": 0,
+        "sky.haze": 0.35,
+        "sky.stars_enabled": true,
+        "shadows.enabled": true,
+        "shadows.resolution": 512,
+        "shadows.distance": 32,
+        "shadows.soft_filter": true,
+        "shadows.bias": 0.025,
+        "shadows.strength": 0.9,
+        "clock.running": false,
+        "cycle.enabled": false,
+        "sun.toon_enabled": false,
+        "filmic": true,
+        "thin_glass": false,
+        "sky_reflections": true,
+        "edge_filter": true,
+        "contrast": 1.15,
+        "saturation": 1.18,
+        "vibrance": 0.2,
+        "warmth": -0.16,
+        "bloom": 0.34,
+        "lift": 0.02
+      }
+    },
+    {
+      "id": "horror",
+      "name_key": "lighting.preset_horror",
+      "description_key": "lighting.preset_horror",
+      "patch": {
+        "mode": "scene",
+        "technology": "optimized_improved",
+        "exposure": 0.68,
+        "ambient_color": [
+          155,
+          171,
+          227
+        ],
+        "ambient_intensity": 0.14,
+        "sun.control": "manual",
+        "sun.azimuth": 0.9,
+        "sun.elevation": 0.75,
+        "sun.color": [
+          181,
+          213,
+          207
+        ],
+        "sun.intensity": 0.27,
+        "sun.disk_visible": false,
+        "sun.halo": 0.35,
+        "sky.mode": "gradient",
+        "sky.top_color": [
+          16,
+          22,
+          29
+        ],
+        "sky.horizon_color": [
+          101,
+          119,
+          121
+        ],
+        "sky.ground_color": [
+          86,
+          92,
+          100
+        ],
+        "sky.intensity": 1.0,
+        "sky.cloud_cover": 0.74,
+        "sky.haze": 0.35,
+        "sky.stars_enabled": true,
+        "shadows.enabled": true,
+        "shadows.resolution": 512,
+        "shadows.distance": 32,
+        "shadows.soft_filter": true,
+        "shadows.bias": 0.025,
+        "shadows.strength": 0.9,
+        "clock.running": false,
+        "cycle.enabled": false,
+        "sun.toon_enabled": false,
+        "filmic": true,
+        "thin_glass": false,
+        "sky_reflections": true,
+        "edge_filter": true,
+        "contrast": 1.22,
+        "saturation": 0.58,
+        "vibrance": -0.08,
+        "warmth": -0.16,
+        "bloom": 0.12,
+        "lift": -0.08
+      }
+    },
+    {
+      "id": "stylized",
+      "name_key": "lighting.preset_stylized",
+      "description_key": "lighting.preset_stylized",
+      "patch": {
+        "mode": "scene",
+        "technology": "optimized_improved",
+        "exposure": 1.0,
+        "ambient_color": [
+          244,
+          249,
+          255
+        ],
+        "ambient_intensity": 0.43,
+        "sun.control": "manual",
+        "sun.azimuth": 0.9,
+        "sun.elevation": 0.75,
+        "sun.color": [
+          255,
+          227,
+          205
+        ],
+        "sun.intensity": 1.1,
+        "sun.disk_visible": true,
+        "sun.halo": 0.35,
+        "sky.mode": "gradient",
+        "sky.top_color": [
+          109,
+          103,
+          211
+        ],
+        "sky.horizon_color": [
+          248,
+          187,
+          164
+        ],
+        "sky.ground_color": [
+          86,
+          92,
+          100
+        ],
+        "sky.intensity": 1.0,
+        "sky.cloud_cover": 0,
+        "sky.haze": 0.35,
+        "sky.stars_enabled": false,
+        "shadows.enabled": true,
+        "shadows.resolution": 512,
+        "shadows.distance": 32,
+        "shadows.soft_filter": true,
+        "shadows.bias": 0.025,
+        "shadows.strength": 0.9,
+        "clock.running": false,
+        "cycle.enabled": false,
+        "sun.toon_enabled": true,
+        "filmic": true,
+        "thin_glass": false,
+        "sky_reflections": true,
+        "edge_filter": true,
+        "contrast": 1.13,
+        "saturation": 1.13,
+        "vibrance": 0.22,
+        "warmth": 0.06,
+        "bloom": 0.09,
+        "lift": 0.03
+      }
+    },
+    {
+      "id": "neutral_studio",
+      "name_key": "lighting.preset_neutral_studio",
+      "description_key": "lighting.preset_neutral_studio",
+      "patch": {
+        "mode": "scene",
+        "technology": "optimized_improved",
+        "exposure": 1.0,
+        "ambient_color": [
+          244,
+          249,
+          255
+        ],
+        "ambient_intensity": 0.48,
+        "sun.control": "manual",
+        "sun.azimuth": 0.9,
+        "sun.elevation": 0.75,
+        "sun.color": [
+          255,
+          255,
+          255
+        ],
+        "sun.intensity": 0.85,
+        "sun.disk_visible": true,
+        "sun.halo": 0.35,
+        "sky.mode": "gradient",
+        "sky.top_color": [
+          155,
+          155,
+          155
+        ],
+        "sky.horizon_color": [
+          199,
+          199,
+          199
+        ],
+        "sky.ground_color": [
+          86,
+          92,
+          100
+        ],
+        "sky.intensity": 1.0,
+        "sky.cloud_cover": 0,
+        "sky.haze": 0.35,
+        "sky.stars_enabled": false,
+        "shadows.enabled": true,
+        "shadows.resolution": 512,
+        "shadows.distance": 32,
+        "shadows.soft_filter": true,
+        "shadows.bias": 0.025,
+        "shadows.strength": 0.9,
+        "clock.running": false,
+        "cycle.enabled": false,
+        "sun.toon_enabled": false,
+        "filmic": true,
+        "thin_glass": false,
+        "sky_reflections": true,
+        "edge_filter": true,
+        "contrast": 1.0,
+        "saturation": 1.0,
+        "vibrance": 0.0,
+        "warmth": 0.0,
+        "bloom": 0.0,
+        "lift": 0.0
+      }
+    },
+    {
+      "id": "smoke_bomb",
+      "name_key": "lighting.preset_smoke_bomb",
+      "description_key": "lighting.preset_smoke_bomb_desc",
+      "patch": {
+        "mode": "scene",
+        "technology": "optimized_improved",
+        "exposure": 1.02,
+        "ambient_color": [255, 130, 214],
+        "ambient_intensity": 0.36,
+        "sun.control": "manual",
+        "sun.azimuth": 1.05,
+        "sun.elevation": 0.26,
+        "sun.color": [255, 86, 196],
+        "sun.intensity": 1.18,
+        "sun.disk_visible": true,
+        "sun.halo": 0.55,
+        "sky.mode": "gradient",
+        "sky.top_color": [34, 10, 72],
+        "sky.horizon_color": [255, 92, 156],
+        "sky.ground_color": [52, 24, 62],
+        "sky.intensity": 1.15,
+        "sky.cloud_cover": 0.78,
+        "sky.haze": 0.68,
+        "sky.stars_enabled": false,
+        "shadows.enabled": true,
+        "shadows.resolution": 512,
+        "shadows.distance": 32,
+        "shadows.soft_filter": true,
+        "shadows.bias": 0.025,
+        "shadows.strength": 0.85,
+        "clock.running": false,
+        "cycle.enabled": false,
+        "sun.toon_enabled": false,
+        "filmic": true,
+        "volumetric_fog": true,
+        "thin_glass": true,
+        "sky_reflections": true,
+        "edge_filter": true,
+        "contrast": 1.14,
+        "saturation": 1.32,
+        "vibrance": 0.42,
+        "warmth": 0.12,
+        "bloom": 0.62,
+        "lift": 0.04
+      }
+    },
+    {
+      "id": "dense_fog",
+      "name_key": "lighting.preset_dense_fog",
+      "description_key": "lighting.preset_dense_fog_desc",
+      "patch": {
+        "mode": "scene",
+        "technology": "optimized_improved",
+        "exposure": 0.78,
+        "ambient_color": [160, 188, 208],
+        "ambient_intensity": 0.2,
+        "sun.control": "manual",
+        "sun.azimuth": 2.4,
+        "sun.elevation": 0.09,
+        "sun.color": [230, 212, 182],
+        "sun.intensity": 0.45,
+        "sun.disk_visible": false,
+        "sun.halo": 0.12,
+        "sky.mode": "gradient",
+        "sky.top_color": [48, 58, 68],
+        "sky.horizon_color": [174, 168, 152],
+        "sky.ground_color": [32, 36, 40],
+        "sky.intensity": 0.78,
+        "sky.cloud_cover": 0.92,
+        "sky.haze": 0.95,
+        "sky.stars_enabled": false,
+        "shadows.enabled": true,
+        "shadows.resolution": 512,
+        "shadows.distance": 28,
+        "shadows.soft_filter": true,
+        "shadows.bias": 0.03,
+        "shadows.strength": 0.68,
+        "clock.running": false,
+        "cycle.enabled": false,
+        "sun.toon_enabled": false,
+        "filmic": true,
+        "volumetric_fog": true,
+        "thin_glass": false,
+        "sky_reflections": true,
+        "edge_filter": true,
+        "contrast": 1.12,
+        "saturation": 0.52,
+        "vibrance": -0.12,
+        "warmth": -0.1,
+        "bloom": 0.24,
+        "lift": -0.08
+      }
     }
   ]
 }

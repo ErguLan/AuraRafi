@@ -208,7 +208,7 @@ fn resolved_material_lines(
     ]
 }
 
-fn material_string_arg(command: &ParsedCommand, names: &[&str]) -> Option<String> {
+pub(super) fn material_string_arg(command: &ParsedCommand, names: &[&str]) -> Option<String> {
     for name in names {
         if let Some(value) = command.structured_arg(name) {
             match value {

@@ -262,11 +262,17 @@ repair the result before claiming the game is complete.
 ### Provider Transport Boundary
 
 The current tool loop uses the OpenAI-compatible chat-completions protocol.
-OpenAI, OpenRouter, and any user-supplied compatible gateway can use it
-directly. Default native endpoints that require a different request format are
-shown as unavailable until an adapter exists or the user configures a
-compatible gateway URL. This prevents a configured model from failing later
-with a misleading request error.
+OpenAI, OpenRouter, OpenCode Console, OpenCode Go, Command Code and any
+user-supplied compatible gateway can use it directly. Default native endpoints
+that require a different request format are shown as unavailable until an
+adapter exists or the user configures a compatible gateway URL. This prevents a
+configured model from failing later with a misleading request error.
+
+Command Code serves every model on a single route and rejects a model sent to
+another route, so the model catalog only offers the entries whose
+`supported_endpoints` metadata lists chat completions. The provider API also
+binds every request to a conversation, so the agent sends the
+`CommandCode-Session-Id` header with the saved conversation id.
 
 ### 5. Adding a New Command as a Tool
 
@@ -278,9 +284,14 @@ with a misleading request error.
 ### 6. Provider Configuration
 
 The current editor exposes only the transports verified for this release:
-OpenRouter and OpenAI. Legacy provider values remain readable in old settings,
-but are normalized out of the active editor configuration until a dedicated
-adapter and live validation exist.
+OpenRouter, OpenAI, OpenCode Console, OpenCode Go and Command Code. Legacy
+provider values remain readable in old settings, but are normalized out of the
+active editor configuration until a dedicated adapter and live validation
+exist.
+
+Command Code uses the OpenAI-compatible base URL
+`https://api.commandcode.ai/provider/v1`, reads its live model list from
+`<base>/models` and authenticates with a Command Code API key.
 
 Each active provider is configured with:
 

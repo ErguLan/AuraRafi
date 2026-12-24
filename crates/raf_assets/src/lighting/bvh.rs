@@ -164,6 +164,10 @@ impl Bvh {
 
     /// Closest hit distance, used by diagnostics and tests.
     pub fn raycast(&self, origin: Vec3, direction: Vec3, max_t: f32) -> Option<f32> {
+        self.closest(origin, direction, max_t).map(|hit| hit.0)
+    }
+
+    pub(super) fn closest(&self, origin: Vec3, direction: Vec3, max_t: f32) -> Option<(f32, usize)> {
         if self.nodes.is_empty() {
             return None;
         }
@@ -177,7 +181,7 @@ impl Bvh {
             f32::MAX
         };
         let mut best = max_t;
-        let mut found = false;
+        let mut found = None;
         let mut stack = [0u32; 128];
         let mut depth = 0usize;
         stack[depth] = 0;
@@ -193,7 +197,7 @@ impl Bvh {
                     let triangle = &self.triangles[self.order[(node.start as usize) + slot] as usize];
                     if let Some(t) = ray_triangle(origin, direction, triangle, RAY_EPSILON, best) {
                         best = t;
-                        found = true;
+                        found = Some(triangle.source as usize);
                     }
                 }
             } else if depth + 2 <= stack.len() {
@@ -202,7 +206,7 @@ impl Bvh {
                 depth += 2;
             }
         }
-        found.then_some(best)
+        found.map(|index| (best, index))
     }
 
     /// Point-in-solid test with three fixed rays and a majority vote.

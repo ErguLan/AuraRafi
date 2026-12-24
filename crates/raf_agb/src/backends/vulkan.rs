@@ -5,9 +5,11 @@ mod local_shadow;
 mod memory;
 mod patch;
 mod pipeline;
+pub mod ray_bake;
 mod shadow;
 mod target;
 mod tonemap;
+mod temporal;
 mod visibility;
 
 use std::collections::HashMap;
@@ -63,15 +65,17 @@ fn write_cluster_tables(target: &mut ClusterBuffers, clusters: &ClusterLights) -
     uploaded
 }
 
-struct PendingTexture {
+struct PendingTexture<'a> {
     key: TextureCacheKey,
     image: Rc<Image>,
-    data: Vec<u8>,
+    data: std::borrow::Cow<'a, [u8]>,
     levels: Vec<([u32; 2], u64)>,
     mip_levels: u32,
 }
 
 struct PendingTextureRegion {
+    key: TextureCacheKey,
+    allocation_bytes: u64,
     image: Rc<Image>,
     origin: [u32; 2],
     size: [u32; 2],
@@ -406,7 +410,13 @@ impl Backend for Vulkan {
     fn shadow_bytes(&self) -> u64 {
         self.shadow
             .as_ref()
-            .map_or(0, |shadow| crate::device::shadow_map_bytes(shadow.side))
+            .map_or(0, |shadow| crate::device::shadow_map_bytes(shadow.side) * u64::from(shadow.tiles))
+    }
+
+    fn supports_near_cascade(&self) -> bool { self.supports_shadows() }
+
+    fn supports_temporal(&self) -> bool {
+        self.gpu.temporal && self.gpu.supports_sampled_depth(pipeline::DEPTH_FORMAT)
     }
 
     fn supports_scene_filter(&self) -> bool {
@@ -417,6 +427,7 @@ impl Backend for Vulkan {
 
     fn filter_bytes(&self) -> u64 {
         self.filter.as_ref().map_or(0, filter::FilterPass::bytes)
+            + self.tonemap.as_ref().and_then(|tone|tone.history.as_ref()).map_or(0,|history|history.banks.size)
     }
 
     fn configure(&mut self, plan: &FramePlan) -> Result<()> {
@@ -501,22 +512,29 @@ impl Backend for Vulkan {
             texture_keys.push(key);
             if let Some(image) = self.cached_texture(key) {
                 textures.push(Rc::clone(&image));
-                // A retained image whose pixels changed receives only the
-                // rectangle that the producer refreshed.
-                if let Some(update) = updates.get(&(index as u32)) {
-                    region_bytes = region_bytes.saturating_add(update.rgba.len() as u64);
-                    regions.push(PendingTextureRegion {
-                        image,
-                        origin: update.origin,
-                        size: update.size,
-                        data: update.rgba.clone(),
-                    });
-                }
+            } else if let Some(update) = updates.get(&(index as u32)).filter(|u| {
+                u.previous_id != 0 && !texture.mipmaps &&
+                self.texture_cache.get(&(texture.size, u.previous_id)).is_some_and(|cached| {
+                    // Older draw packets keep their own pixels and UVs. Reuse
+                    // a cache-only image after it is no longer referenced.
+                    Rc::strong_count(&cached.image) == 1
+                })
+            }) {
+                let previous = self.texture_cache.remove(&(texture.size, update.previous_id))
+                    .expect("checked predecessor is resident");
+                self.texture_cache_bytes = self.texture_cache_bytes.saturating_sub(previous.bytes);
+                textures.push(Rc::clone(&previous.image));
+                region_bytes = region_bytes.saturating_add(update.rgba.len() as u64);
+                regions.push(PendingTextureRegion {
+                    key, allocation_bytes: previous.bytes, image: previous.image,
+                    origin: update.origin, size: update.size, data: update.rgba.clone(),
+                });
             } else {
                 let (data, levels, mip_levels) = if texture.mipmaps {
-                    build_mip_chain(&texture.rgba, texture.size)
+                    let (data, levels, count) = build_mip_chain(&texture.rgba, texture.size);
+                    (std::borrow::Cow::Owned(data), levels, count)
                 } else {
-                    (texture.rgba.to_vec(), vec![(texture.size, 0)], 1)
+                    (std::borrow::Cow::Borrowed(texture.rgba.as_slice()), vec![(texture.size, 0)], 1)
                 };
                 let image = Rc::new(Image::with_levels(
                     &self.gpu,
@@ -652,6 +670,9 @@ impl Backend for Vulkan {
         for pending in changed {
             self.insert_texture_cache(pending.key, pending.image, pending.data.len() as u64);
         }
+        for region in regions {
+            self.insert_texture_cache(region.key, region.image, region.allocation_bytes);
+        }
         Ok(Resident {
             descriptors,
             textures,
@@ -776,7 +797,7 @@ impl Backend for Vulkan {
         for layer in layers {
             let resident = layer.resident;
             let skipped = if layer.scene {
-                resident.visibility.update(&frame.view_projection)
+                { let view = frame.viewport_rect(plan.extent); resident.visibility.update(&frame.view_projection, view.width.min(view.height)) }
             } else {
                 resident.batches.partition_point(|b| b.mode.is_scene()) as u32
             };
@@ -813,7 +834,7 @@ impl Backend for Vulkan {
             .map(|layer| layer.resident);
         let scene_filter = frame.scene_filter && scene_resident.is_some();
         let hdr = plan.hdr && target.hdr_view().is_some();
-        if scene_filter {
+        if scene_filter && !hdr {
             if self.filter.is_none() {
                 self.filter = Some(filter::FilterPass::new(
                     &self.gpu,
@@ -825,17 +846,15 @@ impl Backend for Vulkan {
         } else {
             self.filter = None;
         }
+        let temporal = frame.temporal && scene_resident.is_some();
+        let depth_resolve = temporal || (frame.screen_lighting.enabled() && scene_resident.is_some());
         if hdr {
-            let source = self
-                .filter
-                .as_ref()
-                .map(|filter| filter.source.view)
-                .or_else(|| target.hdr_view())
+            let source = target.hdr_view()
                 .ok_or(Error::Invalid("HDR scene target is missing"))?;
             if self
                 .tonemap
                 .as_ref()
-                .is_none_or(|tonemap| tonemap.source != source)
+                .is_none_or(|tonemap| tonemap.source != source || tonemap.history.as_ref().map(|h| h.temporal) != depth_resolve.then_some(temporal))
             {
                 self.tonemap = Some(tonemap::TonemapPass::new(
                     &self.gpu,
@@ -843,6 +862,8 @@ impl Backend for Vulkan {
                     plan.extent,
                     &target.color_views(),
                     source,
+                    depth_resolve.then(|| target.depth_view()),
+                    temporal,
                 )?);
             }
         } else {
@@ -853,14 +874,20 @@ impl Backend for Vulkan {
             .map_or((crate::device::SHADOW_MAP_SIDE, None), |(side, key)| {
                 (side, Some(key))
             });
+        let tiles = if frame.shadow.is_some_and(|s| s.sampling[1] > 1.) { 2 } else { 1 };
+        let depth_key = depth_key.map(|key| {
+            if let Some(shadow) = frame.shadow.filter(|_| tiles == 2) {
+                shadow.sampling[1..].iter().fold(key, |h,v| h.rotate_left(17) ^ u64::from(v.to_bits()))
+            } else { key }
+        });
         let shadow_upload = if let (Some(parameters), Some(_)) = (frame.shadow, scene_resident) {
             if self
                 .shadow
                 .as_ref()
-                .is_none_or(|shadow| shadow.side != side)
+                .is_none_or(|shadow| shadow.side != side || shadow.tiles != tiles)
             {
                 self.shadow = None;
-                self.shadow = Some(shadow::ShadowPass::new(&self.gpu, pipelines, side, hdr)?);
+                self.shadow = Some(shadow::ShadowPass::new(&self.gpu, pipelines, side, hdr, tiles)?);
             }
             self.shadow.as_mut().unwrap().prepare(parameters)
         } else {
@@ -883,7 +910,15 @@ impl Backend for Vulkan {
             None => self.submit.begin()?,
         };
         let gpu = &self.gpu.device;
-        let uniforms = frame.uniforms(plan.extent);
+        let mut uniforms = frame.uniforms(plan.extent);
+        let history = self.tonemap.as_mut().and_then(|t| t.history.as_mut());
+        let mut temporal_bytes = 0;
+        let mut history_pass = None;
+        if let Some(h) = history {
+            h.prepare(frame, plan.extent, &mut uniforms);
+            if h.temporal { temporal_bytes = h.banks.size; }
+            history_pass = Some(h.pass);
+        }
         let changed = self.last_camera != Some(uniforms);
         if changed {
             self.camera.write(0, bytemuck::bytes_of(&uniforms));
@@ -915,45 +950,20 @@ impl Backend for Vulkan {
                 }
             }
             if hdr {
-                // Scene radiance resolves into the linear target (or the
-                // filter source, which is also HDR). Overlay batches wait for
-                // the post-tonemap color pass.
-                if let Some(filter) = &self.filter {
-                    pipelines.draw_layers(
-                        gpu,
-                        cmd,
-                        filter.input,
-                        target.extent,
-                        frame,
-                        layers,
-                        &[0],
-                        self.shadow.as_ref(),
-                        None,
-                    );
-                    memory::transition(
-                        gpu,
-                        cmd,
-                        filter.source.raw,
-                        memory::LayoutTransition::FilterSample,
-                    );
-                } else {
-                    pipelines.draw_layers(
-                        gpu,
-                        cmd,
-                        target.scene_framebuffer(index),
-                        target.extent,
-                        frame,
-                        layers,
-                        &[0],
-                        self.shadow.as_ref(),
-                        None,
-                    );
-                    if let Some(image) = target.hdr_image() {
-                        memory::transition(gpu, cmd, image, memory::LayoutTransition::FilterSample);
-                    }
+                // HDR edge reconstruction is fused with the tonemap. Only
+                // the legacy display-referred path needs a second target.
+                pipelines.draw_layers(
+                    gpu, cmd, target.scene_framebuffer(index), target.extent,
+                    frame, layers, &[0], self.shadow.as_ref(), None, history_pass,
+                );
+                if let Some(image) = target.hdr_image() {
+                    memory::transition(gpu, cmd, image, memory::LayoutTransition::FilterSample);
                 }
                 if let Some(tonemap) = self.tonemap.as_mut() {
-                    tonemap.prepare(frame.environment[3], frame.lighting_style[1] > 0.5);
+                    if let Some(history) = tonemap.history.as_ref() {
+                        history.barrier(cmd, target.depth.raw);
+                    }
+                    tonemap.prepare(frame.tonemap_params());
                     tonemap.record(cmd, index, plan.extent);
                 }
                 pipelines.draw_overlays(
@@ -976,6 +986,7 @@ impl Backend for Vulkan {
                         layers,
                         &[0],
                         self.shadow.as_ref(),
+                        None,
                         None,
                     );
                     memory::transition(
@@ -1005,6 +1016,7 @@ impl Backend for Vulkan {
                         self.shadow.as_ref()
                     },
                     self.filter.as_ref(),
+                    None,
                 );
             }
             if plan.output == Output::Present {
@@ -1031,12 +1043,16 @@ impl Backend for Vulkan {
         self.has_timestamp_sample = self.submit.timestamps != vk::QueryPool::null();
         target.present(index, signal)?;
         Ok(FrameMetrics {
+            temporal_bytes,
+            screen_lighting: if history_pass.is_some() { frame.screen_lighting } else { Default::default() },
             draw_calls: draws
                 .saturating_add(shadow_draws)
                 .saturating_add(local_shadow_draws)
                 .saturating_add(u32::from(self.filter.is_some())),
             submits: 1,
             upload_bytes: (if changed { CAMERA_BYTES as u64 } else { 0 })
+                .saturating_add(if hdr { 16 } else { 0 })
+                .saturating_add(if depth_resolve && hdr { temporal::PARAM_BYTES } else { 0 })
                 .saturating_add(cluster_upload)
                 .saturating_add(shadow_upload)
                 .saturating_add(local_shadow_upload),

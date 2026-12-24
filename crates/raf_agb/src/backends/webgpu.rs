@@ -383,16 +383,7 @@ impl Backend for WebGpu {
         };
         let scene = frame.viewport_rect(plan.extent);
         let clusters = &frame.clusters;
-        let tonemap = [
-            frame.environment[3],
-            if frame.lighting_style[1] > 0.5 {
-                1.0
-            } else {
-                0.0
-            },
-            0.0,
-            0.0,
-        ];
+        let tonemap = frame.tonemap_params();
         self.raw
             .draw(
                 &resident.raw,

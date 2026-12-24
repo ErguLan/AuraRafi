@@ -814,6 +814,9 @@ pub fn resolve_scene_materials_with_cache(
         })
         .map(|(id, _)| id)
         .collect();
+    // Share successful reads only within this snapshot. Separate loads must
+    // still see disk changes and broken paths keep their own inline fallback.
+    let mut documents = HashMap::<String, MaterialAsset>::new();
     let mut report = MaterialSceneResolution::default();
     for id in ids {
         let Some(node) = scene.get_mut(id) else {
@@ -823,9 +826,25 @@ pub fn resolve_scene_materials_with_cache(
         let mut changed_slots=false;
         let slots=node.editable_mesh.as_mut().map(|m|m.material_slots.iter_mut()).into_iter().flatten();
         for reference in node.material.iter_mut().chain(slots) {
-        let before=reference.clone();
-        let resolution = upgrade_material_ref_with_cache(project_root, reference, cache);
-        changed_slots|=before!=*reference;
+        let Some(path) = reference.path.as_deref() else { continue };
+        if let Some(asset) = documents.get(path) {
+            if reference.asset != *asset {
+                reference.asset = asset.clone();
+                changed_slots = true;
+            }
+            report.upgraded += 1;
+            continue;
+        }
+        let resolution = resolve_material_ref_with_cache(project_root, reference, cache);
+        if resolution.is_document() {
+            if documents.len() < MAX_MATERIAL_DOCUMENT_CACHE_CAPACITY {
+                documents.insert(path.to_owned(), resolution.asset.clone());
+            }
+            if reference.asset != resolution.asset {
+                reference.asset = resolution.asset.clone();
+                changed_slots = true;
+            }
+        }
         match resolution.source {
             MaterialResolutionSource::Document => report.upgraded += 1,
             MaterialResolutionSource::InlineFallback => {
@@ -1140,7 +1159,7 @@ fn relative_reference(relative: &Path) -> String {
         .join("/")
 }
 
-fn fnv1a64(bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for byte in bytes {
         hash ^= u64::from(*byte);

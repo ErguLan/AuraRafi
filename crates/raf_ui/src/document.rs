@@ -277,9 +277,12 @@ impl UiDocument {
     }
 
     pub fn remove_node(&mut self, id: &str) -> Option<UiNode> {
-        if id == self.root.id {
-            return None;
-        }
+        if self.find_node(id)?.find(crate::prompt::BODY).is_some() { return None; }
+        self.detach_node(id)
+    }
+
+    pub(crate) fn detach_node(&mut self,id:&str)->Option<UiNode>{
+        if id == self.root.id { return None; }
         remove_node(&mut self.root, id)
     }
 }

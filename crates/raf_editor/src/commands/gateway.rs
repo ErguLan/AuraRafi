@@ -81,7 +81,16 @@ impl<E: ParsedCommandExecutor> CommandEndpoint for CommandGateway<E> {
                 name.as_str(),
                 "lighting.set" | "lighting.reset" | "lighting.bake"
                     | "particles.generate" | "particles.update" | "particles.attach"
-                    | "material.create" | "material.assign" | "sprite.create" | "game.material"
+                    | "billboard.create" | "billboard.update" | "billboard.attach"
+                    | "billboard.detach"
+                    | "material.create"
+                    | "material.assign"
+                    | "sprite.create"
+                    | "game.material"
+                    | "material.create_block"
+                    | "block.create"
+                    | "game.material.create_block"
+                    | "game.material_block"
             )
             || name.starts_with("terrain."))
             && !request.dry_run
@@ -99,11 +108,15 @@ impl<E: ParsedCommandExecutor> CommandEndpoint for CommandGateway<E> {
             response.revision = self.ledger.revision();
             return response;
         }
-        if name == "particles.update" && !request.dry_run && request.expected_revision.is_none()
+        if matches!(name.as_str(), "particles.update" | "billboard.update")
+            && !request.dry_run
+            && request.expected_revision.is_none()
             && !matches!(request.source, CommandSource::RafUi | CommandSource::Console)
         {
             let mut response = EngineCommandResponse::error(
-                id, "Revision required", "Set expected_revision before replacing a particle asset."
+                id,
+                "Revision required",
+                format!("Set expected_revision before replacing a {name} asset."),
             );
             response.revision = self.ledger.revision();
             return response;
@@ -245,6 +258,10 @@ fn validate_execution_budget(
             | "lighting.set"
             | "lighting.reset"
             | "lighting.bake"
+            | "billboard.create"
+            | "billboard.update"
+            | "billboard.attach"
+            | "billboard.detach"
             | "terrain.create"
             | "terrain.root.create"
             | "terrain.root.remove"
@@ -295,7 +312,9 @@ fn validate_execution_budget(
             "game.add" | "scene.add" | "game.create" | "scene.create" | "game.create_group"
             | "scene.create_group" | "game.update" | "scene.update" | "game.reparent"
             | "game.camera" | "scene.reparent" | "game.delete" | "scene.delete"
-            | "game.arrange_grid" | "scene.arrange" | "game.snap" | "scene.snap" => 1,
+            | "game.arrange_grid" | "scene.arrange" | "game.snap" | "scene.snap"
+            | "material.create_block" | "block.create" | "game.material.create_block"
+            | "game.material_block" => 1,
             "game.duplicate"
             | "scene.duplicate"
             | "game.generate_prefab"
@@ -329,6 +348,7 @@ fn validate_execution_budget(
 fn requested_scene_entities(name: &str, params: &Value) -> usize {
     match name {
         "particles.attach" => usize::from(params.get("target").is_none_or(Value::is_null)),
+        "billboard.attach" => usize::from(params.get("target").is_none_or(Value::is_null)),
         "sprite.create" => 1,
         "game.material" => usize::from(matches!(
             params.get("action").or_else(|| params.get("op")).and_then(Value::as_str),
@@ -340,7 +360,8 @@ fn requested_scene_entities(name: &str, params: &Value) -> usize {
             usize::from(params.get("action").and_then(Value::as_str) == Some("create"))
         }
         "game.add" | "scene.add" | "game.create" | "scene.create" | "game.create_group"
-        | "scene.create_group" => 1,
+        | "scene.create_group" | "material.create_block" | "block.create"
+        | "game.material.create_block" | "game.material_block" => 1,
         "terrain.root.create" => 2,
         "terrain.region.create" | "terrain.region.duplicate" | "terrain.region.split" => 1,
         "terrain.region.merge"

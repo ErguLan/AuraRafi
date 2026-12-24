@@ -46,7 +46,7 @@ pub(super) fn render_preview_layer(
         .render_layer(scene, project, settings, rect.to_physical(scale, size))
 }
 
-pub(super) fn park_live_session(
+pub(crate) fn park_live_session(
     service: &mut crate::agent_service::AgentService,
     project: &Project,
     id: SessionId,
@@ -72,7 +72,7 @@ pub(super) fn park_live_session(
     Ok(())
 }
 
-pub(super) fn mount_live_session(
+pub(crate) fn mount_live_session(
     service: &mut crate::agent_service::AgentService,
     project: &Project,
     previous: SessionId,
@@ -375,6 +375,7 @@ impl NativeEditorApplication {
     }
 
     pub(super) fn cancel_editor_project(&mut self) {
+        self.new_game_starter = None;
         self.pending_editor_project = None;
         self.pending_editor_document = None;
         self.editor_project_error = None;
@@ -984,6 +985,41 @@ impl NativeEditorApplication {
         document.electronics = self.electronics_editor.take();
         workspace.ledger = std::mem::take(&mut self.attached_ledger);
         Ok(())
+    }
+
+    pub(super) fn submit_active_document_save(&mut self) -> Option<Result<bool, String>> {
+        let project = self.project.as_ref()?;
+        let runtime = self.runtime.as_ref()?;
+        let workbench = self.workbench.as_mut()?;
+        let workspace = self.agents.workspace(&project.path)?;
+        let document = workspace.documents.get(&workbench.active_session_id().0.to_string())?;
+        let mut save = document.save.borrow_mut();
+        // A tool result owns its receipt. Let its normal poller deliver this
+        // before replacing the request with a manual save.
+        if save.agent_receipt.is_some() || save.is_running() {
+            return Some(Ok(false));
+        }
+        if let Err(error) = workbench.flush_interface_document() {
+            return Some(Err(error));
+        }
+        save.submit(DocumentSave::capture(
+            project, &document.session, &self.scene, runtime.node_graph(), None, &self.attached_ledger,
+        ));
+        Some(save.error.clone().map_or(Ok(true), Err))
+    }
+
+    pub(super) fn poll_active_document_save(&self) -> Option<Result<(), String>> {
+        let project = self.project.as_ref()?;
+        let workbench = self.workbench.as_ref()?;
+        let workspace = self.agents.workspace(&project.path)?;
+        let document = workspace.documents.get(&workbench.active_session_id().0.to_string())?;
+        let mut save = document.save.borrow_mut();
+        save.poll();
+        if save.is_running() {
+            return None;
+        }
+        workspace.panel.borrow_mut().saved_revision = save.saved_revision;
+        Some(save.error.clone().map_or(Ok(()), Err))
     }
 
     pub(super) fn save_agent_document(&mut self) -> Option<Result<(), String>> {

@@ -38,7 +38,7 @@ impl AgentParsedExecutor<'_> {
         if command.name.starts_with("lighting.") {
             return crate::commands::lighting::execute(command, self.scene);
         }
-        if command.name.starts_with("game.") {
+        if command.name.starts_with("game.") || command.name.starts_with("billboard.") {
             let mut context = GameCommandContext {
                 scene: self.scene,
                 selection: self.selection,
@@ -189,7 +189,18 @@ impl ParsedCommandExecutor for AgentParsedExecutor<'_> {
                 }),
             );
         }
-        if command.name.starts_with("game.") {
+        if command.name.starts_with("billboard.") {
+            let mut scene = self.scene.clone();
+            let mut selection = self.selection.clone();
+            let mut viewport = HeadlessGameViewportPort::default();
+            viewport.set_selected_ids(selection.selected_nodes.clone());
+            let mut context = GameCommandContext {
+                scene: &mut scene,
+                selection: &mut selection,
+                viewport: &mut viewport,
+            };
+            game::execute_with_mode(&command.name, command, &mut context, true)
+        } else if command.name.starts_with("game.") {
             let mut scene = self.scene.clone();
             let mut selection = self.selection.clone();
             let mut viewport = HeadlessGameViewportPort::default();

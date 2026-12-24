@@ -10,8 +10,8 @@ use super::fields::{
     texture_dropdown, toggle_row,
 };
 use super::runtime::{
-    audio_section, camera_section, light_section, material_section, particle_section,
-    physics_section, surface_section, terrain_section,
+    audio_section, camera_section, light_section, material_section_with_project,
+    particle_section, physics_section, surface_section, terrain_section,
 };
 use super::transform::{transform_actions, vector_row};
 use super::*;
@@ -334,13 +334,14 @@ pub(super) fn content(
                 primitive_options,
                 primitive_selected_index,
             ))
-            .with_child(material_section(
+            .with_child(material_section_with_project(
                 palette,
                 id,
                 node,
                 project_assets,
                 material_resolution.as_ref(),
                 view.dropdown,
+                project_root,
             ))
             .with_child(section_label(palette, "app.material"))
             .with_child(texture_dropdown(
@@ -387,6 +388,14 @@ pub(super) fn content(
         scroll = scroll.with_child(terrain_section(palette, id, node));
         if node.particle_system.is_some() {
             scroll = scroll.with_child(particle_section(palette, id, node));
+        }
+        if node.billboard.is_some() {
+            scroll = scroll.with_child(super::runtime::billboard_section(
+                palette,
+                id,
+                node,
+                project_assets,
+            ));
         }
         for child in build_behavior_sections(palette, scene, id, node, project_assets, view) {
             scroll = scroll.with_child(child);

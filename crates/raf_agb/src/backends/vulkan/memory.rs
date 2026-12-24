@@ -50,7 +50,7 @@ impl Buffer {
             size,
         };
         let requirements = unsafe { gpu.device.get_buffer_memory_requirements(raw) };
-        buffer.memory = allocate(gpu, requirements, flags)?;
+        buffer.memory = allocate(gpu, requirements, flags, usage.contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS))?;
         unsafe { gpu.device.bind_buffer_memory(raw, buffer.memory, 0) }.map_err(vk_error)?;
         Ok(buffer)
     }
@@ -141,7 +141,7 @@ impl Image {
             memory: vk::DeviceMemory::null(),
         };
         let requirements = unsafe { gpu.device.get_image_memory_requirements(raw) };
-        image.memory = allocate(gpu, requirements, vk::MemoryPropertyFlags::DEVICE_LOCAL)?;
+        image.memory = allocate(gpu, requirements, vk::MemoryPropertyFlags::DEVICE_LOCAL, false)?;
         unsafe { gpu.device.bind_image_memory(raw, image.memory, 0) }.map_err(vk_error)?;
         image.view = image_view(&gpu.device, raw, format, aspect, mip_levels)?;
         Ok(image)
@@ -167,17 +167,13 @@ fn allocate(
     gpu: &Gpu,
     requirements: vk::MemoryRequirements,
     flags: vk::MemoryPropertyFlags,
+    addressable: bool,
 ) -> Result<vk::DeviceMemory> {
     let index = gpu.memory_type(requirements.memory_type_bits, flags)?;
-    unsafe {
-        gpu.device.allocate_memory(
-            &vk::MemoryAllocateInfo::default()
-                .allocation_size(requirements.size)
-                .memory_type_index(index),
-            None,
-        )
-    }
-    .map_err(vk_error)
+    let mut flags = vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
+    let mut info = vk::MemoryAllocateInfo::default().allocation_size(requirements.size).memory_type_index(index);
+    if addressable { info = info.push_next(&mut flags); }
+    unsafe { gpu.device.allocate_memory(&info, None) }.map_err(vk_error)
 }
 
 pub(super) fn image_view(

@@ -123,10 +123,11 @@ impl RuntimeProbeGrid {
                     records.push(record.sh[0]);
                     records.push(record.sh[1]);
                     records.push(record.sh[2]);
+                    let [r,g,b] = record.sky_transfer.map(u32::from);
                     records.push([
                         record.sky_visibility,
                         if record.valid { 1.0 } else { 0.0 },
-                        0.0,
+                        (r | (g << 8) | (b << 16)) as f32,
                         0.0,
                     ]);
                 }
@@ -898,9 +899,29 @@ fn build_gpu_payload(
         if MAX_BAKED_PROBE_VOLUMES == 0 {
             return Err("The runtime has no probe volume slot.".to_string());
         }
-        gpu.probes[0] = Some(probe.to_gpu());
+        let mut volume = probe.to_gpu();
+        let cube = &document.probes.reflection;
+        let mut center = [0.; 4];
+        let mut half_extent = [0.; 4];
+        let offset = volume.records.len();
+        if !cube.is_empty() && offset + cube.len() <= MAX_BAKED_PROBE_RECORDS * BAKED_PROBE_VECS {
+            Arc::make_mut(&mut volume.records).extend_from_slice(cube);
+            for word in cube {
+                for value in word {
+                    volume.content_hash = hash_bytes(volume.content_hash, &value.to_le_bytes());
+                }
+            }
+            for i in 0..3 {
+                center[i] = (document.region.min[i] + document.region.max[i]) * 0.5;
+                half_extent[i] = (document.region.max[i] - document.region.min[i]) * 0.5;
+            }
+            center[3] = offset as f32;
+        }
+        gpu.probes[0] = Some(volume);
         gpu.slots[BAKED_SLOT_PROBE_BASE as usize] = BakedSlot {
             pages: [0.0, 0.0, BAKED_MODE_PROBE, 0.0],
+            uv_rect: center,
+            uv_map: half_extent,
             probe_origin: [
                 probe.origin[0],
                 probe.origin[1],
@@ -913,7 +934,6 @@ fn build_gpu_payload(
                 probe.dims[2] as f32,
                 0.0,
             ],
-            ..BakedSlot::default()
         };
     }
     let mut charts_by_node: HashMap<Uuid, &BakedChartEntry> = HashMap::new();
@@ -1181,6 +1201,7 @@ mod tests {
                 ],
                 sky_visibility: 0.5,
                 valid: index != 7,
+                sky_transfer: [0; 3],
             });
         }
         ProbeGrid {
@@ -1230,6 +1251,7 @@ mod tests {
                 projection: ChartProjection::Uv,
             }],
             probes: ProbeFileReference {
+                reflection: Vec::new(),
                 path: "lightmaps/test.rafprobe".to_string(),
                 spacing: 1.0,
                 dims: [2, 2, 2],

@@ -263,10 +263,13 @@ impl AgentToolExecutor<'_> {
         let gpu_hardware = snapshot
             .capabilities
             .is_some_and(|capabilities| capabilities.gpu_hardware);
-        let gpu_timing_supported = snapshot
-            .capabilities
-            .is_some_and(|capabilities| capabilities.timestamp_queries)
-            || metrics.gpu_timing_supported;
+        let gpu_timing_supported = raf_core::performance::gpu_timing_supported(
+            snapshot
+                .capabilities
+                .is_some_and(|capabilities| capabilities.timestamp_queries),
+            metrics.gpu_timing_supported,
+            crate::performance_telemetry::latest().map(|sample| sample.gpu_ms),
+        );
         let [width, height] = crate::performance_telemetry::last_target_size();
         Ok(PerformanceEnvironment {
             backend,

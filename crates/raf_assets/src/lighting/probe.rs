@@ -4,10 +4,10 @@
 //!
 //! ```text
 //! header 40 bytes: "RFPB" | version u32 | spacing f32 | dims [u32;3] | origin [f32;3] | count u32
-//! record 64 bytes: SH L1 RGB [4 f32;3] | sky visibility f32 | valid u8 | reserved [u8;11]
+//! record 64 bytes: SH L1 RGB [4 f32;3] | sky visibility f32 | valid u8 | diffuse sky transfer RGB8 | reserved [u8;8]
 //! ```
 //!
-//! SH stores static direct-light radiance in `[Y00, Y1-1, Y10, Y11]` order.
+//! SH stores static direct and optional indirect radiance in `[Y00, Y1-1, Y10, Y11]` order.
 //! Sky visibility is a scalar cosine-weighted fraction so the runtime can tint
 //! it with the current sky colour without rebaking when time-of-day changes.
 
@@ -34,6 +34,7 @@ pub struct ProbeRecord {
     pub sh: [[f32; 4]; 3],
     pub sky_visibility: f32,
     pub valid: bool,
+    pub sky_transfer: [u8; 3],
 }
 
 impl Default for ProbeRecord {
@@ -42,6 +43,7 @@ impl Default for ProbeRecord {
             sh: [[0.0; 4]; 3],
             sky_visibility: 0.0,
             valid: false,
+            sky_transfer: [0; 3],
         }
     }
 }
@@ -237,7 +239,7 @@ pub fn bake_probes(
         )));
     }
     let per_probe_rays =
-        u64::from(settings.rays) + u64::from(soup.lights.len() as u32) + 3;
+        u64::from(settings.rays) + 3 * u64::from(settings.bounce_rays) + u64::from(soup.lights.len() as u32) + 3;
     let total_rays = count.saturating_mul(per_probe_rays);
     if total_rays > budgets.max_probe_rays {
         return Err(BakeError::budget(format!(
@@ -253,6 +255,9 @@ pub fn bake_probes(
         )));
     }
 
+    let mut accelerator = control.visibility.map(|open| open(soup)).transpose()?;
+    let mut batch = Vec::new();
+    let mut indices = Vec::new();
     let mut records = vec![ProbeRecord::default(); count as usize];
     let mut completed = 0u64;
     for z in 0..dims[2] {
@@ -274,6 +279,13 @@ pub fn bake_probes(
                 if valid {
                     let sky_visibility = if settings.rays == 0 {
                         1.0
+                    } else if accelerator.is_some() {
+                        indices.push(index);
+                        for ray in 0..settings.rays {
+                            let d = cosine_hemisphere(hammersley(ray, settings.rays), Vec3::Y);
+                            batch.push([position.x, position.y, position.z, 1., d.x, d.y, d.z, 0.]);
+                        }
+                        0.0
                     } else {
                         let mut visible = 0.0f32;
                         for ray in 0..settings.rays {
@@ -287,9 +299,23 @@ pub fn bake_probes(
                     };
                     record.sky_visibility = sky_visibility.clamp(0.0, 1.0);
                     add_light_sh(&mut record, &soup.lights, bvh, position);
+                    record.sky_transfer = super::indirect::probe(soup, bvh, position, settings.bounce_rays, &mut record.sh);
                 }
                 records[index] = record;
                 completed += 1;
+                if let Some(trace) = &mut accelerator {
+                    if !batch.is_empty() && (batch.len() + settings.rays as usize > 16384 || completed == count) {
+                        control.check()?;
+                        let visibility = trace(&batch)?;
+                        if visibility.len() != batch.len() {
+                            return Err(BakeError::invalid("Incomplete probe visibility batch"));
+                        }
+                        for (id, sky) in indices.drain(..).zip(visibility.chunks_exact(settings.rays as usize)) {
+                            records[id].sky_visibility = sky.iter().filter(|&&hit| hit != 0).count() as f32 / settings.rays as f32;
+                        }
+                        batch.clear();
+                    }
+                }
                 if completed % 64 == 0 {
                     control.check()?;
                     control.report(BakePhase::Probing, completed, count);
@@ -389,7 +415,8 @@ fn encode_probe_bytes(grid: &ProbeGrid) -> Result<Vec<u8>, BakeError> {
         }
         bytes.extend_from_slice(&record.sky_visibility.to_le_bytes());
         bytes.push(u8::from(record.valid));
-        bytes.extend_from_slice(&[0u8; 11]);
+        bytes.extend_from_slice(&record.sky_transfer);
+        bytes.extend_from_slice(&[0u8; 8]);
     }
     if bytes.len() != capacity {
         return Err(BakeError::encode("Probe record encoding produced a wrong size."));
@@ -457,8 +484,10 @@ fn decode_probe_bytes(bytes: &[u8]) -> Result<ProbeGrid, BakeError> {
             .copied()
             .ok_or_else(|| BakeError::invalid("Probe record is truncated."))?
             != 0;
+        let sky_transfer = [bytes[offset+1],bytes[offset+2],bytes[offset+3]];
         offset += 1 + 11;
         records.push(ProbeRecord {
+            sky_transfer,
             sh,
             sky_visibility,
             valid,

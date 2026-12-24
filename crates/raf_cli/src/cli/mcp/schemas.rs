@@ -24,6 +24,17 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
             ("path", json!({"type":"string","maxLength":512})),
             ("asset", json!({"type":"object"})),
         ], &["target"], true)),
+        mcp_tool("raf_material_create_block", "Create a primitive block entity (cube by default) with an existing project .rafmat material. Supports transform, position, rotation, scale and optional name; returns root ids, uuid and material.", schema(vec![
+            ("material", json!({"type":"string","minLength":1,"maxLength":512,"description":"Project-relative .rafmat path under assets, for example materials/steel.rafmat."})),
+            ("reference", json!({"type":"string","maxLength":512})),
+            ("primitive", json!({"type":"string","enum":["cube","plane","sphere","capsule","cylinder"]})),
+            ("name", json!({"type":"string","maxLength":128})),
+            ("transform", json!({"type":"object","description":"Local transform with optional position, rotation/rotation_deg and scale arrays."})),
+            ("position", json!({"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3})),
+            ("rotation", json!({"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3})),
+            ("rotation_deg", json!({"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3})),
+            ("scale", json!({"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3})),
+        ], &["material"], true)),
         mcp_tool("raf_sprite_create", "Create a billboard sprite entity (camera_yaw by default) with an optional texture. Set path to write the resulting .rafmat document.", schema(vec![
             ("name", json!({"type":"string","maxLength":128})),
             ("texture", json!({"type":"string","maxLength":512})),
@@ -37,6 +48,56 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
             ("highlight_pulse_speed", json!({"type":"number","minimum":0,"maximum":16})),
             ("overwrite", json!({"type":"boolean"})),
         ], &[], true)),
+        mcp_tool("raf_billboard_create", "Create a data-driven .rafbillboard asset in assets/billboards from a project texture or the bundled starter texture. Validates size, pivot, tint, alpha and facing; requires confirm=true (dry_run previews without writing) and never overwrites unless overwrite=true.", schema(vec![
+            ("name", json!({"type":"string","minLength":1,"maxLength":128})),
+            ("texture", json!({"type":"string","maxLength":512,"description":"Project-relative image under assets; omit to copy the starter texture."})),
+            ("facing", json!({"type":"string","enum":["camera","camera_yaw"]})),
+            ("width", json!({"type":"number","exclusiveMinimum":0,"maximum":1000})),
+            ("height", json!({"type":"number","exclusiveMinimum":0,"maximum":1000})),
+            ("size", json!({"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2})),
+            ("pivot", json!({"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2})),
+            ("tint", json!({"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4})),
+            ("alpha_mode", json!({"type":"string","enum":["opaque","mask","blend"]})),
+            ("alpha_cutoff", json!({"type":"number","minimum":0,"maximum":1})),
+            ("double_sided", json!({"type":"boolean"})),
+            ("lit", json!({"type":"boolean"})),
+            ("path", json!({"type":"string","maxLength":512})),
+            ("overwrite", json!({"type":"boolean"})),
+        ], &["name"], true)),
+        mcp_tool("raf_billboard_update", "Update an existing .rafbillboard document with field patches or a complete BillboardAsset definition. Requires confirm=true and expected_revision; dry_run previews without writing.", schema(vec![
+            ("asset", json!({"type":"string","minLength":1,"description":"Project-relative path such as billboards/sign.rafbillboard."})),
+            ("definition", json!({"type":"object","description":"Complete BillboardAsset JSON."})),
+            ("texture", json!({"type":"string","maxLength":512})),
+            ("facing", json!({"type":"string","enum":["camera","camera_yaw"]})),
+            ("width", json!({"type":"number","exclusiveMinimum":0,"maximum":1000})),
+            ("height", json!({"type":"number","exclusiveMinimum":0,"maximum":1000})),
+            ("pivot", json!({"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2})),
+            ("tint", json!({"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4})),
+            ("alpha_mode", json!({"type":"string","enum":["opaque","mask","blend"]})),
+            ("alpha_cutoff", json!({"type":"number","minimum":0,"maximum":1})),
+            ("double_sided", json!({"type":"boolean"})),
+            ("lit", json!({"type":"boolean"})),
+        ], &["asset"], true)),
+        mcp_tool("raf_billboard_add", "Create a scene entity from an existing project .rafbillboard asset. Requires confirm=true; equivalent to raf_billboard_attach without a target.", schema(vec![
+            ("asset", json!({"type":"string","minLength":1,"description":"Project-relative .rafbillboard path, for example billboards/sign.rafbillboard."})),
+            ("name", json!({"type":"string","maxLength":128})),
+            ("parent", json!({"type":"string"})),
+            ("position", json!({"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3})),
+            ("color_tint", json!({"type":"array","items":{"type":"integer","minimum":0,"maximum":255},"minItems":4,"maxItems":4})),
+            ("visible", json!({"type":"boolean"})),
+        ], &["asset"], true)),
+        mcp_tool("raf_billboard_attach", "Attach a .rafbillboard asset to an existing entity (target) or create a new billboard entity. Requires confirm=true. Optional visibility, tint, position and name overrides apply to the instance.", schema(vec![
+            ("asset", json!({"type":"string","minLength":1})),
+            ("target", json!({"type":"string","description":"Optional existing entity ref, UUID, path or exact name."})),
+            ("name", json!({"type":"string","maxLength":128})),
+            ("parent", json!({"type":"string"})),
+            ("position", json!({"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3})),
+            ("color_tint", json!({"type":"array","items":{"type":"integer","minimum":0,"maximum":255},"minItems":4,"maxItems":4})),
+            ("visible", json!({"type":"boolean"})),
+        ], &["asset"], true)),
+        mcp_tool("raf_billboard_detach", "Remove the billboard component from an existing entity without deleting the entity or its shared asset. Requires confirm=true.", schema(vec![
+            ("target", json!({"type":"string","minLength":1})),
+        ], &["target"], true)),
         mcp_tool("raf_mesh_select", "Read current mesh face groups using a local normal, angle and centroid bounds selector.", modeling_schema("select", false)),
         mcp_tool("raf_mesh_inspect","Inspect face groups, bounds, UV channels and material slots. Request topology only for small meshes.", modeling_schema("inspect",false)),
         mcp_tool("raf_mesh_revert","Discard the editable override and restore the original shape or static mesh reference.",modeling_schema("revert",true)),
@@ -1023,6 +1084,232 @@ fn vec3_schema() -> Value {
     json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}})
 }
 
+/// Collaboration control fields shared by every command-style MCP tool and
+/// by the dedicated concurrency tools.
+pub(super) fn collab_control_properties() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "agent_id",
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "description": "Authoring agent identity for leases, CAS journal stamps and undo ownership. Falls back to the RAF_AGENT_ID environment variable."
+            }),
+        ),
+        (
+            "lane",
+            json!({
+                "type": "string",
+                "maxLength": 128,
+                "description": "Optional collaboration lane label. Falls back to RAF_AGENT_LANE."
+            }),
+        ),
+        (
+            "resources",
+            json!({
+                "type": "array",
+                "maxItems": 64,
+                "items": {"type": "string", "minLength": 1, "maxLength": 512},
+                "description": "Explicit resource claims for granular write leases, for example scene:Main:* or asset:assets/textures. Omit to infer from the command."
+            }),
+        ),
+        (
+            "expected_resources",
+            json!({
+                "type": "array",
+                "maxItems": 64,
+                "items": {
+                    "type": "object",
+                    "required": ["resource", "stamp"],
+                    "additionalProperties": false,
+                    "properties": {
+                        "resource": {"type": "string", "minLength": 1, "maxLength": 512},
+                        "stamp": {"type": "integer", "minimum": 0}
+                    }
+                },
+                "description": "Per-resource compare-and-swap stamps copied from the last success data.collab.stamps. A stale stamp fails with resource_conflict and retryable=true."
+            }),
+        ),
+    ]
+}
+
+fn collab_tool_schema(properties: Vec<(&str, Value)>, required: &[&str]) -> Value {
+    let mut all = serde_json::Map::new();
+    for (name, property) in properties {
+        all.insert(name.to_string(), property);
+    }
+    for (name, property) in collab_control_properties() {
+        all.entry(name.to_string()).or_insert(property);
+    }
+    let mut result = json!({"type":"object","properties":all,"additionalProperties":false});
+    if !required.is_empty() {
+        result["required"] = json!(required);
+    }
+    result
+}
+
+pub(super) fn raf_command_schema() -> Value {
+    let mut properties = serde_json::Map::new();
+    for (name, value) in [
+        ("name", json!({"type":"string"})),
+        ("params", json!({"type":"object"})),
+        ("confirm", json!({"type":"boolean"})),
+        ("dry_run", json!({"type":"boolean"})),
+        ("expected_revision", json!({"type":"integer","minimum":0})),
+        ("idempotency_key", json!({"type":"string"})),
+        ("session", json!({"type":"string"})),
+        ("budget", budget_schema()),
+    ] {
+        properties.insert(name.to_string(), value);
+    }
+    for (name, value) in collab_control_properties() {
+        properties.insert(name.to_string(), value);
+    }
+    json!({"type":"object","properties":properties,"required":["name"]})
+}
+
+/// Dedicated collaboration tools for the live attached editor: identity,
+/// TTL leases, CAS journal inspection, cursors and batch plans.
+pub(super) fn mcp_collab_tools() -> Vec<Value> {
+    vec![
+        mcp_tool(
+            "raf_collab_status",
+            "Read live collaboration state from the attached editor: active agents, active leases, journal entry count and latest sequence, overlay flag and capabilities. Concurrency contract: register identity, acquire write leases per resource before mutations, send expected_resources CAS stamps from the last success data.collab, and use raf_journal_tail for audit. Golden path: raf_agent_register -> raf_lease_acquire -> preview with dry_run -> apply with expected_resources -> raf_lease_release.",
+            collab_tool_schema(Vec::new(), &[]),
+        ),
+        mcp_tool(
+            "raf_agent_register",
+            "Register an authoring agent in the attached editor collaboration hub. Returns data {agent_id, agent, registered}. Example: {\"id\":\"builder-a\",\"name\":\"Builder A\",\"role\":\"builder\"}. Explicit id or agent_id wins; otherwise RAF_AGENT_ID is used, and without either the editor generates an id. Harness is reported as mcp.",
+            collab_tool_schema(
+                vec![
+                    ("id", json!({"type":"string","minLength":1,"maxLength":128,"description":"Explicit desired agent id. Takes precedence over agent_id and RAF_AGENT_ID."})),
+                    ("name", json!({"type":"string","maxLength":128,"description":"Human-readable agent name. Falls back to RAF_AGENT_NAME."})),
+                    ("role", json!({"type":"string","maxLength":128,"description":"Agent role such as builder, critic or director."})),
+                ],
+                &[],
+            ),
+        ),
+        mcp_tool(
+            "raf_agent_status",
+            "List registered collaboration agents (alive only by default, or all=true to include expired records) together with active leases, latest journal sequence and overlay state.",
+            collab_tool_schema(
+                vec![("all", json!({"type":"boolean","description":"Include expired agent records."}))],
+                &[],
+            ),
+        ),
+        mcp_tool(
+            "raf_agent_heartbeat",
+            "Refresh the TTL of the calling authoring agent (agent_id or RAF_AGENT_ID). Agents expire after about 120 seconds without activity or heartbeat.",
+            collab_tool_schema(Vec::new(), &[]),
+        ),
+        mcp_tool(
+            "raf_agent_history",
+            "Read one agent's journal history, active leases and last undo token from the attached editor. target or agent_id defaults to RAF_AGENT_ID; limit is 1..200.",
+            collab_tool_schema(
+                vec![
+                    ("target", json!({"type":"string","minLength":1,"description":"Agent id to inspect; overrides agent_id/RAF_AGENT_ID."})),
+                    ("limit", json!({"type":"integer","minimum":1,"maximum":200,"description":"Maximum journal entries to return."})),
+                ],
+                &[],
+            ),
+        ),
+        mcp_tool(
+            "raf_agent_undo",
+            "Undo the calling agent's own last undoable transaction in the attached editor. Requires an active write lease covering the transaction resources. Another agent's undo token or transaction is rejected with undo_forbidden; with no recorded transaction the editor returns undo_unavailable.",
+            collab_tool_schema(Vec::new(), &[]),
+        ),
+        mcp_tool(
+            "raf_agent_cursors",
+            "Read or toggle the optional agent cursor overlay feed. enabled=true enables, enabled=false disables, omit enabled to read status. Data includes {enabled, active_agents, visible}.",
+            collab_tool_schema(
+                vec![("enabled", json!({"type":"boolean","description":"Set overlay feed state; omit to query."}))],
+                &[],
+            ),
+        ),
+        mcp_tool(
+            "raf_lease_acquire",
+            "Acquire a TTL lease on a resource for the calling agent (agent_id or RAF_AGENT_ID). Resource naming: scene:<session>:*, ui:<session>:<doc>, script:<file>, asset:<path>, project:settings|documents, session:<id|name>. mode defaults write; ttl_ms defaults 60000 (1000..3600000). Conflicting holders fail with lease_conflict, retryable=true and holder details. Returns {lease, token, resource, expires_at_ms}.",
+            collab_tool_schema(
+                vec![
+                    ("resource", json!({"type":"string","minLength":1,"maxLength":512,"description":"Resource to lease, for example scene:Main:* or scene:Main:/Shelf."})),
+                    ("mode", json!({"type":"string","enum":["write","read"],"description":"Lease mode; defaults to write."})),
+                    ("ttl_ms", json!({"type":"integer","minimum":1000,"maximum":3600000,"description":"Lease TTL in milliseconds; defaults to 60000."})),
+                    ("reason", json!({"type":"string","maxLength":256,"description":"Optional human reason recorded with the lease."})),
+                ],
+                &["resource"],
+            ),
+        ),
+        mcp_tool(
+            "raf_lease_renew",
+            "Extend an active lease held by the calling agent, selected by token or resource. Optionally update ttl_ms. Returns the renewed lease and expires_at_ms.",
+            collab_tool_schema(
+                vec![
+                    ("token", json!({"type":"string","minLength":1,"description":"Lease token returned by raf_lease_acquire."})),
+                    ("resource", json!({"type":"string","minLength":1,"description":"Leased resource, used when token is omitted."})),
+                    ("ttl_ms", json!({"type":"integer","minimum":1000,"maximum":3600000,"description":"New TTL in milliseconds; defaults to the current TTL."})),
+                ],
+                &[],
+            ),
+        ),
+        mcp_tool(
+            "raf_lease_release",
+            "Release one lease held by the calling agent by token or resource, or release every lease it holds with all=true.",
+            collab_tool_schema(
+                vec![
+                    ("token", json!({"type":"string","minLength":1,"description":"Lease token to release."})),
+                    ("resource", json!({"type":"string","minLength":1,"description":"Leased resource to release when token is omitted."})),
+                    ("all", json!({"type":"boolean","description":"Release every active lease held by the calling agent."})),
+                ],
+                &[],
+            ),
+        ),
+        mcp_tool(
+            "raf_lease_list",
+            "List active leases, filtered by agent_id/RAF_AGENT_ID when present. Use raf_collab_status to inspect every active lease in the editor.",
+            collab_tool_schema(Vec::new(), &[]),
+        ),
+        mcp_tool(
+            "raf_journal_tail",
+            "Read up to 200 collaboration journal entries with seq > since, optionally filtered by the acting agent id in agent. Entries include agent identity, command, ok/changed, revision, transaction and undo tokens, resources, stamps and cursor. Poll with increasing since for audit.",
+            collab_tool_schema(
+                vec![
+                    ("since", json!({"type":"integer","minimum":0,"description":"Return entries with seq greater than this value."})),
+                    ("limit", json!({"type":"integer","minimum":1,"maximum":200,"description":"Maximum entries to return; defaults to 40."})),
+                    ("agent", json!({"type":"string","minLength":1,"description":"Filter entries to journal events recorded by this agent id."})),
+                ],
+                &[],
+            ),
+        ),
+        mcp_tool(
+            "raf_batch",
+            "Apply an ordered plan of 1..512 operations {name, params} through game.batch. confirm=true is required for actual apply; dry_run=true previews without lease checks. With agent_id/RAF_AGENT_ID, mutations need an active write lease covering the operations' inferred or explicit resources, and expected_resources provides per-resource CAS stamps (stale stamps return resource_conflict). Example: {\"operations\":[{\"name\":\"game.add\",\"params\":{\"primitive\":\"cube\",\"name\":\"Crate\"}}],\"resources\":[\"scene:Main:*\"],\"expected_resources\":[{\"resource\":\"scene:Main:*\",\"stamp\":7}],\"confirm\":true}.",
+            schema(
+                vec![(
+                    "operations",
+                    json!({
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 512,
+                        "items": {
+                            "type": "object",
+                            "required": ["name", "params"],
+                            "additionalProperties": false,
+                            "properties": {
+                                "name": {"type": "string", "minLength": 1},
+                                "params": {"type": "object"}
+                            }
+                        },
+                        "description": "Ordered command operations; each has a string command name and an object params payload."
+                    })
+                )],
+                &["operations"],
+                true,
+            ),
+        ),
+    ]
+}
+
 pub(super) fn schema(properties: Vec<(&str, Value)>, required: &[&str], controls: bool) -> Value {
     let mut all = serde_json::Map::new();
     for (name, property) in properties {
@@ -1038,6 +1325,9 @@ pub(super) fn schema(properties: Vec<(&str, Value)>, required: &[&str], controls
         all.insert("idempotency_key".to_string(), json!({"type":"string"}));
         all.insert("session".to_string(), json!({"type":"string"}));
         all.insert("budget".to_string(), budget_schema());
+        for (name, property) in collab_control_properties() {
+            all.insert(name.to_string(), property);
+        }
     }
     let mut result = json!({"type":"object","properties":all,"additionalProperties":false});
     if !required.is_empty() {
@@ -1110,6 +1400,9 @@ pub(super) fn mcp_tool(name: &str, description: &str, input_schema: Value) -> Va
         "_lighting_inspect",
         "_performance",
         "_compare",
+        "_tail",
+        "_history",
+        "_authoring",
     ]
     .iter()
     .any(|suffix| name.contains(suffix))

@@ -372,3 +372,166 @@ fn invalid_cluster_payload_is_rejected_before_the_backend_draws() {
         "a rejected cluster payload must not reach the executor"
     );
 }
+
+#[cfg(feature = "vulkan")]
+#[test]
+fn graphics_shader_bundle_validates() {
+    crate::validate_shader_sources().unwrap();
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+#[ignore = "requires native Vulkan HDR"]
+fn graphics_hdr_temporal_and_grade() {
+    let gpu = crate::backends::vulkan::Vulkan::headless().unwrap();
+    let mut device = Device::new(gpu, crate::capabilities::GraphicsMemoryBudget::potato()).unwrap();
+    let extent = [192, 128];
+    device.configure(extent, Output::Capture).unwrap();
+    let handle = device.upload(&crate::fixtures::scene(false, 1)).unwrap();
+    let mut frame = crate::fixtures::camera(extent, 0.4);
+    frame.lighting_style = [1., 1., 0., 0.];
+    let base = device.draw(handle, &frame).unwrap();
+    assert!(base.hdr_output);
+    let original = device.capture().unwrap();
+    frame.scene_filter = true;
+    device.draw(handle, &frame).unwrap();
+    let filtered = device.capture().unwrap();
+    assert!(
+        original != filtered,
+        "edge resolve left the image unchanged"
+    );
+    frame.color_grade = [0x909088 as f32, 0x801480 as f32];
+    device.draw(handle, &frame).unwrap();
+    let graded = device.capture().unwrap();
+    assert!(filtered != graded, "tone mapping left the image unchanged");
+    for effect in 0..3 {
+        frame.screen_lighting = crate::ScreenLighting {
+            ssao: effect == 0,
+            screen_gi: effect == 1,
+            volumetric_fog: effect == 2,
+        };
+        let metrics = device.draw(handle, &frame).unwrap();
+        assert_eq!(metrics.screen_lighting, frame.screen_lighting);
+        assert_eq!(metrics.temporal_bytes, 0);
+        let changed = device.capture().unwrap();
+        assert!(graded != changed, "depth effect {effect} left the image unchanged");
+    }
+    frame.screen_lighting = crate::ScreenLighting { ssao: true, screen_gi: true, volumetric_fog: true };
+    frame.temporal = true;
+    frame.auto_exposure = true;
+    for angle in [0.4, 0.4, 0.43] {
+        frame.view_projection = crate::fixtures::camera(extent, angle).view_projection;
+        let result = device.draw(handle, &frame).unwrap();
+        assert_eq!(result.temporal_bytes, 192 * 128 * 16 + 16);
+        assert!(device
+            .capture()
+            .unwrap()
+            .chunks_exact(4)
+            .any(|p| p[0] > 128));
+    }
+    frame.temporal = false;
+    frame.screen_lighting = Default::default();
+    assert_eq!(device.draw(handle, &frame).unwrap().temporal_bytes, 0);
+    frame.shadow = Some(ShadowFrame {
+        light_view_projection: frame.view_projection,
+        parameters: [0.001, 1., 0., 0.],
+        sampling: [0.001, 3., 0., 0.],
+    });
+    frame.shadow_map = Some((256, 1));
+    let result = device.draw(handle, &frame).unwrap();
+    assert!(!result.cascade_denied);
+    device.capture().unwrap();
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+#[ignore = "requires native Vulkan HDR"]
+fn graphics_local_glass_and_probe() {
+    use crate::product::{BakedProbeVolume, BakedSlot, MaterialParameters, BAKED_MODE_PROBE};
+    let gpu = crate::backends::vulkan::Vulkan::headless().unwrap();
+    let mut device = Device::new(gpu, crate::capabilities::GraphicsMemoryBudget::potato()).unwrap();
+    let extent = [192, 128];
+    device.configure(extent, Output::Capture).unwrap();
+    let mut scene = crate::fixtures::scene(false, 1);
+    scene.materials.push(MaterialParameters {
+        factors: [0., 0.12, 1., 1.],
+        params: [1., 1., 0.5, 2.],
+        ..Default::default()
+    });
+    scene.instances[0].raster_kind = 1 << 16;
+    scene.instances[0].set_baked_slot(1);
+    scene.instances[0].tint[3] = 0.4;
+    for v in &mut scene.vertices[..6] { v.normal = [0.,1.,0.]; }
+    let handle = device.upload(&scene).unwrap();
+    let mut frame = crate::fixtures::camera(extent, 0.4);
+    frame.lighting_style = [1., 1., 0., 0.];
+    frame.light_counts[2] = 0xff4020 as f32;
+    let mut capture = |f: &Frame| {
+        device.draw(handle,f).unwrap();
+        device.capture().unwrap()
+    };
+    let plastic = capture(&frame);
+    frame.light_counts[2] *= -1.;
+    let glass = capture(&frame);
+    assert!(glass != plastic);
+    let mut records = vec![[0.;4];5];
+    records[3] = [1.,1.,0.,0.];
+    records[4] = [0.,1.,0.,1.];
+    records.extend(std::iter::repeat_n([2.,0.,0.,0.],2016));
+    let mut baked = BakedLighting { revision: 1, ..Default::default() };
+    baked.probes[0] = Some(BakedProbeVolume {
+        dims: [1;3], origin: [0.;3], spacing: 1., records: Arc::new(records), content_hash: 1,
+    });
+    baked.slots[1] = BakedSlot {
+        uv_rect: [0.,0.,0.,4.], uv_map: [20.;4], pages: [0.,0.,BAKED_MODE_PROBE,0.],
+        probe_origin: [0.,0.,0.,1.], probe_dims: [1.,1.,1.,0.],
+    };
+    baked.validate().unwrap();
+    frame.baked = Arc::new(baked);
+    let reflected = capture(&frame);
+    let reds = |image: &[u8]| image.chunks_exact(4).map(|p| u64::from(p[0])).sum::<u64>();
+    assert!(reds(&reflected) > reds(&glass));
+    frame.light_counts[0] = 1.;
+    frame.lights[0] = [0., 3., 0., 12.];
+    frame.lights[1] = [0., 1., 0., 3.];
+    frame.light_counts[2] *= -1.;
+    let lit = capture(&frame);
+    frame.light_counts[0] = 0.;
+    assert!(lit != capture(&frame));
+}
+
+#[cfg(all(feature = "dx12", windows))]
+#[test]
+#[ignore = "requires native DX12 HDR"]
+fn graphics_dx12_depth_resolve() {
+    let gpu = crate::backends::dx12::Dx12::headless().unwrap();
+    let mut device = Device::new(gpu, crate::capabilities::GraphicsMemoryBudget::potato()).unwrap();
+    let extent = [192,128];
+    device.configure(extent,Output::Capture).unwrap();
+    let handle = device.upload(&crate::fixtures::scene(false,1)).unwrap();
+    let mut frame = crate::fixtures::camera(extent,0.4);
+    frame.lighting_style = [1.,1.,0.,0.];
+    frame.color_grade = [0x909088 as f32, 0x801480 as f32];
+    assert!(device.draw(handle,&frame).unwrap().hdr_output);
+    let base = device.capture().unwrap();
+    for effect in 0..3 {
+        frame.screen_lighting = crate::ScreenLighting {
+            ssao: effect == 0,
+            screen_gi: effect == 1,
+            volumetric_fog: effect == 2,
+        };
+        let result = device.draw(handle,&frame).unwrap();
+        assert_eq!(result.temporal_bytes,0);
+        assert!(device.capture().unwrap() != base,"effect {effect} did not change the image");
+    }
+    frame.temporal = true;
+    frame.auto_exposure = true;
+    for _ in 0..3 {
+        assert_eq!(device.draw(handle,&frame).unwrap().temporal_bytes,192*128*16+16);
+        assert!(device.capture().unwrap().chunks_exact(4).any(|p| p[0] > 100));
+    }
+    frame.temporal = false;
+    frame.screen_lighting = Default::default();
+    device.draw(handle,&frame).unwrap();
+    assert!(base == device.capture().unwrap());
+}

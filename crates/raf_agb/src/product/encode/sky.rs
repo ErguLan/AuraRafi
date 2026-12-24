@@ -15,6 +15,7 @@ impl Encoder<'_> {
             .any(|color| {
                 color[..3].iter().any(|value| !(0. ..=4.).contains(value)) || color[3] != 1.0
             })
+            || !(0. ..=1.).contains(&sky.cloud_cover)
             || !(0. ..=1.).contains(&sky.haze)
             || !(-1. ..=1.).contains(&sky.sun_disk_cos)
             || !(-1. ..=1.).contains(&sky.halo_cos)
@@ -48,7 +49,7 @@ impl Encoder<'_> {
                 sky.stars_density,
                 sky.stars_intensity,
                 f32::from(texture.is_some()),
-                0.0,
+                sky.cloud_cover,
             ],
         )?;
         self.workload.instances[index as usize].transform = [

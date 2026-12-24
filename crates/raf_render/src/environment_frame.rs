@@ -10,6 +10,7 @@ use raf_core::environment::{
 
 #[derive(Debug, Clone)]
 pub struct EnvironmentFrame {
+    pub(crate) grade: crate::optimized_lighting::ColorGrade,
     pub settings: EnvironmentSettings,
     pub inverse_view_projection: Mat4,
     pub sun_direction: Vec3,
@@ -51,6 +52,16 @@ impl EnvironmentFrame {
             0.0
         }
     }
+    /// Zero is the legacy pass. Each signed value has an exact neutral point.
+    pub fn color_grade(&self) -> [f32; 2] {
+        let s = &self.settings;
+        if !self.improved() || !s.filmic { return [0.; 2]; }
+        let signed = |v: f32| (128. + 127. * v.clamp(-1., 1.)).round() as u32;
+        let pack = |r, g, b| (r | (g << 8) | (b << 16)) as f32;
+        [pack(signed(2. * (s.contrast - 1.)), signed(s.saturation - 1.), signed(s.vibrance)),
+         pack(signed(s.warmth), (s.bloom.clamp(0., 1.) * 255.).round() as u32, signed(s.lift))]
+    }
+
     pub fn softness(&self) -> f32 {
         if self.improved() {
             self.settings.sun.toon_softness
@@ -118,7 +129,7 @@ impl EnvironmentFrame {
             .cos();
         let halo_angle = settings.sun.angular_radius.max(0.00465) * 24.0;
         Some(Self {
-            settings: settings.clone(),
+            grade: crate::optimized_lighting::ColorGrade::new(&settings),
             inverse_view_projection: view_projection.inverse(),
             sun_direction,
             sun: linear_color(sun_color) * direct,
@@ -140,6 +151,7 @@ impl EnvironmentFrame {
                 0.0
             },
             halo_cos: halo_angle.cos(),
+            settings,
         })
     }
     pub fn sky_color(&self, direction: Vec3) -> Vec3 {
@@ -222,7 +234,7 @@ impl EnvironmentFrame {
             color = color.lerp(self.moon, amount);
         }
         if self.improved() {
-            crate::optimized_lighting::expose(color, self.exposure())
+            self.grade.apply(color, self.exposure())
         } else {
             color
         }

@@ -1,4 +1,4 @@
-use std::rc::Rc;
+﻿use std::rc::Rc;
 
 use ash::{khr, vk};
 
@@ -16,7 +16,7 @@ pub(super) struct Target {
     /// Color-only load framebuffers for overlays after the tonemap.
     overlay_framebuffers: Vec<vk::Framebuffer>,
     pub extent: vk::Extent2D,
-    depth: Image,
+    pub(super) depth: Image,
     /// Linear scene target when the plan requests HDR output.
     hdr: Option<Image>,
     color: Color,
@@ -67,7 +67,11 @@ impl Target {
             gpu,
             size,
             DEPTH_FORMAT,
-            vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
+            if hdr.is_some() && gpu.temporal && gpu.supports_sampled_depth(DEPTH_FORMAT) {
+                vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | vk::ImageUsageFlags::SAMPLED
+            } else {
+                vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+            },
             vk::ImageAspectFlags::DEPTH,
         )?;
         let mut target = Self {

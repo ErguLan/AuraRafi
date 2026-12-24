@@ -3,7 +3,9 @@ use raf_assets::{
     authoring_catalog::{AssetClass, AuthoringAsset},
     DecodedImage,
 };
-use raf_core::scene::{geometry::subtree_geometry_bounds, prefab::ScenePrefab, SceneGraph};
+use raf_core::scene::{
+    geometry::subtree_geometry_bounds, prefab::ScenePrefab, Primitive, SceneGraph, SceneNodeId,
+};
 use raf_render::api_graphic_basic::device::{BasicDevice, BasicDeviceConfig};
 use raf_render::api_graphic_basic::ui_surface::UiSurfaceImageStore;
 use raf_render::{
@@ -229,6 +231,48 @@ mod tests {
             PreviewState::Ready { dimensions, .. } => assert_eq!(dimensions, Some([1.0, 2.0, 3.0])),
             other => panic!("expected an injected model preview, got {other:?}"),
         }
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn material_thumbnail_renders_real_cube_with_material() {
+        let root = std::env::temp_dir().join(format!(
+            "raf-preview-material-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|time| time.as_nanos())
+                .unwrap_or_default()
+        ));
+        std::fs::create_dir_all(root.join("assets/materials")).unwrap();
+        let document = raf_assets::material_document::MaterialDocument::new(
+            raf_core::scene::MaterialAsset {
+                albedo: [0.1, 0.55, 0.9, 1.0],
+                metallic: 0.0,
+                roughness: 0.35,
+                ..Default::default()
+            },
+        );
+        raf_assets::material_document::save_material_document(
+            &root,
+            "materials/paint.rafmat",
+            &document,
+        )
+        .unwrap();
+        let entry = AuthoringAsset::from_path("materials/paint.rafmat");
+        assert_eq!(entry.class, AssetClass::Material);
+        let mut renderer = SceneRenderer::new(128, 128);
+        let mut device = BasicDevice::new(BasicDeviceConfig {
+            allow_gpu: false,
+            force_cpu: true,
+            ..Default::default()
+        });
+        let (image, dimensions) =
+            render_preview(&entry, Some(&root), &mut renderer, &mut device).unwrap();
+        assert_eq!([image.width, image.height], [128, 128]);
+        assert_eq!(dimensions, Some([1.0, 1.0, 1.0]));
+        let first = &image.rgba8[..4];
+        assert!(image.rgba8.chunks_exact(4).any(|pixel| pixel != first));
         std::fs::remove_dir_all(&root).ok();
     }
 }
@@ -476,7 +520,16 @@ impl AssetPreviews {
 
         let expects_file = matches!(
             entry.class,
-            AssetClass::Image | AssetClass::Prefab | AssetClass::Model | AssetClass::Particle
+            AssetClass::Image
+                | AssetClass::Prefab
+                | AssetClass::Model
+                | AssetClass::Particle
+                | AssetClass::Billboard
+                | AssetClass::Material
+                | AssetClass::MindProfile
+                | AssetClass::MindAction
+                | AssetClass::Motion
+                | AssetClass::Body
         );
         let missing = expects_file
             && self.root.is_some()
@@ -489,7 +542,9 @@ impl AssetPreviews {
                 AssetClass::Shape(_)
                 | AssetClass::Image
                 | AssetClass::Prefab
-                | AssetClass::Model => {
+                | AssetClass::Model
+                | AssetClass::Billboard
+                | AssetClass::Material => {
                     self.start_worker();
                     let job = Job {
                         epoch: self.epoch,
@@ -503,7 +558,21 @@ impl AssetPreviews {
                     }
                     PreviewState::Loading
                 }
-                _ => PreviewState::Unavailable("assets.preview_unavailable"),
+                // Mind, motion and body documents are bounded portable
+                // documents without a renderable raster path yet. Report an
+                // explicit unavailable reason instead of synthesizing pixels.
+                AssetClass::MindProfile
+                | AssetClass::MindAction
+                | AssetClass::Motion
+                | AssetClass::Body
+                | AssetClass::Particle
+                | AssetClass::Script
+                | AssetClass::Audio
+                | AssetClass::Camera
+                | AssetClass::Light
+                | AssetClass::Interface
+                | AssetClass::Animation
+                | AssetClass::File => PreviewState::Unavailable("assets.preview_unavailable"),
             }
         };
         self.entries.insert(
@@ -531,6 +600,7 @@ fn render_preview(
         return raf_assets::decode_image(&path, 128).map(|image| (image, None));
     }
     let mut scene = SceneGraph::new();
+    let mut material_swatch = None;
     let id = match entry.class {
         AssetClass::Shape(primitive) => scene.add_root_with_primitive("Preview", primitive),
         AssetClass::Prefab => {
@@ -544,6 +614,33 @@ fn render_preview(
                 return Err("preview_budget".into());
             }
             prefab.instantiate(&mut scene, None)?
+        }
+        AssetClass::Material => {
+            let project_root = root.ok_or("Missing project")?;
+            let document =
+                raf_assets::material_document::load_material_document(project_root, &entry.path)?;
+            material_swatch = Some(material_swatch_preview(document.asset.albedo));
+            let id = scene.add_root_with_primitive("Preview", Primitive::Cube);
+            if let Some(node) = scene.get_mut(id) {
+                node.material = Some(raf_core::scene::MaterialRef {
+                    path: Some(entry.path.clone()),
+                    asset: document.asset,
+                });
+            }
+            id
+        }
+        AssetClass::Billboard => {
+            let project_root = root.ok_or("Missing project")?;
+            let document =
+                raf_assets::billboard_asset::load_billboard_document(project_root, &entry.path)?;
+            let id = scene.add_root("Preview");
+            if let Some(node) = scene.get_mut(id) {
+                node.billboard = Some(raf_core::scene::BillboardComponent::resolved(
+                    entry.path.clone(),
+                    document.asset,
+                ));
+            }
+            id
         }
         AssetClass::Model => {
             let mut reference = raf_core::scene::MeshAssetRef::new(entry.path.clone());
@@ -577,9 +674,29 @@ fn render_preview(
             }
             id
         }
+        AssetClass::MindProfile
+        | AssetClass::MindAction
+        | AssetClass::Motion
+        | AssetClass::Body => return Err("preview_unavailable".into()),
         _ => return Err("No geometry".into()),
     };
-    let (min, max) = subtree_geometry_bounds(&scene, id).ok_or("No renderable geometry")?;
+    match render_scene_preview(&scene, id, &asset_root, renderer, device) {
+        Ok(result) => Ok(result),
+        Err(error) => match material_swatch {
+            Some(swatch) => Ok(swatch),
+            None => Err(error),
+        },
+    }
+}
+
+fn render_scene_preview(
+    scene: &SceneGraph,
+    id: SceneNodeId,
+    asset_root: &Path,
+    renderer: &mut SceneRenderer,
+    device: &mut BasicDevice,
+) -> Result<(DecodedImage, Option<[f32; 3]>), String> {
+    let (min, max) = subtree_geometry_bounds(scene, id).ok_or("No renderable geometry")?;
     let size = max - min;
     let center = (min + max) * 0.5;
     let radius = size.length().max(0.5);
@@ -592,9 +709,10 @@ fn render_preview(
         far: radius * 8.0 + 10.0,
         ..Default::default()
     };
-    renderer.set_asset_root(Some(asset_root));
+    renderer.set_asset_root(Some(asset_root.to_path_buf()));
+    renderer.prewarm_scene_textures(scene, raf_core::project::TextureQualityMode::Adaptive);
     let frame = renderer.build_frame(
-        &scene,
+        scene,
         &camera,
         128.0,
         128.0,
@@ -618,4 +736,37 @@ fn render_preview(
         },
         Some(size.to_array()),
     ))
+}
+
+/// Solid albedo fallback used only when the temporary material cube cannot be
+/// rendered; it keeps the catalog thumbnail path non-empty and reports the
+/// canonical unit cube dimensions.
+fn material_swatch_preview(albedo: [f32; 4]) -> (DecodedImage, Option<[f32; 3]>) {
+    fn linear_to_srgb_u8(value: f32) -> u8 {
+        let value = value.clamp(0.0, 1.0);
+        let srgb = if value <= 0.003_130_8 {
+            12.92 * value
+        } else {
+            1.055 * value.powf(1.0 / 2.4) - 0.055
+        };
+        (srgb * 255.0).round().clamp(0.0, 255.0) as u8
+    }
+    let color = [
+        linear_to_srgb_u8(albedo[0]),
+        linear_to_srgb_u8(albedo[1]),
+        linear_to_srgb_u8(albedo[2]),
+        (albedo[3].clamp(0.0, 1.0) * 255.0).round() as u8,
+    ];
+    let mut rgba8 = Vec::with_capacity(128 * 128 * 4);
+    for _ in 0..(128 * 128) {
+        rgba8.extend_from_slice(&color);
+    }
+    (
+        DecodedImage {
+            width: 128,
+            height: 128,
+            rgba8,
+        },
+        Some([1.0, 1.0, 1.0]),
+    )
 }

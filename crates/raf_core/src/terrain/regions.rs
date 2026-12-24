@@ -149,12 +149,7 @@ impl TerrainRegionBounds {
         }
     }
 
-    pub fn chunk_bounds(
-        &self,
-        chunk_size_m: f32,
-        chunk_x: i32,
-        chunk_z: i32,
-    ) -> Self {
+    pub fn chunk_bounds(&self, chunk_size_m: f32, chunk_x: i32, chunk_z: i32) -> Self {
         let min_x = chunk_x as f32 * chunk_size_m;
         let min_z = chunk_z as f32 * chunk_size_m;
         Self {
@@ -169,7 +164,8 @@ impl TerrainRegionBounds {
         if !self.is_finite() {
             return Err(format!("{label} bounds must be finite."));
         }
-        if !self.is_ordered() || self.width() <= TERRAIN_REGION_BOUNDS_EPSILON
+        if !self.is_ordered()
+            || self.width() <= TERRAIN_REGION_BOUNDS_EPSILON
             || self.height() <= TERRAIN_REGION_BOUNDS_EPSILON
         {
             return Err(format!(
@@ -210,9 +206,7 @@ impl TerrainRegionShape {
         }
         match self {
             Self::Rect => true,
-            Self::Polygon { points } | Self::Lasso { points } => {
-                point_in_polygon(points, x, z)
-            }
+            Self::Polygon { points } | Self::Lasso { points } => point_in_polygon(points, x, z),
         }
     }
 
@@ -246,8 +240,7 @@ impl TerrainRegionShape {
                 ));
             }
             let next = points[(index + 1) % points.len()];
-            area += (point[0] as f64 * next[1] as f64)
-                - (next[0] as f64 * point[1] as f64);
+            area += (point[0] as f64 * next[1] as f64) - (next[0] as f64 * point[1] as f64);
         }
         if area.abs() * 0.5 <= 1.0e-4 {
             return Err(format!("{label} polygon has zero area."));
@@ -312,8 +305,7 @@ impl TerrainClimate {
         if !self.moisture.is_finite() || !(0.0..=1.0).contains(&self.moisture) {
             return Err("climate.moisture must be finite and within 0..=1.".to_string());
         }
-        if !self.wind_direction_deg.is_finite()
-            || !(0.0..=360.0).contains(&self.wind_direction_deg)
+        if !self.wind_direction_deg.is_finite() || !(0.0..=360.0).contains(&self.wind_direction_deg)
         {
             return Err(
                 "climate.wind_direction_deg must be finite and within 0..=360.".to_string(),
@@ -400,7 +392,9 @@ impl TerrainLayerPreset {
             return Err(format!("{label} layer {index} id exceeds 64 characters."));
         }
         if self.name.chars().count() > 128 {
-            return Err(format!("{label} layer {index} name exceeds 128 characters."));
+            return Err(format!(
+                "{label} layer {index} name exceeds 128 characters."
+            ));
         }
         self.to_def()
             .validate(index)
@@ -569,10 +563,7 @@ impl TerrainRegionRecord {
     pub fn layer_defs(&self) -> Vec<TerrainLayerDef> {
         // Hidden layers keep their slot and weight channel so page indices stay
         // stable across visibility toggles. Visibility only affects rendering.
-        self.layers
-            .iter()
-            .map(TerrainLayerPreset::to_def)
-            .collect()
+        self.layers.iter().map(TerrainLayerPreset::to_def).collect()
     }
 
     pub fn validate(&self, world_size_m: f32, label: &str) -> Result<(), String> {
@@ -687,7 +678,10 @@ pub fn regions_in_bounds<'a>(
 
 /// Validate that region bounds do not overlap each other. Regions may touch on
 /// an edge so split seams remain exact.
-pub fn validate_region_layout(regions: &[TerrainRegionRecord], world_size_m: f32) -> Result<(), String> {
+pub fn validate_region_layout(
+    regions: &[TerrainRegionRecord],
+    world_size_m: f32,
+) -> Result<(), String> {
     if regions.len() > TERRAIN_MAX_REGIONS {
         return Err(format!(
             "Terrain worlds support at most {TERRAIN_MAX_REGIONS} regions."
@@ -702,7 +696,10 @@ pub fn validate_region_layout(regions: &[TerrainRegionRecord], world_size_m: f32
     }
     for (left_index, left) in regions.iter().enumerate() {
         for right in regions.iter().skip(left_index + 1) {
-            if left.bounds.overlaps_area(&right.bounds, TERRAIN_REGION_BOUNDS_EPSILON) {
+            if left
+                .bounds
+                .overlaps_area(&right.bounds, TERRAIN_REGION_BOUNDS_EPSILON)
+            {
                 return Err(format!(
                     "Regions '{}' and '{}' overlap; resize, move, split or merge them before continuing.",
                     left.name, right.name

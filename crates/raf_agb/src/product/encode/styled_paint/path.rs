@@ -80,13 +80,18 @@ impl Shape {
             -Vec2::ONE,
             Vec2::new(1., -1.),
         ];
+        // Unit arcs are shared by all panels, borders, shadow rings and clips.
+        static ARC: std::sync::OnceLock<[Vec2; OUTLINE_LEN]> = std::sync::OnceLock::new();
+        let arc = ARC.get_or_init(|| std::array::from_fn(|index| {
+            let corner = index / ARC_POINTS;
+            let step = index % ARC_POINTS;
+            Vec2::from_angle(std::f32::consts::FRAC_PI_2
+                * (2. + corner as f32 + step as f32 / SEGMENTS as f32))
+        }));
         std::array::from_fn(|index| {
             let corner = index / ARC_POINTS;
             let radius = self.radii[corner];
-            let step = index % ARC_POINTS;
-            let angle =
-                std::f32::consts::FRAC_PI_2 * (2. + corner as f32 + step as f32 / SEGMENTS as f32);
-            corners[corner] + signs[corner] * radius + Vec2::from_angle(angle) * radius
+            corners[corner] + signs[corner] * radius + arc[index] * radius
         })
     }
 

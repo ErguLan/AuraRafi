@@ -1,0 +1,24 @@
+(
+    format_version: 1,
+    body: (
+        name: "Stick",
+        chains: [
+            (
+                name: "LeftArm",
+                joints: ["LeftShoulder", "LeftElbow", "LeftHand"],
+                pole: [-0.7, -0.35, 0.25],
+            ),
+            (
+                name: "RightArm",
+                joints: ["RightShoulder", "RightElbow", "RightHand"],
+                pole: [0.7, -0.35, 0.25],
+            ),
+        ],
+        look_chain: ["Spine", "Neck", "Head"],
+        lean_chain: ["Body", "Spine"],
+        sockets: [
+            (name: "left_hand", node: "LeftHand"),
+            (name: "right_hand", node: "RightHand"),
+        ],
+    ),
+)

@@ -40,9 +40,9 @@ pub use catalog::{
     BUILTIN_LIGHT_ROWS,
 };
 pub use create::{
-    build_assets_create_menu_surface, build_assets_file_popover_surface,
-    build_assets_particle_popover_surface, build_assets_primitive_popover_surface,
-    build_assets_script_popover_surface,
+    build_assets_billboard_popover_surface, build_assets_create_menu_surface,
+    build_assets_file_popover_surface, build_assets_particle_popover_surface,
+    build_assets_primitive_popover_surface, build_assets_script_popover_surface,
 };
 pub use import_modal::{
     assets_import_modal_height, build_assets_import_backdrop_surface,
@@ -80,6 +80,7 @@ pub enum AssetFilter {
     Scripts,
     Interfaces,
     Animations,
+    Billboards,
 }
 
 impl AssetFilter {
@@ -92,6 +93,7 @@ impl AssetFilter {
             Self::Scripts => "app.scripts_filter",
             Self::Interfaces => "ui.designer.title",
             Self::Animations => "animation.tab",
+            Self::Billboards => "app.billboards",
         }
     }
 
@@ -104,6 +106,7 @@ impl AssetFilter {
             Self::Scripts => "app.assets_empty_scripts",
             Self::Interfaces => "ui.designer.empty",
             Self::Animations => "animation.empty_library",
+            Self::Billboards => "app.assets_empty_billboards",
         }
     }
 }
@@ -284,12 +287,13 @@ pub const ASSET_CARD_MIN_VIEWPORT: f32 = 96.0;
 /// bounds: the host wrapper clips, so a too small rect would cut a menu while
 /// an extra few pixels only show transparent padding.
 pub const ASSETS_MENU_WIDTH: f32 = 214.0;
-pub const ASSETS_CREATE_MENU_HEIGHT: f32 = 220.0;
+pub const ASSETS_CREATE_MENU_HEIGHT: f32 = 252.0;
 pub const ASSETS_CONTEXT_MENU_HEIGHT: f32 = 256.0;
 pub const ASSETS_CONTEXT_MENU_BUILTIN_HEIGHT: f32 = 76.0;
 pub const ASSETS_POPOVER_WIDTH: f32 = 300.0;
 pub const ASSETS_SCRIPT_POPOVER_HEIGHT: f32 = 164.0;
 pub const ASSETS_PARTICLE_POPOVER_HEIGHT: f32 = 208.0;
+pub const ASSETS_BILLBOARD_POPOVER_HEIGHT: f32 = 148.0;
 pub const ASSETS_FILE_POPOVER_HEIGHT: f32 = 112.0;
 pub const ASSETS_PRIMITIVE_POPOVER_HEIGHT: f32 = 148.0;
 pub const ASSETS_MODAL_WIDTH: f32 = 420.0;

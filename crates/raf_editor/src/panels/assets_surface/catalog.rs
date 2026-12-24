@@ -89,7 +89,11 @@ pub(super) fn asset_open_command(row: &str) -> String {
     // Opening a model or an Assembly means placing it in the scene. Only
     // documents that have their own viewer (images, animations, interfaces)
     // fall through to `assets.open`.
-    if lower.ends_with(".glb") || lower.ends_with(".gltf") || lower.ends_with(".prefab.ron") {
+    if lower.ends_with(".glb")
+        || lower.ends_with(".gltf")
+        || lower.ends_with(".prefab.ron")
+        || lower.ends_with(".rafbillboard")
+    {
         format!("assets.insert:{row}")
     } else {
         format!("assets.open:{row}")
@@ -1343,6 +1347,9 @@ pub(super) fn asset_matches(row: &str, query: &str, filter: AssetFilter) -> bool
             row.starts_with("builtin://interface/") || lower.ends_with(".ui.ron")
         }
         AssetFilter::Animations => raf_assets::animation_asset::is_animation_asset(row),
+        AssetFilter::Billboards => {
+            raf_assets::billboard_asset::is_billboard_document_reference(row)
+        }
         AssetFilter::Images => matches!(
             extension.as_deref(),
             Some("png")
@@ -1410,6 +1417,7 @@ pub(super) fn asset_icon(name: &str) -> UiIconId {
         .rsplit_once('.')
         .map(|(_, extension)| extension.to_ascii_lowercase());
     match extension.as_deref() {
+        Some("rafbillboard") => UiIconId::Frame,
         Some("ron") | Some("toml") | Some("json") => UiIconId::Project,
         Some("scene") | Some("world") => UiIconId::Scene,
         Some(extension) if is_script_file(&format!("asset.{extension}")) => UiIconId::Script,

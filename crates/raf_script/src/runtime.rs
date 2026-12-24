@@ -220,6 +220,7 @@ impl RhaiScriptRuntime {
             project_root: root.map(Path::to_path_buf),
             navigation: None,
         };
+        runtime.view.project_root = runtime.project_root.clone();
         let mut report = ScriptRuntimeReport::default();
         let mut cache: HashMap<PathBuf, Result<Arc<CompiledRhai>, String>> = HashMap::new();
         let total = scene

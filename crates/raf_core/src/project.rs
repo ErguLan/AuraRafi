@@ -14,6 +14,8 @@ use uuid::Uuid;
 
 use crate::session::ProjectSessionRegistry;
 
+pub mod starter;
+
 fn default_true() -> bool {
     true
 }

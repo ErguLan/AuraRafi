@@ -58,3 +58,20 @@ pub use resource_registry::{
     BufferRegistry, MaterialRegistry, MeshRegistry, PipelineRegistry, ResourceAdmission,
     ResourceArena, ResourceArenaMetrics, ResourceBudgetError, SamplerRegistry, TextureRegistry,
 };
+
+/// Opt-in only. The bake worker owns all native ray resources, leaving the
+/// interactive device and its memory ledger untouched.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn probe_visibility(
+    soup: &raf_assets::lighting::scene_soup::SceneSoup,
+) -> Result<Box<raf_assets::lighting::VisibilityQuery>, raf_assets::lighting::BakeError> {
+    use raf_assets::lighting::BakeError;
+    if soup.triangles.len() > 1_000_000 {
+        return Err(BakeError::budget("Ray bake exceeds one million triangles"));
+    }
+    let geometry: Vec<_> = soup.triangles.iter()
+        .map(|face| face.positions.map(|v| v.to_array())).collect();
+    let mut tracer = raf_agb::backends::vulkan::ray_bake::ProbeTracer::new(&geometry)
+        .map_err(|e| BakeError::invalid(e.to_string()))?;
+    Ok(Box::new(move |rays| tracer.visible(rays).map_err(|e| BakeError::invalid(e.to_string()))))
+}

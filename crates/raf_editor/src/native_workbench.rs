@@ -51,7 +51,8 @@ use crate::panels::ai_chat::{AgentAction, AgentPanel, AgentReadiness, SharedAgen
 use crate::panels::assets_surface::{
     asset_absolute_path, asset_grid_viewport_width, asset_rows_with_builtins,
     asset_visible_range_for_width, build_assets_backdrop_surface,
-    build_assets_context_menu_surface, build_assets_create_menu_surface,
+    build_assets_billboard_popover_surface, build_assets_context_menu_surface,
+    build_assets_create_menu_surface,
     build_assets_delete_modal_surface, build_assets_file_popover_surface,
     build_assets_import_backdrop_surface, build_assets_import_modal_surface,
     build_assets_open_modal_surface, build_assets_particle_popover_surface,
@@ -60,7 +61,8 @@ use crate::panels::assets_surface::{
     format_row_name, AssetFilter, AssetsImportModalState, AssetsMotion, AssetsOperation,
     AssetsStatus, AssetsSurfaceParams, ASSETS_CONTEXT_MENU_BUILTIN_HEIGHT,
     ASSETS_CONTEXT_MENU_HEIGHT, ASSETS_CREATE_MENU_HEIGHT, ASSETS_DELETE_MODAL_HEIGHT,
-    ASSETS_FILE_POPOVER_HEIGHT, ASSETS_IMPORT_MODAL_WIDTH, ASSETS_IMPORT_NAME_ID,
+    ASSETS_BILLBOARD_POPOVER_HEIGHT, ASSETS_FILE_POPOVER_HEIGHT,
+    ASSETS_IMPORT_MODAL_WIDTH, ASSETS_IMPORT_NAME_ID,
     ASSETS_MENU_WIDTH, ASSETS_MODAL_WIDTH, ASSETS_OPEN_MODAL_HEIGHT,
     ASSETS_PARTICLE_POPOVER_HEIGHT, ASSETS_POPOVER_WIDTH, ASSETS_PRIMITIVE_POPOVER_HEIGHT,
     ASSETS_RENAME_MODAL_HEIGHT, ASSETS_SCRIPT_POPOVER_HEIGHT, ASSET_CARD_MIN_VIEWPORT,
@@ -142,6 +144,7 @@ mod settings;
 mod surface;
 
 mod layout;
+mod starter_panel;
 mod metrics;
 mod status;
 mod sync;
@@ -200,6 +203,7 @@ impl Default for AssetsImportHostState {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum NativeWorkbenchIntent {
+    ApplyStarter,
     Window(UiWindowCommand),
     OpenSettings {
         section: SettingsSection,
@@ -348,6 +352,7 @@ pub struct NativeGameWorkbench {
     world_system: WorldSystem,
     project_settings_category: ProjectSettingsCategory,
     /// Inspector Add Component picker modal.
+    starter: Option<starter_panel::Panel>,
     inspector_add_component_open: bool,
     /// Transient search query for the shared particle picker in Add Component.
     inspector_particle_query: String,

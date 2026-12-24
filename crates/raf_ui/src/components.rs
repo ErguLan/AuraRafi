@@ -13,6 +13,7 @@ pub use color_field::{
     color_field, color_field_rules, color_popover, UiColorFieldSpec, COLOR_PICKER_POPOVER_HEIGHT,
     COLOR_PICKER_POPOVER_WIDTH,
 };
+mod settings;
 pub use kit::{UiButtonVariant, UiComponents};
 pub use media::{UiImageView, UiImageViewShape};
 pub use number_field::{number_field, number_field_rules, UiNumberFieldSpec};

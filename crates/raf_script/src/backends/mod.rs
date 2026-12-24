@@ -10,8 +10,12 @@
 
 pub mod node_backend;
 pub mod rhai_backend;
+mod rhai_billboard_api;
 mod rhai_behavior_api;
 mod rhai_environment_api;
+mod rhai_material_api;
+mod rhai_mind_api;
+mod rhai_motion_api;
 mod rhai_navigation_api;
 mod rhai_particle_api;
 mod rhai_physics_api;

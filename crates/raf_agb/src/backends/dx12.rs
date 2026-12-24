@@ -268,7 +268,7 @@ struct Target {
     hdr: Option<ID3D12Resource>,
     hdr_rtv: D3D12_CPU_DESCRIPTOR_HANDLE,
     _hdr_rtv_heap: Option<ID3D12DescriptorHeap>,
-    _depth: ID3D12Resource,
+    depth: ID3D12Resource,
     _rtv: ID3D12DescriptorHeap,
     _dsv: ID3D12DescriptorHeap,
     rtvs: Vec<D3D12_CPU_DESCRIPTOR_HANDLE>,
@@ -511,6 +511,8 @@ impl Backend for Dx12 {
         self.local_shadow.bytes()
     }
 
+    fn supports_temporal(&self) -> bool { self.pipelines.hdr().is_some() }
+
     fn supports_hdr_output(&self) -> bool {
         self.pipelines.hdr().is_some()
     }
@@ -535,6 +537,7 @@ impl Backend for Dx12 {
 
     fn filter_bytes(&self) -> u64 {
         self.filter.as_ref().map_or(0, filter::FilterPass::bytes)
+            + self.tonemap.as_ref().and_then(|t| t.mode()).map_or(0, |n| n.max(16))
     }
 
     fn supports_baked_lighting(&self) -> bool {
@@ -686,11 +689,11 @@ impl Backend for Dx12 {
             )
             .map_err(|error| configure_error("color target", error))?]
         };
-        let depth = image(
+        let depth = memory::depth_image(
             &self.device,
             plan.extent,
+            DXGI_FORMAT_R32_TYPELESS,
             DEPTH,
-            D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE,
             D3D12_RESOURCE_STATE_DEPTH_WRITE,
         )
         .map_err(|error| configure_error("depth target", error))?;
@@ -748,10 +751,18 @@ impl Backend for Dx12 {
                     handle
                 })
                 .collect();
-            self.device.CreateDepthStencilView(&depth, None, dsv_handle);
+            let dsv_desc = D3D12_DEPTH_STENCIL_VIEW_DESC {
+                Format: DEPTH,
+                ViewDimension: D3D12_DSV_DIMENSION_TEXTURE2D,
+                Flags: D3D12_DSV_FLAG_NONE,
+                Anonymous: D3D12_DEPTH_STENCIL_VIEW_DESC_0 {
+                    Texture2D: D3D12_TEX2D_DSV { MipSlice: 0 },
+                },
+            };
+            self.device.CreateDepthStencilView(&depth, Some(&dsv_desc), dsv_handle);
             self.tonemap = if plan.hdr {
                 Some(
-                    tonemap::TonemapPass::new(&self.device)
+                    tonemap::TonemapPass::new(&self.device, None)
                         .map_err(|error| configure_error("tonemap", error))?,
                 )
             } else {
@@ -762,7 +773,7 @@ impl Backend for Dx12 {
                 hdr,
                 hdr_rtv,
                 _hdr_rtv_heap: hdr_rtv_heap,
-                _depth: depth,
+                depth,
                 _rtv: rtv,
                 _dsv: dsv,
                 rtvs,
@@ -1036,7 +1047,7 @@ impl Backend for Dx12 {
                 .target
                 .as_ref()
                 .is_some_and(|target| target.hdr.is_some());
-        if frame.scene_filter {
+        if frame.scene_filter && !hdr {
             let recreate = self
                 .filter
                 .as_ref()
@@ -1080,6 +1091,16 @@ impl Backend for Dx12 {
             self.shadow = None;
             0
         };
+        let temporal_bytes = if hdr && frame.temporal { crate::device::temporal_bytes(extent) } else { 0 };
+        let depth_resolve = hdr && (frame.temporal || frame.screen_lighting.enabled());
+        let mode = depth_resolve.then_some(temporal_bytes);
+        if hdr && self.tonemap.as_ref().is_none_or(|t| t.mode() != mode) {
+            self.tonemap = Some(tonemap::TonemapPass::new(&self.device, mode)?);
+        }
+        let mut uniforms = frame.uniforms(plan.extent);
+        let resolve_upload = if let Some(t) = &mut self.tonemap {
+            t.prepare(frame,extent,&mut uniforms)?
+        } else { 0 };
         let cluster_upload = write_cluster_tables(&self.cluster, &frame.clusters)?;
         // Always sync the record table: the zeroed inactive header must land
         // before a disabled frame, not only when a selection exists.
@@ -1092,7 +1113,6 @@ impl Backend for Dx12 {
         let pipelines = &self.pipelines;
         let shadow = self.shadow.as_ref();
         let filter = self.filter.as_ref();
-        let uniforms = frame.uniforms(plan.extent);
         write(
             &self.camera,
             |mapped| {
@@ -1140,24 +1160,10 @@ impl Backend for Dx12 {
                 }
             }
             if hdr {
-                // Scene radiance resolves into the linear target (or the HDR
-                // filter source), then one tonemap pass writes display sRGB.
-                let (scene_rtv, scene_resource) = match filter {
-                    Some(filter) => {
-                        transition(
-                            list,
-                            filter.source(),
-                            filter::SOURCE_STATE,
-                            D3D12_RESOURCE_STATE_RENDER_TARGET,
-                        );
-                        (filter.rtv(), filter.source())
-                    }
-                    None => (
-                        target.hdr_rtv,
-                        target.hdr.as_ref().ok_or(Error::SurfaceOutdated)?,
-                    ),
-                };
-                filter_draws = u32::from(filter.is_some());
+                // Filmic and edge reconstruction share the HDR resolve.
+                let scene_rtv = target.hdr_rtv;
+                let scene_resource = target.hdr.as_ref().ok_or(Error::SurfaceOutdated)?;
+                filter_draws = 0;
                 list.OMSetRenderTargets(1, Some(&scene_rtv), false, Some(&target.dsv));
                 set_view(list, full);
                 list.ClearRenderTargetView(scene_rtv, &frame.clear, None);
@@ -1186,14 +1192,19 @@ impl Backend for Dx12 {
                     tonemap::HDR_SOURCE_STATE,
                 );
                 if let Some(tonemap) = &self.tonemap {
-                    tonemap.bind_source(&self.device, scene_resource);
+                    if depth_resolve {
+                        transition(list,&target.depth,D3D12_RESOURCE_STATE_DEPTH_WRITE,tonemap::HDR_SOURCE_STATE);
+                    }
+                    tonemap.bind_source(&self.device, scene_resource, &target.depth);
                     tonemap.record(
                         list,
                         rtv,
                         target.extent,
-                        frame.environment[3],
-                        frame.lighting_style[1] > 0.5,
+                        frame.tonemap_params(),
                     );
+                    if depth_resolve {
+                        transition(list,&target.depth,tonemap::HDR_SOURCE_STATE,D3D12_RESOURCE_STATE_DEPTH_WRITE);
+                    }
                 }
                 transition(
                     list,
@@ -1333,7 +1344,10 @@ impl Backend for Dx12 {
                 .saturating_add(local_shadow_draws)
                 .saturating_add(filter_draws),
             submits: 1,
+            temporal_bytes,
+            screen_lighting: if depth_resolve {frame.screen_lighting} else {Default::default()},
             upload_bytes: shadow_upload
+                .saturating_add(resolve_upload)
                 .saturating_add(cluster_upload)
                 .saturating_add(local_shadow_upload),
             shadow_draw_calls: shadow_draws,

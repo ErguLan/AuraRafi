@@ -17,6 +17,14 @@ use super::{
     COLOR, DEPTH,
 };
 use crate::{Error, Result};
+use crate::backends::resolve::{ResolveState, ResolveParams, SOURCE};
+
+struct DepthResolve {
+    state: ResolveState,
+    params: ID3D12Resource,
+    banks: ID3D12Resource,
+    history_bytes: u64,
+}
 
 pub(super) const HDR_SOURCE_STATE: D3D12_RESOURCE_STATES =
     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -25,12 +33,22 @@ pub(super) struct TonemapPass {
     pipeline: ID3D12PipelineState,
     heaps: [Option<ID3D12DescriptorHeap>; 1],
     srv: D3D12_GPU_DESCRIPTOR_HANDLE,
+    depth: Option<DepthResolve>,
 }
 
 impl TonemapPass {
-    pub fn new(device: &ID3D12Device) -> Result<Self> {
-        let root = root_signature(device).map_err(|error| step("root signature", error))?;
-        let shader = ShaderSource::new(crate::TONEMAP_SHADER, naga::back::hlsl::ShaderModel::V5_0)
+    pub fn new(device: &ID3D12Device, mode: Option<u64>) -> Result<Self> {
+        let depth = if let Some(history_bytes) = mode {
+            Some(DepthResolve {
+                state: ResolveState::default(),
+                params: super::buffer(device,512,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ)?,
+                banks: super::memory::history_buffer(device,history_bytes.max(16))?,
+                history_bytes,
+            })
+        } else { None };
+        let source = if depth.is_some() { SOURCE } else { crate::TONEMAP_SHADER };
+        let root = root_signature(device,depth.is_some()).map_err(|error| step("root signature", error))?;
+        let shader = ShaderSource::new(source, naga::back::hlsl::ShaderModel::V5_0)
             .map_err(|error| step("shader source", error))?;
         let vertex = shader
             .blob("vs_main", c"vs_5_0")
@@ -60,22 +78,35 @@ impl TonemapPass {
         let srv_heap = heap(
             device,
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            1,
+            if depth.is_some() { 2 } else { 1 },
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         )
         .map_err(|error| step("source heap", error))?;
         let srv = unsafe { srv_heap.GetGPUDescriptorHandleForHeapStart() };
         Ok(Self {
             root,
+            depth,
             pipeline,
             heaps: [Some(srv_heap)],
             srv,
         })
     }
 
+    pub fn mode(&self) -> Option<u64> {
+        self.depth.as_ref().map(|d| d.history_bytes)
+    }
+
+    pub fn prepare(&mut self, frame: &crate::Frame, extent: [u32;2], camera: &mut crate::RasterUniforms) -> Result<u64> {
+        let Some(d) = &mut self.depth else { return Ok(0); };
+        let params = d.state.prepare(frame,extent,camera,d.history_bytes>0);
+        let len = size_of::<ResolveParams>();
+        super::write(&d.params,|dst|dst.copy_from_slice(bytemuck::bytes_of(&params)),len)?;
+        Ok(len as u64)
+    }
+
     /// Writes the scene source view. The source is either the HDR target or the
     /// HDR filter source.
-    pub fn bind_source(&self, device: &ID3D12Device, source: &ID3D12Resource) {
+    pub fn bind_source(&self, device: &ID3D12Device, source: &ID3D12Resource, depth: &ID3D12Resource) {
         let Some(heap) = self.heaps[0].as_ref() else {
             return;
         };
@@ -85,6 +116,13 @@ impl TonemapPass {
                 Some(&source_view()),
                 heap.GetCPUDescriptorHandleForHeapStart(),
             );
+            if self.depth.is_some() {
+                let mut view = source_view();
+                view.Format = DXGI_FORMAT_R32_FLOAT;
+                let mut dst = heap.GetCPUDescriptorHandleForHeapStart();
+                dst.ptr += device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) as usize;
+                device.CreateShaderResourceView(depth,Some(&view),dst);
+            }
         }
     }
 
@@ -93,8 +131,7 @@ impl TonemapPass {
         list: &ID3D12GraphicsCommandList,
         target: D3D12_CPU_DESCRIPTOR_HANDLE,
         extent: [u32; 2],
-        exposure: f32,
-        improved: bool,
+        params: [f32; 4],
     ) {
         let viewport = D3D12_VIEWPORT {
             Width: extent[0] as f32,
@@ -108,7 +145,6 @@ impl TonemapPass {
             right: extent[0] as i32,
             bottom: extent[1] as i32,
         };
-        let params = [exposure, if improved { 1.0 } else { 0.0 }, 0.0, 0.0];
         unsafe {
             list.RSSetViewports(&[viewport]);
             list.RSSetScissorRects(&[scissor]);
@@ -117,6 +153,20 @@ impl TonemapPass {
             list.SetDescriptorHeaps(&self.heaps);
             list.SetGraphicsRoot32BitConstants(0, 4, params.as_ptr().cast(), 0);
             list.SetGraphicsRootDescriptorTable(1, self.srv);
+            if let Some(d) = &self.depth {
+                if d.history_bytes > 0 {
+                    // Make last frame's writes visible before switching banks.
+                    list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
+                        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                            UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER::default()),
+                        },
+                    }]);
+                }
+                list.SetGraphicsRootUnorderedAccessView(2,d.banks.GetGPUVirtualAddress());
+                list.SetGraphicsRootConstantBufferView(3,d.params.GetGPUVirtualAddress());
+            }
             list.SetPipelineState(&self.pipeline);
             list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             list.DrawInstanced(3, 1, 0, 0);
@@ -158,11 +208,19 @@ fn descriptor_range(register: u32) -> D3D12_DESCRIPTOR_RANGE {
     }
 }
 
-fn root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
+fn root_signature(device: &ID3D12Device, depth: bool) -> Result<ID3D12RootSignature> {
     // Naga maps the WGSL uniform at @binding(0) to b0 and the source texture at
     // @binding(1) to t1. The table must match the compiled shader exactly or
     // pipeline creation fails with E_INVALIDARG.
-    let range = descriptor_range(1);
+    let mut range = descriptor_range(1);
+    if depth { range.NumDescriptors = 2; }
+    let root_buffer = |ty, register| D3D12_ROOT_PARAMETER {
+        ParameterType: ty,
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+        Anonymous: D3D12_ROOT_PARAMETER_0 {
+            Descriptor: D3D12_ROOT_DESCRIPTOR { ShaderRegister:register, RegisterSpace:0 },
+        },
+    };
     let parameters = [
         D3D12_ROOT_PARAMETER {
             ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
@@ -185,11 +243,13 @@ fn root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
                 },
             },
         },
+        root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV,3),
+        root_buffer(D3D12_ROOT_PARAMETER_TYPE_CBV,4),
     ];
     pipeline::create_root_signature(
         device,
         &D3D12_ROOT_SIGNATURE_DESC {
-            NumParameters: parameters.len() as u32,
+            NumParameters: if depth { 4 } else { 2 },
             pParameters: parameters.as_ptr(),
             NumStaticSamplers: 0,
             pStaticSamplers: std::ptr::null(),

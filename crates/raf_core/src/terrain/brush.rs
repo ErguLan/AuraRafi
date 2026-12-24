@@ -108,13 +108,26 @@ pub enum TerrainBrushMode {
     Raise,
     Lower,
     Smooth,
-    Flatten { target_height_m: f32 },
-    Noise { amplitude_m: f32, frequency: f32, seed: u64 },
-    Erode { strength: f32 },
-    Terrace { step_m: f32, strength: f32 },
+    Flatten {
+        target_height_m: f32,
+    },
+    Noise {
+        amplitude_m: f32,
+        frequency: f32,
+        seed: u64,
+    },
+    Erode {
+        strength: f32,
+    },
+    Terrace {
+        step_m: f32,
+        strength: f32,
+    },
     /// Paint is page-weight specific; this marker keeps every UI mode in one
     /// command vocabulary. Height brushes reject it.
-    PaintLayer { layer: u16 },
+    PaintLayer {
+        layer: u16,
+    },
 }
 
 impl Default for TerrainBrushMode {
@@ -148,7 +161,7 @@ impl TerrainBrushMode {
             Self::Flatten { target_height_m } => {
                 if !target_height_m.is_finite() || target_height_m.abs() > 32_768.0 {
                     return Err(
-                        "Flatten target height must be finite and within ±32768 m.".to_string(),
+                        "Flatten target height must be finite and within ±32768 m.".to_string()
                     );
                 }
                 Ok(())
@@ -181,9 +194,7 @@ impl TerrainBrushMode {
                 Ok(())
             }
             Self::Terrace { step_m, strength } => {
-                if !step_m.is_finite()
-                    || !(0.01..=TERRAIN_MAX_TERRACE_STEP_M).contains(step_m)
-                {
+                if !step_m.is_finite() || !(0.01..=TERRAIN_MAX_TERRACE_STEP_M).contains(step_m) {
                     return Err(format!(
                         "Terrace step must be finite and within 0.01..={TERRAIN_MAX_TERRACE_STEP_M} m."
                     ));
@@ -304,11 +315,7 @@ impl TerrainBrushStroke {
         self
     }
 
-    pub fn with_symmetry(
-        mut self,
-        symmetry: TerrainBrushSymmetry,
-        origin: [f32; 2],
-    ) -> Self {
+    pub fn with_symmetry(mut self, symmetry: TerrainBrushSymmetry, origin: [f32; 2]) -> Self {
         self.symmetry = symmetry;
         self.symmetry_origin = origin;
         self
@@ -382,8 +389,7 @@ impl TerrainBrushStroke {
             return Err("Brush center must be finite and within ±1,000,000 m.".to_string());
         }
         if !self.radius_m.is_finite()
-            || !(TERRAIN_MIN_BRUSH_RADIUS_M..=TERRAIN_MAX_BRUSH_RADIUS_M)
-                .contains(&self.radius_m)
+            || !(TERRAIN_MIN_BRUSH_RADIUS_M..=TERRAIN_MAX_BRUSH_RADIUS_M).contains(&self.radius_m)
         {
             return Err(format!(
                 "Brush radius must be within {TERRAIN_MIN_BRUSH_RADIUS_M}..={TERRAIN_MAX_BRUSH_RADIUS_M} m."
@@ -412,8 +418,9 @@ impl TerrainBrushStroke {
             }
             TerrainBrushMode::Noise { .. } => {}
             TerrainBrushMode::PaintLayer { .. } => {
-                return Err("Paint layer mode must use terrain.paint, not a height brush."
-                    .to_string());
+                return Err(
+                    "Paint layer mode must use terrain.paint, not a height brush.".to_string(),
+                );
             }
         }
         self.mode.validate()?;

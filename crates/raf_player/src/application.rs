@@ -125,6 +125,19 @@ impl PlayerApplication {
             }
         }
     }
+    fn update_window_suspension(&mut self, minimized: bool) {
+        if self.minimized == minimized { return; }
+        self.minimized = minimized;
+        if let Some(session) = self.session.as_mut() {
+            session.reset_frame_clock();
+        }
+        if !minimized {
+            self.next_frame = Instant::now();
+            if let Some(window) = self.window.as_ref() {
+                window.request_redraw();
+            }
+        }
+    }
 }
 fn runtime_resize_edge(position: [f32; 2], size: [f32; 2]) -> Option<UiResizeEdge> {
     const BORDER: f32 = 6.0;
@@ -148,6 +161,7 @@ fn runtime_resize_edge(position: [f32; 2], size: [f32; 2]) -> Option<UiResizeEdg
         (_, _, _, true) => Some(UiResizeEdge::South),
         _ => None,
     }
+
 }
 
 impl ApplicationHandler for PlayerApplication {
@@ -272,7 +286,9 @@ impl ApplicationHandler for PlayerApplication {
                 return;
             }
             WindowEvent::Resized(size) => {
-                self.minimized = size.width == 0 || size.height == 0;
+                let minimized = size.width == 0 || size.height == 0
+                    || self.window.as_ref().and_then(|window| window.is_minimized()) == Some(true);
+                self.update_window_suspension(minimized);
                 if !self.minimized {
                     if let Some(host) = &mut self.host {
                         host.resize(size.width, size.height);
@@ -305,6 +321,7 @@ impl ApplicationHandler for PlayerApplication {
             }
             WindowEvent::RedrawRequested => {
                 self.poll_control(event_loop);
+                let frame_started = Instant::now();
                 let mut presentation_retry = None;
                 if !self.minimized {
                     if let (Some(session), Some(host), Some(compositor)) =
@@ -423,11 +440,9 @@ impl ApplicationHandler for PlayerApplication {
                     return;
                 }
                 let now = Instant::now();
-                let mut next_frame = now
-                    + self
-                        .session
-                        .as_ref()
-                        .map_or(Duration::from_millis(250), |s| s.frame_interval());
+                let interval = self.session.as_ref()
+                    .map_or(Duration::from_millis(250), |s| s.frame_interval());
+                let mut next_frame = (frame_started + interval).max(now);
                 if let Some(retry_at) = presentation_retry {
                     next_frame = next_frame.max(retry_at);
                 }
@@ -455,7 +470,16 @@ impl ApplicationHandler for PlayerApplication {
             self.stop(event_loop);
             return;
         }
+        if let Some(minimized) = self.window.as_ref().and_then(|window| window.is_minimized()) {
+            self.update_window_suspension(minimized);
+        }
         let now = Instant::now();
+        if self.minimized {
+            // Keep the control channel alive without requesting invisible
+            // frames or replaying elapsed time after restoring the window.
+            event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(100)));
+            return;
+        }
         if now >= self.next_frame {
             if let Some(window) = &self.window {
                 window.request_redraw();

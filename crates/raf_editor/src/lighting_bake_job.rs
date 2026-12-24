@@ -261,6 +261,7 @@ impl LightingBakeWorker {
                             );
                         },
                     );
+                    let control = job.request.control(control);
                     let result = bake_scene(
                         &job.scene,
                         Some(job.request.assets_root.as_path()),
@@ -585,6 +586,7 @@ mod tests {
             },
             quality: LightingBakeQuality::Low,
             overwrite: true,
+            hardware_rays: false,
         }
     }
 

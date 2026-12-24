@@ -534,16 +534,7 @@ impl Backend for Metal {
                 let render = command.new_render_command_encoder(pass);
                 set_viewport(render, full);
                 render.set_render_pipeline_state(&self.pipelines.tonemap);
-                let params = [
-                    frame.environment[3],
-                    if frame.lighting_style[1] > 0.5 {
-                        1.0
-                    } else {
-                        0.0
-                    },
-                    0.0,
-                    0.0,
-                ];
+                let params = frame.tonemap_params();
                 render.set_fragment_bytes(0, 16, params.as_ptr().cast());
                 render.set_fragment_texture(0, Some(hdr));
                 render.draw_primitives(MTLPrimitiveType::Triangle, 0, 3);

@@ -288,6 +288,9 @@ fn load_static_model_impl(
     let bytes = read_bounded(path, MAX_MODEL_FILE_BYTES)?;
     let gltf = gltf::Gltf::from_slice(&bytes)
         .map_err(|error| format!("Invalid glTF document '{}': {error}", path.display()))?;
+    // The parsed document owns its buffers. Release the encoded file before
+    // extracting textures and move the binary chunk instead of cloning it.
+    drop(bytes);
     let document = &gltf.document;
     let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
 
@@ -311,7 +314,7 @@ fn load_static_model_impl(
 
     let buffer_count = document.buffers().count();
     let mut buffers: Vec<Option<Vec<u8>>> = vec![None; buffer_count];
-    let blob = gltf.blob.as_deref();
+    let mut blob = gltf.blob;
     for buffer in document.buffers() {
         if buffer.index() >= buffers.len() {
             return Err(format!(
@@ -321,10 +324,9 @@ fn load_static_model_impl(
         }
         let data = match buffer.source() {
             gltf::buffer::Source::Bin => {
-                let blob = blob.ok_or_else(|| {
+                blob.take().ok_or_else(|| {
                     "GLB buffer is missing its BIN chunk.".to_string()
-                })?;
-                blob.to_vec()
+                })?
             }
             gltf::buffer::Source::Uri(uri) => {
                 if uri.starts_with("data:") {
@@ -354,10 +356,13 @@ fn load_static_model_impl(
     let images: Vec<_> = document.images().collect();
     let mut image_references = vec![None; images.len()];
     let mut embedded_images = Vec::new();
+    let mut extracted_bytes = 0_u64;
     for image in &images {
         let reference = match image.source() {
             gltf::image::Source::View { view, mime_type } => {
                 if extract_images {
+                    // Overlapping views may name the same bytes repeatedly.
+                    reserve_image_bytes(&mut extracted_bytes, view.length())?;
                     let bytes = image_view_bytes(&view, &buffers, image.index())?;
                     match image_extension(bytes.as_slice(), Some(mime_type)) {
                         Some(extension) => embedded_images.push(ImportedImage {
@@ -377,6 +382,7 @@ fn load_static_model_impl(
                 if uri.starts_with("data:") {
                     if extract_images {
                         let bytes = decode_data_uri(uri)?;
+                        reserve_image_bytes(&mut extracted_bytes, bytes.len())?;
                         match image_extension(bytes.as_slice(), mime_type) {
                             Some(extension) => embedded_images.push(ImportedImage {
                                 index: image.index(),
@@ -558,6 +564,15 @@ fn texture_reference(
         .flatten()
 }
 
+fn reserve_image_bytes(total: &mut u64, len: usize) -> Result<(), String> {
+    let next = total.saturating_add(len as u64);
+    if len as u64 > MAX_MODEL_FILE_BYTES || next > MAX_EXTERNAL_TOTAL_BYTES {
+        return Err("Embedded images exceed the model import budget.".into());
+    }
+    *total = next;
+    Ok(())
+}
+
 fn image_view_bytes(
     view: &gltf::buffer::View<'_>,
     buffers: &[Option<Vec<u8>>],
@@ -577,19 +592,10 @@ fn image_view_bytes(
             "Embedded image {image_index} exceeds its buffer bounds."
         ));
     }
-    let bytes = data[start..end].to_vec();
-    if bytes.len() as u64 > MAX_MODEL_FILE_BYTES {
-        return Err(format!(
-            "Embedded image {image_index} is {} bytes; the limit is {MAX_MODEL_FILE_BYTES}.",
-            bytes.len()
-        ));
-    }
-    Ok(bytes)
+    Ok(data[start..end].to_vec())
 }
 
-/// File extension for an embedded image. MIME types are preferred because a
-/// data URI or buffer view may omit a useful file name; magic bytes cover the
-/// common mislabeled cases.
+/// A recognized payload takes precedence over a mislabeled container.
 fn image_extension(bytes: &[u8], mime_type: Option<&str>) -> Option<&'static str> {
     let from_mime = match mime_type.map(str::to_ascii_lowercase).as_deref() {
         Some("image/png") => Some("png"),
@@ -599,9 +605,6 @@ fn image_extension(bytes: &[u8], mime_type: Option<&str>) -> Option<&'static str
         Some("image/gif") => Some("gif"),
         _ => None,
     };
-    if from_mime.is_some() {
-        return from_mime;
-    }
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("png")
     } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
@@ -613,8 +616,18 @@ fn image_extension(bytes: &[u8], mime_type: Option<&str>) -> Option<&'static str
     } else if bytes.starts_with(b"GIF8") {
         Some("gif")
     } else {
-        None
+        from_mime
     }
+}
+
+#[test]
+fn embedded_graphics_budget_and_mislabeled_payload() {
+    assert_eq!(image_extension(&[255, 216, 255], Some("image/png")), Some("jpg"));
+    let mut used = MAX_EXTERNAL_TOTAL_BYTES - 8;
+    assert!(reserve_image_bytes(&mut used, 9).is_err());
+    assert_eq!(used, MAX_EXTERNAL_TOTAL_BYTES - 8);
+    reserve_image_bytes(&mut used, 8).unwrap();
+    assert!(reserve_image_bytes(&mut used, 1).is_err());
 }
 
 pub(crate) fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {

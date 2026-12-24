@@ -63,10 +63,7 @@ impl VehicleControls {
     }
 
     pub fn is_zero(self) -> bool {
-        self.throttle == 0.0
-            && self.brake == 0.0
-            && self.handbrake == 0.0
-            && self.steer == 0.0
+        self.throttle == 0.0 && self.brake == 0.0 && self.handbrake == 0.0 && self.steer == 0.0
     }
 
     /// Validates authored/script controls without silently clamping them.
@@ -286,8 +283,8 @@ impl VehicleTelemetry {
 mod tests {
     use super::*;
     use crate::scene::joint::{
-        VehicleConfig, MAX_REVERSE_GEAR_RATIO, MAX_TIRE_LOAD_TRANSFER,
-        MAX_TIRE_PEAK_SLIP_ANGLE, MAX_TIRE_SLIP_FALLOFF,
+        VehicleConfig, MAX_REVERSE_GEAR_RATIO, MAX_TIRE_LOAD_TRANSFER, MAX_TIRE_PEAK_SLIP_ANGLE,
+        MAX_TIRE_SLIP_FALLOFF,
     };
 
     #[test]
@@ -353,19 +350,13 @@ mod tests {
             ..VehicleState::default()
         };
         state.wheel_normal_force[0] = 1_500.0;
-        let telemetry =
-            VehicleTelemetry::from_state(Uuid::from_u128(1), 1_200.0, &state);
+        let telemetry = VehicleTelemetry::from_state(Uuid::from_u128(1), 1_200.0, &state);
         assert!(telemetry.valid);
         assert!(telemetry.reverse);
         assert_eq!(telemetry.wheel_normal_force[0], 1_500.0);
         assert!(telemetry.is_finite());
 
-        let invalid = VehicleTelemetry::invalid(
-            Uuid::nil(),
-            0.0,
-            4,
-            VehicleIssue::InvalidMass,
-        );
+        let invalid = VehicleTelemetry::invalid(Uuid::nil(), 0.0, 4, VehicleIssue::InvalidMass);
         assert!(!invalid.valid);
         assert!(!invalid.reverse);
         assert_eq!(invalid.wheel_normal_force, [0.0; MAX_VEHICLE_WHEELS]);

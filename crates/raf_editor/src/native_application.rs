@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use raf_core::config::{
-    EngineSettings, RenderExecutionPolicy, RenderQuality, ScriptExecutionMode, ScriptLanguage,
+    EngineSettings, RenderExecutionPolicy, ScriptExecutionMode, ScriptLanguage,
     Theme,
 };
 use raf_core::project::{
@@ -72,7 +72,7 @@ mod tests;
 mod window;
 
 #[path = "native_agents.rs"]
-mod agents;
+pub(crate) mod agents;
 
 pub use event_loop::run_native;
 
@@ -127,7 +127,7 @@ fn native_environment(settings: &EngineSettings, logical_size: [f32; 2]) -> UiEn
     environment.prefers_reduced_motion = settings.prefers_reduced_motion;
     environment.high_contrast = settings.high_contrast;
     environment.reduce_transparency =
-        settings.reduce_transparency || settings.render_quality == RenderQuality::Potato;
+        settings.opaque_chrome();
     environment.font_size = settings.font_size.clamp(10.0, 24.0);
     environment.theme_experimental = settings.theme_experimental.clamp(0.0, 100.0);
     environment.ui_scale = if settings.auto_ui_scale {
@@ -161,6 +161,7 @@ pub struct NativeEditorApplication {
     editor_project_error: Option<String>,
     /// A Hub-created project waiting for its Agent workspace to load before
     /// the first Build prompt is queued.
+    new_game_starter: Option<uuid::Uuid>,
     pending_agent_build: Option<studio::PendingAgentBuild>,
     /// User-visible reason shown once the fallback editor project is mounted.
     pending_agent_build_notice: Option<(std::path::PathBuf, String)>,
@@ -205,6 +206,8 @@ pub struct NativeEditorApplication {
     pending_project_text: Option<(String, String)>,
     pending_project_command: Option<String>,
     saved_document_fingerprint: Option<u64>,
+    game_save: Option<document::GameSave>,
+    game_save_requested: Option<(uuid::Uuid, raf_core::session::SessionId)>,
     observed_scene_revision: u64,
     observed_scene_render_fingerprint: u64,
     pending_document_saved: bool,
@@ -248,6 +251,7 @@ impl Default for NativeEditorApplication {
             pending_editor_project: None,
             pending_editor_document: None,
             editor_project_error: None,
+            new_game_starter: None,
             pending_agent_build: None,
             pending_agent_build_notice: None,
             pending_agents_open: false,
@@ -286,6 +290,8 @@ impl Default for NativeEditorApplication {
             pending_project_text: None,
             pending_project_command: None,
             saved_document_fingerprint: None,
+            game_save: None,
+            game_save_requested: None,
             observed_scene_revision,
             observed_scene_render_fingerprint,
             pending_document_saved: false,

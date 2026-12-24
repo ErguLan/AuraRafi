@@ -792,6 +792,7 @@ pub struct Environment {
     pub exposure_ev: f32,
     pub authored: bool,
     pub improved: bool,
+    pub color_grade: [f32; 2],
     pub toon_steps: f32,
     pub toon_softness: f32,
     /// Optional environment map in the prepared packet's texture table.
@@ -804,6 +805,7 @@ pub struct SkyBackdrop {
     pub horizon: [f32; 4],
     pub ground: [f32; 4],
     pub haze: f32,
+    pub cloud_cover: f32,
     /// Optional equirectangular texture, indexed within the packet.
     pub texture: Option<u32>,
     /// A cosine of one disables the solar disk.
@@ -848,6 +850,10 @@ pub struct FrameUniforms {
     /// transforms). Executors skip the atlas pass while it is unchanged.
     pub local_shadow_key: u64,
     pub scene_filter: bool,
+    pub temporal: bool,
+    pub auto_exposure: bool,
+    pub screen_lighting: crate::ScreenLighting,
+    pub near_cascade: bool,
     /// Monotonic playback time for passes that consume time.
     pub time_seconds: f32,
     /// Top-left normalized `[x, y, width, height]` of the scene canvas inside
@@ -873,6 +879,7 @@ impl Default for FrameUniforms {
                 exposure_ev: 0.,
                 authored: false,
                 improved: false,
+                color_grade: [0.; 2],
                 toon_steps: 0.,
                 toon_softness: 0.,
                 radiance_map: None,
@@ -885,6 +892,10 @@ impl Default for FrameUniforms {
             local_shadows: [[0.; 4]; crate::device::LOCAL_SHADOW_RECORD_VECS],
             local_shadow_key: 0,
             scene_filter: false,
+            temporal: false,
+            auto_exposure: false,
+            screen_lighting: Default::default(),
+            near_cascade: false,
             time_seconds: 0.,
             viewport: [0., 0., 1., 1.],
         }
@@ -958,7 +969,15 @@ impl FrameUniforms {
                         shadow.strength,
                         shadow.filter_taps as f32,
                     ],
-                    sampling: [shadow.slope_bias_per_texel, 0.0, 0.0, 0.0],
+                    sampling: if self.near_cascade {
+                        let center = shadow.light_view_projection.project_point3(self.camera.world_position);
+                        let scale = 3.0;
+                        let step = 2. / (shadow.resolution as f32 * scale);
+                        let snapped = (center / step).round() * step;
+                        [shadow.slope_bias_per_texel, scale, snapped.x, snapped.y]
+                    } else {
+                        [shadow.slope_bias_per_texel, 0., 0., 0.]
+                    },
                 })
             })
             .transpose()?;
@@ -969,6 +988,7 @@ impl FrameUniforms {
             light: [light.x, light.y, light.z, ambient],
             light_color: [r, g, b, 1.],
             environment: [ar, ag, ab, self.environment.exposure_ev.exp2()],
+            color_grade: self.environment.color_grade,
             lighting_style: [
                 f32::from(self.environment.authored),
                 f32::from(self.environment.improved),
@@ -1008,6 +1028,9 @@ impl FrameUniforms {
             }),
             local_shadow_records: self.local_shadows,
             scene_filter: self.scene_filter,
+            temporal: self.temporal,
+            auto_exposure: self.auto_exposure,
+            screen_lighting: self.screen_lighting,
         })
     }
 }

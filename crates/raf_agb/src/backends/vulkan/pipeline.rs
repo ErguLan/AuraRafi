@@ -386,7 +386,7 @@ impl Pipelines {
         } else {
             format
         };
-        let render_pass = create_render_pass(&gpu.device, scene_format)?;
+        let render_pass = create_render_pass(&gpu.device, scene_format, false)?;
         let color_pass = create_color_pass(&gpu.device, format)?;
         let mut pipelines = Self {
             gpu: Rc::clone(gpu),
@@ -767,6 +767,7 @@ impl Pipelines {
         passes: &[u32],
         shadow: Option<&super::shadow::ShadowPass>,
         filter: Option<&super::filter::FilterPass>,
+        temporal_pass: Option<vk::RenderPass>,
     ) {
         let clear = [
             vk::ClearValue {
@@ -792,7 +793,7 @@ impl Pipelines {
             device.cmd_begin_render_pass(
                 cmd,
                 &vk::RenderPassBeginInfo::default()
-                    .render_pass(self.render_pass)
+                    .render_pass(temporal_pass.unwrap_or(self.render_pass))
                     .framebuffer(framebuffer)
                     .render_area(rect)
                     .clear_values(&clear),
@@ -923,7 +924,7 @@ impl Drop for Pipelines {
     }
 }
 
-fn create_render_pass(device: &ash::Device, format: vk::Format) -> Result<vk::RenderPass> {
+pub(super) fn create_render_pass(device: &ash::Device, format: vk::Format, keep_depth: bool) -> Result<vk::RenderPass> {
     let attachments = [
         vk::AttachmentDescription::default()
             .format(format)
@@ -935,7 +936,7 @@ fn create_render_pass(device: &ash::Device, format: vk::Format) -> Result<vk::Re
             .format(DEPTH_FORMAT)
             .samples(vk::SampleCountFlags::TYPE_1)
             .load_op(vk::AttachmentLoadOp::CLEAR)
-            .store_op(vk::AttachmentStoreOp::DONT_CARE)
+            .store_op(if keep_depth { vk::AttachmentStoreOp::STORE } else { vk::AttachmentStoreOp::DONT_CARE })
             .final_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL),
     ];
     let color = [vk::AttachmentReference {

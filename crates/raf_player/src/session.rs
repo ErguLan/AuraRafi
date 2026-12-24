@@ -6,7 +6,13 @@ use crate::runtime_log::{
 };
 use crate::surface::{player_surface, RuntimeShellView, RUNTIME_SHELL_HEIGHT};
 use crate::terrain_frame::TerrainFrameCache;
-use raf_core::{i18n::t, InputKey, InputOwner, InputRegionId, InputRouter, InputSnapshot};
+use raf_core::i18n::t;
+use raf_core::project::ProjectSettings;
+use raf_core::runtime_config::GameCamera;
+use raf_core::session::{
+    ProjectSessionKind, ProjectSessionRegistry, SessionId, SessionPresentation,
+};
+use raf_core::{InputKey, InputOwner, InputRegionId, InputRouter, InputSnapshot, SceneGraph};
 use raf_render::api_graphic_basic::device::{BasicBackendType, BasicDevice};
 use raf_render::api_graphic_basic::frame_scheduler::{
     DynamicResolutionController, FrameActivity, FramePacingBudget,
@@ -30,7 +36,7 @@ use raf_runtime::manifest::{RuntimeHostSettings, RuntimeManifest};
 use raf_runtime::wire::RuntimeDiagnostic;
 use raf_runtime::{RuntimeControl, RuntimePhase, RuntimeStatus, RuntimeWorld};
 use raf_ui::{UiColorMode, UiDocument, UiEnvironment, UiRect, UiWindowCommand};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::{self, Receiver, RecvTimeoutError},
@@ -62,11 +68,13 @@ enum Preparation {
         PathBuf,
         bool,
         Box<raf_runtime::session_loader::SessionSource>,
+        SessionPresentation,
     ),
     Failed(Vec<String>),
 }
 #[derive(Clone, PartialEq)]
 struct SurfaceKey {
+    prompt: Option<std::sync::Arc<raf_runtime::world::InteractionPrompt>>,
     phase: RuntimePhase,
     size: [u32; 2],
     camera: bool,
@@ -107,6 +115,8 @@ struct FramePresentation {
     environment: UiEnvironment,
 }
 pub struct PlayerSession {
+    #[cfg(windows)]
+    gamepad: gamepad::Pad,
     cursor: raf_render::api_graphic_basic::ui_surface::NativeCursorLease,
     project_name: String,
     logs: RuntimeLogBuffer,
@@ -123,6 +133,8 @@ pub struct PlayerSession {
     last_shell_build: Instant,
     context: Option<raf_runtime::session_loader::SessionSource>,
     transition_previous: Option<RuntimePhase>,
+    transition_previous_presentation: Option<SessionPresentation>,
+    presentation: SessionPresentation,
     cursor_suspended: bool,
     source: Option<PlayerSource>,
     receiver: Option<Receiver<Preparation>>,
@@ -133,6 +145,7 @@ pub struct PlayerSession {
     api_label: &'static str,
     world: Option<RuntimeWorld>,
     ui: DirectUiSurfaceHost,
+    interaction_template: Option<raf_ui::UiNode>,
     game_ui: crate::game_ui::GameUiPresenter,
     router: InputRouter,
     renderer: Option<SceneRenderer>,
@@ -174,6 +187,9 @@ pub struct PlayerSession {
     diagnostic_slow_frames: u32,
     last_compositor_metrics: EditorCompositorMetrics,
     last_scene_stats: raf_render::scene_renderer::FrameStats,
+    /// Overlapping surface pairs already reported, so the runtime warning is
+    /// emitted once per change.
+    last_overlap_report: Vec<String>,
 }
 
 impl PlayerSession {
@@ -230,6 +246,8 @@ impl PlayerSession {
             last_shell_build: Instant::now(),
             context: None,
             transition_previous: None,
+            transition_previous_presentation: None,
+            presentation: SessionPresentation::default(),
             cursor_suspended: false,
             source: Some(source),
             receiver: None,
@@ -238,8 +256,11 @@ impl PlayerSession {
             settings,
             instance,
             api_label: host.api_label(),
+            #[cfg(windows)]
+            gamepad: Default::default(),
             world: None,
             ui,
+            interaction_template: None,
             game_ui: Default::default(),
             router: InputRouter::default(),
             renderer: None,
@@ -282,104 +303,35 @@ impl PlayerSession {
             diagnostic_max_step_ms: 0.0,
             diagnostic_slow_frames: 0,
             last_compositor_metrics: EditorCompositorMetrics::default(),
+            last_overlap_report: Vec::new(),
             last_scene_stats: raf_render::scene_renderer::FrameStats::default(),
         }
     }
     /// Bounded read-only gameplay snapshot for the Agent runtime probe.
     ///
-    /// It never mutates the world. Entities are capped so the report stays a
-    /// compact observation instead of a second scene serialization.
+    /// It never mutates the world. Entities, script variables and the live
+    /// interaction state are capped so the report stays a compact observation
+    /// instead of a second scene serialization.
     pub fn gameplay_snapshot(&self) -> serde_json::Value {
-        use serde_json::json;
-        // Keep the semantic observation inside the Agent tool-result budget.
-        // The total count still reports the real scene size.
-        const ENTITY_LIMIT: usize = 32;
-        const VARIABLE_LIMIT: usize = 32;
-        let Some(world) = self.world.as_ref() else {
-            return json!({
-                "available": false,
-                "reason": "world_not_ready",
-                "entity_count": 0,
-                "entity_limit": ENTITY_LIMIT,
-                "variable_limit": VARIABLE_LIMIT,
-                "entities_truncated": false,
-                "variables_truncated": false,
-                "entities": [],
-                "variables": [],
-            });
-        };
-        let scene = &world.scene;
-        let total = scene.all_live_ids().len();
-        let mut entities = Vec::new();
-        let mut variables = Vec::new();
-        let mut entities_truncated = false;
-        let mut variables_truncated = false;
-        for (id, node) in scene.iter() {
-            if !scene.is_valid_node(id)
-                || node.is_folder
-                || node.primitive == raf_core::scene::Primitive::Empty
-            {
-                continue;
-            }
-            if entities.len() >= ENTITY_LIMIT {
-                entities_truncated = true;
-                break;
-            }
-            let position = scene.world_matrix(id).w_axis.truncate();
-            entities.push(json!({
-                "uuid": node.uuid,
-                "name": node.name,
-                "primitive": node.primitive.label(),
-                "position": [position.x, position.y, position.z],
-                "visible": node.visible,
-                "tags": node.tags.iter().take(4).cloned().collect::<Vec<_>>(),
-                "scripts": node.scripts.iter().take(4).cloned().collect::<Vec<_>>(),
-            }));
-            for variable in node.variables.iter().take(4) {
-                if variables.len() >= VARIABLE_LIMIT {
-                    variables_truncated = true;
-                    break;
-                }
-                variables.push(json!({
-                    "entity": node.uuid,
-                    "name": variable.name,
-                    "value": variable.value,
-                }));
-            }
-        }
-        if entities_truncated {
-            variables_truncated = true;
-        }
-        let bound = world.navigation().crowd_bound_agents();
-        let agents: Vec<_> = bound.iter().take(ENTITY_LIMIT).map(|entry| json!({
-            "agent": entry.agent,
-            "entity": entry.entity.to_string(),
-            "state": entry.state,
-            "speed": entry.speed,
-            "target": entry.target.map(|target| [target.x, target.z]),
-        })).collect();
-        json!({
-            "available": true,
-            "bound_agents": agents,
-            "bound_agent_total": bound.len(),
-            "entity_count": total,
-            "returned_entities": entities.len(),
-            "entities_truncated": entities_truncated,
-            "variables_truncated": variables_truncated,
-            "entity_limit": ENTITY_LIMIT,
-            "variable_limit": VARIABLE_LIMIT,
-            "entities": entities,
-            "variables": variables,
-        })
+        crate::observation::gameplay_snapshot(self.world.as_ref())
     }
     pub fn status(&self) -> &RuntimeStatus {
         &self.status
     }
+    /// Presentation contract of the currently prepared session.
+    pub fn presentation(&self) -> SessionPresentation {
+        self.presentation
+    }
     /// Active scene backend label for diagnostics and reports.
     ///
+    /// UI-only sessions never open or draw a 3D scene device; they report the
+    /// screen-only presentation instead of an uninitialized scene backend.
     /// A native handoff reports the API the compositor presents with; the
     /// recovery path reports its software backend.
     pub fn backend_name(&self) -> &'static str {
+        if self.presentation == SessionPresentation::UiOnly {
+            return "ui_only";
+        }
         match self.device.as_ref().map(BasicDevice::backend) {
             // Only the named CPU variant is matched; a native handoff is
             // reported with the API label the host actually presents with.
@@ -423,6 +375,10 @@ impl PlayerSession {
         }
         false
     }
+    pub(crate) fn reset_frame_clock(&mut self) {
+        self.last_frame = Instant::now();
+    }
+
     pub fn set_focused(&mut self, focused: bool) {
         if !focused {
             self.cursor.release();
@@ -434,6 +390,7 @@ impl PlayerSession {
             world.set_focused(focused);
             self.status = world.status().clone();
         }
+        self.apply_presentation_status();
         self.audio
             .set_paused(self.status.phase == RuntimePhase::Paused);
         self.last_frame = Instant::now();
@@ -465,6 +422,7 @@ impl PlayerSession {
             if failed || already_stopped {
                 self.status.phase = RuntimePhase::Stopped;
             }
+            self.apply_presentation_status();
             self.loading.failed = false;
             self.loading.slow = false;
             self.loading_surface_key = None;
@@ -476,6 +434,7 @@ impl PlayerSession {
             world.control(control);
             self.status = world.status().clone();
         }
+        self.apply_presentation_status();
         self.audio
             .set_paused(self.status.phase == RuntimePhase::Paused);
         self.last_frame = Instant::now();
@@ -518,6 +477,7 @@ impl PlayerSession {
         report.push_str("AuraRafi runtime report\n");
         report.push_str(&format!("project: {}\n", self.project_name));
         report.push_str(&format!("instance: {}\n", self.instance));
+        report.push_str(&format!("presentation: {}\n", self.presentation.as_str()));
         report.push_str(&format!("phase: {:?}\n", self.status.phase));
         report.push_str(&format!("backend: {}\n", self.backend_name()));
         report.push_str(&format!("fps: {}\n", self.display_fps));
@@ -525,7 +485,13 @@ impl PlayerSession {
         report.push_str(&format!("fixed_hz: {}\n", self.fixed_hz()));
         report.push_str(&format!(
             "view_mode: {}\n",
-            if self.two_d() { "2d" } else { "3d" }
+            if self.presentation == SessionPresentation::UiOnly {
+                "ui_only"
+            } else if self.two_d() {
+                "2d"
+            } else {
+                "3d"
+            }
         ));
         report.push_str(&format!("fixed_ticks: {}\n", self.status.fixed_ticks));
         report.push_str(&format!("elapsed_s: {:.2}\n", self.status.elapsed_seconds));
@@ -543,8 +509,16 @@ impl PlayerSession {
         report
     }
 
+    fn apply_presentation_status(&mut self) {
+        if self.presentation == SessionPresentation::UiOnly {
+            self.status.camera_ready = false;
+        }
+    }
     pub fn frame_interval(&self) -> std::time::Duration {
-        std::time::Duration::from_secs_f64(if self.is_preparing() || self.is_loading_failed() {
+        std::time::Duration::from_secs_f64(if self.is_preparing()
+            || self.is_loading_failed()
+            || self.status.phase == RuntimePhase::Stopping
+        {
             1.0 / 30.0
         } else if self
             .world
@@ -602,6 +576,7 @@ impl PlayerSession {
                     }
                     let context =
                         raf_runtime::session_loader::SessionSource::from_manifest(&manifest);
+                    let presentation = manifest.presentation;
                     let session_id = manifest.session_id;
                     let storage = raf_runtime::storage::StorageConfig {
                         project: manifest.project_id,
@@ -613,11 +588,30 @@ impl PlayerSession {
                     let root = manifest.project_root;
                     let enable_audio = manifest.project_settings.enable_audio;
                     let ui_path = manifest.ui_document_file;
+                    let mut project_settings =
+                        presentation.project_settings(&manifest.project_settings);
+                    // The session owns its camera; the project-wide camera is
+                    // only the default for sessions that never bound one.
+                    if let Some(registry) =
+                        ProjectSessionRegistry::load_registry_if_exists(&root)
+                    {
+                        if let Some(session) =
+                            session_id.and_then(|id| registry.session(SessionId(id)))
+                        {
+                            session.apply_camera(&mut project_settings);
+                        }
+                    }
+                    let mut scene = manifest.scene;
+                    if presentation == SessionPresentation::UiOnly {
+                        ensure_ui_only_camera(&mut scene, &mut project_settings);
+                    }
+                    let available_sessions =
+                        session_summaries(&root, session_id, presentation);
                     let mut world = RuntimeWorld::prepare(
                         instance,
-                        manifest.scene,
+                        scene,
                         &root,
-                        manifest.project_settings,
+                        project_settings,
                         settings,
                         cancellation.clone(),
                         |progress| {
@@ -626,6 +620,7 @@ impl PlayerSession {
                     )?;
                     world.configure_storage(storage);
                     world.services_mut().current_session = session_id;
+                    world.services_mut().available_sessions = available_sessions;
                     world.services_mut().transition_status = "ready";
                     if let Some(graph) = &manifest.node_graph {
                         let _ = sender.try_send(Preparation::Stage("runtime.compiling_nodes"));
@@ -677,6 +672,7 @@ impl PlayerSession {
                         root,
                         enable_audio,
                         Box::new(context),
+                        presentation,
                     ))
                 },
             ))
@@ -752,7 +748,31 @@ impl PlayerSession {
                 }
                 self.loading_surface_key = None;
             }
-            Preparation::Ready(mut world, document, root, audio, context) => {
+            Preparation::Ready(
+                mut world,
+                mut document,
+                root,
+                audio,
+                context,
+                presentation,
+            ) => {
+                self.presentation = presentation;
+                self.game_ui
+                    .set_screen_only(presentation == SessionPresentation::UiOnly);
+                let interaction_template = if presentation != SessionPresentation::UiOnly
+                    && world.project_settings().runtime.proximity
+                {
+                    document.as_mut().map_or_else(
+                        || Some(raf_ui::prompt::preset()), raf_ui::prompt::take,
+                    )
+                } else {
+                    if let Some(doc) = document.as_mut() {
+                        if doc.find_node(raf_ui::prompt::BODY).is_some() {
+                            let _ = raf_ui::prompt::take(doc);
+                        }
+                    }
+                    None
+                };
                 if let Some(document) = &document {
                     if let Err(error) = world.game_ui_mut().mount_document(document) {
                         world.note_error(format!("ui: mount failed: {error}"));
@@ -803,29 +823,39 @@ impl PlayerSession {
                 }
                 self.context = Some(*context);
                 self.transition_previous = None;
+                self.transition_previous_presentation = None;
                 world.activate_services();
                 world.set_focused(self.focused);
                 self.cached_canvas = None;
                 self.surface_key = None;
                 self.terrain_frame.clear();
                 self.router.cancel_all();
-                let mut renderer = SceneRenderer::new(1, 1);
-                renderer.set_asset_root(Some(root.join("assets")));
-                // Decode the visible city textures while the loading surface is
-                // still on screen. The first frame then reuses the residency
-                // cache instead of paying PNG decode on the transition.
-                let quality = world.presentation_quality();
-                renderer.prewarm_scene_textures(&world.scene, quality.texture_quality);
-                self.renderer = Some(renderer);
-                // A CpuOnly policy resolves to the CPU recovery rasterizer;
-                // the window itself still presents through the AGB host.
-                self.device = Some(BasicDevice::new(crate::graphics::device_config(
-                    self.settings.render_execution_policy,
-                    host.size(),
-                )));
+                if presentation == SessionPresentation::UiOnly {
+                    self.renderer = None;
+                    self.device = None;
+                } else {
+                    let mut renderer = SceneRenderer::new(1, 1);
+                    renderer.set_asset_root(Some(root.join("assets")));
+                    // Decode the visible city textures while the loading surface is
+                    // still on screen. The first frame then reuses the residency
+                    // cache instead of paying PNG decode on the transition.
+                    let quality = world.presentation_quality();
+                    renderer.prewarm_scene_textures(&world.scene, quality.texture_quality);
+                    self.renderer = Some(renderer);
+                    // A CpuOnly policy resolves to the CPU recovery rasterizer;
+                    // the window itself still presents through the AGB host.
+                    self.device = Some(BasicDevice::new(crate::graphics::device_config(
+                        self.settings.render_execution_policy,
+                        host.size(),
+                    )));
+                }
                 self.game_ui.clear();
+                self.game_ui
+                    .set_screen_only(presentation == SessionPresentation::UiOnly);
                 self.status = world.status().clone();
+                self.apply_presentation_status();
                 let audio_settings = world.audio_settings().clone();
+                self.interaction_template = interaction_template;
                 self.world = Some(*world);
                 // A headless host never opens an audio output device.
                 self.audio = RuntimeAudio::new(audio && !host.is_headless(), audio_settings);
@@ -903,6 +933,11 @@ impl PlayerSession {
         self.loading.fail(surface_message);
 
         if let Some(phase) = self.transition_previous.take() {
+            if let Some(previous) = self.transition_previous_presentation.take() {
+                self.presentation = previous;
+                self.game_ui
+                    .set_screen_only(previous == SessionPresentation::UiOnly);
+            }
             if let Some(world) = &mut self.world {
                 world.transition_failed(message.clone());
                 if phase == RuntimePhase::Running {
@@ -911,6 +946,7 @@ impl PlayerSession {
                 world.set_focused(self.focused);
                 self.status = world.status().clone();
             }
+            self.apply_presentation_status();
         } else {
             self.status.phase = RuntimePhase::Failed;
         }
@@ -934,6 +970,14 @@ impl PlayerSession {
         let Some(context) = self.context.clone() else {
             return;
         };
+        let target_presentation = ProjectSessionRegistry::load_registry_if_exists(&context.root)
+            .and_then(|registry| {
+                registry
+                    .sessions
+                    .iter()
+                    .find(|session| session.id == SessionId(id))
+                    .map(|session| session.presentation)
+            });
         let Some(world) = &mut self.world else {
             return;
         };
@@ -948,6 +992,15 @@ impl PlayerSession {
             return;
         }
         self.transition_previous = Some(world.status().phase);
+        self.transition_previous_presentation = Some(self.presentation);
+        if let Some(presentation) = target_presentation {
+            self.presentation = presentation;
+            self.game_ui
+                .set_screen_only(presentation == SessionPresentation::UiOnly);
+            if presentation == SessionPresentation::UiOnly {
+                self.status.camera_ready = false;
+            }
+        }
         world.control(RuntimeControl::Pause);
         world.services_mut().transition_status = "loading";
         self.audio.set_paused(true);
@@ -1391,6 +1444,8 @@ impl PlayerSession {
         view: FramePresentation,
     ) -> Result<(), String> {
         self.last_render_ms = 0.0;
+        let ui_only = self.presentation == SessionPresentation::UiOnly;
+        self.game_ui.set_screen_only(ui_only);
         let size = view.size;
         let scale = view.scale;
         let logical = view.logical;
@@ -1441,8 +1496,11 @@ impl PlayerSession {
                 .and_then(|key| key.debug_text.clone())
                 .unwrap_or_else(|| crate::physics_debug::stats(world))
         });
-        let two_d = self.two_d();
+        let two_d = !ui_only && self.two_d();
         let key = SurfaceKey {
+            // The prompt carries the authored display labels, so a scene may
+            // hold many entities that share one readable name.
+            prompt: self.world.as_ref().and_then(|w| w.interaction_prompt_with_labels()),
             phase: self.status.phase,
             size: logical,
             camera: self.status.camera_ready,
@@ -1487,7 +1545,13 @@ impl PlayerSession {
                 fixed_hz: self.fixed_hz(),
                 entities: self.last_scene_stats.total_entities,
                 scripts: self.status.script_instances as u32,
-                camera_mode: if two_d { "2D" } else { "3D" },
+                camera_mode: if ui_only {
+                    "UI"
+                } else if two_d {
+                    "2D"
+                } else {
+                    "3D"
+                },
                 compact: self.shell_compact,
                 console: self.console,
                 filter: self.console_filter,
@@ -1497,16 +1561,65 @@ impl PlayerSession {
                 total_entries: self.logs.len(),
                 script_count: self.logs.script_count(),
                 menu_open: self.shell_menu_open,
-                missing_camera: !self.status.camera_ready,
+                missing_camera: !ui_only && !self.status.camera_ready,
                 diagnostics: self.settings.runtime.diagnostics,
                 debug_text: key.debug_text.as_deref(),
                 language,
             };
-            self.ui
-                .set_surface(player_surface(palette, &shell_view, logical));
+            let mut surface = player_surface(palette, &shell_view, logical);
+            if let Some((prompt, template)) = key.prompt.as_ref().zip(self.interaction_template.as_ref()) {
+                crate::surface::interaction_panel(&mut surface, template, prompt, logical, language);
+            }
+            // A surface that covers another one is reported as a runtime
+            // warning, and the flexible surfaces move up to clear the overlap.
+            let overlap = raf_ui::overlap::report(
+                &surface.root,
+                [logical[0] as f32, logical[1] as f32],
+            );
+            if !overlap.overlaps.is_empty() {
+                for push in &overlap.pushes {
+                    if let Some(node) = surface
+                        .root
+                        .children
+                        .iter_mut()
+                        .find(|child| child.id == push.node)
+                    {
+                        raf_ui::overlap::push_up(node, push.offset);
+                    }
+                }
+                let reported: Vec<String> = overlap
+                    .overlaps
+                    .iter()
+                    .filter(|entry| {
+                        surface.root.children.iter().any(|child| {
+                            raf_ui::overlap::reports_overlap(child)
+                                && (child.id == entry.node || child.id == entry.other)
+                        })
+                    })
+                    .map(|entry| format!("{}|{}", entry.node, entry.other))
+                    .collect();
+                if reported != self.last_overlap_report {
+                    self.last_overlap_report = reported.clone();
+                    if let Some(world) = self.world.as_mut() {
+                        for entry in reported {
+                            world.note_warning(format!(
+                                "{} {entry}",
+                                t("runtime.ui_overlap", language)
+                            ));
+                        }
+                    }
+                }
+            }
+            self.ui.set_surface(surface);
             self.surface_key = Some(key);
             self.last_shell_build = Instant::now();
         }
+        // The retained surface may consume the pointer while it processes
+        // input. The focus binding and the camera still need the secondary
+        // button, so its state is captured before the surface runs.
+        let secondary_before = snapshot
+            .pointer_buttons_down
+            .contains(raf_core::PointerButton::Secondary);
         let mut actions = self.ui.process_routed_input(
             logical,
             scale,
@@ -1517,6 +1630,10 @@ impl PlayerSession {
             UiRect::new(0.0, 0.0, logical[0] as f32, logical[1] as f32),
         );
         let mut game_input = raf_runtime::input::RuntimeInputState::from_input(snapshot).snapshot;
+        if secondary_before && !game_input.is_mouse_held(1) {
+            // Restore the focus button that the surface consumed.
+            game_input.mouse_held.push(1);
+        }
         let mut ui_consumed_pointer =
             self.ui.has_interactive_hover() || self.ui.has_pointer_capture();
         let mut ui_consumed_keyboard = self.ui.captures_keyboard_input();
@@ -1605,8 +1722,16 @@ impl PlayerSession {
                 }
             }
         }
+        #[cfg(windows)]
+        if self.focused && !headless && !ui_consumed_keyboard && !ui_consumed_pointer
+            && self.world.as_ref().is_some_and(RuntimeWorld::starter_active)
+        {
+            self.gamepad.sample(&mut game_input, dt);
+        }
         if ui_consumed_pointer {
-            game_input.suppress_pointer();
+            // The interface owns the primary button, but the focus binding and
+            // the camera keep the secondary button and the pointer delta.
+            game_input.suppress_primary_pointer();
         }
         if ui_consumed_keyboard {
             game_input.suppress_keyboard();
@@ -1624,6 +1749,11 @@ impl PlayerSession {
                     self.shell_menu_open = false;
                 }
                 match name.as_str() {
+                    "interaction.primary" if self.focused => {
+                        if let Some(target) = self.world.as_ref().and_then(|w| w.interaction_token()) {
+                            game_input.keys_pressed.push(format!("interaction:{target}"));
+                        }
+                    }
                     "runtime.pause" => self.control(RuntimeControl::Pause),
                     "runtime.resume" => self.control(RuntimeControl::Resume),
                     "runtime.step" => self.control(RuntimeControl::Step),
@@ -1722,10 +1852,12 @@ impl PlayerSession {
                 }
             }
         }
+        let mut quit_requested = false;
         if let Some(world) = &mut self.world {
             let world_started = Instant::now();
             world.advance(dt, &game_input);
             self.diagnostic_world_ms += world_started.elapsed().as_secs_f64() * 1000.0;
+            quit_requested = world.services().quit_requested;
             let intent = if self.focused
                 && !self.cursor_suspended
                 && world.status().phase == RuntimePhase::Running
@@ -1752,6 +1884,9 @@ impl PlayerSession {
                 }
             }
             self.status = world.status().clone();
+            if ui_only {
+                self.status.camera_ready = false;
+            }
             let at_ms = (self.status.elapsed_seconds.max(0.0) * 1000.0).round() as u64;
             for diagnostic in world.drain_diagnostic_events() {
                 if diagnostic.severity == raf_runtime::wire::RuntimeDiagnosticSeverity::Error
@@ -1792,6 +1927,12 @@ impl PlayerSession {
                 }
             }
         }
+        if quit_requested {
+            // Script-requested shutdown is an orderly runtime stop. The host
+            // loop then closes the window or ends in-place Play on should_close.
+            self.control(RuntimeControl::Stop);
+            return Ok(());
+        }
         let requested = self
             .world
             .as_mut()
@@ -1806,7 +1947,11 @@ impl PlayerSession {
             self.game_ui
                 .sync(host, world, root, self.settings.theme, environment);
         }
-        let canvas = self.render_canvas(host, size, scale, dt as f32);
+        let canvas = if ui_only {
+            None
+        } else {
+            self.render_canvas(host, size, scale, dt as f32)
+        };
         let top = if headless {
             0
         } else {
@@ -1848,6 +1993,9 @@ impl PlayerSession {
         scale: f32,
         dt: f32,
     ) -> Option<EditorCanvasLayer> {
+        if self.presentation == SessionPresentation::UiOnly {
+            return None;
+        }
         let world = self.world.as_ref()?;
         let pose = world.presentation_camera_pose()?;
         let quality = world.presentation_quality();
@@ -1998,6 +2146,80 @@ impl PlayerSession {
         Some(canvas)
     }
 }
+/// Builds the runtime-visible session list from the real project registry.
+/// When no registry exists, the currently loaded session is the only entry.
+fn session_summaries(
+    root: &Path,
+    current: Option<Uuid>,
+    fallback_presentation: SessionPresentation,
+) -> Vec<raf_script::services::SessionSummary> {
+    if let Some(registry) = ProjectSessionRegistry::load_registry_if_exists(root) {
+        let current_id = current.map(SessionId);
+        let active = current_id
+            .filter(|id| registry.sessions.iter().any(|session| session.id == *id))
+            .unwrap_or(registry.active_session);
+        return registry
+            .sessions
+            .into_iter()
+            .map(|session| raf_script::services::SessionSummary {
+                id: session.id.0.to_string(),
+                name: session.name,
+                kind: session_kind_slug(session.kind).to_string(),
+                presentation: session.presentation.as_str().to_string(),
+                active: session.id == active,
+            })
+            .collect();
+    }
+    current
+        .map(|id| {
+            vec![raf_script::services::SessionSummary {
+                id: id.to_string(),
+                name: "Main".to_string(),
+                kind: "world".to_string(),
+                presentation: fallback_presentation.as_str().to_string(),
+                active: true,
+            }]
+        })
+        .unwrap_or_default()
+}
+
+fn session_kind_slug(kind: ProjectSessionKind) -> &'static str {
+    match kind {
+        ProjectSessionKind::World => "world",
+        ProjectSessionKind::Interface => "interface",
+        ProjectSessionKind::ElectronicsDesign => "electronics",
+    }
+}
+
+/// The shared world preparation requires an authored game camera even when a
+/// UI-only session never presents a scene. Add one transient root folder to
+/// the runtime snapshot copy only when the authored scene has no usable camera.
+fn ensure_ui_only_camera(scene: &mut SceneGraph, settings: &mut ProjectSettings) {
+    let has_usable_camera = scene.iter().any(|(id, node)| {
+        scene.is_valid_node(id)
+            && node.visible
+            && node
+                .game_camera
+                .as_ref()
+                .is_some_and(|camera| camera.validate().is_ok())
+    });
+    if has_usable_camera {
+        return;
+    }
+    let id = scene.add_root("__runtime_ui_only_camera");
+    let mut camera_uuid = None;
+    if let Some(node) = scene.get_mut(id) {
+        node.is_folder = true;
+        node.game_camera = Some(GameCamera::default());
+        node.casts_shadows = false;
+        node.receives_shadows = false;
+        node.locked = true;
+        camera_uuid = Some(node.uuid);
+    }
+    if let Some(uuid) = camera_uuid {
+        settings.runtime.active_camera = Some(uuid);
+    }
+}
 impl Drop for PlayerSession {
     fn drop(&mut self) {
         self.control(RuntimeControl::Stop);
@@ -2049,3 +2271,6 @@ fn load_ui_document(
     document.migrate()?;
     Ok(Some(document))
 }
+
+#[cfg(windows)]
+mod gamepad;

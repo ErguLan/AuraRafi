@@ -19,9 +19,12 @@ use crate::commands::parser::ParsedCommand;
 
 pub(crate) mod animation;
 mod audio;
+mod billboard;
+mod block;
 mod build;
 mod camera;
 mod entity;
+mod interaction;
 mod light;
 mod material;
 mod particles;
@@ -46,6 +49,8 @@ use entity::{
     add_entity, create_group, delete_entity, duplicate_entity, focus_entity, rename_entity,
     select_entity, update_entity,
 };
+use interaction::configure_interaction;
+pub(crate) use billboard::parse_billboard_component;
 pub(crate) use entity::{parse_material_component, parse_terrain_component};
 use light::execute as light_command;
 use material::color_entity;
@@ -128,13 +133,22 @@ const KNOWN_GAME_COMMANDS: &[&str] = &[
     "game.color",
     "game.material",
     "material.create",
+    "material.create_block",
+    "block.create",
+    "game.material.create_block",
+    "game.material_block",
     "particles.generate",
     "particles.update",
     "particles.attach",
+    "billboard.create",
+    "billboard.update",
+    "billboard.attach",
+    "billboard.detach",
     "material.assign",
     "sprite.create",
     "game.arrange_grid",
     "game.generate_prefab",
+    "game.interaction",
     "game.mesh_asset",
     "game.mesh",
     "game.spawn",
@@ -223,12 +237,18 @@ pub(crate) fn execute_with_mode(
         "game.material" | "material.create" | "material.assign" | "sprite.create" => {
             material_command(command, ctx, preview)
         }
+        "material.create_block" | "block.create" | "game.material.create_block"
+        | "game.material_block" => block::create_block(command, ctx, preview),
         "particles.attach" | "particles.generate" | "particles.update" => {
             particles::execute(command, ctx, preview)
                 .unwrap_or_else(|error| CommandOutput::error(&command.name, error))
         }
+        "billboard.create" | "billboard.update" | "billboard.attach" | "billboard.detach" => {
+            billboard::execute(command, ctx, preview)
+        }
         "game.arrange_grid" => arrange_grid(command, ctx),
         "game.generate_prefab" => generate_prefab(command, ctx),
+        "game.interaction" => configure_interaction(command, ctx),
         "game.mesh_asset" => mesh_asset::execute(command, ctx),
         "game.mesh" => mesh::execute(command, ctx),
         "game.spawn" => volume::spawn(command, ctx),
@@ -311,6 +331,10 @@ fn batch(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>) -> CommandOu
                     "Nested scene_build operations are not supported; make the build the outer command.",
                 )
             }
+            "material.create_block"
+            | "block.create"
+            | "game.material.create_block"
+            | "game.material_block" => "material.create_block".to_string(),
             other => other.to_string(),
         };
         if parsed_name == "game.batch" {
@@ -338,7 +362,7 @@ fn batch(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>) -> CommandOu
             structured_args: Some(structured_params),
         };
         // Filesystem writes cannot roll back with the staged scene.
-        if matches!(parsed.name.as_str(), "particles.generate" | "particles.update" | "material.create")
+        if matches!(parsed.name.as_str(), "particles.generate" | "particles.update" | "material.create" | "billboard.create" | "billboard.update")
             || (matches!(parsed.name.as_str(), "game.material" | "material.assign" | "sprite.create")
                 && !matches!(parsed.arg("action").or_else(|| parsed.arg("op")).unwrap_or(&parsed.name).trim().to_ascii_lowercase().as_str(),
                     "assign" | "material.assign" | "clear" | "remove" | "load"))

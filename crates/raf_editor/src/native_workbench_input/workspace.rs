@@ -68,6 +68,10 @@ impl NativeGameWorkbench {
         if self.project_type != ProjectType::Game {
             return false;
         }
+        if let Some(action) = name.strip_prefix("starter.") {
+            self.starter_action(action, intents);
+            return true;
+        }
         if let Some(slug) = name.strip_prefix("workspace.world-system:") {
             if let Some(system) = WorldSystem::from_slug(slug) {
                 self.select_world_system(system);
@@ -149,14 +153,40 @@ impl NativeGameWorkbench {
             self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
             return true;
         }
+        if name == "inspector.add-component.proximity" {
+            if let Some(n) = selected.first().and_then(|id| scene.get(*id)) {
+                intents.push(NativeWorkbenchIntent::Command(format!(
+                    "console.submit:/game.generate_prefab kind=interactable target={}",
+                    n.uuid
+                )));
+            }
+            self.inspector_add_component_open = false;
+            self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+            return true;
+        }
         if name == "inspector.add-component.particle-create" {
-            if let Some(id) = selected.first().copied().filter(|id| scene.get(*id).is_some()) {
+            if let Some(id) = selected
+                .first()
+                .copied()
+                .filter(|id| scene.get(*id).is_some())
+            {
                 if let Some(row) = self.ensure_particle_template_row("blank") {
                     intents.push(NativeWorkbenchIntent::Command(format!(
                         "inspector.attach-particle:{}:{}",
                         id.0, row
                     )));
                 }
+            }
+            self.inspector_add_component_open = false;
+            self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+            return true;
+        }
+        if let Some(row) = name.strip_prefix("inspector.add-component.billboard:") {
+            if let Some(id) = selected.first().copied().filter(|id| scene.get(*id).is_some()) {
+                intents.push(NativeWorkbenchIntent::Command(format!(
+                    "inspector.attach-billboard:{}:{}",
+                    id.0, row
+                )));
             }
             self.inspector_add_component_open = false;
             self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);

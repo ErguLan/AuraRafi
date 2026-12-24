@@ -171,7 +171,7 @@ pub fn bake_scene(
             BakeRegion::new(min.to_array(), max.to_array())
         }
     };
-    let document = build_document(
+    let mut document = build_document(
         config,
         &soup,
         &plan,
@@ -183,6 +183,20 @@ pub fn bake_scene(
         &input_hash,
     );
 
+    let probe_rays = (grid.records.len() as u64).saturating_mul(
+        u64::from(config.settings.rays) + 3 * u64::from(config.settings.bounce_rays)
+            + soup.lights.len() as u64 + 3,
+    );
+    let mut reflection_rays = 0;
+    if config.settings.bounce_rays > 0
+        && probe_rays.saturating_add(super::reflection::RAYS) <= config.budgets.max_probe_rays
+        && (grid.records.len() as u64 * 64 + 128 * 1024) <= config.budgets.max_memory_bytes
+    {
+        document.probes.reflection = super::reflection::capture(&grid, &bounds, &soup, &bvh, control)?;
+        if !document.probes.reflection.is_empty() {
+            reflection_rays = super::reflection::RAYS;
+        }
+    }
     // Validate the complete manifest before touching the output directory.
     document.validate().map_err(BakeError::invalid)?;
     let write_total = encoded_pages.len() as u64 + 2;
@@ -216,10 +230,7 @@ pub fn bake_scene(
 
     let sky_rays = plan
         .covered_texels
-        .saturating_mul(u64::from(config.settings.sky_rays));
-    let probe_rays = (grid.records.len() as u64).saturating_mul(
-        u64::from(config.settings.rays) + u64::from(soup.lights.len() as u32) + 3,
-    );
+        .saturating_mul(u64::from(config.settings.sky_rays) + 2 * u64::from(config.settings.bounce_rays));
     Ok(BakeReport {
         input_hash,
         bakeset_path: saved_reference,
@@ -229,7 +240,7 @@ pub fn bake_scene(
         nodes: plan.nodes.len(),
         pages: plan.page_count,
         texels: plan.allocated_texels,
-        rays: sky_rays.saturating_add(probe_rays),
+        rays: sky_rays.saturating_add(probe_rays).saturating_add(reflection_rays),
         probes: grid.records.len() as u64,
         triangles: soup.triangles.len(),
         lights: soup.lights.len(),
@@ -351,6 +362,7 @@ fn build_document(
         nodes,
         charts,
         probes: ProbeFileReference {
+            reflection: Vec::new(),
             path: probe_path.to_string(),
             spacing: grid.spacing,
             dims: grid.dims,

@@ -9,10 +9,14 @@ pub mod asset_paths;
 pub mod audio_asset;
 pub mod browser;
 pub mod authoring_catalog;
+pub mod billboard_asset;
 pub mod image_asset;
 pub mod importer;
 pub mod item_document;
+pub mod material_catalog;
 pub mod material_document;
+pub mod mind_asset;
+pub mod motion_asset;
 pub mod ingress;
 pub mod lighting;
 pub mod model_asset;
@@ -37,6 +41,17 @@ pub use model_asset::{
 pub use ingress::{
     decode_texture, thumbnail, AssetIngressError, DecodedTexture, TextureDecodeLimits,
     MAX_THUMBNAIL_DIMENSION,
+};
+pub use material_catalog::{
+    default_material_templates, find_material_document, list_material_documents,
+    MaterialCatalogEntry,
+};
+pub use mind_asset::{
+    load_actions, load_profile, normalize_mind_reference, MindActionsDocument, MindProfile,
+    MindProfileDocument,
+};
+pub use motion_asset::{
+    load_body, load_motion, normalize_body_reference, normalize_motion_reference,
 };
 pub use primitive_manifest::{
     builtin_primitive_model_kinds, PrimitiveManifestError, PrimitiveModelManifest,

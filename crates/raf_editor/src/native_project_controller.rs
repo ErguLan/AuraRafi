@@ -34,6 +34,7 @@ pub(crate) fn game_capabilities(project_type: ProjectType) -> Vec<String> {
         "game.color",
         "game.arrange_grid",
         "game.generate_prefab",
+        "game.interaction",
         "game.mesh_asset",
         "game.light",
         "game.audio",
@@ -182,6 +183,15 @@ pub(crate) fn project_capabilities(project_type: ProjectType) -> Vec<String> {
     capabilities
 }
 
+fn load_world_snapshot(root: &std::path::Path, path: &std::path::Path) -> SceneGraph {
+    let mut scene = SceneGraph::load_ron(path);
+    let report = raf_assets::material_document::resolve_scene_materials(root, &mut scene);
+    for diagnostic in report.diagnostics.iter().take(8) {
+        tracing::warn!(%diagnostic, "Material snapshot kept");
+    }
+    scene
+}
+
 pub(crate) fn initial_scene(project: Option<&Project>) -> SceneGraph {
     let Some(project) = project else {
         return SceneGraph::new();
@@ -190,7 +200,7 @@ pub(crate) fn initial_scene(project: Option<&Project>) -> SceneGraph {
     let Some(session) = registry.active() else {
         return SceneGraph::new();
     };
-    SceneGraph::load_ron(&session.path(&project.path, &session.scene_file))
+    load_world_snapshot(&project.path, &session.path(&project.path, &session.scene_file))
 }
 
 pub(crate) fn initial_scene_for_session(project: &Project, session_id: SessionId) -> SceneGraph {
@@ -202,7 +212,7 @@ pub(crate) fn initial_scene_for_session(project: &Project, session_id: SessionId
     else {
         return SceneGraph::new();
     };
-    SceneGraph::load_ron(&session.path(&project.path, &session.scene_file))
+    load_world_snapshot(&project.path, &session.path(&project.path, &session.scene_file))
 }
 
 pub(crate) fn initial_node_graph(project: Option<&Project>) -> NodeGraph {

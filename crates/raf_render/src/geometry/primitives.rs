@@ -505,6 +505,42 @@ pub fn prism(sides: usize) -> MeshData {
 }
 
 // ---------------------------------------------------------------------------
+// Billboard card (camera-facing quad)
+// ---------------------------------------------------------------------------
+
+/// Unit quad on the XY plane centered at the origin, facing local +Z.
+///
+/// The UV origin is the top-left corner, matching the image sampling
+/// convention used by the other scene geometry. The billboard transform sizes
+/// and orients this shared card; the renderer never generates per-asset meshes.
+pub fn billboard_quad() -> MeshData {
+    let mut mesh = MeshData::with_capacity(4, 6);
+    let bottom_left = mesh.push_vertex_uv(
+        Vec3::new(-0.5, -0.5, 0.0),
+        Vec3::Z,
+        [0.0, 1.0],
+    );
+    let bottom_right = mesh.push_vertex_uv(
+        Vec3::new(0.5, -0.5, 0.0),
+        Vec3::Z,
+        [1.0, 1.0],
+    );
+    let top_right = mesh.push_vertex_uv(
+        Vec3::new(0.5, 0.5, 0.0),
+        Vec3::Z,
+        [1.0, 0.0],
+    );
+    let top_left = mesh.push_vertex_uv(
+        Vec3::new(-0.5, 0.5, 0.0),
+        Vec3::Z,
+        [0.0, 0.0],
+    );
+    mesh.push_triangle(bottom_left, bottom_right, top_right);
+    mesh.push_triangle(bottom_left, top_right, top_left);
+    mesh
+}
+
+// ---------------------------------------------------------------------------
 // Sphere 2D (billboard disc)
 // ---------------------------------------------------------------------------
 

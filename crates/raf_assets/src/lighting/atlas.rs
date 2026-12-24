@@ -498,10 +498,10 @@ pub fn rasterize(
     }
     let estimated_rays = plan
         .covered_texels
-        .saturating_mul(u64::from(settings.sky_rays));
+        .saturating_mul(u64::from(settings.sky_rays) + 2 * u64::from(settings.bounce_rays));
     if estimated_rays > budgets.max_rays {
         return Err(BakeError::budget(format!(
-            "Sky visibility would trace {estimated_rays} rays; the limit is {}.",
+            "Sky and indirect lighting would trace {estimated_rays} rays; the limit is {}.",
             budgets.max_rays
         )));
     }
@@ -650,7 +650,11 @@ fn rasterize_triangle(
                 }
                 visible / settings.sky_rays as f32
             };
-            let irradiance = evaluate_direct_light(&soup.lights, position, normal);
+            let mut irradiance = evaluate_direct_light(&soup.lights, position, normal);
+            if settings.bounce_rays > 0 {
+                let bounce = super::indirect::diffuse(soup, bvh, position, normal, settings.bounce_rays);
+                irradiance = (Vec3::from_array(irradiance) + bounce).to_array();
+            }
             let radiance = [
                 triangle.material.albedo[0] * irradiance[0] + triangle.material.emissive[0],
                 triangle.material.albedo[1] * irradiance[1] + triangle.material.emissive[1],

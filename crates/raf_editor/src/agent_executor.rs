@@ -251,7 +251,13 @@ impl AgentToolExecutor<'_> {
         if result.ok && kind == AgentToolKind::Mutation {
             let is_game_mutation = command_name.starts_with("game.")
                 || command_name.starts_with("behavior.")
-                || matches!(command_name, "lighting.set" | "lighting.reset")
+                || matches!(
+                    command_name,
+                    "lighting.set"
+                        | "lighting.reset"
+                        | "billboard.attach"
+                        | "billboard.detach"
+                )
                 || command_name == "prefab.instantiate"
                 || command_name == "assembly.revert"
                 || command_name == "assembly.update"

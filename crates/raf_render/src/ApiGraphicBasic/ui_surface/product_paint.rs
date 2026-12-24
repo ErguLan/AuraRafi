@@ -347,7 +347,8 @@ impl PaintContext<'_, '_> {
             (texture.clone(), updated)
         };
         let bytes = texture.rgba.len() as u64;
-        let texture_id = atlas_texture_id(self.surface, atlas_size, self.atlas_height);
+        let stream = atlas_texture_id(self.surface, atlas_size, self.atlas_height);
+        let texture_id = mix_texture_id(stream, self.atlas.revision());
         let index = push_texture(
             &mut *self.packet,
             &key,
@@ -355,8 +356,8 @@ impl PaintContext<'_, '_> {
             texture_id,
             &mut self.textures,
         )?;
-        if let Some(rect) = updated {
-            push_texture_update(self.packet, index, &texture, rect);
+        if let Some((base_revision, rect)) = updated {
+            push_texture_update(self.packet, index, &texture, rect, mix_texture_id(stream, base_revision));
         }
         self.metrics.atlas_bytes = self.metrics.atlas_bytes.saturating_add(bytes);
         Ok(index)
@@ -416,7 +417,11 @@ fn push_texture_update(
     texture: u32,
     source: &Texture,
     rect: UiTextAtlasRect,
+    previous_id: u64,
 ) {
+    let width = u32::from(rect.x).saturating_add(u32::from(rect.width)).min(source.size[0]).saturating_sub(u32::from(rect.x));
+    let height = u32::from(rect.y).saturating_add(u32::from(rect.height)).min(source.size[1]).saturating_sub(u32::from(rect.y));
+    let rect = UiTextAtlasRect { width: width as u16, height: height as u16, ..rect };
     if rect.width == 0 || rect.height == 0 {
         return;
     }
@@ -434,6 +439,7 @@ fn push_texture_update(
     }
     packet.texture_updates.push(raf_agb::TextureUpdate {
         texture,
+        previous_id,
         origin: [u32::from(rect.x), u32::from(rect.y)],
         size: [u32::from(rect.width), u32::from(rect.height)],
         rgba,

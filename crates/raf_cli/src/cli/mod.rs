@@ -7,6 +7,7 @@
 mod args;
 mod attach;
 pub(crate) mod commands;
+mod live;
 mod mcp;
 mod integration;
 mod output;

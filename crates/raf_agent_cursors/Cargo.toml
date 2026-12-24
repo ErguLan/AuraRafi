@@ -1,0 +1,15 @@
+[package]
+name = "raf_agent_cursors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Standalone AuraRafi agent cursor overlay process"
+
+[[bin]]
+name = "raf-agent-cursors"
+path = "src/main.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

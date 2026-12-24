@@ -146,6 +146,8 @@ pub struct VehicleScriptState {
 
 #[derive(Debug, Default)]
 pub struct RuntimeViewState {
+    /// Optional project root used by runtime asset document lookups.
+    pub project_root: Option<std::path::PathBuf>,
     /// Logical dimensions of the live game viewport, updated by the runtime host.
     pub viewport_size: [u32; 2],
     /// Optional per-session gravity override, consumed at a physics boundary.
@@ -164,6 +166,12 @@ pub struct RuntimeViewState {
     pub role: ScriptRole,
     pub vehicle: VehicleScriptState,
     pub services: crate::services::RuntimeServices,
+    /// RafMind commands queued by scripts for the next runtime tick.
+    pub mind_commands: Vec<raf_core::mind::MindCommand>,
+    /// Timeline, tween and stop commands queued for the motion runtime.
+    pub motion_commands: Vec<raf_core::motion::MotionCommand>,
+    /// Procedural body commands queued for the motion runtime.
+    pub procedural_commands: Vec<raf_core::motion::ProceduralCommand>,
     pub quality_base: RuntimeQuality,
     pub quality_overrides: RuntimeQualityOverrides,
     quality_revision: u64,

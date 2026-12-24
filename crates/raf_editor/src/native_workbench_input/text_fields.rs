@@ -111,6 +111,10 @@ impl NativeGameWorkbench {
                     self.assets_surface.particle_name = value.clone();
                     self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                 }
+                "assets.billboard-name" => {
+                    self.assets_surface.billboard_name = value.clone();
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
                 "assets.rename-value" => {
                     self.assets_surface.rename_value = value.clone();
                     self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
@@ -419,6 +423,24 @@ impl NativeGameWorkbench {
             }
             return true;
         }
+        if name == "inspector.billboard.commit" {
+            if let Some(target) = selected.first().copied() {
+                let value = self
+                    .host
+                    .session()
+                    .interaction
+                    .controls
+                    .text("inspector.billboard.json")
+                    .to_string();
+                intents.push(NativeWorkbenchIntent::InspectorCommit {
+                    target,
+                    field: "billboard".to_string(),
+                    value,
+                });
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+            }
+            return true;
+        }
         if name == "inspector.material.commit" {
             if let Some(target) = selected.first().copied() {
                 let value = self
@@ -434,6 +456,25 @@ impl NativeGameWorkbench {
                     value,
                 });
                 self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+            }
+            return true;
+        }
+        if let Some(raw_index) = name.strip_prefix("inspector.material.pick:") {
+            if let (Ok(index), Some(root), Some(target)) = (
+                raw_index.parse::<usize>(),
+                self.assets_project_root.clone(),
+                selected.first().copied(),
+            ) {
+                let (entries, _) =
+                    raf_assets::material_catalog::list_material_documents(&root);
+                if let Some(entry) = entries.get(index) {
+                    intents.push(NativeWorkbenchIntent::InspectorCommit {
+                        target,
+                        field: "material.document".to_string(),
+                        value: entry.reference.clone(),
+                    });
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
             }
             return true;
         }

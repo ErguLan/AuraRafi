@@ -1,5 +1,5 @@
 //! Thin language adapter. Service policy, queries and state live in the shared Host API.
-use super::rhai_backend::{from_dynamic, to_dynamic, with_ctx, RhaiResult};
+use super::rhai_backend::{from_dynamic, to_dynamic, to_map, with_ctx, RhaiResult};
 use super::rhai_scene_api::{array, vector};
 use crate::{query_api::QueryFilter, services::CursorCapture, NodeHandle, ScriptError};
 use rhai::{Array, Dynamic, Engine, ImmutableString, INT};
@@ -309,6 +309,26 @@ pub(super) fn register(engine: &mut Engine) {
     engine.register_fn("session_status", || -> RhaiResult<Dynamic> {
         with_ctx(|c| Ok(to_dynamic(c.session_report())))
     });
+    engine.register_fn("request_quit", || -> RhaiResult<()> {
+        with_ctx(|c| {
+            c.request_quit();
+            Ok(())
+        })
+    });
+    engine.register_fn("session_list", || -> RhaiResult<Array> {
+        with_ctx(|c| {
+            Ok(c.session_list_report()
+                .into_iter()
+                .map(|record| Dynamic::from_map(to_map(record)))
+                .collect())
+        })
+    });
+    engine.register_fn(
+        "session_resolve",
+        |name: ImmutableString| -> RhaiResult<String> {
+            with_ctx(|c| c.session_resolve(&name))
+        },
+    );
 }
 fn hit(value: Option<crate::query_api::RayHit>) -> crate::ScriptResult<Dynamic> {
     let Some(hit) = value else {

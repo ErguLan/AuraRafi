@@ -29,6 +29,76 @@ pub(crate) fn expose(color: Vec3, exposure: f32) -> Vec3 {
     })
 }
 
+/// Shared by the material inspector and the CPU rasterizer. Returns the
+/// energy left for diffuse and the directional specular response times N.L.
+pub(crate) fn ggx(
+    n: Vec3,
+    view: Vec3,
+    light: Vec3,
+    albedo: Vec3,
+    metal: f32,
+    roughness: f32,
+) -> (Vec3, Vec3) {
+    let h = (view + light).normalize_or_zero();
+    let nl = n.dot(light).clamp(0.0, 1.0);
+    let nv = n.dot(view).abs().clamp(0.0001, 1.0);
+    let nh = n.dot(h).clamp(0.0, 1.0);
+    let a2 = (roughness * roughness).max(0.025).powi(2);
+    let d = a2 / (std::f32::consts::PI * (nh * nh * (a2 - 1.0) + 1.0).powi(2));
+    let g = |v: f32| (v * v * (1.0 - a2) + a2).sqrt();
+    let visibility = 0.5 / (nl * g(nv) + nv * g(nl)).max(0.0001);
+    let f0 = Vec3::splat(0.04).lerp(albedo, metal);
+    let f = f0.lerp(Vec3::ONE, (1.0 - view.dot(h).clamp(0.0, 1.0)).powi(5));
+    (
+        albedo * (Vec3::ONE - f) * (1.0 - metal),
+        f * (d * visibility * nl),
+    )
+}
+
+/// Frame-local linear grading. The CPU reference shares the filmic shoulder
+/// and artistic controls, excluding effects that sample neighboring pixels.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ColorGrade {
+    enabled: bool,
+    contrast: f32,
+    saturation: f32,
+    vibrance: f32,
+    warmth: f32,
+    lift: f32,
+}
+impl ColorGrade {
+    pub fn new(s: &raf_core::environment::EnvironmentSettings) -> Self {
+        Self {
+            enabled: s.filmic,
+            contrast: 2. * (s.contrast - 1.),
+            saturation: s.saturation,
+            vibrance: s.vibrance,
+            warmth: 0.19 * s.warmth,
+            lift: 0.055 * s.lift,
+        }
+    }
+    #[inline]
+    pub fn apply(self, color: Vec3, exposure: f32) -> Vec3 {
+        if !self.enabled {
+            return expose(color, exposure);
+        }
+        let mut rgb =
+            (color * exposure).max(Vec3::ZERO) * Vec3::new(1. + self.warmth, 1., 1. - self.warmth);
+        let peak = rgb.max_element();
+        if peak > 0.58 {
+            let over = peak - 0.58;
+            rgb *= (0.58 + over * 0.42 / (0.42 + over)) / peak;
+        }
+        let l = rgb.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        let chroma = rgb.max_element() - rgb.min_element();
+        let saturation = self.saturation * (1. + self.vibrance * (1. - chroma));
+        let value = l
+            + self.contrast * (l - 0.18) * (1. - l) * (l * 5.).min(1.)
+            + self.lift * (1. - l) * (1. - l);
+        (Vec3::splat(value) + (rgb - Vec3::splat(l)) * saturation).clamp(Vec3::ZERO, Vec3::ONE)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct SurfaceLighting {
     pub ambient: Vec3,
@@ -36,6 +106,7 @@ pub struct SurfaceLighting {
     pub steps: f32,
     pub softness: f32,
     pub exposure: f32,
+    pub grade: ColorGrade,
 }
 impl SurfaceLighting {
     pub fn current(ambient: Vec3, sun: Vec3, steps: f32) -> Self {
@@ -45,6 +116,7 @@ impl SurfaceLighting {
             steps,
             softness: 0.0,
             exposure: 0.0,
+            grade: ColorGrade::default(),
         }
     }
 }

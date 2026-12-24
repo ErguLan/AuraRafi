@@ -253,6 +253,27 @@ Use `set_environment_batch` to configure `wind.gust_mps`, `wind.gust_hz` and
 `lighting.set` for the same properties. To opt an existing body in, update it
 with `rigid_body: {"wind_area_m2": 0.8}`.
 
+## Proximity interaction modes
+
+The actor owns the interaction mode. ?focus? keeps one target and lets the
+camera hand focus over. ?all? lists every reachable target and disambiguates
+duplicated action keys with a second key.
+
+???rhai
+let actor = entity("Stick");
+actor.player_set_interaction_mode("all");
+actor.player_set_interaction_max(3);
+actor.player_set_interaction_extra_keys("f,r,q");
+
+let crate = entity("Crate");
+crate.interaction_set_key("e");
+crate.interaction_set_extra_key("r");
+
+for candidate in actor.interaction_candidates() {
+    print(candidate[0]);
+}
+???
+
 ## Troubleshooting and boundaries
 
 - Nothing happens: confirm the file is saved, attached, Rhai enabled, and inspect
@@ -289,3 +310,109 @@ Use weight zero to release one chain. Use `clear_ik_goal(rig)` to release all.
 Ground queries and solid tip sweeps require physics. Explicit targets also
 work when physics is disabled. A goal positions the tip and does not attach
 a prop to the hand.
+
+## Runtime materials
+
+Runtime scripts can assign and tune Material v2 overrides through the project
+material catalog. `set_material(entity, reference)` normalizes the `.rafmat`
+reference relative to `assets/`, validates the document and requires a project
+root. `get_material(entity)` returns a map with `path`, `name` and every
+numeric parameter schema value; `clear_material(entity)` restores the legacy
+color path. `set_material_parameter(entity, name, value)` rejects unknown names
+and invalid ranges without mutating the entity and creates an inline `Inline`
+material when none exists. `set_material_texture(entity, slot, reference)`
+validates a project image for `base_color`, `metallic_roughness`, `normal`,
+`emissive` or `occlusion`. `material_parameters()` lists the schema maps and
+`material_list()` lists `{ reference, name }` project entries; both catalog
+calls that touch files require a project root.
+
+```rhai
+fn on_start() {
+    let crate = get_node("Crate");
+    set_material(crate, "materials/oak.rafmat");
+    set_material_parameter(crate, "roughness", 0.75);
+    set_material_texture(crate, "base_color", "textures/oak.png");
+    let info = get_material(crate);
+    let schema = material_parameters();
+    let catalog = material_list();
+    clear_material(crate);
+}
+```
+
+Material edits use `SceneGraph::get_mut` like `set_color`, advancing
+`document_revision` and invalidating the retained render fingerprint so the next
+render reflects the change.
+
+## RafMind
+
+RafMind scripting queues commands on the runtime view for the next tick.
+`mind_emit_stimulus(kind, x, y, z, strength[, radius])` validates a 1..64 byte
+kind, finite coordinates and strength and a finite non-negative radius; the
+five-argument form uses radius `0.0`. `mind_emit_noise(x, y, z, loudness)` queues
+a `"sound"` stimulus with `loudness` as strength and radius `0.0`.
+`mind_force_action(entity, action)` and `mind_clear(entity)` queue
+`ForceAction` and `ClearStimuli` for the entity UUID. `mind_state(entity)` reads
+scene variables starting with `mind.` without a runtime and returns a map with
+string, number, bool, UUID string or unit values.
+
+```rhai
+fn on_start() {
+    mind_emit_stimulus("sound", 0.0, 1.0, 2.0, 0.8, 12.0);
+    mind_emit_stimulus("visual", 0.0, 1.0, 2.0, 0.5);
+    mind_emit_noise(0.0, 1.0, 2.0, 0.8);
+    let guard = get_node("Guard");
+    mind_force_action(guard, "investigate");
+    mind_clear(guard);
+    let state = mind_state(guard);
+}
+```
+
+## RafMotion and procedural
+
+`motion_play(path)` queues a `.rafmotion` clip. Entity and RafUI tweens accept
+1..4 finite values padded with zeros to four components, finite duration in
+`0..=3600` and easing syntax `linear`, `ease_in`, `ease_out`, `ease_in_out`,
+`step`, `bezier:x1,y1,x2,y2` or `spring:stiffness,damping,mass`. Procedural
+targets accept an entity handle (stores `Some(uuid)` with zeroed coordinates)
+or `[x, y, z]` (stores `None` plus the point). Reach and look-at weights must be
+finite and clamp to `0..=1`; avoidance accepts finite non-negative radius and
+finite strength. Commands are drained by the runtime motion tick.
+
+```rhai
+fn on_start() {
+    motion_play("motions/door.rafmotion");
+    motion_tween_entity(get_node("Door"), "position", [1.0, 2.0, 0.0], 0.8, "ease_in_out");
+    motion_tween_ui("hud", "panel", "opacity", [0.0], 0.25, "linear");
+    motion_stop();
+    let hero = get_node("Hero");
+    procedural_bind(hero, "bodies/hero.rafbody");
+    procedural_reach(hero, "RightArm", get_node("Target"), 1.0);
+    procedural_look_at(hero, get_node("Focus"), 0.75);
+    procedural_grip(hero, get_node("Key"), "hand");
+    procedural_release(hero, get_node("Key"));
+    procedural_avoid(hero, [0.0, 0.0, 2.0], 1.5, 1.0);
+    procedural_clear(hero);
+}
+```
+
+## Sessions and quit
+
+`session_list()` returns runtime session maps with `id`, `name`, `kind`,
+`presentation` and `active`. `session_resolve(name)` resolves a display name
+case-insensitively to its session UUID and fails with `runtime.session_missing`
+when absent. `request_session(id)` and `session_status()` keep the existing
+transition contract. `request_quit()` sets the runtime quit flag consumed by the
+player host for an orderly stop.
+
+```rhai
+fn on_start() {
+    let sessions = session_list();
+    let menu = session_resolve("Menu");
+    request_session(menu);
+    let status = session_status();
+    if status.status == "error" {
+        request_quit();
+    }
+}
+```
+

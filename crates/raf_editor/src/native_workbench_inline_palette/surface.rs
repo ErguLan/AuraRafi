@@ -20,26 +20,38 @@ use super::registry::{
 };
 use super::state::InlinePaletteState;
 
-pub const INLINE_PALETTE_WIDE_WIDTH: f32 = 392.0;
-pub const INLINE_PALETTE_COMPACT_WIDTH: f32 = 316.0;
-const INLINE_PALETTE_MAX_HEIGHT: f32 = 560.0;
-const INLINE_PALETTE_COMPACT_MAX_HEIGHT: f32 = 470.0;
+pub const INLINE_PALETTE_WIDE_WIDTH: f32 = 332.0;
+pub const INLINE_PALETTE_COMPACT_WIDTH: f32 = 288.0;
+const INLINE_PALETTE_MAX_HEIGHT: f32 = 468.0;
+const INLINE_PALETTE_COMPACT_MAX_HEIGHT: f32 = 404.0;
 const INLINE_PALETTE_WIDE_BREAKPOINT: f32 = 760.0;
 const INLINE_PALETTE_HEIGHT_BREAKPOINT: f32 = 650.0;
 
-const PANEL_FILL: [u8; 4] = [42, 39, 54, 228];
-const PANEL_BORDER: [u8; 4] = [158, 138, 224, 186];
-const SURFACE_FILL: [u8; 4] = [59, 55, 77, 204];
-const BUTTON_FILL: [u8; 4] = [76, 77, 91, 232];
-const BUTTON_HOVER: [u8; 4] = [99, 97, 119, 246];
-const BUTTON_BORDER: [u8; 4] = [128, 124, 148, 176];
-const ACTIVE_FILL: [u8; 4] = [112, 88, 186, 224];
-const ACTIVE_BORDER: [u8; 4] = [198, 174, 255, 238];
-const TEXT: [u8; 4] = [246, 243, 253, 255];
-pub(super) const MUTED: [u8; 4] = [190, 184, 208, 255];
-const ACCENT: [u8; 4] = [193, 168, 255, 255];
-const BETA_FILL: [u8; 4] = [92, 73, 154, 194];
-const BETA_TEXT: [u8; 4] = [222, 209, 255, 255];
+// Neutral graphite surfaces: the menu shares the editor's grayscale chrome
+// instead of carrying a violet tint.
+const PANEL_FILL: [u8; 4] = [40, 40, 41, 238];
+const PANEL_BORDER: [u8; 4] = [130, 130, 133, 150];
+const SURFACE_FILL: [u8; 4] = [56, 56, 58, 214];
+const BUTTON_FILL: [u8; 4] = [70, 70, 73, 234];
+const BUTTON_HOVER: [u8; 4] = [96, 96, 100, 246];
+const BUTTON_BORDER: [u8; 4] = [108, 108, 112, 170];
+const ACTIVE_FILL: [u8; 4] = [88, 88, 92, 238];
+const ACTIVE_BORDER: [u8; 4] = [196, 196, 200, 230];
+const TEXT: [u8; 4] = [240, 240, 242, 255];
+pub(super) const MUTED: [u8; 4] = [172, 172, 176, 255];
+const ACCENT: [u8; 4] = [210, 210, 214, 255];
+const BETA_FILL: [u8; 4] = [68, 68, 71, 222];
+const BETA_TEXT: [u8; 4] = [212, 212, 216, 255];
+const TOOLBAR_FILL: [u8; 4] = [50, 50, 52, 170];
+const TOOLBAR_BORDER: [u8; 4] = [96, 96, 100, 110];
+const INPUT_FILL: [u8; 4] = [44, 44, 47, 240];
+// Shared vertical rhythm so page heights and rows stay in sync.
+const HEADER_HEIGHT: f32 = 57.0;
+const HEADER_HEIGHT_NO_SELECTION: f32 = 73.0;
+const TOOLBAR_HEIGHT: f32 = 36.0;
+const ROW_HEIGHT: f32 = 38.0;
+const ROW_GAP: f32 = 4.0;
+const CONTENT_PADDING: f32 = 6.0;
 
 #[derive(Debug, Clone, Copy)]
 pub struct InlinePaletteLayout {
@@ -65,35 +77,40 @@ fn desired_height(
     language: Language,
     has_selection: bool,
 ) -> f32 {
+    let header = if has_selection {
+        HEADER_HEIGHT
+    } else {
+        HEADER_HEIGHT_NO_SELECTION
+    };
+    let base = header + TOOLBAR_HEIGHT;
     if state.rename.is_some() {
-        return 286.0;
+        return base + 113.0;
     }
     match state.page() {
-        InlinePalettePage::Root => 506.0,
-        InlinePalettePage::Primitives => 398.0,
-        InlinePalettePage::Camera => 330.0,
-        InlinePalettePage::Light => 392.0,
+        // 7 rows, 6 gaps and the scroll content padding.
+        InlinePalettePage::Root => base + 7.0 * ROW_HEIGHT + 6.0 * ROW_GAP + 2.0 * CONTENT_PADDING,
+        InlinePalettePage::Primitives => {
+            base + 5.0 * ROW_HEIGHT + 4.0 * ROW_GAP + 2.0 * CONTENT_PADDING
+        }
+        InlinePalettePage::Camera => base + 104.0,
+        InlinePalettePage::Light => base + 146.0,
         InlinePalettePage::Audio => {
             let clips = matching_project_assets(assets, AUDIO_EXTENSIONS, &state.audio_query);
-            (348.0 + clips.len().min(5) as f32 * 46.0).min(INLINE_PALETTE_MAX_HEIGHT + 40.0)
+            let rows = clips.len().min(5) as f32;
+            (base + 72.0 + rows * (ROW_HEIGHT + ROW_GAP))
+                .min(INLINE_PALETTE_MAX_HEIGHT + 40.0)
         }
         InlinePalettePage::Particles => {
             let items = particle_picker_items(assets, &state.particle_query, language);
-            let cards = items
-                .iter()
-                .take(8)
-                .map(|item| match item {
-                    ParticlePickerItem::Template { .. } => 80.0,
-                    ParticlePickerItem::Asset { .. } => 66.0,
-                })
-                .sum::<f32>();
-            (302.0 + cards + if has_selection { 0.0 } else { 16.0 })
-                .clamp(360.0, INLINE_PALETTE_MAX_HEIGHT + 120.0)
+            let cards = items.len().min(8) as f32 * (72.0 + ROW_GAP);
+            (base + 40.0 + cards).clamp(220.0, INLINE_PALETTE_MAX_HEIGHT + 120.0)
         }
-        InlinePalettePage::Beta => 380.0,
+        InlinePalettePage::Beta => base + 156.0,
         InlinePalettePage::FaceImage => {
             let images = matching_project_assets(assets, IMAGE_EXTENSIONS, &state.image_query);
-            342.0 + images.len().min(5) as f32 * 48.0
+            base + 46.0
+                + images.len().min(5) as f32 * (ROW_HEIGHT + ROW_GAP)
+                + if images.is_empty() { 22.0 } else { 0.0 }
         }
     }
 }
@@ -159,6 +176,16 @@ pub(super) fn label_key(id: impl Into<String>, key: &str, color: [u8; 4], size: 
         .with_layout(UiLayout::fit_content().with_width_mode(UiSizeMode::Fill))
 }
 
+/// Page title beside the palette back button. Kept fit-content so longer page
+/// names ("Particle System") measure their full width instead of ellipsizing.
+fn breadcrumb_title(id: impl Into<String>, key: &str) -> UiNode {
+    UiNode::new(id, UiNodeKind::Label)
+        .with_text_key(key)
+        .with_text_style(UiTextStyle::panel_title(TEXT))
+        .with_text_overflow(UiTextOverflow::Clip)
+        .with_layout(UiLayout::fit_content())
+}
+
 fn label_value(
     id: impl Into<String>,
     value: impl Into<String>,
@@ -195,8 +222,8 @@ fn beta_badge(id: impl Into<String>) -> UiNode {
         .with_text_key("inline_palette.beta_badge")
         .with_text_style(UiTextStyle {
             role: raf_ui::UiTextRole::Label,
-            size_px: 9.0,
-            line_height_px: 12.0,
+            size_px: 8.0,
+            line_height_px: 10.0,
             weight: UiFontWeight::Bold,
             color: BETA_TEXT,
             inherit_color: false,
@@ -204,8 +231,8 @@ fn beta_badge(id: impl Into<String>) -> UiNode {
         .with_layout(UiLayout {
             justify_content: UiJustify::Center,
             align_items: UiAlign::Center,
-            padding: UiSpacing::xy(5.0, 0.0),
-            ..UiLayout::fixed(40.0, 16.0)
+            padding: UiSpacing::xy(4.0, 0.0),
+            ..UiLayout::fixed(34.0, 14.0)
         })
         .with_style(UiStyle {
             fill: BETA_FILL,
@@ -230,11 +257,11 @@ fn button_style(active: bool, disabled: bool) -> UiStyle {
 
 fn input_style() -> UiStyle {
     UiStyle {
-        fill: [47, 45, 60, 236],
+        fill: INPUT_FILL,
         border: BUTTON_BORDER,
         text: TEXT,
         border_width: 1.0,
-        radius: 7.0,
+        radius: 6.0,
         opacity: 1.0,
     }
 }
@@ -249,37 +276,44 @@ pub(super) fn search_field(id: &str, placeholder_key: &str, value: &str) -> UiNo
                         .with_size(UiIconSize::Small)
                         .with_tint(MUTED),
                 )
-                .with_layout(UiLayout::fixed(22.0, 28.0)),
-            UiNode::text_input(
-                format!("{id}.input"),
-                UiTextInput {
-                    value_key: id.to_string(),
-                    placeholder_key: Some(placeholder_key.to_string()),
-                    max_length: 80,
-                    multiline: false,
-                    password: false,
-                    submit_command: None,
-                },
-            )
-            .with_class("inline-palette-input")
-            .with_style(input_style())
-            .with_text_style(UiTextStyle::body(TEXT))
-            .with_text_value(value.to_string())
-            .with_layout(UiLayout {
-                grow: 1.0,
-                height_mode: UiSizeMode::Fixed,
-                basis: [0.0, 30.0],
-                ..UiLayout::default()
-            })
-            .focusable(),
+                .with_layout(UiLayout::fixed(20.0, 24.0)),
+            {
+                let mut input = UiNode::text_input(
+                    format!("{id}.input"),
+                    UiTextInput {
+                        value_key: id.to_string(),
+                        placeholder_key: Some(placeholder_key.to_string()),
+                        max_length: 80,
+                        multiline: false,
+                        password: false,
+                        submit_command: None,
+                    },
+                )
+                .with_class("inline-palette-input")
+                .with_style(input_style())
+                .with_text_style(UiTextStyle::body(TEXT))
+                .with_layout(UiLayout {
+                    grow: 1.0,
+                    height_mode: UiSizeMode::Fixed,
+                    basis: [0.0, 26.0],
+                    ..UiLayout::default()
+                })
+                .focusable();
+                // An empty literal text value takes precedence over the
+                // placeholder, so only pin the value once a query exists.
+                if !value.is_empty() {
+                    input = input.with_text_value(value.to_string());
+                }
+                input
+            },
         ],
     )
     .with_layout(UiLayout {
         flow: UiFlow::Row,
         align_items: UiAlign::Center,
-        gap: 4.0,
-        padding: UiSpacing::xy(6.0, 0.0),
-        ..UiLayout::fixed(0.0, 34.0).with_width_mode(UiSizeMode::Fill)
+        gap: 3.0,
+        padding: UiSpacing::xy(5.0, 0.0),
+        ..UiLayout::fixed(0.0, 30.0).with_width_mode(UiSizeMode::Fill)
     })
 }
 
@@ -298,7 +332,7 @@ fn tool_button(
     .with_style(button_style(false, !enabled))
     .with_icon(
         UiIcon::new(tool.icon)
-            .with_size(UiIconSize::Custom(if size < 36.0 { 17 } else { 19 }))
+            .with_size(UiIconSize::Custom(if size <= 26.0 { 13 } else { 15 }))
             .with_tint(if enabled { TEXT } else { MUTED }),
     )
     .with_tooltip_key(tooltip_key)
@@ -327,16 +361,16 @@ pub(super) fn option_row(
     compact: bool,
 ) -> UiNode {
     let title = match (text_key, text_value) {
-        (Some(key), _) => label_key(format!("{id}.title"), key, TEXT, 13.0),
-        (None, Some(value)) => label_value(format!("{id}.title"), value, TEXT, 13.0),
+        (Some(key), _) => label_key(format!("{id}.title"), key, TEXT, 12.0),
+        (None, Some(value)) => label_value(format!("{id}.title"), value, TEXT, 12.0),
         _ => label_key(
             format!("{id}.title"),
             "inline_palette.entry.entity",
             TEXT,
-            13.0,
+            12.0,
         ),
     };
-    let description = label_key(format!("{id}.desc"), description_key, MUTED, 10.5);
+    let description = label_key(format!("{id}.desc"), description_key, MUTED, 9.5);
     let copy = UiNode::new(format!("{id}.copy"), UiNodeKind::Panel)
         .with_layout(UiLayout {
             flow: UiFlow::Column,
@@ -351,9 +385,9 @@ pub(super) fn option_row(
         .with_layout(UiLayout {
             flow: UiFlow::Row,
             align_items: UiAlign::Center,
-            gap: if compact { 8.0 } else { 10.0 },
-            padding: UiSpacing::xy(9.0, 6.0),
-            ..UiLayout::fixed(0.0, 52.0).with_width_mode(UiSizeMode::Fill)
+            gap: if compact { 7.0 } else { 8.0 },
+            padding: UiSpacing::xy(7.0, 4.0),
+            ..UiLayout::fixed(0.0, ROW_HEIGHT).with_width_mode(UiSizeMode::Fill)
         })
         .with_style(button_style(false, !enabled))
         .with_accessibility_label_key(
@@ -367,8 +401,8 @@ pub(super) fn option_row(
         .with_child(icon_box(
             format!("{id}.icon"),
             icon,
-            if compact { 30.0 } else { 32.0 },
-            if compact { 17 } else { 18 },
+            if compact { 24.0 } else { 26.0 },
+            if compact { 14 } else { 15 },
         ))
         .with_child(copy);
     if beta {
@@ -393,16 +427,16 @@ fn mini_button(
     let width = if grow {
         0.0
     } else if compact {
-        96.0
+        84.0
     } else {
-        112.0
+        98.0
     };
     let mut layout = UiLayout {
         flow: UiFlow::Row,
         align_items: UiAlign::Center,
         justify_content: UiJustify::Center,
-        padding: UiSpacing::xy(7.0, 0.0),
-        ..UiLayout::fixed(width, 28.0)
+        padding: UiSpacing::xy(6.0, 0.0),
+        ..UiLayout::fixed(width, 24.0)
     };
     if grow {
         layout.grow = 1.0;
@@ -417,7 +451,11 @@ fn mini_button(
         .with_layout(layout)
         .with_style(button_style(active, !enabled))
         .with_text_key(label_key)
-        .with_text_style(UiTextStyle::button(TEXT))
+        .with_text_style(UiTextStyle {
+            size_px: 10.5,
+            line_height_px: 13.5,
+            ..UiTextStyle::button(TEXT)
+        })
         .with_text_overflow(UiTextOverflow::Ellipsis)
         .with_tooltip_key(tooltip_key)
         .with_accessibility_label_key(label_key)
@@ -470,8 +508,8 @@ pub(super) fn mode_selector(
         flow: UiFlow::Row,
         align_items: UiAlign::Center,
         gap: 4.0,
-        padding: UiSpacing::xy(2.0, 2.0),
-        ..UiLayout::fixed(0.0, 36.0).with_width_mode(UiSizeMode::Fill)
+        padding: UiSpacing::xy(2.0, 1.0),
+        ..UiLayout::fixed(0.0, 28.0).with_width_mode(UiSizeMode::Fill)
     });
     row
 }
@@ -530,23 +568,23 @@ fn particle_card(
     compact: bool,
 ) -> UiNode {
     let title = match (text_key, text_value) {
-        (Some(key), _) => label_key(format!("{id}.title"), key, TEXT, 13.0),
-        (None, Some(value)) => label_value(format!("{id}.title"), value, TEXT, 13.0),
+        (Some(key), _) => label_key(format!("{id}.title"), key, TEXT, 12.0),
+        (None, Some(value)) => label_value(format!("{id}.title"), value, TEXT, 12.0),
         _ => label_key(
             format!("{id}.title"),
             "inline_palette.entry.particles",
             TEXT,
-            13.0,
+            12.0,
         ),
     };
     let description = if has_selection {
-        label_key(format!("{id}.desc"), description_key, MUTED, 10.5)
+        label_key(format!("{id}.desc"), description_key, MUTED, 9.5)
     } else {
         label_key(
             format!("{id}.desc"),
             "inline_palette.attach_disabled_short",
             MUTED,
-            10.5,
+            9.5,
         )
     };
     let copy = UiNode::new(format!("{id}.copy"), UiNodeKind::Panel)
@@ -560,13 +598,13 @@ fn particle_card(
         .with_child(description);
     let header = UiNode::row(
         format!("{id}.header"),
-        [icon_box(format!("{id}.icon"), icon, 28.0, 16), copy],
+        [icon_box(format!("{id}.icon"), icon, 24.0, 14), copy],
     )
     .with_layout(UiLayout {
         flow: UiFlow::Row,
         align_items: UiAlign::Center,
-        gap: 8.0,
-        ..UiLayout::fixed(0.0, 36.0).with_width_mode(UiSizeMode::Fill)
+        gap: 7.0,
+        ..UiLayout::fixed(0.0, 32.0).with_width_mode(UiSizeMode::Fill)
     });
     let actions = UiNode::row(
         format!("{id}.actions"),
@@ -600,14 +638,14 @@ fn particle_card(
     .with_layout(UiLayout {
         flow: UiFlow::Row,
         align_items: UiAlign::Center,
-        gap: 5.0,
-        ..UiLayout::fixed(0.0, 28.0).with_width_mode(UiSizeMode::Fill)
+        gap: 4.0,
+        ..UiLayout::fixed(0.0, 24.0).with_width_mode(UiSizeMode::Fill)
     });
     UiNode::new(id, UiNodeKind::Panel)
         .with_layout(UiLayout {
             flow: UiFlow::Column,
-            gap: 6.0,
-            padding: UiSpacing::same(8.0),
+            gap: 4.0,
+            padding: UiSpacing::same(6.0),
             ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
         })
         .with_style(UiStyle {
@@ -615,7 +653,7 @@ fn particle_card(
             border: BUTTON_BORDER,
             text: TEXT,
             border_width: 1.0,
-            radius: 9.0,
+            radius: 8.0,
             opacity: 1.0,
         })
         .with_child(header)
@@ -665,7 +703,7 @@ pub fn build_inline_palette_surface(params: &InlinePaletteSurfaceParams<'_>) -> 
             border: PANEL_BORDER,
             text: TEXT,
             border_width: 1.0,
-            radius: 12.0,
+            radius: 10.0,
             opacity: 1.0,
         });
 
@@ -673,8 +711,8 @@ pub fn build_inline_palette_surface(params: &InlinePaletteSurfaceParams<'_>) -> 
     let mut header =
         UiNode::new("inline.palette.header", UiNodeKind::Toolbar).with_layout(UiLayout {
             flow: UiFlow::Column,
-            gap: 4.0,
-            padding: UiSpacing::xy(10.0, 8.0),
+            gap: 3.0,
+            padding: UiSpacing::xy(8.0, 6.0),
             ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
         });
     let mut top_line = UiNode::row(
@@ -682,23 +720,23 @@ pub fn build_inline_palette_surface(params: &InlinePaletteSurfaceParams<'_>) -> 
         [UiNode::new("inline.palette.header.dot", UiNodeKind::Label)
             .with_icon(
                 UiIcon::new(UiIconId::World)
-                    .with_size(UiIconSize::Small)
+                    .with_size(UiIconSize::Custom(13))
                     .with_tint(ACCENT),
             )
-            .with_layout(UiLayout::fixed(20.0, 22.0))],
+            .with_layout(UiLayout::fixed(16.0, 20.0))],
     )
     .with_layout(UiLayout {
         flow: UiFlow::Row,
         align_items: UiAlign::Center,
-        gap: 6.0,
-        ..UiLayout::fixed(0.0, 24.0).with_width_mode(UiSizeMode::Fill)
+        gap: 5.0,
+        ..UiLayout::fixed(0.0, 20.0).with_width_mode(UiSizeMode::Fill)
     });
     let selection_copy = if has_selection {
         UiNode::new("inline.palette.selection", UiNodeKind::Panel)
             .with_layout(UiLayout {
                 flow: UiFlow::Row,
                 align_items: UiAlign::Center,
-                gap: 5.0,
+                gap: 4.0,
                 grow: 1.0,
                 ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
             })
@@ -707,37 +745,32 @@ pub fn build_inline_palette_surface(params: &InlinePaletteSurfaceParams<'_>) -> 
                     "inline.palette.selection.prefix",
                     "inline_palette.context.selected",
                     MUTED,
-                    10.5,
+                    10.0,
                 )
-                .with_layout(UiLayout {
-                    grow: 0.0,
-                    basis: [46.0, 16.0],
-                    width_mode: UiSizeMode::Fixed,
-                    ..UiLayout::fixed(46.0, 16.0)
-                }),
+                .with_layout(UiLayout::fit_content()),
             )
             .with_child(label_value(
                 "inline.palette.selection.name",
                 params.selected_name.unwrap_or_default(),
                 TEXT,
-                11.5,
+                11.0,
             ))
     } else {
         label_key(
             "inline.palette.selection.none",
             "inline_palette.context.no_selection",
             MUTED,
-            10.5,
+            10.0,
         )
     };
     top_line = top_line.with_child(selection_copy).with_child(
         UiNode::new("inline.palette.close", UiNodeKind::Button)
             .with_class("inline-palette-icon")
-            .with_layout(UiLayout::fixed(26.0, 24.0))
+            .with_layout(UiLayout::fixed(22.0, 20.0))
             .with_style(button_style(false, false))
             .with_icon(
                 UiIcon::new(UiIconId::Close)
-                    .with_size(UiIconSize::Small)
+                    .with_size(UiIconSize::Custom(12))
                     .with_tint(TEXT),
             )
             .with_tooltip_key("inline_palette.tool.close_tip")
@@ -751,19 +784,16 @@ pub fn build_inline_palette_surface(params: &InlinePaletteSurfaceParams<'_>) -> 
     );
     let mut breadcrumb = UiNode::row(
         "inline.palette.breadcrumb",
-        [label_key(
+        [breadcrumb_title(
             "inline.palette.breadcrumb.title",
             params.state.page().title_key(),
-            TEXT,
-            12.0,
-        )
-        .with_text_style(UiTextStyle::panel_title(TEXT))],
+        )],
     )
     .with_layout(UiLayout {
         flow: UiFlow::Row,
         align_items: UiAlign::Center,
-        gap: 6.0,
-        ..UiLayout::fixed(0.0, 28.0).with_width_mode(UiSizeMode::Fill)
+        gap: 5.0,
+        ..UiLayout::fixed(0.0, 22.0).with_width_mode(UiSizeMode::Fill)
     });
     if params.state.page() != InlinePalettePage::Root {
         breadcrumb = UiNode::row(
@@ -771,11 +801,11 @@ pub fn build_inline_palette_surface(params: &InlinePaletteSurfaceParams<'_>) -> 
             [
                 UiNode::new("inline.palette.back", UiNodeKind::Button)
                     .with_class("inline-palette-icon")
-                    .with_layout(UiLayout::fixed(28.0, 24.0))
+                    .with_layout(UiLayout::fixed(22.0, 20.0))
                     .with_style(button_style(false, false))
                     .with_icon(
                         UiIcon::new(UiIconId::ChevronLeft)
-                            .with_size(UiIconSize::Small)
+                            .with_size(UiIconSize::Custom(12))
                             .with_tint(TEXT),
                     )
                     .with_tooltip_key("inline_palette.action.back")
@@ -786,20 +816,17 @@ pub fn build_inline_palette_surface(params: &InlinePaletteSurfaceParams<'_>) -> 
                         UiEventKind::Click,
                         "inline-palette.back",
                     )),
-                label_key(
+                breadcrumb_title(
                     "inline.palette.breadcrumb.title",
                     params.state.page().title_key(),
-                    TEXT,
-                    12.0,
-                )
-                .with_text_style(UiTextStyle::panel_title(TEXT)),
+                ),
             ],
         )
         .with_layout(UiLayout {
             flow: UiFlow::Row,
             align_items: UiAlign::Center,
-            gap: 6.0,
-            ..UiLayout::fixed(0.0, 28.0).with_width_mode(UiSizeMode::Fill)
+            gap: 5.0,
+            ..UiLayout::fixed(0.0, 22.0).with_width_mode(UiSizeMode::Fill)
         });
     }
     header = header.with_child(top_line).with_child(breadcrumb);
@@ -809,27 +836,27 @@ pub fn build_inline_palette_surface(params: &InlinePaletteSurfaceParams<'_>) -> 
                 "inline.palette.context.attach_reason",
                 "inline_palette.context.attach_disabled",
                 ACCENT,
-                10.0,
+                9.5,
             )
-            .with_layout(UiLayout::fixed(0.0, 16.0).with_width_mode(UiSizeMode::Fill)),
+            .with_layout(UiLayout::fixed(0.0, 13.0).with_width_mode(UiSizeMode::Fill)),
         );
     }
     panel = panel.with_child(header);
 
-    // Quick entity action strip: large square icons, no visible labels.
-    let tool_size = if compact { 32.0 } else { 38.0 };
+    // Quick entity action strip: compact square icons, no visible labels.
+    let tool_size = if compact { 26.0 } else { 30.0 };
     let mut toolbar = UiNode::new("inline.palette.toolbar", UiNodeKind::Toolbar)
         .with_layout(UiLayout {
             flow: UiFlow::Row,
             align_items: UiAlign::Center,
             justify_content: UiJustify::Center,
-            gap: if compact { 3.0 } else { 4.0 },
-            padding: UiSpacing::xy(8.0, 6.0),
-            ..UiLayout::fixed(0.0, tool_size + 12.0).with_width_mode(UiSizeMode::Fill)
+            gap: if compact { 2.0 } else { 3.0 },
+            padding: UiSpacing::xy(6.0, 3.0),
+            ..UiLayout::fixed(0.0, tool_size + 6.0).with_width_mode(UiSizeMode::Fill)
         })
         .with_style(UiStyle {
-            fill: [58, 54, 76, 146],
-            border: [117, 101, 171, 120],
+            fill: TOOLBAR_FILL,
+            border: TOOLBAR_BORDER,
             text: TEXT,
             border_width: 0.0,
             radius: 0.0,
@@ -870,7 +897,7 @@ pub fn build_inline_palette_surface(params: &InlinePaletteSurfaceParams<'_>) -> 
         .with_style(input_style())
         .with_text_style(UiTextStyle::body(TEXT))
         .with_text_value(rename.value.clone())
-        .with_layout(UiLayout::fixed(0.0, 32.0).with_width_mode(UiSizeMode::Fill))
+        .with_layout(UiLayout::fixed(0.0, 26.0).with_width_mode(UiSizeMode::Fill))
         .focusable();
         let actions = UiNode::row(
             "inline.palette.rename.actions",
@@ -900,14 +927,14 @@ pub fn build_inline_palette_surface(params: &InlinePaletteSurfaceParams<'_>) -> 
         .with_layout(UiLayout {
             flow: UiFlow::Row,
             align_items: UiAlign::Center,
-            gap: 6.0,
-            ..UiLayout::fixed(0.0, 30.0).with_width_mode(UiSizeMode::Fill)
+            gap: 4.0,
+            ..UiLayout::fixed(0.0, 26.0).with_width_mode(UiSizeMode::Fill)
         });
         let rename_panel = UiNode::new("inline.palette.rename", UiNodeKind::Panel)
             .with_layout(UiLayout {
                 flow: UiFlow::Column,
-                gap: 8.0,
-                padding: UiSpacing::same(12.0),
+                gap: 6.0,
+                padding: UiSpacing::same(8.0),
                 grow: 1.0,
                 ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
             })
@@ -915,14 +942,14 @@ pub fn build_inline_palette_surface(params: &InlinePaletteSurfaceParams<'_>) -> 
                 "inline.palette.rename.title",
                 "inline_palette.rename.title",
                 TEXT,
-                12.0,
+                11.0,
             ))
             .with_child(field)
             .with_child(label_key(
                 "inline.palette.rename.hint",
                 "inline_palette.rename.hint",
                 MUTED,
-                10.0,
+                9.5,
             ))
             .with_child(actions);
         panel = panel.with_child(rename_panel);

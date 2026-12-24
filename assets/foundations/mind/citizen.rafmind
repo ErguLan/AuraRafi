@@ -1,0 +1,35 @@
+(
+    format_version: 1,
+    asset: (
+        name: "Citizen",
+        focus_tag: "player",
+        vision_distance: 16.0,
+        vision_fov_degrees: 140.0,
+        scan_hz: 4.0,
+        hearing_radius: 9.0,
+        social_radius: 5.0,
+        social_susceptibility: 0.6,
+        move_speed: 2.2,
+        turn_speed_degrees: 220.0,
+        emotions: [
+            (name: "fear", baseline: 0.12, min: 0.0, max: 1.0, decay_per_second: 0.12, weight: 1.6),
+            (name: "stress", baseline: 0.18, min: 0.0, max: 1.0, decay_per_second: 0.18, weight: 1.15),
+            (name: "trust", baseline: 0.35, min: 0.0, max: 1.0, decay_per_second: 0.02, weight: 0.7),
+            (name: "curiosity", baseline: 0.32, min: 0.0, max: 1.0, decay_per_second: 0.06, weight: 1.25),
+            (name: "wonder", baseline: 0.25, min: 0.0, max: 1.0, decay_per_second: 0.05, weight: 1.45),
+            (name: "unease", baseline: 0.14, min: 0.0, max: 1.0, decay_per_second: 0.09, weight: 0.85)
+        ],
+        appraisal: [
+            (stimulus: "visual", channel: "curiosity", gain: 0.2, decay_seconds: 3.0),
+            (stimulus: "visual", channel: "wonder", gain: 0.12, decay_seconds: 3.0),
+            (stimulus: "visual", channel: "trust", gain: 0.16, decay_seconds: 4.0),
+            (stimulus: "sound", channel: "stress", gain: 0.35, decay_seconds: 2.0),
+            (stimulus: "sound", channel: "unease", gain: 0.18, decay_seconds: 2.0),
+            (stimulus: "alarm", channel: "fear", gain: 0.55, decay_seconds: 2.5),
+            (stimulus: "alarm", channel: "unease", gain: 0.3, decay_seconds: 2.0)
+        ],
+        actions: [
+            "foundations/mind/basic.rafaction"
+        ]
+    )
+)

@@ -399,12 +399,33 @@ The Agent tool `camera_activate` is a typed wrapper for
 ## Project settings from attached clients
 
 `project.settings.set` accepts only `fixed_hz`, `enable_physics`, `enable_audio`,
-`active_camera`, `world_streaming_enabled`, `particle_runtime` and
-`render_profile`. Values are validated before `project.ron` is written; an
-unknown key or an invalid camera/frequency is rejected without a partial save.
-`render_profile` maps to the existing viewport-resolution, geometry-detail and
-texture-quality policies (`efficient`, `adaptive`, `detailed`) instead of
-inventing a second render setting.
+`active_camera`, `proximity`, `startup_session`, `world_streaming_enabled`,
+`particle_runtime` and `render_profile`. Values are validated before
+`project.ron` is written; an unknown key or an invalid camera/frequency is
+rejected without a partial save. `render_profile` maps to the existing
+viewport-resolution, geometry-detail and texture-quality policies (`efficient`,
+`adaptive`, `detailed`) instead of inventing a second render setting.
+`proximity` enables the native proximity interaction, and `startup_session`
+selects the session a launch presents by session id or exact session name.
+
+## Attached command budget
+
+Every attached request may declare `budget.max_milliseconds`. The transport,
+the editor queue and the headless player runner resolve the same number, so a
+long `runtime.capture` is never cut by a fixed timeout. A request without a
+budget keeps the historical 120 s default, and the transport waits a short
+grace on top of the semantic budget before it reports a timeout. The budget is
+clamped to a supported range, so a request can neither hang the editor nor
+gain an unbounded window.
+
+## Sessions from attached clients
+
+`session.use` (and its alias `session.activate`) activates a session in the
+registry **and** reloads the live document of the attached editor: the scene,
+node graph, electronics documents and undo ledger follow the new session, and
+the next command observes it. The optional `camera` parameter binds the
+session to one of its own cameras, so the next launch presents that camera
+instead of inheriting the project-wide default from another session.
 
 ## Asset references and deletion
 
@@ -941,3 +962,81 @@ modules so agents and external callers can reuse the same path later.
 The former RafUI Studio preview command was removed with the Studio surface.
 It will only return after the new authoring workflow is designed and connected
 again deliberately.
+
+
+## Material blocks
+
+`material.create_block` (alias `block.create`; internal Agent/console alias
+`game.material.create_block`) creates one primitive entity and assigns an
+existing project `.rafmat` material to it. It uses the shared game command
+kernel and the existing `game.add` entity pipeline, so it inherits transform
+parsing, hierarchy creation, selection and scene undo history.
+
+```text
+/material.create_block material=materials/steel.rafmat
+/material.create_block material=materials/steel.rafmat primitive=sphere name=SteelOrb transform={position:[0,1,0],scale:[0.5,0.5,0.5]}
+/material.create_block reference=materials/paint.rafmat primitive=plane transform={position:[0,0,2],rotation:[0,90,0]}
+/material.create_block {"material":"materials/steel.rafmat","primitive":"cube","name":"SteelBlock"}
+```
+
+- `material` or `reference` is required and must resolve to an existing
+  project-relative `.rafmat` document below `assets/`. The document is loaded
+  and validated before the scene is touched; inline material objects and
+  missing or invalid documents fail without mutating the scene.
+- `primitive` defaults to `cube` and accepts `cube`, `plane`, `sphere`,
+  `capsule` or `cylinder`. Other primitives are rejected.
+- `name` is optional. Transform input accepts `transform={position, rotation_deg
+  or rotation, scale}`, top-level `position`/`rotation`/`scale` vectors and
+  the scalar `x y z rx ry rz sx sy sz` fields through the shared transform
+  parser.
+- The created entity is selected at the end. The result is
+  `CommandOutput::changed` with summary lines and JSON
+  `{ok, root_ids, uuid, material}`; `material` contains the normalized
+  document `path` and resolved `asset` snapshot.
+- No files are written. Gateway `dry_run`/preview executes the same validation
+  and entity creation on a disposable scene and reports `would_change` without
+  changing the live revision. Attached CLI/MCP mutations require
+  `confirm=true`; the scene edit records a real undo entry.
+- MCP exposes the dedicated `raf_material_create_block` tool and the command
+  in `assets/commands/catalog.json`; the native Agent exposes the
+  `material_create_block` typed tool and `capabilities_call` route.
+- The Inspector material section also lists project materials from
+  `material_catalog::list_material_documents` with albedo swatches and applies
+  the selected `.rafmat` through the existing material document commit (scene
+  undo preserved). Assets previews render a temporary cube with the `.rafmat`
+  material; Mind, Mind Action, Motion and Body catalog rows report the
+  unavailable preview state with an explicit reason.
+
+## Billboard assets
+
+Billboards use portable `.rafbillboard` documents under the project assets
+tree (default `assets/billboards/<name>.rafbillboard`). Documents store a
+`BillboardAsset` with texture, facing (`camera` or `camera_yaw`), size in metres,
+normalized pivot, linear RGBA tint, alpha mode/cutoff, double-sided and lit
+flags. The default starter texture is `billboards/textures/soft.png`, copied
+on first creation without overwriting authored files.
+
+```text
+/billboard.create name=ShopSign texture=textures/sign.png facing=camera_yaw width=2 height=1
+/billboard.create name=ShopSign
+/billboard.update asset=billboards/ShopSign.rafbillboard facing=camera alpha_mode=blend
+/billboard.update asset=billboards/ShopSign.rafbillboard definition={...}
+/billboard.attach asset=billboards/ShopSign.rafbillboard position=[0,0,4] name=ShopSign
+/billboard.attach asset=billboards/ShopSign.rafbillboard target=SignBoard visible=true color_tint=[255,200,160,255]
+/billboard.detach target=ShopSign
+```
+
+- `billboard.create` validates the texture, normalizes the document, refreshes its
+  content hash and writes atomically. It rejects overwrite unless
+  `overwrite=true`; preview/dry-run writes nothing.
+- `billboard.update` accepts partial field patches or a complete `definition`
+  object and requires confirmation plus `expected_revision` for attached
+  non-console clients.
+- `billboard.attach` loads the document snapshot into `SceneNode.billboard`,
+  optionally creating a new entity (`parent`, `position`, `name`) or attaching
+  to `target` with instance `visible` and `color_tint` overrides.
+- `billboard.detach` removes the component without deleting the entity or
+  shared asset.
+- The Assets panel exposes a Billboards filter, Create Billboard popover, real
+  thumbnail previews and staged drag/drop placement. The Inspector exposes
+  real facing/alpha/lit/double-sided/visibility controls and a JSON editor.

@@ -262,10 +262,7 @@ fn mix_node_render_fingerprint(hash: &mut u64, index: usize, node: &SceneNode) {
     mix_render_fingerprint(hash, node.receives_shadows as u64);
     mix_render_fingerprint(hash, node.is_folder as u64);
     mix_render_fingerprint(hash, primitive_fingerprint(node.primitive));
-    mix_render_fingerprint(
-        hash,
-        node.parent.map(|id| id.0 as u64).unwrap_or(u64::MAX),
-    );
+    mix_render_fingerprint(hash, node.parent.map(|id| id.0 as u64).unwrap_or(u64::MAX));
     mix_render_fingerprint(hash, node.children.len() as u64);
     for child in &node.children {
         mix_render_fingerprint(hash, child.0 as u64);
@@ -299,6 +296,8 @@ fn mix_node_render_fingerprint(hash: &mut u64, index: usize, node: &SceneNode) {
             mix_render_fingerprint(hash, 1);
             mix_render_fingerprint(hash, light.kind as u64);
             mix_render_fingerprint(hash, light.enabled as u64);
+            mix_render_fingerprint(hash, light.baked as u64);
+            mix_render_fingerprint(hash, light.casts_shadows as u64);
             mix_render_fingerprint(hash, light.intensity.to_bits() as u64);
             mix_render_fingerprint(hash, light.range.to_bits() as u64);
             mix_render_fingerprint(hash, light.inner_cone_degrees.to_bits() as u64);
@@ -312,10 +311,7 @@ fn mix_node_render_fingerprint(hash: &mut u64, index: usize, node: &SceneNode) {
     if let Some(mesh) = &node.mesh_asset {
         mix_render_fingerprint(hash, 1);
         mix_render_fingerprint(hash, mesh.import_scale.to_bits() as u64);
-        mix_render_fingerprint(
-            hash,
-            mesh.node.map(|node| node as u64).unwrap_or(u64::MAX),
-        );
+        mix_render_fingerprint(hash, mesh.node.map(|node| node as u64).unwrap_or(u64::MAX));
         for byte in mesh.path.as_bytes() {
             mix_render_fingerprint(hash, u64::from(*byte));
         }
@@ -328,7 +324,9 @@ fn mix_node_render_fingerprint(hash: &mut u64, index: usize, node: &SceneNode) {
             mix_render_fingerprint(hash, mesh.revision);
             mix_render_fingerprint(hash, mesh.vertices.len() as u64);
             mix_render_fingerprint(hash, mesh.indices.len() as u64);
-            for material in &mesh.material_slots { mix_material_fingerprint(hash, Some(material)); }
+            for material in &mesh.material_slots {
+                mix_material_fingerprint(hash, Some(material));
+            }
             if let Some((min, max)) = mesh.bounds() {
                 for value in [min.x, min.y, min.z, max.x, max.y, max.z] {
                     mix_render_fingerprint(hash, value.to_bits() as u64);
@@ -447,10 +445,7 @@ fn mix_terrain_fingerprint(hash: &mut u64, terrain: Option<&crate::terrain::Terr
     mix_render_fingerprint(hash, terrain.collision as u64);
 }
 
-fn mix_vehicle_fingerprint(
-    hash: &mut u64,
-    vehicle: Option<&crate::scene::joint::VehicleConfig>,
-) {
+fn mix_vehicle_fingerprint(hash: &mut u64, vehicle: Option<&crate::scene::joint::VehicleConfig>) {
     let Some(vehicle) = vehicle else {
         mix_render_fingerprint(hash, 0);
         return;

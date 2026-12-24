@@ -12,6 +12,7 @@ pub enum LightingBakePanelAction {
         scene: String,
         quality: LightingBakeQuality,
         rays: u32,
+        hardware_rays: bool,
         page_size: u32,
         dry_run: bool,
         overwrite: bool,
@@ -26,6 +27,7 @@ pub fn bake_command(
     scene: &str,
     quality: LightingBakeQuality,
     rays: u32,
+    hardware_rays: bool,
     page_size: u32,
     dry_run: bool,
     overwrite: bool,
@@ -35,6 +37,7 @@ pub fn bake_command(
         "scene": scene,
         "quality": quality.slug(),
         "rays": rays,
+        "hardware_rays": hardware_rays,
         "sky_rays": rays.saturating_div(2),
         "page_size": page_size,
         "dry_run": dry_run,
@@ -73,6 +76,7 @@ pub fn apply_panel_action(
             scene: scene_name,
             quality,
             rays,
+            hardware_rays,
             page_size,
             dry_run,
             overwrite,
@@ -89,6 +93,7 @@ pub fn apply_panel_action(
                 scene_name.trim(),
                 quality,
                 rays,
+                hardware_rays,
                 page_size,
                 dry_run,
                 overwrite,
@@ -200,10 +205,12 @@ mod tests {
             "Level",
             LightingBakeQuality::High,
             128,
+            true,
             1024,
             true,
             true,
         );
+        assert_eq!(command.arg("hardware_rays"), Some("true"));
         assert_eq!(command.name, "lighting.bake");
         assert_eq!(command.arg("quality"), Some("high"));
         assert_eq!(command.arg("rays"), Some("128"));

@@ -29,6 +29,7 @@ pub struct NativeUiWindowHost {
     window: Option<Arc<Window>>,
     pub(super) api: NativeApi,
     pub(super) extent: [u32; 2],
+    configured_extent: [u32; 2],
     pub(super) headless: bool,
     pub(super) host_config: NativeUiWindowConfig,
     pub(super) presentation: PresentationRecovery,

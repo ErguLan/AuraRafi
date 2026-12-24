@@ -122,6 +122,14 @@ pub(super) fn to_dynamic(value: ScriptValue) -> Dynamic {
         value => Dynamic::from(value),
     }
 }
+pub(super) fn to_map(
+    values: std::collections::BTreeMap<String, ScriptValue>,
+) -> rhai::Map {
+    values
+        .into_iter()
+        .map(|(key, value)| (key.into(), to_dynamic(value)))
+        .collect()
+}
 pub(super) fn from_dynamic(value: Dynamic) -> ScriptResult<ScriptValue> {
     let value = from_dynamic_inner(value, 0, &mut 0)?;
     value.validate_event_payload()?;
@@ -587,10 +595,14 @@ fn create_engine_with_optional_budget(max_operations: u64, max_time_ms: Option<u
     super::rhai_scene_api::register(&mut engine);
     super::rhai_navigation_api::register(&mut engine);
     super::rhai_particle_api::register(&mut engine);
+    super::rhai_billboard_api::register(&mut engine);
     super::rhai_physics_api::register(&mut engine);
     super::rhai_inventory_api::register(&mut engine);
     super::rhai_services_api::register(&mut engine);
     super::rhai_ui_api::register(&mut engine);
+    super::rhai_material_api::register(&mut engine);
+    super::rhai_mind_api::register(&mut engine);
+    super::rhai_motion_api::register(&mut engine);
     crate::terrain_api::register(&mut engine);
     engine
 }

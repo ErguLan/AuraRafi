@@ -288,13 +288,17 @@ pub fn agent_model_label(settings: &EngineSettings) -> Option<String> {
     if model.is_empty() {
         return None;
     }
-    Some(format!("{} · {}", config.provider.display_name(), model))
+    Some(format!(
+        "{} · {}",
+        config.provider.localized_name(settings.language),
+        model
+    ))
 }
 
 /// Compact "Provider · Model" label shared by hosts that need one row instead
 /// of two separate selectors.
 pub fn provider_model_label(settings: &EngineSettings, provider: AiProvider) -> String {
-    let name = provider.display_name();
+    let name = provider.localized_name(settings.language);
     settings
         .ai_providers
         .iter()

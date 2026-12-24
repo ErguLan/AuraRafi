@@ -10,6 +10,7 @@ use std::io::{BufRead, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use crate::collab::ResourceExpectation;
 use crate::command::{Command, CommandId};
 use crate::transaction::{
     ArtifactRef, ExecutionBudget, Revision, TransactionId, UndoToken, VerificationSummary,
@@ -52,6 +53,17 @@ pub struct EngineCommandRequest {
     pub idempotency_key: Option<String>,
     #[serde(default)]
     pub budget: Option<ExecutionBudget>,
+    /// Optional collaboration identity used by the attached editor bridge.
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub lane: Option<String>,
+    /// Explicit resource claims touched by this request. Empty means infer.
+    #[serde(default)]
+    pub resources: Vec<String>,
+    /// Optional per-resource compare-and-swap stamps.
+    #[serde(default)]
+    pub expected_resources: Vec<ResourceExpectation>,
 }
 
 impl EngineCommandRequest {
@@ -69,6 +81,10 @@ impl EngineCommandRequest {
             transaction_id: None,
             idempotency_key: None,
             budget: None,
+            agent_id: None,
+            lane: None,
+            resources: Vec::new(),
+            expected_resources: Vec::new(),
         }
     }
 

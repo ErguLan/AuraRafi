@@ -107,12 +107,14 @@ impl RadialDeform {
             return Err("Radial deform amount must be finite and within ±32768.".to_string());
         }
         if !self.falloff_power.is_finite() || !(0.1..=16.0).contains(&self.falloff_power) {
-            return Err("Radial deform falloff power must be finite and within 0.1..=16."
-                .to_string());
+            return Err(
+                "Radial deform falloff power must be finite and within 0.1..=16.".to_string(),
+            );
         }
         if !self.flatten_height_m.is_finite() || self.flatten_height_m.abs() > 32_768.0 {
-            return Err("Radial deform flatten height must be finite and within ±32768."
-                .to_string());
+            return Err(
+                "Radial deform flatten height must be finite and within ±32768.".to_string(),
+            );
         }
         if self.max_samples == 0 || self.max_samples > 4_000_000 {
             return Err("Radial deform max_samples must be within 1..=4000000.".to_string());
@@ -155,7 +157,8 @@ pub trait SurfaceDeformTarget {
         direction: [f32; 3],
         max_distance_m: f32,
     ) -> Option<SurfaceHit>;
-    fn apply_radial_deform(&mut self, deform: &RadialDeform) -> Result<SurfaceDeformReport, String>;
+    fn apply_radial_deform(&mut self, deform: &RadialDeform)
+        -> Result<SurfaceDeformReport, String>;
 }
 
 /// Compact result shared by terrain and mesh owners.
