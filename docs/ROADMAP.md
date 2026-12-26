@@ -74,8 +74,6 @@ Follow-ups detectados al cerrar P0:
 - [ ] **macOS editor bring-up.** La CI cubre `raf_core`/`raf_net` en macOS; el
   editor y el renderer siguen pendientes de validación nativa.
 
-Auditoría P2 actual: [TEMP_TECH_AUDIT.md](TEMP_TECH_AUDIT.md).
-
 ## 0.12 — cimientos nuevos en integración
 
 Los núcleos de los frentes nuevos están implementados y probados por crate. La
