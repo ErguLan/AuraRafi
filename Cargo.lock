@@ -2489,9 +2489,12 @@ version = "0.12.0"
 dependencies = [
  "chrono",
  "dirs-next",
+ "glam",
  "raf_assets",
  "raf_core",
+ "raf_electronics",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
@@ -2529,6 +2532,7 @@ dependencies = [
  "raf_electronics",
  "raf_hardware",
  "raf_navigation",
+ "raf_net",
  "raf_nodes",
  "raf_particles",
  "raf_player",
@@ -2558,7 +2562,6 @@ dependencies = [
  "raf_core",
  "ron",
  "serde",
- "tracing",
  "uuid",
 ]
 
@@ -2566,11 +2569,9 @@ dependencies = [
 name = "raf_hardware"
 version = "0.12.0"
 dependencies = [
- "raf_core",
  "serde",
  "serde_json",
  "serialport",
- "tracing",
 ]
 
 [[package]]

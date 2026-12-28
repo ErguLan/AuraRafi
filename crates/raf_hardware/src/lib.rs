@@ -12,14 +12,17 @@
 //!   device identity, telemetry, output receipts and OTA capability discovery
 //! - `sensor` - Sensor data model (temperature, distance, voltage, etc.)
 //! - `actuator` - Output control (motors, servos, relays, LEDs)
-//! - `robot` - High-level robot control interface (future)
-//! - `ml` - ML/AI training data export and inference bridge (future)
+//! - `robot` - Prepared robot-control types; not an active product path
+//! - `ml` - Prepared training-data types; not an active product path
 
 pub mod actuator;
+pub mod board;
 pub mod ml;
 pub mod robot;
 pub mod sensor;
 pub mod serial_session;
+pub mod simulated;
 
 pub use actuator::{ActuatorCommand, ActuatorType};
+pub use board::{BoardProfile, PinFunction};
 pub use sensor::{SensorData, SensorType};

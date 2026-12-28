@@ -186,3 +186,49 @@ pub fn quad(
     }));
     first..workload.vertices.len() as u32
 }
+
+/// Four materials share one instanced cube draw over a horizontal receiver.
+pub fn material_scene() -> Workload {
+    let mut scene = scene(false, 4);
+    // The legacy fixture winds the cube faces inward. PBR uses a culled
+    // pipeline, so turn only those faces outward before assigning normals.
+    for triangle in scene.vertices[6..].chunks_exact_mut(3) {
+        triangle.swap(1, 2);
+    }
+    for (face, normal) in scene.vertices.chunks_exact_mut(6).zip([
+        [0., 1., 0.],
+        [0., 0., -1.],
+        [1., 0., 0.],
+        [0., 0., 1.],
+        [-1., 0., 0.],
+        [0., 1., 0.],
+        [0., -1., 0.],
+    ]) {
+        for vertex in face {
+            vertex.normal = normal;
+        }
+    }
+    for (metallic, roughness, emissive) in [
+        (0., 0.35, [0.; 4]),
+        (0.85, 0.2, [0.; 4]),
+        (0., 0.65, [0.; 4]),
+        (0., 0.4, [3., 0.52, 0.04, 0.]),
+    ] {
+        scene.materials.push(MaterialParameters {
+            factors: [metallic, roughness, 1., 1.],
+            emissive,
+            ..Default::default()
+        });
+    }
+    for (i, instance) in scene.instances.iter_mut().enumerate() {
+        let material = if i == 0 {
+            1
+        } else if i == 13 || i == 8 {
+            4
+        } else {
+            2 + i as u32 % 2
+        };
+        instance.raster_kind = material << 16;
+    }
+    scene
+}

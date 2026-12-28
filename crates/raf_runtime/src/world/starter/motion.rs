@@ -10,7 +10,14 @@ impl Gameplay {
             }
         }
     }
-    pub(super) fn animate(&mut self, s: &mut SceneGraph, p: &mut PhysicsWorld, id: Id, dt: f32) {
+    pub(super) fn animate(
+        &mut self,
+        s: &mut SceneGraph,
+        p: &mut PhysicsWorld,
+        id: Id,
+        dt: f32,
+        terrain: Option<&dyn crate::terrain::TerrainQuery>,
+    ) {
         let n = s.get(id).unwrap();
         let Some(c) = &n.character_controller else {
             return;
@@ -22,10 +29,20 @@ impl Gameplay {
         self.impact *= (-9. * dt).exp();
         let v = n.rigid_body.velocity;
         let speed = Vec3::new(v.x, 0., v.z).length();
+        let facing = Quat::from_rotation_y(self.heading) * Vec3::NEG_Z;
+        let grade = if c.state.grounded {
+            (-c.state.ground_normal.dot(facing) / c.state.ground_normal.y.max(0.2)).clamp(-1., 1.)
+        } else {
+            0.
+        };
+        self.fall.incline += (grade - self.fall.incline) * (1. - (-dt * 11.).exp());
+        let incline = self.fall.incline;
+        let brace = self.fall.brace;
         let run = ((speed - 2.6) / 3.8).clamp(0., 1.);
         let stride = (value(n, "walk_stride", 1.65) * (1. - run)
             + value(n, "run_stride", 2.65) * run)
-            .clamp(0.35, 4.);
+            .clamp(0.35, 4.)
+            * (1. - 0.28 * incline.abs());
         let grounded = c.state.grounded;
         if grounded {
             self.phase = (self.phase + speed * dt / stride).fract();
@@ -89,7 +106,11 @@ impl Gameplay {
             s,
             "Spine",
             Vec3::new(
-                -self.lean * 0.57 - 12. * run - crouch * 61.
+                -self.lean * 0.57
+                    - 12. * run
+                    - crouch * 61.
+                    - incline * 20. * strength
+                    - brace * 19.
                     + breath
                     + (recoil.z * 9.).clamp(-20., 20.),
                 -wave * strength * 11.,
@@ -147,12 +168,20 @@ impl Gameplay {
             let mut lift = (swing * std::f32::consts::PI).sin() * (0.14 + run * 0.14) * strength;
             if grounded {
                 let sample = pos + body_rot * Vec3::new(k * 0.14, -0.5, z);
-                if let Some((f, _)) = p.animation_cast(s, id, sample, -Vec3::Y * 0.96, 0.025) {
-                    lift += (0.475 - 0.96 * f).clamp(-0.2, 0.3);
+                let box_height = p
+                    .animation_cast(s, id, sample, -Vec3::Y * 0.96, 0.025)
+                    .filter(|(_, normal)| normal.y > 0.45)
+                    .map(|(f, _)| sample.y - 0.96 * f - 0.025);
+                let ground = terrain
+                    .and_then(|t| t.height_at(sample.x, sample.z))
+                    .filter(|y| *y <= sample.y && *y >= sample.y - 0.96);
+                if let Some(y) = box_height.into_iter().chain(ground).max_by(f32::total_cmp) {
+                    lift += (y - (pos.y - 1.)).clamp(-0.2, 0.3);
                 }
+                lift += swing * (1. - swing) * 0.36 * incline.max(0.) * strength;
             } else {
                 z = k * 0.22;
-                lift = 0.14 + 0.08 * k;
+                lift = 0.14 + 0.08 * k + brace * (0.09 + k * 0.05 * (self.time * 9.).sin());
             }
             let down = (0.862 - drop - lift).max(0.16);
             let len = self
@@ -177,12 +206,12 @@ impl Gameplay {
                 s,
                 arm,
                 Vec3::new(
-                    sweep + reach * 76.,
+                    sweep * (1. + incline.max(0.) * 0.38) + reach * 76. + brace * (33. + 18. * k),
                     look * reach,
                     if grounded {
                         -k * strength * 12.
                     } else {
-                        k * 38.
+                        k * (38. + brace * 35.)
                     },
                 ),
                 Vec3::ZERO,

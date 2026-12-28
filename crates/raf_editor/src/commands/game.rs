@@ -62,7 +62,7 @@ pub(crate) use material::{
 use prefab::generate_prefab;
 use query::{
     describe_scene, json_command_arg, live_scene_entity_count, node_json,
-    parsed_command_from_params, structured_or_json_array, text_argument,
+    structured_or_json_array, text_argument,
 };
 use transform::{
     arrange_grid, move_entity, reparent_entity, rotate_entity, scale_entity, set_transform,
@@ -200,6 +200,101 @@ fn unknown_game_command(command_name: &str) -> CommandOutput {
             suggestions.join(", ")
         ),
     )
+}
+
+/// Commands owned by the game domain executor. Agent/CLI/MCP routing uses
+/// this predicate instead of a prefix guess so shared names such as
+/// `world.recipe`, `scene.visual_diff` or `particles.generate` reach the same
+/// kernel that already implements them.
+pub fn supports(command_name: &str) -> bool {
+    matches!(
+        command_name.trim_start_matches('/').to_ascii_lowercase().as_str(),
+        "game.add"
+            | "game.select"
+            | "game.rename"
+            | "game.delete"
+            | "game.duplicate"
+            | "game.set_transform"
+            | "game.update"
+            | "game.animation.sample"
+            | "game.animation.bake"
+            | "game.animation.retarget"
+            | "game.move"
+            | "game.rotate"
+            | "game.scale"
+            | "game.color"
+            | "game.material"
+            | "material.create"
+            | "material.assign"
+            | "material.create_block"
+            | "block.create"
+            | "game.material.create_block"
+            | "game.material_block"
+            | "sprite.create"
+            | "particles.attach"
+            | "particles.generate"
+            | "particles.update"
+            | "billboard.create"
+            | "billboard.update"
+            | "billboard.attach"
+            | "billboard.detach"
+            | "game.arrange_grid"
+            | "game.generate_prefab"
+            | "game.interaction"
+            | "game.mesh_asset"
+            | "game.mesh"
+            | "game.spawn"
+            | "game.trigger"
+            | "game.describe_scene"
+            | "game.focus"
+            | "game.batch"
+            | "game.create_group"
+            | "scene.group"
+            | "scene.folder"
+            | "game.reparent"
+            | "scene.reparent"
+            | "game.camera"
+            | "game.light"
+            | "game.audio"
+            | "game.snap"
+            | "scene.snap"
+            | "game.build"
+            | "scene.build"
+            | "game.reconcile"
+            | "scene.reconcile"
+            | "game.repair"
+            | "scene.repair"
+            | "game.plan"
+            | "scene.plan"
+            | "game.commit"
+            | "scene.commit"
+            | "game.cancel"
+            | "scene.cancel"
+            | "world.brief"
+            | "world.brief.read"
+            | "world.brief.write"
+            | "world.recipe"
+            | "scene.recipe"
+            | "world.script"
+            | "scene.script"
+            | "scene.visual_diff"
+            | "game.visual_diff"
+    )
+}
+
+/// Names that belong to the game-facing surface even when the concrete
+/// command is unknown; routing them to `game::execute` produces actionable
+/// "available commands" diagnostics instead of a generic not-mounted error.
+pub fn is_game_surface(command_name: &str) -> bool {
+    let name = command_name.trim_start_matches('/').to_ascii_lowercase();
+    name.starts_with("game.")
+        || name.starts_with("billboard.")
+        || name.starts_with("particles.")
+        || name.starts_with("world.")
+        || name.starts_with("material.")
+        || name.starts_with("block.")
+        || name == "sprite.create"
+        || name.starts_with("scene.")
 }
 
 pub fn execute(

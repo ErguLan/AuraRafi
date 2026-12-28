@@ -1,9 +1,8 @@
-//! Robot control interface (future).
+//! Prepared robot-control types.
 //!
-//! High-level abstraction for controlling robots using AuraRafi.
-//! Combines sensor inputs and actuator outputs into a unified
-//! control loop. This module is a structural placeholder that
-//! will be implemented when the hardware layer is fully active.
+//! Serial sessions, board profiles and the Electronics laboratory are the
+//! active hardware path. This module keeps the robot data model available
+//! for later wiring; it is not mounted as a live control loop.
 
 use crate::actuator::ActuatorCommand;
 use crate::sensor::SensorData;

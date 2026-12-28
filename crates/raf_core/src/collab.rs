@@ -772,6 +772,12 @@ impl CollabHub {
         self.agents.get(agent_id)
     }
 
+    /// Removes a local built-in agent identity immediately (used when a Pilot
+    /// session closes) instead of waiting for its presence TTL to expire.
+    pub fn remove_agent(&mut self, agent_id: &str) -> bool {
+        self.agents.remove(agent_id).is_some()
+    }
+
     pub fn active_agents(&self, now_ms: u64) -> Vec<AgentRecord> {
         let mut agents: Vec<AgentRecord> = self
             .agents

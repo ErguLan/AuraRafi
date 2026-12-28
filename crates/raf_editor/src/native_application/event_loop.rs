@@ -93,6 +93,7 @@ impl NativeEditorApplication {
             self.open_agents(None);
         }
         self.poll_agent_service();
+        self.poll_pilot_service();
         self.poll_electronics_laboratory();
         let preview_deadline = self.poll_agent_preview();
         if let Some(command) = self.pending_runtime_command.take() {
@@ -392,6 +393,18 @@ impl NativeEditorApplication {
             let deadline = match event_loop.control_flow() {
                 ControlFlow::WaitUntil(existing) => existing.min(runtime_deadline),
                 _ => runtime_deadline,
+            };
+            event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+        }
+        if let Some(interval) = self
+            .workbench
+            .as_ref()
+            .and_then(|workbench| workbench.pilot_poll_wake_interval(Instant::now()))
+        {
+            let pilot_deadline = Instant::now() + interval;
+            let deadline = match event_loop.control_flow() {
+                ControlFlow::WaitUntil(existing) => existing.min(pilot_deadline),
+                _ => pilot_deadline,
             };
             event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
         }

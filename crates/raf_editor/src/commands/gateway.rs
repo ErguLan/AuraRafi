@@ -65,7 +65,14 @@ impl<E: ParsedCommandExecutor> CommandEndpoint for CommandGateway<E> {
     fn execute(&mut self, request: EngineCommandRequest) -> EngineCommandResponse {
         let id = request.id;
         if let Err(error) = request.validate() {
-            let mut response = EngineCommandResponse::error(id, "Invalid command", error);
+            let mut response = EngineCommandResponse::error_structured(
+                id,
+                "Invalid command",
+                "invalid_request",
+                error,
+                None,
+                "Send one valid command object with a non-empty name and matching protocol version.",
+            );
             response.revision = self.ledger.revision();
             return response;
         }
@@ -79,9 +86,15 @@ impl<E: ParsedCommandExecutor> CommandEndpoint for CommandGateway<E> {
             || name.starts_with("assembly.")
             || matches!(
                 name.as_str(),
-                "lighting.set" | "lighting.reset" | "lighting.bake"
-                    | "particles.generate" | "particles.update" | "particles.attach"
-                    | "billboard.create" | "billboard.update" | "billboard.attach"
+                "lighting.set"
+                    | "lighting.reset"
+                    | "lighting.bake"
+                    | "particles.generate"
+                    | "particles.update"
+                    | "particles.attach"
+                    | "billboard.create"
+                    | "billboard.update"
+                    | "billboard.attach"
                     | "billboard.detach"
                     | "material.create"
                     | "material.assign"
@@ -92,7 +105,8 @@ impl<E: ParsedCommandExecutor> CommandEndpoint for CommandGateway<E> {
                     | "game.material.create_block"
                     | "game.material_block"
             )
-            || name.starts_with("terrain."))
+            || name.starts_with("terrain.")
+            || requires_electronics_confirmation(&name))
             && !request.dry_run
             && !request.confirm
             && !matches!(
@@ -100,10 +114,13 @@ impl<E: ParsedCommandExecutor> CommandEndpoint for CommandGateway<E> {
                 CommandSource::RafUi | CommandSource::Console
             )
         {
-            let mut response = EngineCommandResponse::error(
+            let mut response = EngineCommandResponse::error_structured(
                 id,
                 "Confirmation required",
+                "confirmation_required",
                 "World authoring requires confirm=true; use dry_run for preview.",
+                Some("confirm"),
+                "Pass confirm=true to apply the change or dry_run=true for a non-mutating preview.",
             );
             response.revision = self.ledger.revision();
             return response;
@@ -111,24 +128,44 @@ impl<E: ParsedCommandExecutor> CommandEndpoint for CommandGateway<E> {
         if matches!(name.as_str(), "particles.update" | "billboard.update")
             && !request.dry_run
             && request.expected_revision.is_none()
-            && !matches!(request.source, CommandSource::RafUi | CommandSource::Console)
+            && !matches!(
+                request.source,
+                CommandSource::RafUi | CommandSource::Console
+            )
         {
-            let mut response = EngineCommandResponse::error(
+            let mut response = EngineCommandResponse::error_structured(
                 id,
                 "Revision required",
+                "revision_required",
                 format!("Set expected_revision before replacing a {name} asset."),
+                Some("expected_revision"),
+                "Read the current revision, then retry with expected_revision to prevent overwriting concurrent edits.",
             );
             response.revision = self.ledger.revision();
             return response;
         }
         if let Err(error) = self.ledger.check_expected(request.expected_revision) {
-            let mut response = EngineCommandResponse::error(id, "Revision conflict", error);
+            let mut response = EngineCommandResponse::error_structured(
+                id,
+                "Revision conflict",
+                "revision_conflict",
+                error,
+                Some("expected_revision"),
+                "Inspect the current revision and changes since your base before retrying.",
+            );
             response.revision = self.ledger.revision();
             return response;
         }
         if let Err(error) = validate_execution_budget(&request, self.executor.scene_entity_count())
         {
-            let mut response = EngineCommandResponse::error(id, "Execution budget exceeded", error);
+            let mut response = EngineCommandResponse::error_structured(
+                id,
+                "Execution budget exceeded",
+                "budget_exceeded",
+                error,
+                Some("budget"),
+                "Use a smaller batch or raise the explicit execution budget.",
+            );
             response.revision = self.ledger.revision();
             return response;
         }
@@ -161,10 +198,13 @@ impl<E: ParsedCommandExecutor> CommandEndpoint for CommandGateway<E> {
                 .map(|(key, value)| (key, json_arg(value)))
                 .collect(),
             _ => {
-                let mut response = EngineCommandResponse::error(
+                let mut response = EngineCommandResponse::error_structured(
                     id,
                     "Command request",
+                    "invalid_params",
                     "params must be a JSON object.",
+                    Some("params"),
+                    "Send named fields as a JSON object; nested arrays and objects are passed through unchanged.",
                 );
                 response.revision = self.ledger.revision();
                 return response;
@@ -177,6 +217,14 @@ impl<E: ParsedCommandExecutor> CommandEndpoint for CommandGateway<E> {
             positional: Vec::new(),
             structured_args: Some(structured_args),
         };
+        if request.confirm {
+            command
+                .args
+                .insert("confirm".to_string(), "true".to_string());
+            if let Some(Value::Object(params)) = command.structured_args.as_mut() {
+                params.insert("confirm".to_string(), Value::Bool(true));
+            }
+        }
         if request.dry_run {
             command.args.insert("dry_run".into(), "true".into());
             let started = Instant::now();
@@ -236,6 +284,24 @@ impl<E: ParsedCommandExecutor> CommandEndpoint for CommandGateway<E> {
     }
 }
 
+fn requires_electronics_confirmation(name: &str) -> bool {
+    matches!(
+        name,
+        "electronics.add_part"
+            | "electronics.wire"
+            | "electronics.set_value"
+            | "electronics.rotate"
+            | "electronics.delete"
+            | "electronics.generate_circuit"
+            | "electronics.autolayout"
+            | "pcb.sync"
+            | "pcb.route_airwire"
+            | "pcb.set_board"
+            | "pcb.move"
+            | "pcb.rotate"
+    )
+}
+
 fn validate_execution_budget(
     request: &EngineCommandRequest,
     current_scene_entities: Option<usize>,
@@ -265,6 +331,7 @@ fn validate_execution_budget(
             | "terrain.create"
             | "terrain.root.create"
             | "terrain.root.remove"
+            | "terrain.pages.clear"
             | "terrain.root.migrate"
             | "terrain.root.update"
             | "terrain.region.create"
@@ -309,11 +376,26 @@ fn validate_execution_budget(
                         .and_then(Value::as_array)
                         .map_or(0, Vec::len),
                 ),
-            "game.add" | "scene.add" | "game.create" | "scene.create" | "game.create_group"
-            | "scene.create_group" | "game.update" | "scene.update" | "game.reparent"
-            | "game.camera" | "scene.reparent" | "game.delete" | "scene.delete"
-            | "game.arrange_grid" | "scene.arrange" | "game.snap" | "scene.snap"
-            | "material.create_block" | "block.create" | "game.material.create_block"
+            "game.add"
+            | "scene.add"
+            | "game.create"
+            | "scene.create"
+            | "game.create_group"
+            | "scene.create_group"
+            | "game.update"
+            | "scene.update"
+            | "game.reparent"
+            | "game.camera"
+            | "scene.reparent"
+            | "game.delete"
+            | "scene.delete"
+            | "game.arrange_grid"
+            | "scene.arrange"
+            | "game.snap"
+            | "scene.snap"
+            | "material.create_block"
+            | "block.create"
+            | "game.material.create_block"
             | "game.material_block" => 1,
             "game.duplicate"
             | "scene.duplicate"
@@ -351,7 +433,10 @@ fn requested_scene_entities(name: &str, params: &Value) -> usize {
         "billboard.attach" => usize::from(params.get("target").is_none_or(Value::is_null)),
         "sprite.create" => 1,
         "game.material" => usize::from(matches!(
-            params.get("action").or_else(|| params.get("op")).and_then(Value::as_str),
+            params
+                .get("action")
+                .or_else(|| params.get("op"))
+                .and_then(Value::as_str),
             Some("sprite" | "create_sprite" | "billboard")
         )),
         "prefab.instantiate" => raf_core::scene::prefab::MAX_PREFAB_NODES,
@@ -359,9 +444,16 @@ fn requested_scene_entities(name: &str, params: &Value) -> usize {
         "game.camera" => {
             usize::from(params.get("action").and_then(Value::as_str) == Some("create"))
         }
-        "game.add" | "scene.add" | "game.create" | "scene.create" | "game.create_group"
-        | "scene.create_group" | "material.create_block" | "block.create"
-        | "game.material.create_block" | "game.material_block" => 1,
+        "game.add"
+        | "scene.add"
+        | "game.create"
+        | "scene.create"
+        | "game.create_group"
+        | "scene.create_group"
+        | "material.create_block"
+        | "block.create"
+        | "game.material.create_block"
+        | "game.material_block" => 1,
         "terrain.root.create" => 2,
         "terrain.region.create" | "terrain.region.duplicate" | "terrain.region.split" => 1,
         "terrain.region.merge"
@@ -369,6 +461,7 @@ fn requested_scene_entities(name: &str, params: &Value) -> usize {
         | "terrain.region.move"
         | "terrain.region.remove"
         | "terrain.root.remove"
+        | "terrain.pages.clear"
         | "terrain.root.update"
         | "terrain.region.update" => 0,
         "game.duplicate"
@@ -667,13 +760,21 @@ mod tests {
     fn particle_overwrite_requires_revision_and_attachment_counts_only_new_entities() {
         let mut gateway = CommandGateway::new(SceneCountingRecording { executed: false });
         let mut request = EngineCommandRequest::new(
-            "particles.update", serde_json::json!({}), CommandSource::Agent,
+            "particles.update",
+            serde_json::json!({}),
+            CommandSource::Agent,
         );
         request.confirm = true;
         assert_eq!(gateway.execute(request).title, "Revision required");
         assert!(!gateway.executor.executed);
-        assert_eq!(requested_scene_entities("particles.attach", &serde_json::json!({})), 1);
-        assert_eq!(requested_scene_entities("particles.attach", &serde_json::json!({"target":"Torch"})), 0);
+        assert_eq!(
+            requested_scene_entities("particles.attach", &serde_json::json!({})),
+            1
+        );
+        assert_eq!(
+            requested_scene_entities("particles.attach", &serde_json::json!({"target":"Torch"})),
+            0
+        );
     }
 
     #[test]
@@ -730,5 +831,105 @@ mod tests {
         assert!(!second.ok);
         assert_eq!(second.title, "validation");
         assert_eq!(gateway.ledger.records().len(), 0);
+    }
+
+    struct CountingRecording {
+        calls: usize,
+    }
+
+    impl ParsedCommandExecutor for CountingRecording {
+        fn execute_parsed(&mut self, _command: &ParsedCommand) -> CommandOutput {
+            self.calls += 1;
+            CommandOutput::changed("changed", Vec::new(), serde_json::json!({"ok": true}))
+        }
+    }
+
+    #[test]
+    fn world_authoring_gate_requires_confirm_and_reports_structured_error() {
+        let mut gateway = CommandGateway::new(CountingRecording { calls: 0 });
+        let request = EngineCommandRequest::new(
+            "terrain.root.create",
+            serde_json::json!({"path": "terrain/hills.rterrain"}),
+            CommandSource::Agent,
+        );
+        let response = gateway.execute(request);
+        assert!(!response.ok);
+        assert_eq!(response.title, "Confirmation required");
+        assert_eq!(response.data["ok"], false);
+        assert_eq!(response.data["error"]["code"], "confirmation_required");
+        assert_eq!(response.data["error"]["path"], "confirm");
+        assert!(response.data["error"]["suggestion"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty()));
+        assert_eq!(gateway.executor.calls, 0);
+        assert_eq!(gateway.revision(), 0);
+    }
+
+    #[test]
+    fn revision_gate_rejects_stale_expected_revision_and_keeps_current_revision() {
+        let mut gateway = CommandGateway::new(CountingRecording { calls: 0 });
+        let mut first = EngineCommandRequest::new(
+            "terrain.root.create",
+            serde_json::json!({}),
+            CommandSource::Agent,
+        );
+        first.confirm = true;
+        let applied = gateway.execute(first);
+        assert!(applied.ok, "{applied:?}");
+        assert_eq!(applied.revision, 1);
+        assert_eq!(gateway.executor.calls, 1);
+
+        let mut stale = EngineCommandRequest::new(
+            "terrain.root.create",
+            serde_json::json!({}),
+            CommandSource::Agent,
+        );
+        stale.confirm = true;
+        stale.expected_revision = Some(0);
+        let rejected = gateway.execute(stale);
+        assert!(!rejected.ok);
+        assert_eq!(rejected.title, "Revision conflict");
+        assert_eq!(rejected.data["error"]["code"], "revision_conflict");
+        assert_eq!(rejected.data["error"]["path"], "expected_revision");
+        assert_eq!(rejected.revision, 1);
+        assert_eq!(gateway.executor.calls, 1);
+        assert_eq!(gateway.ledger.records().len(), 1);
+    }
+
+    #[test]
+    fn preview_stays_read_only_and_idempotent_replay_preserves_revision() {
+        let mut gateway = CommandGateway::new(PreviewRecording { executed: false });
+        let mut preview = EngineCommandRequest::new(
+            "game.update",
+            serde_json::json!({"target": "Shelf"}),
+            CommandSource::Agent,
+        );
+        preview.dry_run = true;
+        let preview_response = gateway.execute(preview);
+        assert!(preview_response.ok);
+        assert!(!preview_response.changed);
+        assert_eq!(preview_response.revision, 0);
+        assert_eq!(preview_response.data["preview"], true);
+        assert_eq!(preview_response.data["would_change"], true);
+        assert!(!gateway.executor.executed);
+        assert!(gateway.ledger.records().is_empty());
+
+        let mut live = EngineCommandRequest::new(
+            "game.update",
+            serde_json::json!({"target": "Shelf"}),
+            CommandSource::Mcp,
+        );
+        live.idempotency_key = Some("shelf-1".into());
+        let first = gateway.execute(live.clone());
+        assert!(first.ok);
+        assert_eq!(first.revision, 1);
+        assert!(gateway.executor.executed);
+
+        let replay = gateway.execute(live);
+        assert!(replay.ok);
+        assert_eq!(replay.data["replayed"], true);
+        assert_eq!(replay.revision, 1);
+        assert_eq!(replay.transaction_id, first.transaction_id);
+        assert_eq!(gateway.ledger.records().len(), 1);
     }
 }

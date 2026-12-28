@@ -59,6 +59,137 @@ fn temporary_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// Result of reading a persisted RON document from disk.
+///
+/// `Missing` is an ordinary first run. `Corrupt` means the bytes exist but the
+/// document could not be parsed, so the original file is preserved and a
+/// timestamped backup is written next to it before anything else runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DocumentLoad<T> {
+    Missing,
+    Loaded(T),
+    Corrupt {
+        /// Suffix copy written next to the original before anything else ran.
+        backup: Option<PathBuf>,
+        /// Human-readable cause for diagnostics and logs.
+        detail: String,
+    },
+}
+
+/// Reads and parses a RON document, keeping an unreadable file untouched.
+pub fn load_ron_document<T, P>(path: &Path, parse: P) -> DocumentLoad<T>
+where
+    T: serde::de::DeserializeOwned,
+    P: Fn(&str) -> Result<T, String>,
+{
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return DocumentLoad::Missing;
+        }
+        Err(error) => {
+            return DocumentLoad::Corrupt {
+                backup: None,
+                detail: format!("read failed: {error}"),
+            };
+        }
+    };
+    match parse(&raw) {
+        Ok(value) => DocumentLoad::Loaded(value),
+        Err(detail) => DocumentLoad::Corrupt {
+            backup: backup_unreadable_document(path, &raw),
+            detail: format!("parse failed: {detail}"),
+        },
+    }
+}
+
+/// Copies an unreadable document next to itself so the original bytes survive
+/// whatever the caller does next.
+pub fn backup_unreadable_document(path: &Path, raw: &str) -> Option<PathBuf> {
+    let stem = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("document");
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or_default();
+    let backup = path.with_file_name(format!("{stem}.corrupt-{stamp}.bak"));
+    fs::write(&backup, raw).ok().map(|()| backup)
+}
+
+/// Serializes `value` and replaces `path` in one step through [`write_atomic`].
+pub fn write_ron_document<T, S>(path: &Path, value: &T, serialize: S) -> Result<(), String>
+where
+    T: serde::Serialize,
+    S: Fn(&T) -> Result<String, String>,
+{
+    let serialized = serialize(value)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+    }
+    write_atomic(path, &serialized).map_err(|error| error.to_string())
+}
+
+/// Refuses to write over a document that exists but cannot be parsed.
+pub fn refuse_overwrite_of_unreadable_document<T, P>(path: &Path, parse: P) -> Result<(), String>
+where
+    T: serde::de::DeserializeOwned,
+    P: Fn(&str) -> Result<T, String>,
+{
+    if !path.exists() {
+        return Ok(());
+    }
+    let raw = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    if parse(&raw).is_ok() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} exists but could not be read as a document; it was left untouched",
+        path.display()
+    ))
+}
+
+pub fn load_schematic_document(path: &Path) -> DocumentLoad<crate::schematic::Schematic> {
+    load_ron_document(path, |raw| {
+        ron::from_str::<crate::schematic::Schematic>(raw).map_err(|error| error.to_string())
+    })
+}
+
+pub fn save_schematic_document(
+    path: &Path,
+    schematic: &crate::schematic::Schematic,
+) -> Result<(), String> {
+    refuse_overwrite_of_unreadable_document::<crate::schematic::Schematic, _>(path, |raw| {
+        ron::from_str::<crate::schematic::Schematic>(raw).map_err(|error| error.to_string())
+    })?;
+    write_ron_document(path, schematic, |value| {
+        ron::ser::to_string_pretty(value, ron::ser::PrettyConfig::default())
+            .map_err(|error| error.to_string())
+    })
+}
+
+pub fn load_pcb_document(path: &Path) -> DocumentLoad<crate::pcb::layout::PcbLayout> {
+    load_ron_document(path, |raw| {
+        ron::from_str::<crate::pcb::layout::PcbLayout>(raw).map_err(|error| error.to_string())
+    })
+}
+
+pub fn save_pcb_document(
+    path: &Path,
+    layout: &crate::pcb::layout::PcbLayout,
+) -> Result<(), String> {
+    refuse_overwrite_of_unreadable_document::<crate::pcb::layout::PcbLayout, _>(path, |raw| {
+        ron::from_str::<crate::pcb::layout::PcbLayout>(raw).map_err(|error| error.to_string())
+    })?;
+    write_ron_document(path, layout, |value| {
+        ron::ser::to_string_pretty(value, ron::ser::PrettyConfig::default())
+            .map_err(|error| error.to_string())
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;

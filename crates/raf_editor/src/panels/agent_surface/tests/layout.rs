@@ -19,7 +19,10 @@ use raf_render::api_graphic_basic::ui_surface::{StudioUiPalette, UiSurfaceSessio
 #[test]
 fn dock_shows_the_review_chip_only_when_there_is_room_for_it() {
     let panel = AgentPanel::default();
-    let settings = EngineSettings::default();
+    let settings = EngineSettings {
+        agent_mode: AgentMode::Plan,
+        ..EngineSettings::default()
+    };
 
     let wide = dock_frame(&panel, &settings, 900.0, 520.0);
     assert!(wide
@@ -127,7 +130,10 @@ fn dock_replaces_the_composer_with_the_approval_composer_when_requested() {
             "scene.create_node",
             serde_json::json!({ "name": "Cube" }),
         ));
-    let settings = EngineSettings::default();
+    let settings = EngineSettings {
+        agent_mode: AgentMode::Plan,
+        ..EngineSettings::default()
+    };
 
     let frame = dock_frame(&panel, &settings, 720.0, 520.0);
     let composer = frame

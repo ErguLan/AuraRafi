@@ -9,8 +9,8 @@ use uuid::Uuid;
 use super::parser::{parse_kicad_footprint, FootprintImportError};
 use super::types::{FootprintAsset, FootprintProvenance};
 use super::{
-    MAX_ASSET_ID_BYTES, MAX_FOOTPRINT_SOURCE_BYTES, MAX_LIBRARY_ASSETS,
-    MAX_LIBRARY_TOTAL_BYTES, MAX_STORED_ASSET_BYTES,
+    MAX_ASSET_ID_BYTES, MAX_FOOTPRINT_SOURCE_BYTES, MAX_LIBRARY_ASSETS, MAX_LIBRARY_TOTAL_BYTES,
+    MAX_STORED_ASSET_BYTES,
 };
 
 /// Errors while reading or writing the local footprint collection.

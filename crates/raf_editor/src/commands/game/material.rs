@@ -176,6 +176,8 @@ pub(crate) fn resolved_material_json(
             "albedo": resolved.albedo,
             "metallic": resolved.metallic,
             "roughness": resolved.roughness,
+            "reflectance": resolved.reflectance,
+            "emissive_strength": resolved.emissive_strength,
             "alpha_mode": resolved.alpha_mode.gltf_label(),
             "alpha_cutoff": resolved.alpha_cutoff,
             "emissive": resolved.emissive,

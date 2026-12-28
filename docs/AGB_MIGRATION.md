@@ -107,7 +107,7 @@ Mantener IDs, coordenadas, ancho físico y orden del frame. Comprobar que un mis
 
 Vulkan es el ejecutor principal de ventana en Linux y Windows. DX12 cubre ventana y captura en Windows; `Auto` prefiere Vulkan para presentar y DX12 para capturar. Metal cubre Apple y WebGPU el navegador. El contrato separa capacidades y presentación para poder incorporar otros targets. Las consolas quedan fuera de la cobertura verificada.
 
-[Pruebas y hardware del banco](AGB_NATIVE_PROBE.md) · [Host web actual](../crates/raf_web/src/app.rs) · [Player headless](../crates/raf_player/src/headless.rs) · [Streaming](CLOUD_STREAMING.md)
+[Pruebas y hardware del banco](#evidencia-del-probe-nativo-2026-11-20) · [Host web actual](../crates/raf_web/src/app.rs) · [Player headless](../crates/raf_player/src/headless.rs) · [Streaming](CLOUD_STREAMING.md)
 
 ### Capacidades del corte
 
@@ -150,7 +150,7 @@ En la revisión anterior a esta ampliación, el banco se verificó en Windows co
 ## P2. Verificación y corte de plataforma
 
 - **Cobertura y calidad.** Validar las filas de la matriz con resolución, perfil, exposición, DPI y formato de color equivalentes. Capturar diferencias y verificar interacción y escalado en ventana o canvas. Antialiasing, normales, LOD, sombras y perfiles altos tienen presupuestos y pruebas propios. Priorizar contornos legibles y tipografía nítida en el perfil ligero.
-- **Rendimiento primero.** Comparar producto contra producto en builds release y procesos separados con la misma máquina, driver, proyecto, cámara, input, FPS objetivo y calidad. Medir tiempo al primer frame, p95/p99, RAM, memoria gráfica compartida/dedicada donde se exponga, uploads, draws, submits, reposo y presión de memoria. Repetir para conocer la variación. La candidata debe igualar o mejorar consumo y tiempos a calidad equivalente dentro del ruido medido. Probar primero en equipo modesto y repetir en dedicada donde aplique. Comprobar reposo sin envíos ni uploads recurrentes y una sesión sostenida de al menos diez minutos. [Métricas del programa gráfico](GRAPHICS_PROGRAM.md#4-quality-target)
+- **Rendimiento primero.** Comparar producto contra producto en builds release y procesos separados con la misma máquina, driver, proyecto, cámara, input, FPS objetivo y calidad. Medir tiempo al primer frame, p95/p99, RAM, memoria gráfica compartida/dedicada donde se exponga, uploads, draws, submits, reposo y presión de memoria. Repetir para conocer la variación. La candidata debe igualar o mejorar consumo y tiempos a calidad equivalente dentro del ruido medido. Probar primero en equipo modesto y repetir en dedicada donde aplique. Comprobar reposo sin envíos ni uploads recurrentes y una sesión sostenida de al menos diez minutos. [Métricas y presupuestos gráficos](ARCHITECTURE_MAP.md#3-render-and-graphics-contract)
 - **Evidencia por etapa.** `cargo check` valida compilación. Recorder valida protocolo y errores. Captura offscreen valida imagen. Ventana o canvas en hardware valida presentación. El A/B del probe solo mide su carga aislada. La promoción depende de las pruebas de producto por plataforma.
 - **Corte completado.** El contrato, la matriz y el arranque nativo están conectados. El editor abre `NativeUiWindowHost` con `NativeRequest::Auto`, compone escena/CAD/RafUI en un `ProductFrameBuilder` y dibuja con `ProductDevice<NativeBackend>`. El player usa el mismo host para ventana, headless y streaming. El host web usa `ProductDevice<WebGpu>`. `cargo tree -e normal -p aura_rafi_editor` no muestra WGPU.
 
@@ -247,4 +247,50 @@ fn main() -> raf_agb::Result<()> {
 }
 ```
 
-Las pruebas enfocadas, cuando se programe, son `cargo test -p raf_agb --lib`, `cargo test -p raf_render --lib` y `cargo check -p raf_web --target wasm32-unknown-unknown`, según el crate afectado. La referencia registrada de `raf_render` reproduce en `621319bf07` el fallo `crowded_flow_compresses_without_sibling_overlap`. Registrar resultados nuevos por separado. [Evidencia previa](AGB_NATIVE_PROBE.md#verification-on-2026-11-20)
+Las pruebas enfocadas, cuando se programe, son `cargo test -p raf_agb --lib`, `cargo test -p raf_render --lib` y `cargo check -p raf_web --target wasm32-unknown-unknown`, según el crate afectado. La referencia registrada de `raf_render` reproduce en `621319bf07` el fallo `crowded_flow_compresses_without_sibling_overlap`. Registrar resultados nuevos por separado. [Evidencia previa](#evidencia-del-probe-nativo-2026-11-20)
+
+## Evidencia del probe nativo (2026-11-20)
+
+El probe independiente abre su propio dispositivo y presenta sin depender del
+editor ni del player. `raf_agb` posee handles, presupuestos, grafo, scheduler y
+registros compartidos; `raf_render` reexporta los módulos en sus rutas públicas.
+El probe sube geometría, instancias y texturas inmutables una vez, envía escena
+y overlays juntos en orden de pintor, y actualiza el uniform de cámara solo
+cuando cambia. El backend seleccionado posee sus asignaciones y sincronización
+nativas. La presentación de escritorio/navegador es dirigida por eventos; las
+capturas y el benchmark esperan finalización explícita.
+
+| Ruta | Salida del probe |
+| :--- | :--- |
+| Vulkan | Captura RGBA offscreen y ventana nativa con resize, minimize/restore y reconstrucción de dispositivo. |
+| Direct3D 12 | Captura RGBA offscreen con dispositivo y cola nativos. |
+| Metal | Captura RGBA offscreen en targets Apple. |
+| WebGPU | Presentación en canvas desde WASM con dispositivo y cola del navegador. |
+| Recorder | Validación CPU de admisión de recursos, generaciones y orden de pases. |
+
+Verificación registrada:
+
+- Windows sobre Intel UHD Graphics, driver 31.0.101.4502: la ventana Vulkan
+  presentó antes y después de resize, minimize/restore y reconstrucción del
+  dispositivo. Una build nativa con `desktop,dx12` no tuvo paquetes WGPU en su
+  árbol normal. Los mismos datos retenidos se renderizaron con Vulkan, Direct3D
+  12 y Chrome WebGPU; las capturas Vulkan cubren 100, 125, 150 y 200 % de
+  densidad de raster. La captura estática Direct3D 12 coincidió byte a byte con
+  la referencia PNG correspondiente.
+- Checks cruzados de compilación pasaron en Vulkan de Linux/Android y Metal de
+  macOS/iOS. La evidencia de ejecución en esta pasada cubre Windows y Chrome en
+  Windows. El A/B usa la misma geometría, shader, tamaño de frame y adaptador
+  dentro de cada par de APIs; mide el probe independiente, no el editor/player
+  activos.
+- Carga estática retenida a 1280×720 (medianas de tres trials Vulkan o cinco
+  Direct3D 12; 480 frames tras warmup): Vulkan ~52.39 MiB working set, ~23.73 MiB
+  shared graphics memory, p95 de finalización ~0.58 ms; Direct3D 12 ~45.20 MiB,
+  ~15.06 MiB y ~0.91 ms. Las filas históricas de WGPU fueron evidencia previa a
+  0.11.5 y ya no forman parte del workspace.
+- Un soak Vulkan de 600 s entregó 17,855 frames a objetivo de 30 FPS; la memoria
+  gráfica compartida quedó en ~23.74 MiB en 61 muestras y el working set del
+  proceso entre ~67.14 y ~67.56 MiB.
+- Suite de `raf_agb`: 33/33 tests. Suite existente del renderer: 344/345; el
+  fallo `crowded_flow_compresses_without_sibling_overlap` se reprodujo en el
+  snapshot de fuente `621319bf07` (corregido posteriormente en la ruta actual).
+

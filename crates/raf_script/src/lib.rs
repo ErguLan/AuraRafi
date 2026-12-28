@@ -12,7 +12,7 @@
 //! All tiers call the same `ScriptContext` functions. No tier touches
 //! `SceneGraph`, `InputState`, or audio internals directly.
 //!
-//! See `docs/SCRIPTING_SYSTEM.md` for the full architecture.
+//! See `docs/SCRIPTING_INTERNALS.md` for the full architecture.
 
 pub mod backends;
 pub mod api_catalog;

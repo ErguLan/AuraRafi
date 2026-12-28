@@ -17,6 +17,18 @@ Starting Play remains a separate command.
 
 Quick start can also apply an environment without spawning any objects. See [graphics profiles and costs](GRAPHICS_QUALITY.md).
 
+## World size
+
+Main offers a **World** choice row with `512 m` (default), `1024 m`,
+`2048 m` and **Endless**. The default leaves the seeded 512 m terrain
+untouched. Applying a different choice stages the scene, runs
+`terrain.world.resize` on the virgin project terrain (`size_m` for 1024/2048,
+`extent=endless` for Endless), and commits scene and terrain together; it works
+even when no character, prop or NPC toggle is enabled. If the terrain is no
+longer virgin the resize is rejected, Quick start shows its failure state and
+the scene is left unchanged. Locale keys: `starter.world_size` and
+`starter.world0`..`starter.world3`. See [TERRAIN.md](TERRAIN.md).
+
 ## Resources
 
 The engine embeds the source recipes under `assets/foundations`.
@@ -104,6 +116,30 @@ root camera. Runtime motion is applied to the Play copy at fixed ticks.
   Project wind uses body area and mass. Set knockdown to react to large impulses.
   Target grip_x, grip_y and grip_z offset the contact along the collider face. Eyes support neutral, happy, angry,
   tired, surprised, curious, pain and fear.
+
+## Slopes and falls
+
+A character uses its capsule's maximum slope, support distance and step height.
+On steep faces the controller removes uphill pressure while gravity and lateral
+input remain active. The animated feet sample the resident terrain and solids.
+The gait shortens on slopes. Tall walls are obstacles and cannot be scaled.
+
+Edit these actor variables in Inspector. Existing starter actors use the same
+defaults when a variable is absent. The starter menu stays compact.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `fall_mode` | `physical` | `physical` enables bracing and the particle ragdoll. `balance` only braces. `off` keeps the original jump pose. |
+| `fall_height` | 2.4 m | Vertical drop below takeoff or last stable support. |
+| `fall_impact` | 6.2 m/s | Minimum peak downward speed in addition to the drop threshold. |
+| `get_up_seconds` | 1.35 s | Time on stable ground before full control returns. |
+
+A jump returning to its starting height stays controlled. A jump over a cliff
+can still cause a fall. The starter rig uses eleven particles and five constraint
+iterations during a hard fall. Ground contact uses terrain samples and swept
+probes against solids. The capsule remains the authoritative gameplay collider.
+The limbs do not push rigid bodies independently. Void respawn clears the solver.
+The starter motion model assumes positive Y up.
 
 ## Stretch links
 

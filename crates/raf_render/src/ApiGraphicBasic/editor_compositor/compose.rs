@@ -130,6 +130,7 @@ impl NativeEditorCompositor {
         self.metrics
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn compose<B, F>(
         &mut self,
         device: &mut ProductDevice<B>,
@@ -427,7 +428,7 @@ impl NativeEditorCompositor {
             self.overlay_handle = None;
             return Ok(None);
         };
-        if !frame.commands.has_transient_overlays() {
+        if frame.commands.preserve_paint_order || !frame.commands.has_transient_overlays() {
             self.overlay_handle = None;
             self.overlay_state = None;
             return Ok(None);
@@ -537,9 +538,16 @@ impl NativeEditorCompositor {
         for layer in ui_layers.iter_mut() {
             layer.host.refresh_paint_revision();
         }
-        self.scene_builder.set_split_transient_overlays(true);
+        // A CAD board starts with screen triangles, followed by grid lines,
+        // bodies, traces and pads. Extracting all triangles and lines into a
+        // later packet paints the board over its copper and drill holes.
+        let split_overlays = !canvas_layer.as_ref().is_some_and(|layer| {
+            matches!(layer.output.as_ref(), SceneFrameOutput::Scene(frame)
+                if frame.commands.preserve_paint_order)
+        });
+        self.scene_builder.set_split_transient_overlays(split_overlays);
         self.scene_builder.set_split_ordered_draws(patchable);
-        let scene_fingerprint = SceneFingerprint::new(&canvas_layer, patchable, true);
+        let scene_fingerprint = SceneFingerprint::new(&canvas_layer, patchable, split_overlays);
         let ui_fingerprint = UiFingerprint::new(&ui_layers[..], target_size);
         let mut scene_changed = canvas_layer.is_some()
             && (self.scene_fingerprint != Some(scene_fingerprint) || self.scene_handle.is_none());
@@ -1510,6 +1518,35 @@ mod tests {
         assert_eq!(first[2..], moved[2..]);
         assert_eq!(moved, idle);
         assert_eq!(state.uploads, 5);
+    }
+
+    #[test]
+    fn electronics_board_material_stays_in_the_cad_packet_on_layered_devices() {
+        use crate::api_graphic_basic::cad_surface::{build_cad_surface_frame, CadSurfaceOptions};
+        use raf_electronics::{pcb::PcbLayout, CadScene};
+
+        let (mut device, _) = open_probe(true);
+        let mut ui = ui_host();
+        let mut compositor = NativeEditorCompositor::empty([9, 9, 10, 255]);
+        let size = [320, 200];
+        let canvas = |edge: f32| {
+            let mut pcb = PcbLayout::new("PCB");
+            pcb.board_outline.points = [(1., 1.), (edge, 1.), (edge, 90.), (1., 90.), (1., 1.)]
+                .map(|(x, y)| glam::Vec2::new(x, y)).to_vec();
+            let frame = build_cad_surface_frame(
+                &CadScene::from_pcb(&pcb), size[0], size[1],
+                CadSurfaceOptions { show_grid: false, ..Default::default() },
+            );
+            Some(Arc::new(SceneFrameOutput::Scene(Arc::new(frame.frame))))
+        };
+        // Exercise a switch from an existing split overlay and a contour edit
+        // with unchanged topology. Both must invalidate the correct packet.
+        compose(&mut compositor, &mut device, Some(retained_line_canvas(size, Vec3::X)), &mut ui, size);
+        for (edge, rebuilds) in [(150., 1), (180., 1), (180., 0)] {
+            let frame = compose(&mut compositor, &mut device, canvas(edge), &mut ui, size);
+            assert_eq!(frame.metrics.layer_count, 2);
+            assert_eq!(frame.metrics.scene_packet_rebuilds, rebuilds);
+        }
     }
 
     #[test]

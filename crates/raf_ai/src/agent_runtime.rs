@@ -6,10 +6,30 @@
 
 mod request_history;
 mod media;
+mod evidence_gate;
+mod diagnostics;
+mod text_tool_calls;
+mod tool_result;
+mod state;
+use self::evidence_gate::{
+    effective_tool_target, visual_evidence_from_result, TurnEvidence, EVIDENCE_GATE_DEMAND,
+    MAX_EVIDENCE_GATE_PROMPTS,
+};
+#[cfg(test)]
+use self::evidence_gate::tool_reports_runtime_evidence;
+pub use self::state::{
+    AgentActivitySnapshot, AgentEvent, AgentStatus, HarnessOptions, HistoryCompaction,
+    PendingQuestion, PendingToolCall, QuestionOption,
+};
+pub use self::tool_result::AgentToolResult;
+use self::diagnostics::RunDiagnostics;
 use self::media::prepare_media;
+use self::text_tool_calls::detect_text_tool_call;
+use self::tool_result::truncate_tool_result;
 mod visual_completion;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -21,7 +41,6 @@ use crate::openai_client::{
 };
 use chrono::Utc;
 use raf_core::{AgentTaskEvent, AgentTaskId, AgentTaskManager, AgentTaskSnapshot, AgentTaskStatus};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -41,134 +60,6 @@ pub enum ToolExecutionMode {
     Preview,
     /// Mutations are applied to the active project.
     Apply,
-}
-
-/// Provider-neutral result returned by every native Agent tool.
-///
-/// The compact JSON representation is sent back to the model and persisted in
-/// chat history. Renderer/debug details stay in `details` and are intentionally
-/// omitted when they would only duplicate `data`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AgentToolResult {
-    pub ok: bool,
-    pub summary: String,
-    #[serde(default, skip_serializing_if = "Value::is_null")]
-    pub data: Value,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub references: Vec<String>,
-    #[serde(default)]
-    pub changed: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub revision: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub diff: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verification: Option<Value>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub warnings: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub details: Vec<String>,
-    #[serde(default)]
-    pub preview: bool,
-    /// True when some requested targets were resolved and others were not.
-    /// Partial evidence is still useful and must not be reported as a total
-    /// failure by the Agent, CLI or MCP.
-    #[serde(default)]
-    pub partial: bool,
-    /// Project-scoped visual or file artifacts produced by the tool. The UI and
-    /// MCP adapter can render these without re-parsing tool-specific data.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub artifacts: Vec<Value>,
-}
-
-impl AgentToolResult {
-    pub fn success(summary: impl Into<String>, data: Value) -> Self {
-        Self {
-            ok: true,
-            summary: summary.into(),
-            data,
-            references: Vec::new(),
-            changed: false,
-            revision: None,
-            diff: None,
-            verification: None,
-            warnings: Vec::new(),
-            details: Vec::new(),
-            preview: false,
-            partial: false,
-            artifacts: Vec::new(),
-        }
-    }
-
-    fn model_content(&self, max_chars: usize) -> String {
-        let mut compact = self.clone();
-        compact.data = compact_json_value(compact.data, 6, 64, 2_048);
-        if let Some(diff) = compact.diff.take() {
-            compact.diff = Some(compact_json_value(diff, 5, 48, 1_024));
-        }
-        compact.details.truncate(12);
-        compact.details = compact
-            .details
-            .into_iter()
-            .map(|line| truncate_chars(line, 320))
-            .collect();
-        let encoded = serde_json::to_string(&compact).unwrap_or_else(|error| {
-            format!(
-                "{{\"ok\":false,\"summary\":\"Agent tool result serialization failed: {error}\"}}"
-            )
-        });
-        if encoded.chars().count() <= max_chars {
-            return encoded;
-        }
-        let mut fallback = Self {
-            ok: compact.ok,
-            summary: truncate_chars(compact.summary, max_chars.saturating_sub(120)),
-            data: serde_json::json!({"truncated": true, "reason": "result_budget"}),
-            references: compact.references.into_iter().take(16).collect(),
-            changed: compact.changed,
-            revision: compact.revision,
-            diff: compact.diff.clone(),
-            verification: compact.verification,
-            warnings: compact
-                .warnings
-                .iter()
-                .take(8)
-                .map(|warning| truncate_chars(warning.clone(), 240))
-                .collect(),
-            details: compact
-                .details
-                .iter()
-                .take(6)
-                .map(|detail| truncate_chars(detail.clone(), 240))
-                .collect(),
-            preview: compact.preview,
-            partial: compact.partial,
-            artifacts: compact.artifacts.into_iter().take(8).collect(),
-        };
-        let mut encoded = serde_json::to_string(&fallback).unwrap_or_default();
-        // Keep the machine-readable diff and warnings as long as they fit. Only
-        // strip details, then diff, when the hard result budget requires it.
-        if encoded.chars().count() > max_chars {
-            fallback.details.clear();
-            fallback.warnings.truncate(4);
-            encoded = serde_json::to_string(&fallback).unwrap_or_default();
-        }
-        if encoded.chars().count() > max_chars {
-            fallback.diff = None;
-            encoded = serde_json::to_string(&fallback).unwrap_or_default();
-        }
-        if encoded.chars().count() > max_chars {
-            fallback.warnings.clear();
-            encoded = serde_json::to_string(&fallback).unwrap_or_default();
-        }
-        if encoded.chars().count() > max_chars {
-            fallback.summary = truncate_chars(fallback.summary, 120);
-            fallback.references.truncate(4);
-            fallback.artifacts.truncate(2);
-            encoded = serde_json::to_string(&fallback).unwrap_or_default();
-        }
-        encoded
-    }
 }
 
 /// Executor for tools invoked by the agent.
@@ -211,119 +102,30 @@ pub trait ToolExecutor {
     }
 }
 
-/// A tool call waiting for approval or execution.
-#[derive(Debug, Clone)]
-pub struct PendingToolCall {
-    pub id: String,
-    pub name: String,
-    pub arguments: Value,
-    /// Set when the provider did not return valid JSON for this call. The
-    /// request remains visible, but it is never sent to the editor executor.
-    pub argument_error: Option<String>,
-    pub approved: Option<bool>,
-    pub result: Option<String>,
-    pub expected_revision: Option<u64>,
-    pub review_preview: Option<AgentToolResult>,
-}
-
-impl PendingToolCall {
-    pub fn new(id: impl Into<String>, name: impl Into<String>, arguments: Value) -> Self {
-        Self {
-            id: id.into(),
-            name: name.into(),
-            arguments,
-            argument_error: None,
-            approved: None,
-            result: None,
-            expected_revision: None,
-            review_preview: None,
-        }
-    }
-}
-
-/// One selectable answer offered by an `ask_user` call.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QuestionOption {
-    pub label: String,
-    pub value: String,
-}
-
-/// A structured question the Agent is waiting on. It is a real tool call, so
-/// the provider conversation stays well-formed when the answer resumes it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingQuestion {
-    pub id: String,
-    pub question: String,
-    pub reason: Option<String>,
-    pub options: Vec<QuestionOption>,
-}
-
-/// Runtime status.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AgentStatus {
-    /// Agent finished or not started.
-    Done,
-    /// Waiting for user to approve/deny tool calls.
-    AwaitingApproval,
-    /// Waiting for a structured answer to an `ask_user` tool call.
-    AwaitingInput,
-    /// Waiting for the LLM API response.
-    Thinking,
-    /// Applying one approved tool call at a time on the editor thread.
-    ExecutingTools,
-    /// Hit an error.
-    Error,
-}
-
-/// Lightweight live activity projected by native UI, CLI, and MCP clients.
-/// Elapsed time is derived on demand and is not emitted as a task event every
-/// second, keeping the shared lifecycle stream bounded.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentActivitySnapshot {
-    pub status: AgentStatus,
-    pub elapsed_seconds: u64,
-    pub current_tool: Option<String>,
-    pub completed_tools: usize,
-    pub pending_tools: usize,
-    pub total_tools: usize,
-    pub turn: usize,
-}
-
-impl AgentStatus {
-    /// Whether the agent currently owns the input flow.
-    pub fn blocks_input(&self) -> bool {
-        matches!(
-            self,
-            Self::Thinking
-                | Self::ExecutingTools
-                | Self::AwaitingApproval
-                | Self::AwaitingInput
-        )
-    }
-
-    /// Whether the editor must keep presenting frames without user input.
-    /// Awaiting approval blocks submission but is event-driven, so it must not
-    /// keep the whole editor in a continuous repaint loop.
-    pub fn needs_continuous_frame(&self) -> bool {
-        matches!(self, Self::Thinking | Self::ExecutingTools)
-    }
-}
-
-/// Events emitted for UI observation.
-#[derive(Debug, Clone)]
-pub enum AgentEvent {
-    MessageAdded(ChatMessage),
-    ToolCallsRequested(Vec<PendingToolCall>),
-    ToolResult { id: String, result: String },
-    StatusChanged(AgentStatus, Option<String>),
-    TaskProgress(AgentTaskSnapshot),
-}
-
 /// Shared cell for passing background-thread results back to the runtime.
+struct CancelToken(Arc<AtomicBool>);
+
+impl CancelToken {
+    fn new() -> Self {
+        Self(Arc::new(AtomicBool::new(false)))
+    }
+
+    fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.0)
+    }
+}
+
+impl Drop for CancelToken {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 struct PendingResponse {
     image_delivery: Arc<Mutex<Vec<media::PreparedDelivery>>>,
     result: Arc<Mutex<Option<Result<OpenAiMessage, String>>>>,
     stream_rx: mpsc::Receiver<StreamDelta>,
+    _cancel: CancelToken,
     _handle: JoinHandle<()>,
     tools: Vec<OpenAiTool>,
     execution_mode: ToolExecutionMode,
@@ -349,7 +151,7 @@ pub struct AgentRuntime {
     pub status: AgentStatus,
     pub last_error: Option<String>,
     pub events: Vec<AgentEvent>,
-    max_turns: usize,
+    max_turns: Option<usize>,
     turn_count: usize,
     /// Optional per-run tool-call budget. `None` is the user-facing
     /// unlimited mode; the turn guard still protects the editor from a
@@ -357,7 +159,7 @@ pub struct AgentRuntime {
     max_tool_calls: Option<usize>,
     tool_calls_executed: usize,
     questions_asked: usize,
-    max_tool_result_chars: usize,
+    max_tool_result_chars: Option<usize>,
     tool_execution_interval: Duration,
     last_tool_execution: Option<Instant>,
     run_started_at: Option<Instant>,
@@ -392,12 +194,39 @@ pub struct AgentRuntime {
     evidence_gate_prompts: usize,
     visual_completion: visual_completion::VisualCompletion,
     language: raf_core::Language,
+    /// Non-fatal completion warnings accumulated for the current run.
+    run_warnings: Vec<String>,
+    /// Bounded, redacted provider diagnostics for the current and last run.
+    diagnostics: RunDiagnostics,
+    /// Corrective retries spent after the provider serialized a tool call as text.
+    text_tool_call_retries: usize,
+    /// Optional history compaction policy. None sends the complete history.
+    history_compaction: Option<HistoryCompaction>,
+    /// Optional strict completion gates. Disabled by default.
+    strict_evidence_gate: bool,
+    strict_visual_gate: bool,
+    strict_build_contract: bool,
+    /// Optional repeated-call breaker. Disabled by default.
+    repeated_call_guard: bool,
+    /// 0 means unlimited provider transient retries.
+    provider_retry_limit: usize,
+    /// 0 means unlimited corrective retries for text-serialized tool calls.
+    text_tool_call_retry_limit: usize,
+    request_timeout_seconds: u64,
+    /// Per-run repeated-call counters keyed by tool, arguments and revision.
+    tool_call_counts: HashMap<String, usize>,
+    /// True when runtime assertions (expect checks) passed for this revision.
+    turn_runtime_assertions: bool,
+    /// Last revision reported by the executor during the run.
+    last_known_revision: Option<u64>,
 }
 
 impl AgentRuntime {
     pub fn new(config: OpenAiConfig) -> Self {
+        let mut client = OpenAiClient::new(config);
+        client.set_request_timeout_seconds(1_800);
         Self {
-            client: OpenAiClient::new(config),
+            client,
             messages: Vec::new(),
             pending_calls: Vec::new(),
             pending_question: None,
@@ -405,12 +234,12 @@ impl AgentRuntime {
             status: AgentStatus::Done,
             last_error: None,
             events: Vec::new(),
-            max_turns: 128,
+            max_turns: None,
             turn_count: 0,
             max_tool_calls: None,
             tool_calls_executed: 0,
             questions_asked: 0,
-            max_tool_result_chars: 16 * 1024,
+            max_tool_result_chars: None,
             // Give the editor a presentation frame between consecutive
             // scene/asset mutations requested by the model.
             tool_execution_interval: Duration::from_millis(40),
@@ -436,6 +265,20 @@ impl AgentRuntime {
             evidence_gate_prompts: 0,
             visual_completion: visual_completion::VisualCompletion::default(),
             language: raf_core::Language::default(),
+            run_warnings: Vec::new(),
+            diagnostics: RunDiagnostics::default(),
+            text_tool_call_retries: 0,
+            history_compaction: None,
+            strict_evidence_gate: false,
+            strict_visual_gate: false,
+            strict_build_contract: false,
+            repeated_call_guard: false,
+            provider_retry_limit: 0,
+            text_tool_call_retry_limit: 0,
+            request_timeout_seconds: 1_800,
+            tool_call_counts: HashMap::new(),
+            turn_runtime_assertions: false,
+            last_known_revision: None,
         }
     }
 
@@ -462,6 +305,11 @@ impl AgentRuntime {
         self.request_context.clear();
         self.evidence_images.clear();
         self.streaming_message_index = None;
+        self.run_warnings.clear();
+        self.text_tool_call_retries = 0;
+        self.tool_call_counts.clear();
+        self.last_known_revision = None;
+        self.diagnostics = RunDiagnostics::default();
         self.reset_evidence_gate();
         self.cancel_active_task();
         if had_messages {
@@ -514,15 +362,17 @@ impl AgentRuntime {
             reasoning_content: None,
             reasoning: None,
             reasoning_details: Vec::new(),
+            finish_reason: None,
         };
         let tool = OpenAiMessage {
             role: "tool".to_string(),
-            content: Value::String(result.model_content(self.max_tool_result_chars)),
+            content: Value::String(result.render(self.max_tool_result_chars)),
             tool_calls: None,
             tool_call_id: Some(call_id),
             reasoning_content: None,
             reasoning: None,
             reasoning_details: Vec::new(),
+            finish_reason: None,
         };
         self.request_context = vec![assistant, tool];
     }
@@ -561,6 +411,12 @@ impl AgentRuntime {
         self.streaming_message_index = None;
         self.evidence_images.clear();
         self.reset_evidence_gate();
+        self.run_warnings.clear();
+        self.text_tool_call_retries = 0;
+        self.tool_call_counts.clear();
+        self.last_known_revision = None;
+        self.diagnostics
+            .begin(&self.client.config.base_url, &self.client.config.model);
         self.start_task();
         self.repair_orphaned_tool_call_history();
         let mut user = ChatMessage::user(&content);
@@ -570,18 +426,22 @@ impl AgentRuntime {
         self.sync_task();
     }
 
-    /// Sets limits for one editor request. `max_tool_calls = None` keeps the
-    /// tool-call budget unlimited for power users while `max_turns` remains a
-    /// high emergency guard against a provider loop.
-    pub fn set_run_limits(
-        &mut self,
-        max_turns: usize,
-        max_tool_calls: Option<usize>,
-        max_tool_result_chars: usize,
-    ) {
-        self.max_turns = max_turns.max(1);
-        self.max_tool_calls = max_tool_calls.map(|limit| limit.max(1));
-        self.max_tool_result_chars = max_tool_result_chars.max(256);
+    /// Applies the opt-in harness configuration. Every field defaults to
+    /// unlimited/no-gate in [`HarnessOptions::default`].
+    pub fn configure_harness(&mut self, options: &HarnessOptions) {
+        self.max_turns = options.max_turns.map(|limit| limit.max(1));
+        self.max_tool_calls = options.max_tool_calls.map(|limit| limit.max(1));
+        self.max_tool_result_chars = options.max_result_chars.map(|limit| limit.max(256));
+        self.history_compaction = options.history_compaction.clone();
+        self.strict_evidence_gate = options.strict_evidence_gate;
+        self.strict_visual_gate = options.strict_visual_gate;
+        self.strict_build_contract = options.strict_build_contract;
+        self.repeated_call_guard = options.repeated_call_guard;
+        self.provider_retry_limit = options.provider_retry_limit;
+        self.text_tool_call_retry_limit = options.text_tool_call_retry_limit;
+        self.request_timeout_seconds = options.request_timeout_seconds.max(1);
+        self.client
+            .set_request_timeout_seconds(self.request_timeout_seconds);
     }
 
     fn reset_evidence_gate(&mut self) {
@@ -589,8 +449,26 @@ impl AgentRuntime {
         self.turn_mutated_gameplay = false;
         self.turn_runtime_evidence = false;
         self.turn_runtime_revision = None;
+        self.turn_runtime_assertions = false;
         self.runtime_evidence_available = false;
         self.evidence_gate_prompts = 0;
+    }
+
+    fn push_run_warning(&mut self, warning: impl Into<String>) {
+        let warning = warning.into();
+        if !self.run_warnings.iter().any(|existing| existing == &warning) {
+            self.run_warnings.push(warning);
+        }
+    }
+
+    /// Current run warnings. Non-empty after a `CompletedWithWarnings` run.
+    pub fn run_warnings(&self) -> &[String] {
+        &self.run_warnings
+    }
+
+    /// Bounded, redacted provider and harness diagnostics for the current run.
+    pub fn diagnostics_snapshot(&self) -> serde_json::Value {
+        self.diagnostics.snapshot()
     }
 
     /// Fold one executed tool outcome into the run's evidence state.
@@ -604,10 +482,14 @@ impl AgentRuntime {
         if evidence.mutated_gameplay || evidence.runtime_rejected {
             self.turn_runtime_evidence = false;
             self.turn_runtime_revision = None;
+            self.turn_runtime_assertions = false;
         }
         if evidence.runtime_evidence {
             self.turn_runtime_evidence = true;
             self.turn_runtime_revision = evidence.runtime_revision;
+        }
+        if evidence.runtime_assertions {
+            self.turn_runtime_assertions = true;
         }
     }
 
@@ -630,7 +512,10 @@ impl AgentRuntime {
     /// The demand is bounded by MAX_EVIDENCE_GATE_PROMPTS so a provider that
     /// ignores it cannot loop forever inside the existing turn budget.
     fn evidence_gate(&mut self) -> Option<String> {
-        if !self.turn_mutated_gameplay || self.turn_runtime_evidence {
+        if !self.strict_evidence_gate
+            || !self.turn_mutated_gameplay
+            || self.turn_runtime_evidence
+        {
             return None;
         }
         if !self.runtime_evidence_available
@@ -658,6 +543,8 @@ impl AgentRuntime {
             AgentStatus::AwaitingApproval
             | AgentStatus::AwaitingInput
             | AgentStatus::Done
+            | AgentStatus::CompletedWithWarnings
+            | AgentStatus::Blocked
             | AgentStatus::Error => self.status.clone(),
         };
         self.sync_task();
@@ -676,6 +563,10 @@ impl AgentRuntime {
             match self.pending.as_ref().unwrap().stream_rx.try_recv() {
                 Ok(StreamDelta::Text(text)) => self.append_stream_delta(&text),
                 Ok(StreamDelta::Reasoning(text)) => self.append_reasoning_delta(&text),
+                // The chat runtime keeps its existing approval contract and
+                // consumes the completed message, while the real-time Pilot
+                // session consumes ready calls before the stream ends.
+                Ok(StreamDelta::ToolCallReady(_)) => {}
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     stream_ended = true;
@@ -714,9 +605,16 @@ impl AgentRuntime {
             self.record_image_delivery(std::mem::take(&mut *receipts));
         }
         match result {
-            Ok(message) => self.handle_assistant_message(message, executor, &tools, execution_mode),
+            Ok(message) => {
+                self.diagnostics.finish_turn(
+                    message.finish_reason.as_deref(),
+                    message.tool_calls.is_some(),
+                );
+                self.handle_assistant_message(message, executor, &tools, execution_mode)
+            }
             Err(error) => {
                 let error = friendly_provider_error(error);
+                self.diagnostics.record_http_error(&error);
                 self.last_error = Some(error.clone());
                 self.status = AgentStatus::Error;
                 let error_message = format!("Error: {}", error);
@@ -872,6 +770,46 @@ impl AgentRuntime {
                 AgentStatus::Error
             }
         } else {
+            // The provider may serialize a tool call as plain assistant text
+            // (XML envelopes, JSON invocations or vendor markers). Never
+            // execute it implicitly and never mark it as a completed answer:
+            // record the anomaly, retry once with a corrective system message
+            // and stop as Blocked when the provider keeps doing it.
+            if let Some(anomaly) = detect_text_tool_call(&text, tools) {
+                let excerpt: String = text
+                    .chars()
+                    .rev()
+                    .take(160)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect::<String>()
+                    .replace('\n', " ")
+                    .replace('\r', " ");
+                self.diagnostics
+                    .record_anomaly(format!("{anomaly}; tail: {excerpt}"));
+                let retry_allowed = self.text_tool_call_retry_limit == 0
+                    || self.text_tool_call_retries < self.text_tool_call_retry_limit;
+                if retry_allowed {
+                    self.text_tool_call_retries += 1;
+                    self.discard_streaming_completion();
+                    self.push_message(ChatMessage::system(
+                        "Your previous response serialized a tool call as plain text and it was NOT executed. Do not print tool names, XML, JSON tool envelopes or provider markers in assistant content. Call tools only through the structured tool-calling interface using the advertised tool schemas.",
+                    ));
+                    self.spawn_next_request(tools, execution_mode);
+                    return self.status.clone();
+                }
+                self.discard_streaming_completion();
+                let error = raf_core::i18n::t("agent.run.text_tool_call_blocked", self.language);
+                self.last_error = Some(error.clone());
+                self.push_message(ChatMessage::assistant(&error));
+                self.status = AgentStatus::Blocked;
+                self.emit(AgentEvent::StatusChanged(
+                    AgentStatus::Blocked,
+                    Some(error),
+                ));
+                return AgentStatus::Blocked;
+            }
             if let (Some(verified), Some(current)) = (
                 self.turn_runtime_revision,
                 executor.as_ref().and_then(|executor| executor.revision()),
@@ -879,29 +817,37 @@ impl AgentRuntime {
                 if verified != current {
                     self.turn_runtime_evidence = false;
                     self.turn_runtime_revision = None;
+                    self.turn_runtime_assertions = false;
                 }
             }
             // Done boundary: the model answered without tool calls. The build
             // contract is checked first: missing required tools keep the run
             // alive with a bounded demand, independent of model prose.
             let language = self.language;
-            if let Some(demand) = (execution_mode == ToolExecutionMode::Apply)
-                .then(|| self.build_contract.gate_demand(language)).flatten()
+            if let Some(demand) = (self.strict_build_contract
+                && execution_mode == ToolExecutionMode::Apply)
+                .then(|| self.build_contract.gate_demand(language))
+                .flatten()
             {
                 self.discard_streaming_completion();
                 self.push_message(ChatMessage::system(&demand));
                 self.spawn_next_request(tools, execution_mode);
                 return self.status.clone();
             }
-            if execution_mode == ToolExecutionMode::Apply
-                && self.build_contract.is_active() && !self.build_contract.is_complete()
+            if self.strict_build_contract
+                && execution_mode == ToolExecutionMode::Apply
+                && self.build_contract.is_active()
+                && !self.build_contract.is_complete()
             {
                 self.discard_streaming_completion();
                 let error = raf_core::i18n::t("agent.contract.incomplete", self.language);
                 self.last_error = Some(error.clone());
-                self.status = AgentStatus::Error;
-                self.emit(AgentEvent::StatusChanged(AgentStatus::Error, Some(error)));
-                return AgentStatus::Error;
+                self.status = AgentStatus::Blocked;
+                self.emit(AgentEvent::StatusChanged(
+                    AgentStatus::Blocked,
+                    Some(error),
+                ));
+                return AgentStatus::Blocked;
             }
             // A run that changed gameplay state without runtime evidence may
             // not finish here; the gate injects one deterministic demand and
@@ -913,42 +859,74 @@ impl AgentRuntime {
                 self.spawn_next_request(tools, execution_mode);
                 return self.status.clone();
             }
-            if self.turn_mutated_gameplay
+            if self.strict_evidence_gate
+                && self.turn_mutated_gameplay
                 && !self.turn_runtime_evidence
                 && self.evidence_gate_prompts > 0
             {
                 self.discard_streaming_completion();
-                let error = "Gameplay changed, but a runtime capture for the current revision was not verified.".to_string();
+                let error = raf_core::i18n::t("agent.run.runtime_evidence_blocked", self.language);
                 self.last_error = Some(error.clone());
-                self.status = AgentStatus::Error;
-                self.emit(AgentEvent::StatusChanged(AgentStatus::Error, Some(error)));
-                return AgentStatus::Error;
+                self.push_message(ChatMessage::assistant(&error));
+                self.status = AgentStatus::Blocked;
+                self.emit(AgentEvent::StatusChanged(
+                    AgentStatus::Blocked,
+                    Some(error),
+                ));
+                return AgentStatus::Blocked;
             }
-            match self
-                .visual_completion
-                .completion(executor.as_ref().and_then(|e| e.revision()))
+            if self.strict_visual_gate {
+                match self
+                    .visual_completion
+                    .completion(executor.as_ref().and_then(|e| e.revision()))
+                {
+                    visual_completion::Decision::Ready => {}
+                    visual_completion::Decision::ReadyUnverified => {
+                        let warning =
+                            raf_core::i18n::t("agent.visual.unverified_warning", self.language);
+                        self.push_run_warning(warning);
+                    }
+                    visual_completion::Decision::Demand(demand) => {
+                        self.discard_streaming_completion();
+                        self.push_message(ChatMessage::system(demand));
+                        self.spawn_next_request(tools, execution_mode);
+                        return self.status.clone();
+                    }
+                    visual_completion::Decision::Unverified => {
+                        self.discard_streaming_completion();
+                        let error =
+                            raf_core::i18n::t("app.agent_visual_unverified", self.language);
+                        self.last_error = Some(error.clone());
+                        self.push_message(ChatMessage::assistant(&error));
+                        self.status = AgentStatus::Blocked;
+                        self.emit(AgentEvent::StatusChanged(
+                            AgentStatus::Blocked,
+                            Some(error),
+                        ));
+                        return AgentStatus::Blocked;
+                    }
+                }
+            }
+            if self.strict_evidence_gate
+                && self.turn_mutated_gameplay
+                && self.turn_runtime_evidence
+                && !self.turn_runtime_assertions
             {
-                visual_completion::Decision::Ready => {}
-                visual_completion::Decision::Demand(demand) => {
-                    self.discard_streaming_completion();
-                    self.push_message(ChatMessage::system(demand));
-                    self.spawn_next_request(tools, execution_mode);
-                    return self.status.clone();
-                }
-                visual_completion::Decision::Unverified => {
-                    self.discard_streaming_completion();
-                    let error = raf_core::i18n::t("app.agent_visual_unverified", self.language);
-                    self.last_error = Some(error.clone());
-                    self.status = AgentStatus::Error;
-                    self.emit(AgentEvent::StatusChanged(AgentStatus::Error, Some(error)));
-                    return AgentStatus::Error;
-                }
+                let warning =
+                    raf_core::i18n::t("agent.runtime.capture_only_warning", self.language);
+                self.push_run_warning(warning);
             }
             self.upsert_assistant_message(text, None);
             self.set_last_reasoning(completed_reasoning);
-            self.status = AgentStatus::Done;
-            self.emit(AgentEvent::StatusChanged(AgentStatus::Done, None));
-            AgentStatus::Done
+            let final_status = if self.run_warnings.is_empty() {
+                AgentStatus::Done
+            } else {
+                AgentStatus::CompletedWithWarnings
+            };
+            self.status = final_status.clone();
+            let detail = (!self.run_warnings.is_empty()).then(|| self.run_warnings.join(" | "));
+            self.emit(AgentEvent::StatusChanged(final_status.clone(), detail));
+            final_status
         }
     }
 
@@ -964,16 +942,27 @@ impl AgentRuntime {
             )
         });
         self.turn_count += 1;
-        if self.turn_count > self.max_turns {
-            let error = "Step safety limit reached; this task is not complete. Continue to inspect the saved state and resume without replaying completed mutations.".to_string();
-            self.last_error = Some(error.clone());
-            self.push_message(ChatMessage::assistant(&error));
-            self.status = AgentStatus::Error;
-            self.emit(AgentEvent::StatusChanged(AgentStatus::Error, Some(error)));
-            return;
+        if let Some(max_turns) = self.max_turns {
+            if self.turn_count > max_turns {
+                let error =
+                    raf_core::i18n::t("agent.run.turn_limit_blocked", self.language).replace(
+                        "{limit}",
+                        &max_turns.to_string(),
+                    );
+                self.last_error = Some(error.clone());
+                self.push_message(ChatMessage::assistant(&error));
+                self.status = AgentStatus::Blocked;
+                self.emit(AgentEvent::StatusChanged(
+                    AgentStatus::Blocked,
+                    Some(error),
+                ));
+                return;
+            }
         }
+        self.diagnostics.start_turn();
 
-        let history = request_history::provider_history(&self.messages);
+        let history =
+            request_history::provider_history(&self.messages, self.history_compaction.as_ref());
         let mut openai_messages: Vec<OpenAiMessage> = history
             .iter()
             .map(|&index| {
@@ -992,7 +981,6 @@ impl AgentRuntime {
             })
             .collect();
         openai_messages.extend(std::mem::take(&mut self.request_context));
-
         if self.client.is_deepseek() && !tools.is_empty() {
             for message in &mut openai_messages {
                 if message.role == "assistant" && message.reasoning_content.is_none() {
@@ -1013,12 +1001,15 @@ impl AgentRuntime {
         let last_images = crate::chat_media::latest_user_images(&self.messages)
             .and_then(|(index, images)| history.binary_search(&index).ok().map(|outbound| (outbound, images)));
         let evidence_images = std::mem::take(&mut self.evidence_images);
+        let provider_retry_limit = self.provider_retry_limit;
         let image_delivery = Arc::new(Mutex::new(Vec::new()));
         let delivery_worker = Arc::clone(&image_delivery);
         let result = Arc::new(Mutex::new(None));
         let result_clone = result.clone();
         let (stream_tx, stream_rx) = mpsc::sync_channel(128);
         let tools_owned = tools.to_vec();
+        let cancel = CancelToken::new();
+        let cancelled = cancel.flag();
 
         let handle = std::thread::Builder::new()
             .name("agent-api-call".into())
@@ -1053,8 +1044,12 @@ impl AgentRuntime {
                 // Transient provider failures (rate limits, gateway errors and
                 // timeouts) are retried before the task is marked failed. Never
                 // retry after streamed text: that would duplicate visible output.
-                let mut transient_attempts = 0;
-                while response.is_err() && !emitted_output && transient_attempts < 2 {
+                let mut transient_attempts = 0usize;
+                while response.is_err()
+                    && !emitted_output
+                    && !cancelled.load(Ordering::Relaxed)
+                    && (provider_retry_limit == 0 || transient_attempts < provider_retry_limit)
+                {
                     let transient = response
                         .as_ref()
                         .err()
@@ -1063,14 +1058,27 @@ impl AgentRuntime {
                         break;
                     }
                     transient_attempts += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(
-                        500 * transient_attempts,
-                    ));
+                    let delay = 500u64.saturating_mul(transient_attempts.min(10) as u64);
+                    let mut waited = 0u64;
+                    while waited < delay && !cancelled.load(Ordering::Relaxed) {
+                        let step = (delay - waited).min(100);
+                        std::thread::sleep(std::time::Duration::from_millis(step));
+                        waited += step;
+                    }
+                    if cancelled.load(Ordering::Relaxed) {
+                        break;
+                    }
                     response = request(&openai_messages, &delivery, &mut emitted_output);
                 }
-                for _ in 0..4 {
+                loop {
                     let Err(error) = &response else { break };
-                    if emitted_output || !media::retry_with_fewer_images(error, &mut openai_messages, &mut delivery) {
+                    if emitted_output
+                        || !media::retry_with_fewer_images(
+                            error,
+                            &mut openai_messages,
+                            &mut delivery,
+                        )
+                    {
                         break;
                     }
                     response = request(&openai_messages, &delivery, &mut emitted_output);
@@ -1114,6 +1122,7 @@ impl AgentRuntime {
             image_delivery,
             result,
             stream_rx,
+            _cancel: cancel,
             _handle: handle,
             tools: tools.to_vec(),
             execution_mode,
@@ -1261,8 +1270,11 @@ impl AgentRuntime {
         true
     }
 
-    fn complete_question(&mut self, id: &str, result: Value, max_chars: usize) {
-        let text = truncate_tool_result(result.to_string(), max_chars);
+    fn complete_question(&mut self, id: &str, result: Value, max_chars: Option<usize>) {
+        let text = match max_chars {
+            Some(limit) => truncate_tool_result(result.to_string(), limit),
+            None => result.to_string(),
+        };
         if let Some(call) = self.pending_calls.iter_mut().find(|call| call.id == id) {
             call.result = Some(text.clone());
         }
@@ -1289,6 +1301,19 @@ impl AgentRuntime {
     }
 
     pub fn cancel(&mut self) {
+        self.cancel_with_summary(true);
+    }
+
+    fn cancel_with_summary(&mut self, with_summary: bool) {
+        if with_summary && (self.turn_count > 0 || self.tool_calls_executed > 0) {
+            let summary = raf_core::i18n::t("agent.run.cancelled_summary", self.language)
+                .replace("{steps}", &self.tool_calls_executed.to_string())
+                .replace(
+                    "{revision}",
+                    &self.last_known_revision.unwrap_or_default().to_string(),
+                );
+            self.push_message(ChatMessage::assistant(&summary));
+        }
         self.cancel_background();
         self.pending_calls.clear();
         self.pending_question = None;
@@ -1320,7 +1345,7 @@ impl AgentRuntime {
             self.flush_pending_as_tool_messages();
         }
         // Keep any already streamed reply as part of the conversation.
-        self.cancel();
+        self.cancel_with_summary(false);
     }
 
     pub fn set_review_mutations(&mut self, required: bool) {
@@ -1522,7 +1547,10 @@ impl AgentRuntime {
                 })
                 .to_string();
                 if let Some(call) = self.pending_calls.iter_mut().find(|call| call.id == id) {
-                    call.result = Some(truncate_tool_result(invalid, max_tool_result_chars));
+                    call.result = Some(match max_tool_result_chars {
+                        Some(limit) => truncate_tool_result(invalid, limit),
+                        None => invalid,
+                    });
                 }
                 return AgentStatus::ExecutingTools;
         }
@@ -1555,11 +1583,70 @@ impl AgentRuntime {
             }
         }
         self.last_tool_execution = Some(Instant::now());
+        let current_revision = executor.revision();
+        let mut blocked_results: HashMap<usize, String> = HashMap::new();
+        if self.repeated_call_guard {
+            if let Some(index) = self
+                .pending_calls
+                .iter()
+                .position(|call| call.result.is_none())
+            {
+                let call = &self.pending_calls[index];
+                let args = serde_json::to_string(&call.arguments).unwrap_or_default();
+                let is_pending = executor.is_pending(&call.id);
+                let durable_expectation =
+                    call.approved != Some(false) && call.argument_error.is_none() && !is_pending;
+                let repeat_key = format!(
+                    "{}|{}|{}",
+                    call.name,
+                    args,
+                    current_revision.unwrap_or_default()
+                );
+                let repetitions = if durable_expectation {
+                    let counter = self.tool_call_counts.entry(repeat_key).or_insert(0);
+                    *counter += 1;
+                    *counter
+                } else {
+                    1
+                };
+                if durable_expectation
+                    && repetitions > 3
+                    && executor.kind(&call.name) == AgentToolKind::Mutation
+                {
+                    let blocked = serde_json::json!({
+                        "ok": false,
+                        "summary": "Repeated identical call blocked: this exact tool call already ran three times with the same arguments and revision. Change the approach, inspect current state, or report the blocker.",
+                        "error": {
+                            "code": "repeated_call_blocked",
+                            "message": "The same mutation was proposed more than three times without a revision or argument change.",
+                            "suggestion": "Inspect the latest result/revision, adjust parameters, or finish with a clear blocker."
+                        }
+                    });
+                    let serialized = match max_tool_result_chars {
+                        Some(limit) => truncate_tool_result(blocked.to_string(), limit),
+                        None => blocked.to_string(),
+                    };
+                    blocked_results.insert(index, serialized);
+                }
+            }
+        }
         let executed = self
             .pending_calls
             .iter_mut()
-            .find(|call| call.result.is_none())
-            .and_then(|call| {
+            .enumerate()
+            .find(|(_, call)| call.result.is_none())
+            .and_then(|(index, call)| {
+                if let Some(blocked) = blocked_results.get(&index) {
+                    call.result = Some(blocked.clone());
+                    return Some((
+                        call.id.clone(),
+                        call.name.clone(),
+                        false,
+                        blocked.clone(),
+                        Vec::new(),
+                        TurnEvidence::default(),
+                    ));
+                }
                 let (result, images, evidence) = if call.approved == Some(false) {
                     (
                         "Denied by user.".to_string(),
@@ -1624,7 +1711,7 @@ impl AgentRuntime {
                                 }
                                 self.visual_completion.observe(&call.name,&call.arguments,executor.kind(&call.name),execution_mode,&output);
                                 (
-                                output.model_content(max_tool_result_chars),
+                                output.render(max_tool_result_chars),
                                 visual_evidence_from_result(&output),
                                 TurnEvidence::from_result(
                                     &call.name,
@@ -1658,7 +1745,7 @@ impl AgentRuntime {
                                     artifacts: Vec::new(),
                                 };
                                 (
-                                    result.model_content(max_tool_result_chars),
+                                    result.render(max_tool_result_chars),
                                     Vec::new(),
                                     TurnEvidence::default(),
                                 )
@@ -1666,7 +1753,10 @@ impl AgentRuntime {
                         }
                     }
                 };
-                let result = truncate_tool_result(result, max_tool_result_chars);
+                let result = match max_tool_result_chars {
+                    Some(limit) => truncate_tool_result(result, limit),
+                    None => result,
+                };
                 let ok = serde_json::from_str::<AgentToolResult>(&result)
                     .map(|parsed| parsed.ok)
                     .unwrap_or(true);
@@ -1682,7 +1772,19 @@ impl AgentRuntime {
             });
         if let Some((id, _name, _ok, mut result, images, evidence)) = executed {
             self.record_turn_evidence(evidence);
+            self.diagnostics.tool_call();
             self.tool_calls_executed = self.tool_calls_executed.saturating_add(1);
+            match serde_json::from_str::<AgentToolResult>(&result) {
+                Ok(parsed) => {
+                    self.last_known_revision = parsed
+                        .revision
+                        .or(current_revision)
+                        .or(self.last_known_revision);
+                }
+                Err(_) => {
+                    self.last_known_revision = current_revision.or(self.last_known_revision);
+                }
+            }
             let evicted = self.enqueue_evidence_images(images);
             if !evicted.is_empty() {
                 if let Ok(mut parsed) = serde_json::from_str::<AgentToolResult>(&result) {
@@ -1691,7 +1793,7 @@ impl AgentRuntime {
                         crate::chat_media::MAX_IMAGES,
                         evicted.join(", ")
                     ));
-                    result = parsed.model_content(self.max_tool_result_chars);
+                    result = parsed.render(self.max_tool_result_chars);
                     if let Some(call) = self.pending_calls.iter_mut().find(|call| call.id == id) {
                         call.result = Some(result.clone());
                     }
@@ -1904,6 +2006,8 @@ impl AgentRuntime {
             pending_tools,
             total_tools: self.tool_calls_executed.saturating_add(pending_tools),
             turn: self.turn_count,
+            turn_limit: self.max_turns,
+            tool_call_limit: self.max_tool_calls,
         })
     }
 
@@ -1995,6 +2099,29 @@ impl AgentRuntime {
                 self.turn_count as u32,
                 None,
                 "Agent run completed.".to_string(),
+            ),
+            AgentStatus::CompletedWithWarnings => (
+                AgentTaskStatus::Completed,
+                "completed_with_warnings",
+                self.turn_count as u32,
+                None,
+                if self.run_warnings.is_empty() {
+                    "Agent run completed with warnings.".to_string()
+                } else {
+                    format!(
+                        "Agent run completed with warnings: {}",
+                        self.run_warnings.join(" | ")
+                    )
+                },
+            ),
+            AgentStatus::Blocked => (
+                AgentTaskStatus::Failed,
+                "blocked",
+                self.tool_calls_executed as u32,
+                None,
+                self.last_error
+                    .clone()
+                    .unwrap_or_else(|| "Agent run blocked.".to_string()),
             ),
             AgentStatus::Error => (
                 AgentTaskStatus::Failed,
@@ -2138,6 +2265,7 @@ fn message_to_openai(message: &ChatMessage) -> OpenAiMessage {
             .as_ref()
             .map(|r| r.details.clone())
             .unwrap_or_default(),
+        finish_reason: None,
     }
 }
 
@@ -2198,169 +2326,6 @@ fn strip_image_parts(messages: &mut [OpenAiMessage]) -> bool {
     changed
 }
 
-/// Maximum number of deterministic evidence demands injected into one run.
-const MAX_EVIDENCE_GATE_PROMPTS: usize = 2;
-
-/// Model-facing demand injected when a gameplay mutation has no runtime
-/// evidence. It names the only two tools that can satisfy the gate.
-const EVIDENCE_GATE_DEMAND: &str = "Runtime evidence gate: this run changed gameplay state, but the current revision has no accepted runtime evidence. Run runtime_capture with frames >= 2 and an input tape that exercises the requested behavior. When the report can observe the desired outcome, include expect checks. Inspect the returned report and PNGs. If a check or capture fails, repair the cause and repeat the scenario, or report the specific blocker.";
-
-/// Evidence observed from one executed tool.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct TurnEvidence {
-    mutated_gameplay: bool,
-    runtime_evidence: bool,
-    runtime_revision: Option<u64>,
-    runtime_rejected: bool,
-}
-
-impl TurnEvidence {
-    fn from_result(
-        name: &str,
-        arguments: &Value,
-        kind: AgentToolKind,
-        mode: ToolExecutionMode,
-        result: &AgentToolResult,
-    ) -> Self {
-        Self {
-            mutated_gameplay: tool_mutates_gameplay(name, arguments, kind, mode, result),
-            runtime_evidence: tool_reports_runtime_evidence(name, arguments, result),
-            runtime_revision: result.data.get("capture_revision").and_then(Value::as_u64),
-            runtime_rejected: result
-                .data
-                .pointer("/assertions/passed")
-                .and_then(Value::as_bool)
-                == Some(false),
-        }
-    }
-}
-
-/// Resolve the command a tool really executes. capabilities_call is the one
-/// gateway whose advertised name hides the underlying command, so map it to
-/// the exact command it requested before classifying the result.
-fn effective_tool_target(name: &str, arguments: &Value) -> String {
-    let target = if name == "capabilities_call" {
-        arguments
-            .get("name")
-            .or_else(|| arguments.get("command"))
-            .and_then(Value::as_str)
-            .unwrap_or(name)
-    } else {
-        name
-    };
-    target.trim().trim_start_matches('/').to_ascii_lowercase()
-}
-
-fn has_gameplay_prefix(target: &str) -> bool {
-    const PREFIXES: &[&str] = &["scene", "game", "script", "light", "camera", "mesh"];
-    PREFIXES.iter().any(|prefix| {
-        target.starts_with(*prefix)
-            && target[prefix.len()..]
-                .chars()
-                .next()
-                .is_some_and(|separator| separator == '_' || separator == '.')
-    })
-}
-
-fn tool_mutates_gameplay(
-    name: &str,
-    arguments: &Value,
-    kind: AgentToolKind,
-    mode: ToolExecutionMode,
-    result: &AgentToolResult,
-) -> bool {
-    if mode != ToolExecutionMode::Apply
-        || kind != AgentToolKind::Mutation
-        || !result.ok
-        || !result.changed
-    {
-        return false;
-    }
-    let target = effective_tool_target(name, arguments);
-    // Plans, recipes and the world brief are authored documents, not scene or
-    // script mutations, even when a write reports a changed file.
-    const DOCUMENT_TOOLS: &[&str] = &[
-        "scene_program",
-        "scene_patch",
-        "scene_cancel",
-        "scene_recipe",
-        "scene_authoring_script",
-        "world_brief",
-    ];
-    let normalized = target.replace('.', "_");
-    if DOCUMENT_TOOLS.contains(&normalized.as_str()) {
-        return false;
-    }
-    has_gameplay_prefix(&target)
-}
-
-fn tool_reports_runtime_evidence(name: &str, arguments: &Value, result: &AgentToolResult) -> bool {
-    if !result.ok {
-        return false;
-    }
-    let target = effective_tool_target(name, arguments);
-    let target = target.replace('.', "_");
-    if !matches!(
-        target.as_str(),
-        "runtime_capture" | "runtime_control" | "runtime_play" | "runtime_resume" | "runtime_step"
-    ) || result.data.get("evidence_current").and_then(Value::as_bool) == Some(false)
-        || result
-            .data
-            .pointer("/assertions/passed")
-            .and_then(Value::as_bool)
-            == Some(false)
-        || result.data.get("camera_ready").and_then(Value::as_bool) == Some(false)
-        || result.data.get("fixed_ticks").and_then(Value::as_u64) == Some(0)
-    {
-        return false;
-    }
-    if target == "runtime_control" {
-        let action = arguments
-            .get("action")
-            .and_then(Value::as_str)
-            .map(|action| action.trim().to_ascii_lowercase());
-        if !matches!(action.as_deref(), Some("play") | Some("step")) {
-            return false;
-        }
-    }
-    // A simulation report proves tick execution. Image delivery and
-    // structured visual review are tracked independently.
-    result.data["fixed_ticks"].as_u64().is_some_and(|ticks| ticks > 0)
-        && result.data["report_path"].as_str().is_some_and(|path| !path.is_empty())
-}
-
-fn visual_evidence_from_result(result: &AgentToolResult) -> Vec<crate::chat_media::ChatImage> {
-    let Some(items) = result.data.get("visual_evidence").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut images = Vec::new();
-    for item in items {
-        let Some(file) = item.get("file").and_then(Value::as_str) else {
-            continue;
-        };
-        if !file.ends_with(".png") {
-            continue;
-        }
-        let width = item.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
-        let height = item.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
-        if images
-            .iter()
-            .any(|image: &crate::chat_media::ChatImage| image.file == file)
-        {
-            continue;
-        }
-        images.push(crate::chat_media::ChatImage {
-            file: file.to_string(),
-            width,
-            height,
-        });
-        if images.len() >= crate::chat_media::MAX_IMAGES {
-            break;
-        }
-    }
-    images
-}
-
 fn parse_question(id: &str, arguments: &Value) -> Option<PendingQuestion> {
     let question = arguments
         .get("question")
@@ -2403,79 +2368,6 @@ fn parse_question(id: &str, arguments: &Value) -> Option<PendingQuestion> {
     })
 }
 
-fn truncate_tool_result(mut result: String, max_chars: usize) -> String {
-    if result.chars().count() <= max_chars {
-        return result;
-    }
-
-    let truncate_at = result
-        .char_indices()
-        .nth(max_chars)
-        .map(|(index, _)| index)
-        .unwrap_or(result.len());
-    result.truncate(truncate_at);
-    result.push_str("\n[Tool output truncated by the editor budget.]");
-    result
-}
-
-fn truncate_chars(value: String, max_chars: usize) -> String {
-    if value.chars().count() <= max_chars {
-        return value;
-    }
-    let mut truncated = value.chars().take(max_chars).collect::<String>();
-    truncated.push_str("...");
-    truncated
-}
-
-fn compact_json_value(value: Value, depth: usize, max_items: usize, max_string: usize) -> Value {
-    if depth == 0 {
-        return match value {
-            Value::Array(values) => serde_json::json!({"count": values.len(), "truncated": true}),
-            Value::Object(values) => {
-                serde_json::json!({"fields": values.len(), "truncated": true})
-            }
-            Value::String(value) => Value::String(truncate_chars(value, max_string)),
-            other => other,
-        };
-    }
-    match value {
-        Value::String(value) => Value::String(truncate_chars(value, max_string)),
-        Value::Array(values) => {
-            let total = values.len();
-            let mut values = values
-                .into_iter()
-                .take(max_items)
-                .map(|value| compact_json_value(value, depth - 1, max_items, max_string))
-                .collect::<Vec<_>>();
-            if total > max_items {
-                values.push(serde_json::json!({
-                    "truncated": true,
-                    "remaining": total - max_items
-                }));
-            }
-            Value::Array(values)
-        }
-        Value::Object(values) => {
-            let total = values.len();
-            let mut object = serde_json::Map::new();
-            for (key, value) in values.into_iter().take(max_items) {
-                object.insert(
-                    key,
-                    compact_json_value(value, depth - 1, max_items, max_string),
-                );
-            }
-            if total > max_items {
-                object.insert(
-                    "__truncated__".to_string(),
-                    serde_json::json!({"remaining": total - max_items}),
-                );
-            }
-            Value::Object(object)
-        }
-        other => other,
-    }
-}
-
 pub fn assistant_with_tool_calls(text: &str, calls: &[ToolCall]) -> OpenAiMessage {
     OpenAiMessage {
         role: "assistant".to_string(),
@@ -2485,772 +2377,9 @@ pub fn assistant_with_tool_calls(text: &str, calls: &[ToolCall]) -> OpenAiMessag
         reasoning_content: None,
         reasoning: None,
         reasoning_details: Vec::new(),
+        finish_reason: None,
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn rejected_image_parts_are_replaced_with_a_text_placeholder() {
-        let mut messages = vec![OpenAiMessage {
-            role: "user".to_string(),
-            content: serde_json::json!([
-                {"type": "text", "text": "look at this"},
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
-            ]),
-            tool_calls: None,
-            tool_call_id: None,
-            reasoning_content: None,
-            reasoning: None,
-            reasoning_details: Vec::new(),
-        }];
-        assert!(strip_image_parts(&mut messages));
-        assert!(messages[0].content.as_str()
-            .is_some_and(|text| text.contains("image omitted")));
-        assert!(!strip_image_parts(&mut messages));
-    }
-
-    #[test]
-    fn capture_visual_evidence_is_bounded_and_deduplicated() {
-        let result = AgentToolResult::success(
-            "captured",
-            serde_json::json!({
-                "visual_evidence": [
-                    {"file": ".aura_rafi/agent_artifacts/front.png", "width": 960, "height": 540},
-                    {"file": ".aura_rafi/agent_artifacts/front.png", "width": 960, "height": 540},
-                    {"file": ".aura_rafi/agent_artifacts/side.png", "width": 960, "height": 540},
-                    {"file": "notes.txt", "width": 960, "height": 540}
-                ]
-            }),
-        );
-        let images = visual_evidence_from_result(&result);
-        assert_eq!(images.len(), 2);
-        assert_eq!(images[0].file, ".aura_rafi/agent_artifacts/front.png");
-        assert_eq!(images[1].file, ".aura_rafi/agent_artifacts/side.png");
-    }
-
-    fn changed_result(data: Value) -> AgentToolResult {
-        let mut result = AgentToolResult::success("applied", data);
-        result.changed = true;
-        result
-    }
-
-    fn runtime_capture_result() -> AgentToolResult {
-        AgentToolResult::success(
-            "captured",
-            serde_json::json!({
-                "fixed_ticks": 20,
-                "camera_ready": true,
-                "frames": [".aura_rafi/agent_artifacts/runtime/frame_0000.png"],
-                "output_dir": ".aura_rafi/agent_artifacts/runtime",
-                "report_path": ".aura_rafi/agent_artifacts/runtime/report.json",
-                "visual_evidence": [{
-                    "file": ".aura_rafi/agent_artifacts/runtime/frame_0000.png",
-                    "width": 640,
-                    "height": 360,
-                    "label": "runtime_capture"
-                }]
-            }),
-        )
-    }
-
-    #[test]
-    fn stale_or_failed_capture_does_not_certify_gameplay() {
-        let mut stale = runtime_capture_result();
-        stale.data["evidence_current"] = serde_json::json!(false);
-        assert!(!tool_reports_runtime_evidence(
-            "runtime_capture",
-            &Value::Null,
-            &stale
-        ));
-
-        let mut failed = runtime_capture_result();
-        failed.data["assertions"] = serde_json::json!({"passed": false});
-        assert!(!tool_reports_runtime_evidence(
-            "runtime_capture",
-            &Value::Null,
-            &failed
-        ));
-    }
-
-    #[test]
-    fn evidence_classification_separates_scene_mutation_from_viewport_and_runtime_frames() {
-        let scene_mutation = TurnEvidence::from_result(
-            "scene_create",
-            &serde_json::json!({}),
-            AgentToolKind::Mutation,
-            ToolExecutionMode::Apply,
-            &changed_result(Value::Null),
-        );
-        assert!(scene_mutation.mutated_gameplay);
-        assert!(!scene_mutation.runtime_evidence);
-
-        let unscoped_mutation = TurnEvidence::from_result(
-            "session_manage",
-            &serde_json::json!({}),
-            AgentToolKind::Mutation,
-            ToolExecutionMode::Apply,
-            &changed_result(Value::Null),
-        );
-        assert!(!unscoped_mutation.mutated_gameplay);
-
-        let read = TurnEvidence::from_result(
-            "scene_digest",
-            &serde_json::json!({}),
-            AgentToolKind::Read,
-            ToolExecutionMode::Apply,
-            &AgentToolResult::success("scene", Value::Null),
-        );
-        assert!(!read.mutated_gameplay);
-
-        let viewport = TurnEvidence::from_result(
-            "viewport_capture",
-            &serde_json::json!({}),
-            AgentToolKind::Read,
-            ToolExecutionMode::Apply,
-            &AgentToolResult::success(
-                "captured",
-                serde_json::json!({
-                    "visual_evidence": [{
-                        "file": "captures/front.png",
-                        "width": 960,
-                        "height": 540
-                    }]
-                }),
-            ),
-        );
-        assert!(!viewport.runtime_evidence);
-
-        let capture = TurnEvidence::from_result(
-            "runtime_capture",
-            &serde_json::json!({}),
-            AgentToolKind::Read,
-            ToolExecutionMode::Apply,
-            &runtime_capture_result(),
-        );
-        assert!(capture.runtime_evidence);
-
-        let paused = TurnEvidence::from_result(
-            "runtime_control",
-            &serde_json::json!({"action": "pause", "confirm": true}),
-            AgentToolKind::Mutation,
-            ToolExecutionMode::Apply,
-            &runtime_capture_result(),
-        );
-        assert!(!paused.runtime_evidence);
-
-        let stepped = TurnEvidence::from_result(
-            "capabilities_call",
-            &serde_json::json!({"name": "runtime.step", "params": {"confirm": true}}),
-            AgentToolKind::Mutation,
-            ToolExecutionMode::Apply,
-            &runtime_capture_result(),
-        );
-        assert!(stepped.runtime_evidence);
-    }
-
-    #[test]
-    fn evidence_gate_requires_capability_and_is_bounded() {
-        let mut runtime = AgentRuntime::new(OpenAiConfig::default());
-        assert!(runtime.evidence_gate().is_none());
-
-        runtime.turn_mutated_gameplay = true;
-        // A pack without runtime tools (Electronics, none-project, Inspect)
-        // can never satisfy the demand, so it must never be blocked.
-        assert!(runtime.evidence_gate().is_none());
-
-        runtime.runtime_evidence_available = true;
-        let demand = runtime.evidence_gate().expect("first demand");
-        assert!(demand.contains("runtime_capture"));
-        assert_eq!(runtime.evidence_gate_prompts, 1);
-
-        runtime.turn_runtime_evidence = true;
-        assert!(runtime.evidence_gate().is_none());
-
-        runtime.turn_runtime_evidence = false;
-        assert!(runtime.evidence_gate().is_some());
-        assert!(runtime.evidence_gate().is_none());
-        assert_eq!(runtime.evidence_gate_prompts, MAX_EVIDENCE_GATE_PROMPTS);
-
-        runtime.turn_runtime_evidence = true;
-        runtime.record_turn_evidence(TurnEvidence {
-            mutated_gameplay: true,
-            runtime_evidence: false,
-            ..TurnEvidence::default()
-        });
-        assert!(runtime.turn_mutated_gameplay);
-        assert!(!runtime.turn_runtime_evidence);
-    }
-
-    #[test]
-    fn text_only_completion_without_runtime_evidence_is_rejected_at_the_done_boundary() {
-        let mut runtime = AgentRuntime::new(OpenAiConfig::default());
-        // Force the next request to hit the turn guard, so the gate can be
-        // exercised without spawning a provider thread.
-        runtime.set_run_limits(1, None, 512);
-        runtime.turn_count = 1;
-        runtime.turn_mutated_gameplay = true;
-        runtime.runtime_evidence_available = true;
-
-        let status = runtime.handle_assistant_message(
-            OpenAiMessage {
-                role: "assistant".to_string(),
-                content: serde_json::json!("The game is complete."),
-                tool_calls: None,
-                tool_call_id: None,
-                reasoning_content: None,
-                reasoning: None,
-                reasoning_details: Vec::new(),
-            },
-            None,
-            &[],
-            ToolExecutionMode::Apply,
-        );
-
-        assert_eq!(status, AgentStatus::Error);
-        assert!(runtime.messages.iter().any(|message| {
-            message.role == MessageRole::System && message.content.contains("Runtime evidence gate")
-        }));
-        assert_eq!(runtime.evidence_gate_prompts, 1);
-    }
-
-    #[derive(Default)]
-    struct RecordingExecutor {
-        calls: Vec<String>,
-    }
-
-    impl ToolExecutor for RecordingExecutor {
-        fn execute(
-            &mut self,
-            _call_id: &str,
-            name: &str,
-            _arguments: Value,
-            _mode: ToolExecutionMode,
-        ) -> Result<AgentToolResult, String> {
-            self.calls.push(name.to_string());
-            Ok(AgentToolResult::success(
-                format!("completed {name}"),
-                Value::Null,
-            ))
-        }
-    }
-
-    #[test]
-    fn active_permissions_apply_without_review_and_keep_inspect_plan_boundaries() {
-        #[derive(Default)]
-        struct PermissionExecutor {
-            modes: Vec<ToolExecutionMode>,
-            previews: usize,
-        }
-        impl ToolExecutor for PermissionExecutor {
-            fn preview_for_review(
-                &mut self,
-                _: &str,
-                _: &str,
-                _: Value,
-            ) -> Option<AgentToolResult> {
-                self.previews += 1;
-                None
-            }
-            fn execute(
-                &mut self,
-                _: &str,
-                _: &str,
-                _: Value,
-                mode: ToolExecutionMode,
-            ) -> Result<AgentToolResult, String> {
-                self.modes.push(mode);
-                Ok(AgentToolResult::success("executed", Value::Null))
-            }
-        }
-        for mode in [
-            ToolExecutionMode::Apply,
-            ToolExecutionMode::Inspect,
-            ToolExecutionMode::Preview,
-        ] {
-            let mut runtime = AgentRuntime::new(OpenAiConfig::default());
-            runtime.set_tool_execution_interval(Duration::ZERO);
-            runtime.set_review_mutations(false);
-            runtime.pending_calls = vec![PendingToolCall::new(
-                "op",
-                "scene_create",
-                serde_json::json!({}),
-            )];
-            runtime.begin_tool_execution(&[], mode);
-            let mut executor = PermissionExecutor::default();
-            assert_eq!(
-                runtime.poll(Some(&mut executor)),
-                AgentStatus::ExecutingTools
-            );
-            assert_eq!(executor.previews, 0);
-            if mode == ToolExecutionMode::Inspect {
-                assert!(executor.modes.is_empty());
-                assert!(runtime.pending_calls[0]
-                    .result
-                    .as_deref()
-                    .unwrap()
-                    .contains("not available in Inspect"));
-            } else {
-                assert_eq!(executor.modes, vec![mode]);
-                assert!(runtime.pending_calls[0].approved.is_none());
-            }
-            runtime.cancel();
-        }
-    }
-
-    #[test]
-    fn active_permissions_resume_pending_review_without_replaying_or_ignoring_denials() {
-        let mut runtime = AgentRuntime::new(OpenAiConfig::default());
-        runtime.set_tool_execution_interval(Duration::ZERO);
-        runtime.set_review_mutations(true);
-        runtime.pending_calls = vec![
-            PendingToolCall::new("pending", "scene_create", serde_json::json!({})),
-            PendingToolCall::new("denied", "scene_delete", serde_json::json!({})),
-            PendingToolCall::new("completed", "scene_update", serde_json::json!({})),
-        ];
-        runtime.pending_calls[1].approved = Some(false);
-        runtime.pending_calls[2].result = Some("already completed".into());
-        runtime.begin_tool_execution(&[], ToolExecutionMode::Apply);
-        let mut executor = RecordingExecutor::default();
-        assert_eq!(
-            runtime.poll(Some(&mut executor)),
-            AgentStatus::AwaitingApproval
-        );
-        runtime.pending_calls[0].expected_revision = Some(4);
-        runtime.pending_calls[0].review_preview =
-            Some(AgentToolResult::success("old preview", Value::Null));
-        runtime.set_review_mutations(false);
-        assert_eq!(runtime.status, AgentStatus::ExecutingTools);
-        assert!(runtime.pending_calls[0].expected_revision.is_none());
-        assert!(runtime.pending_calls[0].review_preview.is_none());
-        runtime.poll(Some(&mut executor));
-        runtime.poll(Some(&mut executor));
-        assert_eq!(executor.calls, vec!["scene_create"]);
-        assert_eq!(
-            runtime.pending_calls[1].result.as_deref(),
-            Some("Denied by user.")
-        );
-        assert_eq!(
-            runtime.pending_calls[2].result.as_deref(),
-            Some("already completed")
-        );
-        runtime.cancel();
-    }
-
-    #[test]
-    fn agent_workspace_scoped_review_rejects_a_stale_revision() {
-        struct ReviewedExecutor {
-            revision: u64,
-            executions: usize,
-        }
-        impl ToolExecutor for ReviewedExecutor {
-            fn revision(&self) -> Option<u64> {
-                Some(self.revision)
-            }
-            fn execute(
-                &mut self,
-                _: &str,
-                _: &str,
-                _: Value,
-                _: ToolExecutionMode,
-            ) -> Result<AgentToolResult, String> {
-                self.executions += 1;
-                self.revision += 1;
-                Ok(AgentToolResult::success("applied", Value::Null))
-            }
-        }
-        let mut runtime = AgentRuntime::new(OpenAiConfig::default());
-        runtime.set_tool_execution_interval(Duration::ZERO);
-        runtime.set_review_mutations(true);
-        runtime.pending_calls = vec![
-            PendingToolCall::new("first", "game_add", serde_json::json!({})),
-            PendingToolCall::new("second", "game_move", serde_json::json!({})),
-        ];
-        runtime.begin_tool_execution(&[], ToolExecutionMode::Apply);
-        let mut executor = ReviewedExecutor {
-            revision: 4,
-            executions: 0,
-        };
-        assert_eq!(
-            runtime.poll(Some(&mut executor)),
-            AgentStatus::AwaitingApproval
-        );
-        assert_eq!(runtime.pending_calls[0].expected_revision, Some(4));
-        assert_eq!(executor.executions, 0);
-        runtime.decide_call("first", true);
-        runtime.poll(Some(&mut executor));
-        assert_eq!(executor.executions, 1);
-        assert_eq!(
-            runtime.poll(Some(&mut executor)),
-            AgentStatus::AwaitingApproval
-        );
-        assert_eq!(runtime.pending_calls[1].expected_revision, Some(5));
-        executor.revision = 6;
-        runtime.decide_call("second", true);
-        runtime.poll(Some(&mut executor));
-        assert_eq!(executor.executions, 1);
-        assert!(runtime.pending_calls[1]
-            .result
-            .as_deref()
-            .unwrap()
-            .contains("revision_conflict"));
-    }
-
-    #[test]
-    fn queued_tools_execute_one_call_per_poll() {
-        let mut runtime = AgentRuntime::new(OpenAiConfig::default());
-        runtime.set_tool_execution_interval(Duration::ZERO);
-        runtime.pending_calls = vec![
-            PendingToolCall::new("first", "game_add", serde_json::json!({})),
-            PendingToolCall::new("second", "game_move", serde_json::json!({})),
-        ];
-        runtime.pending_tool_execution = Some(PendingToolExecution {
-            tools: Vec::new(),
-            execution_mode: ToolExecutionMode::Apply,
-        });
-        runtime.status = AgentStatus::ExecutingTools;
-        let mut executor = RecordingExecutor::default();
-
-        assert_eq!(
-            runtime.poll(Some(&mut executor)),
-            AgentStatus::ExecutingTools
-        );
-        assert_eq!(executor.calls, vec!["game_add"]);
-        assert!(runtime.pending_calls[0].result.is_some());
-        assert!(runtime.pending_calls[1].result.is_none());
-
-        assert_eq!(
-            runtime.poll(Some(&mut executor)),
-            AgentStatus::ExecutingTools
-        );
-        assert_eq!(executor.calls, vec!["game_add", "game_move"]);
-        assert!(runtime.pending_calls[1].result.is_some());
-    }
-
-    #[test]
-    fn asynchronous_tool_is_started_once_and_only_completed_results_are_recorded() {
-        #[derive(Default)]
-        struct AsyncExecutor {
-            starts: usize,
-            polls: usize,
-            pending: bool,
-        }
-        impl ToolExecutor for AsyncExecutor {
-            fn is_pending(&self, _: &str) -> bool {
-                self.pending
-            }
-            fn execute(
-                &mut self,
-                _: &str,
-                _: &str,
-                _: Value,
-                _: ToolExecutionMode,
-            ) -> Result<AgentToolResult, String> {
-                self.starts += 1;
-                self.pending = true;
-                Ok(AgentToolResult::success("queued", Value::Null))
-            }
-            fn poll_pending(&mut self, _: &str) -> Option<Result<AgentToolResult, String>> {
-                self.polls += 1;
-                if self.polls < 2 {
-                    return None;
-                }
-                self.pending = false;
-                Some(Ok(AgentToolResult::success(
-                    "real image ready",
-                    serde_json::json!({"image_path":"assets/generated/image.png"}),
-                )))
-            }
-        }
-        let mut runtime = AgentRuntime::new(OpenAiConfig::default());
-        runtime.set_tool_execution_interval(Duration::ZERO);
-        runtime.pending_calls = vec![PendingToolCall::new(
-            "image",
-            "asset_generate_image",
-            serde_json::json!({}),
-        )];
-        runtime.pending_tool_execution = Some(PendingToolExecution {
-            tools: vec![],
-            execution_mode: ToolExecutionMode::Apply,
-        });
-        let mut executor = AsyncExecutor::default();
-        runtime.execute_next_tool(Some(&mut executor));
-        assert!(runtime.pending_calls[0].result.is_none());
-        assert_eq!(runtime.tool_calls_executed, 0);
-        runtime.execute_next_tool(Some(&mut executor));
-        assert!(runtime.pending_calls[0].result.is_none());
-        runtime.execute_next_tool(Some(&mut executor));
-        assert_eq!(executor.starts, 1);
-        assert_eq!(runtime.tool_calls_executed, 1);
-        assert!(runtime.pending_calls[0]
-            .result
-            .as_ref()
-            .unwrap()
-            .contains("real image ready"));
-    }
-
-    #[test]
-    fn executing_tools_blocks_input() {
-        assert!(AgentStatus::ExecutingTools.blocks_input());
-        assert!(!AgentStatus::Done.blocks_input());
-    }
-
-    #[test]
-    fn activity_snapshot_exposes_current_tool_and_progress() {
-        let mut runtime = AgentRuntime::new(OpenAiConfig::default());
-        runtime.status = AgentStatus::ExecutingTools;
-        runtime.run_started_at = Some(Instant::now() - Duration::from_secs(7));
-        runtime.tool_calls_executed = 2;
-        runtime.turn_count = 3;
-        runtime.pending_calls = vec![
-            PendingToolCall::new("current", "scene_build", serde_json::json!({})),
-            PendingToolCall::new("next", "scene_verify", serde_json::json!({})),
-        ];
-
-        let activity = runtime.activity_snapshot().unwrap();
-
-        assert_eq!(activity.current_tool.as_deref(), Some("scene_build"));
-        assert_eq!(activity.completed_tools, 2);
-        assert_eq!(activity.pending_tools, 2);
-        assert_eq!(activity.total_tools, 4);
-        assert!(activity.elapsed_seconds >= 7);
-    }
-
-    fn tool_call(id: &str, arguments: &str) -> ToolCall {
-        ToolCall {
-            id: id.to_string(),
-            call_type: "function".to_string(),
-            function: crate::openai_client::FunctionCall {
-                name: "game_add".to_string(),
-                arguments: arguments.to_string(),
-            },
-        }
-    }
-
-    #[test]
-    fn malformed_tool_arguments_are_reported_without_executing() {
-        let mut runtime = AgentRuntime::new(OpenAiConfig::default());
-        let message = assistant_with_tool_calls("", &[tool_call("bad", "{not-json")]);
-
-        let status =
-            runtime.handle_assistant_message(message, None, &[], ToolExecutionMode::Inspect);
-
-        assert_eq!(status, AgentStatus::Error);
-        assert!(runtime.pending_calls[0].argument_error.is_some());
-        assert_eq!(runtime.pending_calls[0].arguments, Value::Null);
-    }
-
-    #[test]
-    fn default_tool_call_budget_is_unlimited() {
-        let runtime = AgentRuntime::new(OpenAiConfig::default());
-
-        assert_eq!(runtime.max_tool_calls, None);
-        assert_eq!(runtime.max_turns, 128);
-    }
-
-    #[test]
-    fn harness_step_guard_never_reports_a_completed_task() {
-        let mut runtime = AgentRuntime::new(OpenAiConfig::default());
-        runtime.set_run_limits(1, None, 512);
-        runtime.turn_count = 1;
-        runtime.spawn_next_request(&[], ToolExecutionMode::Inspect);
-        assert_eq!(runtime.status, AgentStatus::Error);
-        assert!(runtime
-            .last_error
-            .as_ref()
-            .unwrap()
-            .contains("not complete"));
-        assert!(runtime.pending.is_none());
-    }
-
-    #[test]
-    fn tool_call_budget_rejects_an_oversized_model_plan() {
-        let mut runtime = AgentRuntime::new(OpenAiConfig::default());
-        runtime.set_run_limits(4, Some(1), 512);
-        let message =
-            assistant_with_tool_calls("", &[tool_call("first", "{}"), tool_call("second", "{}")]);
-
-        let status =
-            runtime.handle_assistant_message(message, None, &[], ToolExecutionMode::Inspect);
-
-        assert_eq!(status, AgentStatus::Error);
-        assert!(runtime
-            .last_error
-            .as_deref()
-            .is_some_and(|error| error.contains("remaining budget of 1")));
-    }
-
-    #[test]
-    fn oversized_tool_plan_keeps_follow_up_history_provider_valid() {
-        let mut runtime = AgentRuntime::new(OpenAiConfig::default());
-        runtime.set_run_limits(4, Some(1), 512);
-        let message =
-            assistant_with_tool_calls("", &[tool_call("first", "{}"), tool_call("second", "{}")]);
-
-        runtime.handle_assistant_message(message, None, &[], ToolExecutionMode::Inspect);
-
-        let provider_messages = runtime
-            .messages
-            .iter()
-            .map(message_to_openai)
-            .collect::<Vec<_>>();
-        assert_eq!(provider_messages.len(), 4);
-        assert_eq!(provider_messages[0].role, "assistant");
-        assert_eq!(provider_messages[0].tool_calls.as_ref().unwrap().len(), 2);
-        assert_eq!(provider_messages[1].role, "tool");
-        assert_eq!(provider_messages[2].role, "tool");
-        assert_eq!(provider_messages[1].tool_call_id.as_deref(), Some("first"));
-        assert_eq!(provider_messages[2].tool_call_id.as_deref(), Some("second"));
-        assert_eq!(provider_messages[3].role, "assistant");
-        assert!(provider_messages[1]
-            .content
-            .to_string()
-            .contains("tool_call_budget_exceeded"));
-    }
-
-    #[test]
-    fn persisted_orphaned_tool_calls_are_repaired_before_next_run() {
-        let mut runtime = AgentRuntime::new(OpenAiConfig::default());
-        let calls = vec![tool_call("first", "{}"), tool_call("second", "{}")];
-        let mut assistant = ChatMessage::assistant("");
-        assistant.tool_calls = Some(serde_json::to_value(calls).unwrap());
-        runtime.messages = vec![assistant, ChatMessage::assistant("Budget exceeded")];
-
-        runtime.repair_orphaned_tool_call_history();
-
-        assert_eq!(runtime.messages.len(), 2);
-        assert!(runtime.messages[0].tool_calls.is_none());
-        assert_eq!(runtime.messages[1].content, "Budget exceeded");
-        assert!(message_to_openai(&runtime.messages[0]).tool_calls.is_none());
-    }
-
-    #[test]
-    fn tool_result_output_is_bounded_without_splitting_utf8() {
-        let result = truncate_tool_result("abcdef".to_string(), 4);
-
-        assert!(result.starts_with("abcd"));
-        assert!(result.contains("truncated"));
-    }
-
-    #[test]
-    fn streamed_text_reuses_one_assistant_message_until_completion() {
-        let mut runtime = AgentRuntime::new(OpenAiConfig::default());
-
-        runtime.append_stream_delta("Hola");
-        runtime.append_stream_delta(" mundo");
-
-        assert_eq!(runtime.messages.len(), 1);
-        assert_eq!(runtime.messages[0].content, "Hola mundo");
-
-        let status = runtime.handle_assistant_message(
-            OpenAiMessage {
-                role: "assistant".to_string(),
-                content: serde_json::json!("Hola mundo"),
-                tool_calls: None,
-                tool_call_id: None,
-                reasoning_content: None,
-                reasoning: None,
-                reasoning_details: Vec::new(),
-            },
-            None,
-            &[],
-            ToolExecutionMode::Inspect,
-        );
-
-        assert_eq!(status, AgentStatus::Done);
-        assert_eq!(runtime.messages.len(), 1);
-        assert!(runtime.streaming_message_index.is_none());
-    }
-
-    #[test]
-    fn structured_tool_result_does_not_repeat_console_boilerplate() {
-        let result = AgentToolResult::success("Created shelf", serde_json::json!({"id": 12}));
-        let encoded = result.model_content(1_024);
-
-        assert!(encoded.contains("Created shelf"));
-        assert!(!encoded.contains("Command executed"));
-    }
-
-    #[test]
-    fn compacted_tool_result_keeps_actionable_warnings_and_diff() {
-        let mut result = AgentToolResult::success(
-            "Large result",
-            serde_json::json!({"blob": "x".repeat(8_000)}),
-        );
-        result.diff =
-            Some(serde_json::json!({"created": ["a", "b"], "updated": [], "deleted": []}));
-        result.warnings = vec!["keep this warning".to_string()];
-        let encoded = result.model_content(700);
-        let parsed: serde_json::Value = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(parsed["data"]["truncated"], true);
-        assert_eq!(parsed["warnings"][0], "keep this warning");
-        assert_eq!(parsed["diff"]["created"][0], "a");
-    }
-
-    #[test]
-    fn object_truncation_reports_remaining_keys() {
-        let compacted = compact_json_value(
-            serde_json::json!({"a": 1, "b": 2, "c": 3, "d": 4}),
-            6,
-            2,
-            64,
-        );
-        assert_eq!(compacted["__truncated__"]["remaining"], 2);
-    }
-
-    #[test]
-    fn evidence_image_eviction_is_reported() {
-        let mut runtime = AgentRuntime::new(OpenAiConfig::default());
-        let images = (0..6)
-            .map(|index| crate::chat_media::ChatImage {
-                file: format!("images/{index}.png"),
-                width: 32,
-                height: 32,
-            })
-            .collect();
-        let evicted = runtime.enqueue_evidence_images(images);
-        assert_eq!(runtime.evidence_images.len(), crate::chat_media::MAX_IMAGES);
-        assert_eq!(evicted, vec!["images/4.png", "images/5.png"]);
-    }
-
-    #[test]
-    fn transient_provider_errors_are_classified() {
-        assert!(is_transient_provider_error("HTTP 429 rate limit exceeded"));
-        assert!(is_transient_provider_error("503 service unavailable"));
-        assert!(is_transient_provider_error("request timed out"));
-        assert!(!is_transient_provider_error("invalid API key"));
-        assert!(!is_transient_provider_error(
-            "unsupported modality: image_url"
-        ));
-    }
-
-    #[test]
-    fn initial_tool_context_is_ephemeral_and_provider_shaped() {
-        let mut runtime = AgentRuntime::new(OpenAiConfig::default());
-        runtime.set_initial_tool_context(
-            "project_summary",
-            serde_json::json!({}),
-            AgentToolResult::success("Project loaded", serde_json::json!({"entities": 3})),
-        );
-
-        assert!(runtime.messages.is_empty());
-        assert_eq!(runtime.request_context.len(), 2);
-        assert_eq!(runtime.request_context[0].role, "assistant");
-        assert_eq!(
-            runtime.request_context[0]
-                .tool_calls
-                .as_ref()
-                .and_then(|calls| calls.first())
-                .map(|call| call.function.name.as_str()),
-            Some("project_summary")
-        );
-        assert_eq!(runtime.request_context[1].role, "tool");
-        assert!(runtime.request_context[1].tool_call_id.is_some());
-
-        runtime.clear();
-        assert!(runtime.request_context.is_empty());
-    }
-}
+mod tests;

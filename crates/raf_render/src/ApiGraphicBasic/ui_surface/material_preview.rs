@@ -15,6 +15,7 @@ pub(super) fn render(payload: &str) -> Option<Vec<u8>> {
     let metal = next()?.clamp(0., 1.);
     let rough = next()?.clamp(0., 1.);
     let emission = Vec3::new(next()?, next()?, next()?).clamp(Vec3::ZERO, Vec3::splat(64.));
+    let reflectance = next().unwrap_or(0.04).clamp(0.,1.);
     if values.next().is_some() {
         return None;
     }
@@ -54,9 +55,9 @@ pub(super) fn render(payload: &str) -> Option<Vec<u8>> {
             }
             let rgb = if let Some(normal) = n {
                 let (kd, ks) =
-                    crate::optimized_lighting::ggx(normal, Vec3::Z, light, base, metal, rough);
+                    crate::optimized_lighting::ggx(normal, Vec3::Z, light, base, metal, rough, reflectance);
                 let studio = 0.15 + 0.8 * (normal.y * 0.5 + 0.5).powi(2);
-                let reflected = Vec3::splat(0.04).lerp(base, metal) * studio * (1.0 - 0.65 * rough);
+                let reflected = Vec3::splat(reflectance).lerp(base, metal) * studio * (1.0 - 0.65 * rough);
                 kd * (0.24 + normal.dot(light).max(0.0)) + ks + reflected + emission
             } else {
                 Vec3::splat(0.022 + (v + 32.) * 0.0005)

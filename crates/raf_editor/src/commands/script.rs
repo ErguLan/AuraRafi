@@ -961,7 +961,7 @@ fn normalize_script_path(file: &str) -> String {
 fn rhai_template(name: &str) -> String {
     format!(
         r#"// {name}.rhai
-// AuraRafi script. See docs/SCRIPTING_SYSTEM.md for the Host API.
+// AuraRafi script. See docs/SCRIPTING_INTERNALS.md for the Host API.
 //
 // Lifecycle hooks (all optional):
 //   fn on_start()        - called once when the scene loads
@@ -1023,7 +1023,7 @@ fn cpp_template(name: &str) -> String {
     format!(
         r#"// {name}.cpp
 // AuraRafi WASM Native Module.
-// See docs/SCRIPTING_SYSTEM.md section 4 for the Host ABI.
+// See docs/MODDING.md and docs/SCRIPTING_INTERNALS.md for compiled-language boundaries.
 //
 // Compile to .wasm:
 //   clang++ --target=wasm32 -O2 -nostdlib -o {name}.wasm {name}.cpp

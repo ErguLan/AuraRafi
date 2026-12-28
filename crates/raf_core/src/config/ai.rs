@@ -3,9 +3,15 @@
 use crate::ai::{AiProvider, AiProviderConfig};
 
 use super::{
-    EngineSettings, AGENT_MAX_RESPONSE_TOKENS_MAX, AGENT_MAX_RESPONSE_TOKENS_MIN,
-    AGENT_MAX_TOOL_CALLS_MAX, AGENT_MAX_TOOL_CALLS_MIN, AGENT_MESSAGE_PAGE_SIZE_MAX,
-    AGENT_MESSAGE_PAGE_SIZE_MIN,
+    EngineSettings, AGENT_HISTORY_COMPACTION_MAX_BYTES_MAX, AGENT_HISTORY_COMPACTION_MAX_BYTES_MIN,
+    AGENT_HISTORY_COMPACTION_MAX_MESSAGES_MAX, AGENT_HISTORY_COMPACTION_MAX_MESSAGES_MIN,
+    AGENT_MAX_CONTRACT_CHARS_MAX, AGENT_MAX_CONTRACT_CHARS_MIN, AGENT_MAX_RESULT_CHARS_MAX,
+    AGENT_MAX_RESULT_CHARS_MIN, AGENT_MAX_RESPONSE_TOKENS_MAX, AGENT_MAX_RESPONSE_TOKENS_MIN,
+    AGENT_MAX_SCENE_ENTITIES_MAX, AGENT_MAX_SCENE_ENTITIES_MIN, AGENT_MAX_SCENE_OPERATIONS_MAX,
+    AGENT_MAX_SCENE_OPERATIONS_MIN, AGENT_MAX_TOOL_CALLS_MAX, AGENT_MAX_TOOL_CALLS_MIN,
+    AGENT_MAX_TURNS_MAX, AGENT_MAX_TURNS_MIN, AGENT_MESSAGE_PAGE_SIZE_MAX,
+    AGENT_MESSAGE_PAGE_SIZE_MIN, AGENT_PROVIDER_RETRY_LIMIT_MAX,
+    AGENT_REQUEST_TIMEOUT_SECONDS_MAX, AGENT_REQUEST_TIMEOUT_SECONDS_MIN,
 };
 
 /// Keeps the persisted sanitized catalog bounded and free of control
@@ -66,5 +72,42 @@ impl EngineSettings {
         self.agent_max_tool_calls = self
             .agent_max_tool_calls
             .clamp(AGENT_MAX_TOOL_CALLS_MIN, AGENT_MAX_TOOL_CALLS_MAX);
+    }
+
+    pub(super) fn normalize_agent_harness_settings(&mut self) {
+        self.agent_max_turns = self.agent_max_turns.clamp(AGENT_MAX_TURNS_MIN, AGENT_MAX_TURNS_MAX);
+        self.agent_max_result_chars = self
+            .agent_max_result_chars
+            .clamp(AGENT_MAX_RESULT_CHARS_MIN, AGENT_MAX_RESULT_CHARS_MAX);
+        self.agent_history_compaction_max_bytes = self
+            .agent_history_compaction_max_bytes
+            .clamp(
+                AGENT_HISTORY_COMPACTION_MAX_BYTES_MIN,
+                AGENT_HISTORY_COMPACTION_MAX_BYTES_MAX,
+            );
+        self.agent_history_compaction_max_messages = self
+            .agent_history_compaction_max_messages
+            .clamp(
+                AGENT_HISTORY_COMPACTION_MAX_MESSAGES_MIN,
+                AGENT_HISTORY_COMPACTION_MAX_MESSAGES_MAX,
+            );
+        self.agent_max_scene_operations = self.agent_max_scene_operations.clamp(
+            AGENT_MAX_SCENE_OPERATIONS_MIN,
+            AGENT_MAX_SCENE_OPERATIONS_MAX,
+        );
+        self.agent_max_scene_entities = self.agent_max_scene_entities.clamp(
+            AGENT_MAX_SCENE_ENTITIES_MIN,
+            AGENT_MAX_SCENE_ENTITIES_MAX,
+        );
+        self.agent_max_contract_chars = self
+            .agent_max_contract_chars
+            .clamp(AGENT_MAX_CONTRACT_CHARS_MIN, AGENT_MAX_CONTRACT_CHARS_MAX);
+        self.agent_provider_retry_limit = self
+            .agent_provider_retry_limit
+            .min(AGENT_PROVIDER_RETRY_LIMIT_MAX);
+        self.agent_request_timeout_seconds = self.agent_request_timeout_seconds.clamp(
+            AGENT_REQUEST_TIMEOUT_SECONDS_MIN,
+            AGENT_REQUEST_TIMEOUT_SECONDS_MAX,
+        );
     }
 }

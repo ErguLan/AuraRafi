@@ -4,6 +4,18 @@ All specifications, architectural schemas, file registries, and developer person
 
 ---
 
+## Harness capability contract (2026-12-27)
+
+The native Agent harness imposes **no artificial ceilings** by default: no model-turn cap, tool-call cap, tool-count cap, result-size truncation, history truncation, scene-authoring budget or contract-length cut. Optional controls live in Settings > AI Providers > Agent > Harness limits (advanced) and are all off/unlimited by default.
+
+- **Active is the default mode.** Inspect and Plan apply only when the user explicitly selects them.
+- **Maximum capability:** give the Agent every tool for the active project type and every detail needed to finish the complete AAA scope. Do not stop early for token economy, brevity, or an assumed step/tool/context budget.
+- **No silent truncation:** structured data, scene properties, warnings, captures and command results are complete unless the user enables an optional result budget. Observation tools are demand-driven: compact identity/navigation fields by default, with explicit per-call parameters such as `detail=full`, `include_items=true`, `include_scripts=true`, `limit` and `scene_inspect` for exact targets.
+- **Verification is recommended, not an artificial gate:** runtime captures, visual review and completion audit stay available; strict completion gates are optional and off by default.
+- The only real limits are physical provider/model limits and engine domain limits. Report them exactly; never invent results or silently shrink work.
+
+---
+
 ## 1. Universal AI Directives & Non-Negotiable Mandates
 
 All AI models and code contributors must strictly adhere to these fundamental operating rules across every task:
@@ -22,6 +34,7 @@ All AI models and code contributors must strictly adhere to these fundamental op
    - Eliminate God-functions and God-files: Never write monster functions or bloated files. Decompose logic into clean, focused, composable units.
    - Proactive modular file creation: The AI is explicitly empowered and expected to create as many dedicated files (helpers, sub-surfaces, hosts, models) as needed to maintain high modularity and clean architectural growth.
 8. **PERFORMANCE CHANGES REQUIRE REAL FRAME-PATH EVIDENCE**: Never claim an optimization from a build, a microbenchmark, a CAP number, or a benchmark lane that bypasses normal pacing. Measure the focused editor/player with the same project, quality and target FPS; report p50/p95/p99, CPU/GPU cost, retained-packet rebuilds, UI rebuilds and upload bytes. Fix the identified blocking path. Do not add threads, queues or blanket rebuilds as a substitute for diagnosis, and never degrade authored quality silently.
+9. **CANONICAL DOCUMENTATION ONLY — NO AD-HOC MARKDOWN**: Do not create new `.md` files for routine tasks, findings, plans, status logs or notes. Update the existing canonical document (indexed in `docs/README.md`); create a new `.md` only under the durable-document criteria in `.ai/instructions.md` and `docs/README.md`, then register it there. No `TEMP*`, dated status logs or per-task notes in tracked docs; history belongs in `CHANGELOG.md` and git history.
 
 ---
 

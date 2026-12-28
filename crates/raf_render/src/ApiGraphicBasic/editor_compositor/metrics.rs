@@ -29,6 +29,7 @@ pub struct EditorCompositorMetrics {
     pub shadow_draw_calls: u32,
     pub shadows_unsupported: bool,
     pub shadow_budget_denied: bool,
+    pub effect_denied: bool,
 }
 
 impl EditorCompositorMetrics {
@@ -55,6 +56,8 @@ impl EditorCompositorMetrics {
         self.shadow_draw_calls = draw.shadow_draw_calls;
         self.shadows_unsupported = draw.shadows_unsupported;
         self.shadow_budget_denied = draw.shadow_budget_denied;
+        self.effect_denied = draw.screen_lighting_denied || draw.cascade_denied || draw.temporal_denied
+            || draw.local_shadows_unsupported || draw.local_shadows_budget_denied;
     }
 }
 

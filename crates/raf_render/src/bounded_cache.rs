@@ -31,6 +31,7 @@ where
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
@@ -44,6 +45,7 @@ where
         self.order.clear();
     }
 
+    #[allow(dead_code)]
     pub(crate) fn contains_key(&self, key: &K) -> bool {
         self.entries.contains_key(key)
     }

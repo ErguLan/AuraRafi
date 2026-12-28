@@ -1,14 +1,42 @@
 # Native Agent workspace
 
+## Harness defaults, advanced limits and diagnostics (2026-12-27)
+
+The Agents workspace defaults to **Active** mode. The full project tool pack is
+advertised with no prompt-keyword filtering or tool-count ceiling by default;
+the hidden `agent_reduced_tool_pack` toggle is only a compatibility escape
+hatch for endpoints that reject the tool list. All optional harness limits live
+collapsed inside Settings > AI Providers > Agent > "Harness limits (advanced)"
+and default to off/unlimited: image attachment count/edge, turn limit,
+tool-call limit, response tokens, result budget, history compaction, scene
+budget, contract length, strict evidence/visual/build gates, repeated-call
+guard, provider retry limit and
+request timeout. The section state is persisted but starts collapsed.
+
+The runtime distinguishes `CompletedWithWarnings` and `Blocked` in addition to
+`Done`/`Error`. With strict gates off (default), verification is advisory and
+never blocks completion; optional strict gates can restore warning/block flows.
+Activity groups include an error count when a segment contains failed tools, and
+the live activity tooltip shows the turn budget only when a turn limit is
+enabled, the optional tool-call limit, and elapsed seconds. Tool results display
+localized verification statuses, localized error suggestions, and an explicit
+irreversible-action label when applicable. The Changes and Verification tabs
+include a bounded "Provider diagnostics" card with the model, last
+`finish_reason`, text tool-call anomalies and HTTP errors from
+`AgentRuntime::diagnostics_snapshot`.
+
 ## Harness implementation pass (2026-10-23)
 
-Native command receipts are verified before the model-facing result is compacted.
-The internal command request retains operation/entity limits but has no wire-result
-byte cap; `AgentToolResult::model_content` still bounds provider-facing output.
+Native command receipts are verified and their complete structured result is sent
+to the model by default; `AgentToolResult::full_content` is the default path and
+only an explicit optional result budget uses bounded compaction. The internal
+command request applies engine domain limits declared by each command but no
+harness operation/entity ceiling unless the hidden scene budget is enabled.
 Parent postconditions prefer the live graph rather than a receipt's parent field.
-Mixed scripting/build prompts reserve scripting tools within the bounded
-36-tool contextual budget. Unknown tools report the names actually available for
-the turn.
+Active mode advertises every tool for the project type with no prompt-keyword
+gating or 36/76-tool contextual budget; the hidden reduced tool pack is opt-in
+compatibility only. Unknown tools report the names actually available for the
+turn.
 
 Workspace and dock share compact expandable tool rows. Multi-tool turns collapse
 intermediate activity into a details group without hiding failures or the final
@@ -45,10 +73,12 @@ when the model family accepts images. They are not persisted as user messages;
 text-only follow-ups do not resend them. A provider image rejection surfaces an
 explicit error instead of pretending the image was inspected.
 
-Inactive manual limit fields are hidden rather than showing misleading greyed-out
-numbers. Output is automatic by default: the native runtime omits the response token cap
-unless the custom-limit switch is on. This is **not infinite output**; provider,
-model, context and cost limits remain. Automatic reasoning omits overrides and
+All optional harness limit controls (including image count/edge, tool-call,
+response-token, turn, result-budget, history-compaction, scene-budget and
+contract-limit controls) are collapsed inside "Harness limits (advanced)" and
+default to off/unlimited. Output is automatic by default: the native runtime
+omits the response token cap unless the custom-limit switch is on. This is not
+infinite output; provider, model, context and cost limits remain. Automatic reasoning omits overrides and
 sampling parameters. Low/medium/high are explicit overrides, available in settings
 and via the composer's cycle button; OpenRouter and OpenAI-compatible endpoints use
 their respective field dialects. Unsupported overrides surface errors without paid
@@ -56,12 +86,15 @@ silent retries. Settings edit one provider at a time and distinguish local setup
 from connection testing. Native Claude/GenAI protocol adapters are not added.
 
 The history estimate counts text only, not provider token usage or image tokens.
-The 128-step safety guard ends in Error, not Done, and instructs inspection before
-continuing. Provider length/content-filter stops and interrupted streams also fail
-explicitly; incomplete tool calls are not executed as successful completions.
+The default run has no turn cap; if the optional turn limit is enabled, reaching
+it ends as Blocked with a clear message, never Done. Provider
+length/content-filter stops and interrupted streams also fail explicitly;
+incomplete tool calls are not executed as successful completions.
 
-Automatic context compaction/checkpoints, capability detection, provider connection
-tests, world-generation recipes and model-driven visual verification remain pending.
+History compaction is available only as an explicit optional setting and is off
+by default (the complete conversation is sent to the provider). Provider
+connection tests, world-generation recipes and model-driven visual verification
+are separate features.
 Native-window acceptance, actual provider vision compatibility and performance
 measurements are separate from focused unit/CPU-surface checks.
 
@@ -120,7 +153,23 @@ Project, conversation and right-panel dividers share clamped geometry, an
 8-point hit target and a horizontal-resize cursor. Drag adjusts live layout;
 Escape cancels a drag, arrows adjust a focused divider and Home resets it.
 Compact layouts collapse the conversation list before crushing the chat.
-Widths are transient application state, not project document settings.
+Projects, conversations and the review panel can also be collapsed from their
+headers; collapsing projects gives the chat the full width. Widths are transient
+application state, not project document settings.
+
+The status strip keeps state, current step, elapsed time and the last tool
+outcome visible as Verified, Incomplete or Failed. Tool rows stay collapsed by
+default; failures and incomplete verification keep a one-line notice visible,
+and expanding never hides errors or the final answer. While a run is active,
+Steer stops the current step and applies the message immediately, Queue waits
+for the turn to finish, and Stop halts the run with queued prompts paused.
+Changing mode in the selector explains Inspect, Plan and Active and exposes a
+direct entry to Agent settings. The model picker is a searchable menu with
+Favorites, Recent, provider catalogs and a reasoning-effort footer (Low,
+Medium, High, Maximum); the custom-id form expands from the add button, and
+selections feed the Recent list. Scrollable project, session, evidence and
+model lists reserve a right gutter for the retained scrollbar so rows, pins and
+close buttons never sit underneath the thumb or its hit target.
 
 Hiding the preview stops all rendering immediately and retains resources for
 five seconds to support quick tab switches. The event loop schedules one
@@ -150,7 +199,12 @@ command line is opened explicitly at startup.
 
 The project rail shows a green dot for a loaded host, gray for an unloaded
 project and amber while loading/closing. The dot is residency, not proof of
-an active model run. Each project can be closed independently. **Start all**
+an active model run. A project row paints a thin moving bar while the project
+is loading, closing or has live Agent work, and its conversation rows paint
+the same bar while that chat runs. When a chat finishes, its row and project
+row show a blue notification dot until the chat is opened or selected; a chat
+whose workspace is already on screen clears the notification as soon as it
+finishes. Each project can be closed independently. **Start all**
 and **Close all** require separate confirmation dialogs. Bulk opening is
 serialized to one project-loading worker and preserves the selected project;
 it never submits prompts or starts Play. Bulk closing cancels queued loads and

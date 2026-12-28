@@ -2,7 +2,7 @@
 
 use raf_ai::agent_runtime::AgentStatus;
 
-use super::layout::label;
+use super::layout::{label, verification_label_key, verification_state, VerificationState};
 use super::tools::{world_panel, WorldPanelModel};
 use super::*;
 
@@ -30,8 +30,9 @@ pub(super) fn evidence_surface(
     let mut tabs =
         UiNode::new("agent.workspace.evidence.tabs", UiNodeKind::Toolbar).with_layout(UiLayout {
             flow: UiFlow::Row,
-            gap: 4.0,
-            ..UiLayout::fixed(0.0, 34.0).with_width_mode(UiSizeMode::Fill)
+            align_items: UiAlign::Center,
+            gap: 2.0,
+            ..UiLayout::fixed(0.0, 36.0).with_width_mode(UiSizeMode::Fill)
         });
     for (id, key, value) in [
         ("changes", "agent_workspace.changes", EvidenceTab::Changes),
@@ -59,31 +60,62 @@ pub(super) fn evidence_surface(
             &tokens,
         )
         .with_accessibility_selected(tab == value);
-        item.layout = UiLayout {
-            padding: UiSpacing::xy(4.0, 6.0),
-            ..UiLayout::fixed(
-                match value {
-                    EvidenceTab::Changes => 66.0,
-                    EvidenceTab::World => 56.0,
-                    EvidenceTab::Artifacts => 74.0,
-                    EvidenceTab::Verification => 94.0,
-                    EvidenceTab::Preview => 34.0,
-                },
-                32.0,
-            )
+        item.layout = match value {
+            EvidenceTab::Preview => UiLayout::fixed(32.0, 30.0),
+            _ => UiLayout {
+                padding: UiSpacing::xy(5.0, 6.0),
+                height_mode: UiSizeMode::Fixed,
+                basis: [0.0, 30.0],
+                ..UiLayout::fit_content()
+            },
         };
         if value == EvidenceTab::Preview {
             item.text_key = None;
             item.icon = Some(UiIcon::new(UiIconId::ScenePreview).with_tint(tokens.text));
             item.tooltip_key = Some(key.into());
+        } else {
+            item.text_style = Some(UiTextStyle::button(if tab == value {
+                tokens.text
+            } else {
+                tokens.text_muted
+            }));
         }
         item.style.fill = if tab == value {
             tokens.surface_raised
         } else {
             [0; 4]
         };
+        item.style.border_width = 0.0;
         tabs = tabs.with_child(item);
     }
+    tabs = tabs
+        .with_child(
+            UiNode::new("agent.workspace.evidence.tabs.spacer", UiNodeKind::Panel)
+                .with_layout(UiLayout {
+                    grow: 1.0,
+                    width_mode: UiSizeMode::Fill,
+                    ..UiLayout::fixed(0.0, 1.0)
+                })
+                .with_style(UiStyle::transparent()),
+        )
+        .with_child(
+            UiNode::new("agent.workspace.review.close", UiNodeKind::Button)
+                .with_layout(UiLayout::fixed(28.0, 28.0))
+                .with_style(UiStyle::transparent())
+                .with_icon(
+                    UiIcon::new(UiIconId::ChevronRight)
+                        .with_size(UiIconSize::Small)
+                        .with_tint(tokens.text_muted),
+                )
+                .with_tooltip_key("agent_workspace.collapse_review")
+                .with_accessibility_label_key("agent_workspace.collapse_review")
+                .with_accessibility_role(UiAccessibilityRole::Button)
+                .focusable()
+                .with_event(UiEventBinding::command(
+                    UiEventKind::Click,
+                    "agent.workspace.review.close",
+                )),
+        );
     root = root.with_child(tabs);
     if tab == EvidenceTab::World {
         let Some(project) = project.filter(|_| game) else {
@@ -282,6 +314,9 @@ pub(super) fn evidence_surface(
             gap: 12.0,
             ..UiLayout::fill(UiFlow::Column)
         });
+    // Reserve the retained scrollbar gutter so cards and any right-side
+    // actions stay readable while the list overflows.
+    let entry_width = (rect.width - 24.0 - 20.0).max(120.0);
     let mut count = 0;
     for message in panel
         .runtime
@@ -322,7 +357,10 @@ pub(super) fn evidence_surface(
                 flow: UiFlow::Column,
                 gap: 6.0,
                 padding: UiSpacing::same(10.0),
-                ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+                width_mode: UiSizeMode::Fixed,
+                height_mode: UiSizeMode::FitContent,
+                basis: [entry_width, 0.0],
+                ..UiLayout::default()
             })
             .with_style(UiStyle {
                 fill: tokens.surface_alt,
@@ -336,6 +374,31 @@ pub(super) fn evidence_surface(
                     .with_text_style(UiTextStyle::body(tokens.text))
                     .with_layout(UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)),
             );
+        if tab == EvidenceTab::Changes {
+            if let Some(diff) = result.diff.as_ref() {
+                let count = |key: &str| {
+                    diff.get(key)
+                        .and_then(serde_json::Value::as_array)
+                        .map_or(0, Vec::len)
+                };
+                let created = count("created");
+                let updated = count("updated");
+                let deleted = count("deleted");
+                if created + updated + deleted > 0 {
+                    entry = entry.with_child(
+                        UiNode::new(format!("{id}.diff_summary"), UiNodeKind::Label)
+                            .with_text_value(
+                                t("agent_workspace.changes_summary", language)
+                                    .replace("{created}", &created.to_string())
+                                    .replace("{updated}", &updated.to_string())
+                                    .replace("{deleted}", &deleted.to_string()),
+                            )
+                            .with_text_style(UiTextStyle::body(tokens.text_muted))
+                            .with_layout(UiLayout::fit_content()),
+                    );
+                }
+            }
+        }
         if let Some(revision) = result.revision {
             entry = entry.with_child(
                 UiNode::new(format!("{id}.revision"), UiNodeKind::Label)
@@ -406,13 +469,25 @@ pub(super) fn evidence_surface(
                 .get("status")
                 .and_then(|v| v.as_str())
                 .unwrap_or("unknown");
-            let key = match status {
-                "passed" | "Passed" => "agent_workspace.verified",
-                "failed" | "Failed" => "agent_workspace.validation_failed",
-                "preview" => "agent_workspace.preview",
-                _ => "agent_workspace.unverified",
+            let state = verification_state(status);
+            let (key, color) = match state {
+                VerificationState::Verified => (verification_label_key(state), tokens.positive),
+                VerificationState::Failed => (verification_label_key(state), tokens.danger),
+                VerificationState::Incomplete => (verification_label_key(state), tokens.warning),
+                VerificationState::None => {
+                    if status.eq_ignore_ascii_case("preview") {
+                        ("agent_workspace.preview", tokens.text_muted)
+                    } else {
+                        (verification_label_key(state), tokens.text_muted)
+                    }
+                }
             };
-            entry = entry.with_child(label(&format!("{id}.verification"), key, &tokens));
+            entry = entry.with_child(
+                UiNode::new(format!("{id}.verification"), UiNodeKind::Label)
+                    .with_text_key(key)
+                    .with_text_style(UiTextStyle::body(color).with_size(12.5))
+                    .with_layout(UiLayout::fit_content()),
+            );
         }
         list = list.with_child(entry);
     }
@@ -426,6 +501,110 @@ pub(super) fn evidence_surface(
             .with_text_overflow(UiTextOverflow::Wrap)
             .with_layout(UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)),
         );
+    }
+    if matches!(tab, EvidenceTab::Changes | EvidenceTab::Verification) {
+        let diagnostics = panel.runtime.diagnostics_snapshot();
+        let anomalies: Vec<String> = diagnostics
+            .get("text_tool_call_anomalies")
+            .and_then(|value| value.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let http_errors: Vec<String> = diagnostics
+            .get("http_errors")
+            .and_then(|value| value.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !anomalies.is_empty() || !http_errors.is_empty() {
+            let mut card = UiNode::new("agent.workspace.diagnostics", UiNodeKind::Panel)
+                .with_layout(UiLayout {
+                    flow: UiFlow::Column,
+                    gap: 4.0,
+                    padding: UiSpacing::same(8.0),
+                    ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+                })
+                .with_style(UiStyle {
+                    fill: tokens.surface_alt,
+                    border: tokens.border,
+                    border_width: 1.0,
+                    radius: 8.0,
+                    ..UiStyle::transparent()
+                })
+                .with_child(label(
+                    "agent.workspace.diagnostics.title",
+                    "agent_workspace.diagnostics",
+                    &tokens,
+                ));
+            if let Some(model) = diagnostics.get("model").and_then(|value| value.as_str()) {
+                if !model.is_empty() {
+                    card = card.with_child(
+                        UiNode::new("agent.workspace.diagnostics.model", UiNodeKind::Label)
+                            .with_text_value(model.to_string())
+                            .with_text_style(UiTextStyle::body(tokens.text_muted))
+                            .with_text_overflow(UiTextOverflow::Ellipsis)
+                            .with_layout(UiLayout {
+                                width_mode: UiSizeMode::Fill,
+                                ..UiLayout::fit_content()
+                            }),
+                    );
+                }
+            }
+            if let Some(reason) = diagnostics
+                .get("finish_reason")
+                .and_then(|value| value.as_str())
+            {
+                card = card.with_child(
+                    UiNode::new("agent.workspace.diagnostics.finish", UiNodeKind::Label)
+                        .with_text_value(format!("finish_reason: {reason}"))
+                        .with_text_style(UiTextStyle::body(tokens.warning).with_size(12.0))
+                        .with_text_overflow(UiTextOverflow::Wrap)
+                        .with_layout(UiLayout {
+                            width_mode: UiSizeMode::Fill,
+                            ..UiLayout::fit_content()
+                        }),
+                );
+            }
+            for (index, anomaly) in anomalies.iter().take(3).enumerate() {
+                card = card.with_child(
+                    UiNode::new(
+                        format!("agent.workspace.diagnostics.anomaly.{index}"),
+                        UiNodeKind::Label,
+                    )
+                    .with_text_value(anomaly.clone())
+                    .with_text_style(UiTextStyle::body(tokens.text_muted).with_size(12.0))
+                    .with_text_overflow(UiTextOverflow::Wrap)
+                    .with_layout(UiLayout {
+                        width_mode: UiSizeMode::Fill,
+                        ..UiLayout::fit_content()
+                    }),
+                );
+            }
+            for (index, error) in http_errors.iter().take(2).enumerate() {
+                card = card.with_child(
+                    UiNode::new(
+                        format!("agent.workspace.diagnostics.error.{index}"),
+                        UiNodeKind::Label,
+                    )
+                    .with_text_value(error.clone())
+                    .with_text_style(UiTextStyle::body(tokens.danger).with_size(12.0))
+                    .with_text_overflow(UiTextOverflow::Wrap)
+                    .with_layout(UiLayout {
+                        width_mode: UiSizeMode::Fill,
+                        ..UiLayout::fit_content()
+                    }),
+                );
+            }
+            list = list.with_child(card);
+        }
     }
     root.with_child(list)
 }
@@ -462,7 +641,7 @@ fn preview_agent_chip(
                 UiNodeKind::Label,
             )
             .with_text_key(text_key)
-            .with_text_style(UiTextStyle::button(tokens.text).with_size(11.0))
+            .with_text_style(UiTextStyle::button(tokens.text).with_size(12.0))
             .with_text_overflow(UiTextOverflow::Ellipsis)
             .with_tooltip_key(text_key)
             .with_layout(UiLayout {
@@ -482,7 +661,7 @@ fn preview_agent_chip(
                     ..UiLayout::fit_content()
                 })
                 .with_text_key("agent_workspace.preview_take_control")
-                .with_text_style(UiTextStyle::button(tokens.text).with_size(11.0))
+                .with_text_style(UiTextStyle::button(tokens.text).with_size(12.0))
                 .with_tooltip_key("agent_workspace.preview_take_control")
                 .with_accessibility_label_key("agent_workspace.preview_take_control")
                 .with_accessibility_role(UiAccessibilityRole::Button)

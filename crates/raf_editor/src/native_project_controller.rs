@@ -60,6 +60,7 @@ pub(crate) fn game_capabilities(project_type: ProjectType) -> Vec<String> {
         "lighting.reset",
         "lighting.bake",
         "terrain.create",
+        "terrain.pages.clear",
         "terrain.info",
         "terrain.sculpt",
         "terrain.paint",
@@ -114,6 +115,9 @@ pub(crate) fn electronics_capabilities() -> Vec<String> {
         "pcb.move",
         "pcb.rotate",
         "pcb.describe",
+        "pcb.view3d",
+        "pcb.view2d",
+        "pcb.view3d.describe",
     ]
     .into_iter()
     .map(str::to_string)
@@ -192,6 +196,7 @@ fn load_world_snapshot(root: &std::path::Path, path: &std::path::Path) -> SceneG
     scene
 }
 
+#[allow(dead_code)]
 pub(crate) fn initial_scene(project: Option<&Project>) -> SceneGraph {
     let Some(project) = project else {
         return SceneGraph::new();
@@ -200,7 +205,10 @@ pub(crate) fn initial_scene(project: Option<&Project>) -> SceneGraph {
     let Some(session) = registry.active() else {
         return SceneGraph::new();
     };
-    load_world_snapshot(&project.path, &session.path(&project.path, &session.scene_file))
+    load_world_snapshot(
+        &project.path,
+        &session.path(&project.path, &session.scene_file),
+    )
 }
 
 pub(crate) fn initial_scene_for_session(project: &Project, session_id: SessionId) -> SceneGraph {
@@ -212,7 +220,10 @@ pub(crate) fn initial_scene_for_session(project: &Project, session_id: SessionId
     else {
         return SceneGraph::new();
     };
-    load_world_snapshot(&project.path, &session.path(&project.path, &session.scene_file))
+    load_world_snapshot(
+        &project.path,
+        &session.path(&project.path, &session.scene_file),
+    )
 }
 
 pub(crate) fn initial_node_graph(project: Option<&Project>) -> NodeGraph {

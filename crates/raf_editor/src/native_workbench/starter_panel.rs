@@ -1,10 +1,12 @@
 //! One-shot, non-blocking Game setup anchored to the live scene viewport.
 mod graphics;
+mod studio;
+mod studio_ui;
 use super::{
     EditorRect, NativeGameWorkbench, NativeWorkbenchIntent, Project, SceneGraph, SessionId,
 };
 use crate::native_editor_runtime::NativeEditorRuntime;
-use raf_core::project::starter::{Starter, CAMERAS, JUMPS, STYLES};
+use raf_core::project::starter::{Starter, CAMERAS, JUMPS, STYLES, WORLD_SIZES};
 use raf_render::api_graphic_basic::ui_surface::{StudioUiPalette, UiSurface};
 use raf_ui::{
     UiAlign, UiEventBinding, UiEventKind, UiFlow, UiIcon, UiIconId, UiIconSize, UiJustify,
@@ -14,17 +16,17 @@ use raf_ui::{
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Main,
-    Graphics,
-    Quality,
     Settings,
     Camera,
     Style,
     Jump,
+    World,
 }
 pub(super) struct Panel {
     pub(super) session: SessionId,
     draft: Starter,
     graphics: graphics::Selection,
+    studio: Option<studio::Studio>,
     page: Page,
     failed: bool,
 }
@@ -33,6 +35,7 @@ impl NativeGameWorkbench {
         self.starter = show.then(|| Panel {
             session: self.active_session_id(),
             graphics: graphics::Selection::default(),
+            studio: None,
             draft: Starter {
                 camera: if side { 3 } else { 0 },
                 ..Starter::suggested()
@@ -51,9 +54,8 @@ impl NativeGameWorkbench {
         match key {
             "back" if d.confirm => d.confirm = false,
             "back" if panel.page == Page::Main => d.confirm = true,
-            "back" if matches!(panel.page, Page::Settings | Page::Graphics | Page::Quality) => {
-                panel.page = Page::Main
-            }
+            "back" if panel.page == Page::Settings => panel.page = Page::Main,
+            "back" if panel.page == Page::World => panel.page = Page::Main,
             "back" => panel.page = Page::Settings,
             "close" => d.confirm = true,
             "cancel" => d.confirm = false,
@@ -64,18 +66,18 @@ impl NativeGameWorkbench {
             "ai_npc" => d.ai_npc = !d.ai_npc,
             "movement" => d.movement = !d.movement,
             "respawn" => d.respawn = !d.respawn,
-            "graphics" => panel.page = Page::Graphics,
-            "quality" if panel.graphics.selected() => panel.page = Page::Quality,
+
             "options" => panel.page = Page::Settings,
             "camera" => panel.page = Page::Camera,
             "style" => panel.page = Page::Style,
             "jump" => panel.page = Page::Jump,
+            "world" => panel.page = Page::World,
             "apply"
                 if !d.player
                     && !d.proximity
                     && !d.physics_props
                     && !d.ai_npc
-                    && !panel.graphics.selected() =>
+                    && d.world == 0 =>
             {
                 self.starter = None;
             }
@@ -87,16 +89,25 @@ impl NativeGameWorkbench {
                 let Ok(index) = raw.parse::<usize>() else {
                     return;
                 };
-                if panel.graphics.pick(panel.page, index) {
-                    panel.page = Page::Main;
-                } else {
-                    match panel.page {
-                        Page::Camera if index < CAMERAS.len() => d.camera = index,
-                        Page::Style if index < STYLES.len() => d.style = index,
-                        Page::Jump if index < JUMPS.len() => d.jump = index,
-                        _ => return,
+
+                match panel.page {
+                    Page::Camera if index < CAMERAS.len() => {
+                        d.camera = index;
+                        panel.page = Page::Settings;
                     }
-                    panel.page = Page::Settings;
+                    Page::Style if index < STYLES.len() => {
+                        d.style = index;
+                        panel.page = Page::Settings;
+                    }
+                    Page::Jump if index < JUMPS.len() => {
+                        d.jump = index;
+                        panel.page = Page::Settings;
+                    }
+                    Page::World if index < WORLD_SIZES.len() => {
+                        d.world = index;
+                        panel.page = Page::Main;
+                    }
+                    _ => return,
                 }
             }
         }
@@ -109,46 +120,88 @@ impl NativeGameWorkbench {
         project: &Project,
     ) -> Option<bool> {
         let session = self.active_session_id();
-        let panel = self.starter.as_mut().filter(|p| p.session == session)?;
-        let draft = panel.draft;
+        let draft = self
+            .starter
+            .as_ref()
+            .filter(|p| p.session == session)?
+            .draft;
         let objects = draft.player || draft.proximity || draft.physics_props || draft.ai_npc;
-        let staged = panel
-            .graphics
-            .resolve(scene.environment())
-            .and_then(|look| {
-                let mut next = if objects {
-                    draft.prepare_scene(scene, project)?
-                } else {
-                    scene.clone()
-                };
-                if let Some(settings) = look {
-                    next.set_environment(settings);
-                }
-                Ok(next)
-            });
-        match staged {
-            Ok(next) => {
-                runtime.record_scene_change(std::mem::replace(scene, next), scene);
-                self.starter = None;
-                self.toolbar_revision = self.toolbar_revision.wrapping_add(1);
-                if objects {
-                    self.refresh_asset_catalog();
-                }
-                objects.then_some(draft.proximity)
-            }
+        let world_changed = draft.world_needs_resize();
+        // Graphics Studio owns its own history entry. Applying gameplay
+        // later must not reapply a preset over custom lighting adjustments.
+        if !objects && !world_changed {
+            self.starter = None;
+            return None;
+        }
+        let staged = if objects {
+            draft.prepare_scene(scene, project)
+        } else {
+            Ok(scene.clone())
+        };
+        let mut next = match staged {
+            Ok(next) => next,
             Err(error) => {
                 tracing::warn!(%error,"Could not apply Game starter");
-                panel.failed = true;
+                if let Some(panel) = self.starter.as_mut().filter(|p| p.session == session) {
+                    panel.failed = true;
+                }
                 self.toolbar_revision = self.toolbar_revision.wrapping_add(1);
-                None
+                return None;
+            }
+        };
+        if world_changed {
+            let mut args = std::collections::BTreeMap::new();
+            args.insert("extent".to_string(), draft.world_extent().to_string());
+            let mut params = serde_json::Map::new();
+            params.insert(
+                "extent".to_string(),
+                serde_json::Value::String(draft.world_extent().to_string()),
+            );
+            if let Some(size_m) = draft.world_size_m() {
+                args.insert("size_m".to_string(), size_m.to_string());
+                params.insert("size_m".to_string(), serde_json::json!(size_m));
+            }
+            let parsed = crate::commands::ParsedCommand {
+                raw: "terrain.world.resize".to_string(),
+                name: "terrain.world.resize".to_string(),
+                args,
+                positional: Vec::new(),
+                structured_args: Some(serde_json::Value::Object(params)),
+            };
+            let output = crate::commands::terrain::execute_with_scene(
+                &parsed,
+                Some(project.path.as_path()),
+                &mut next,
+            );
+            if output.level == crate::commands::CommandLevel::Error
+                || output.json.get("ok").and_then(serde_json::Value::as_bool) == Some(false)
+            {
+                let error = output
+                    .lines
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| output.title.clone());
+                tracing::warn!(%error,"Could not resize Game starter world");
+                if let Some(panel) = self.starter.as_mut().filter(|p| p.session == session) {
+                    panel.failed = true;
+                }
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1);
+                return None;
             }
         }
+        runtime.record_scene_change(std::mem::replace(scene, next), scene);
+        self.starter = None;
+        self.toolbar_revision = self.toolbar_revision.wrapping_add(1);
+        if objects || world_changed {
+            self.refresh_asset_catalog();
+        }
+        objects.then_some(draft.proximity)
     }
 }
 const INK: [u8; 4] = [239, 244, 255, 255];
-const MUTED: [u8; 4] = [176, 194, 224, 255];
-const BLUE: [u8; 4] = [143, 191, 255, 255];
-const SURFACE: [u8; 4] = [42, 58, 85, 255];
+const MUTED: [u8; 4] = [187, 188, 195, 255];
+const ACCENT: [u8; 4] = [255, 167, 80, 255];
+const SURFACE: [u8; 4] = [49, 51, 57, 255];
 fn fill(color: [u8; 4], radius: f32) -> UiStyle {
     UiStyle {
         fill: color,
@@ -190,7 +243,7 @@ fn action(w: f32, key: &str, title: &str, primary: bool) -> UiNode {
             justify_content: UiJustify::Center,
             ..row(w, 32.)
         })
-        .with_style(fill(if primary { BLUE } else { SURFACE }, 8.))
+        .with_style(fill(if primary { ACCENT } else { SURFACE }, 8.))
         .with_child(label(
             &format!("starter.{key}.label"),
             title,
@@ -204,14 +257,17 @@ impl Panel {
         palette: StudioUiPalette,
         canvas: EditorRect,
     ) -> (UiSurface, EditorRect) {
+        if let Some(studio) = &self.studio {
+            return studio.surface(palette, canvas);
+        }
         let d = self.draft;
-        let has_selection =
-            d.player || d.proximity || d.physics_props || d.ai_npc || self.graphics.selected();
+        let has_selection = d.player || d.proximity || d.physics_props || d.ai_npc;
+        let has_changes = has_selection || d.world != 0;
         let mut kit = raf_ui::components::UiComponents::for_palette(palette);
         kit.tokens.surface_alt = SURFACE;
         kit.tokens.text = INK;
         kit.tokens.text_muted = MUTED;
-        kit.tokens.accent = BLUE;
+        kit.tokens.accent = ACCENT;
         kit.tokens.border = [91, 108, 137, 255];
         kit.tokens.chrome = None;
         let toggle = |w, key: &str, value, hint: bool| {
@@ -233,20 +289,19 @@ impl Panel {
             match self.page {
                 Page::Main => (
                     "starter.title",
-                    352. + if d.player { 38. } else { 0. }
+                    390. + if d.player { 38. } else { 0. }
                         + if self.graphics.selected() { 38. } else { 0. },
                 ),
-                Page::Graphics => ("starter.graphics", 434.),
-                Page::Quality => ("starter.quality", 266.),
                 Page::Settings => ("starter.options", 288.),
                 Page::Jump => ("starter.leap", 326.),
                 Page::Style => ("starter.pace", 212.),
                 Page::Camera => ("starter.cam", 288.),
+                Page::World => ("starter.world_size", 250.),
             }
         };
         let desired = base + if self.failed { 24. } else { 0. };
         let height = desired.min((canvas.height - 2. * margin).max(1.));
-        let scroll = height < desired || (self.page == Page::Graphics && available_width < 269.);
+        let scroll = height < desired;
         let gutter = if scroll { 14. } else { 0. };
         let width = available_width.min(282. + gutter);
         let w = (width - 24. - gutter).max(1.);
@@ -276,9 +331,9 @@ impl Panel {
             ..UiLayout::fixed(width, height)
         })
         .with_style(UiStyle {
-            border: [77, 103, 145, 255],
+            border: [73, 74, 81, 255],
             border_width: 1.,
-            ..fill([23, 35, 55, 251], 15.)
+            ..fill([30, 31, 36, 253], 15.)
         });
         let close = if d.confirm { "cancel" } else { "close" };
         let header = UiNode::new("starter.heading", UiNodeKind::Toolbar)
@@ -320,10 +375,16 @@ impl Panel {
         } else {
             match self.page {
                 Page::Main => {
-                    root = self
-                        .graphics
-                        .rows(root, &kit, w)
-                        .with_child(toggle(w, "player", d.player, true));
+                    root = self.graphics.rows(root, &kit, w).with_child(kit.choice_row(
+                        "starter.world",
+                        "starter.world_size",
+                        &format!("starter.world{}", d.world),
+                        w,
+                        raf_ui::UiAction::Command {
+                            name: "starter.world".into(),
+                        },
+                    ));
+                    root = root.with_child(toggle(w, "player", d.player, true));
                     if d.player {
                         root = root.with_child(
                             button("options", "starter.options", w, 32.)
@@ -331,7 +392,7 @@ impl Panel {
                                     "starter.customize",
                                     "starter.options",
                                     w - 52.,
-                                    UiTextStyle::button(BLUE),
+                                    UiTextStyle::button(ACCENT),
                                 ))
                                 .with_child(
                                     UiNode::new("starter.next", UiNodeKind::Label)
@@ -339,7 +400,7 @@ impl Panel {
                                         .with_icon(
                                             UiIcon::new(UiIconId::ChevronRight)
                                                 .with_size(UiIconSize::Small)
-                                                .with_tint(BLUE),
+                                                .with_tint(ACCENT),
                                         ),
                                 ),
                         );
@@ -351,16 +412,13 @@ impl Panel {
                         .with_child(action(
                             w,
                             "apply",
-                            if has_selection {
+                            if has_changes {
                                 "starter.apply"
                             } else {
                                 "starter.empty"
                             },
                             true,
                         ));
-                }
-                Page::Graphics | Page::Quality => {
-                    root = self.graphics.menu(root, self.page, w);
                 }
                 Page::Settings => {
                     root = root
@@ -386,6 +444,7 @@ impl Panel {
                     let (kind, count, selected) = match page {
                         Page::Camera => ("camera", CAMERAS.len(), d.camera),
                         Page::Jump => ("jump", JUMPS.len(), d.jump),
+                        Page::World => ("world", WORLD_SIZES.len(), d.world),
                         _ => ("style", STYLES.len(), d.style),
                     };
                     for i in 0..count {
@@ -412,11 +471,20 @@ fn quick_start_graphics_has_distinct_localized_targets() {
             session: SessionId::new(),
             draft: Starter::suggested(),
             graphics: graphics::Selection::default(),
-            page: Page::Graphics,
+            studio: None,
+            page: Page::Main,
             failed: false,
         };
-        for (page, count) in [(Page::Graphics, 14), (Page::Quality, 4), (Page::Main, 0)] {
-            panel.page = page;
+        panel.graphics.pick(7);
+        for gallery in [false, true] {
+            if gallery {
+                panel.studio = Some(studio::Studio::new(
+                    &SceneGraph::new(),
+                    &[],
+                    false,
+                    panel.graphics,
+                ));
+            }
             let (surface, rect) = panel.surface(
                 StudioUiPalette::IndustrialDark,
                 EditorRect::new(0., 0., 800., 600.),
@@ -426,18 +494,19 @@ fn quick_start_graphics_has_distinct_localized_targets() {
             let frame = host.render(size, |key| raf_core::i18n::t(key, language));
             let regions = &frame.frame.hit_regions;
             let mut previous = Vec::<raf_ui::UiRect>::new();
-            let keys = if page == Page::Main {
-                vec![
-                    "starter.graphics".to_owned(),
-                    "starter.quality".to_owned(),
-                    "starter.apply".to_owned(),
+            let keys = if gallery {
+                [
+                    "studio.look.1",
+                    "studio.look.2",
+                    "studio.compare",
+                    "studio.restore",
+                    "studio.done",
                 ]
+                .as_slice()
             } else {
-                (0..count)
-                    .map(|index| format!("starter.pick.{index}"))
-                    .collect()
+                ["starter.graphics", "starter.quality", "starter.apply"].as_slice()
             };
-            for key in keys {
+            for &key in keys {
                 let hit = regions
                     .iter()
                     .find(|r| r.id == key && r.interactive)
@@ -461,7 +530,6 @@ fn quick_start_graphics_has_distinct_localized_targets() {
                 );
                 previous.push(r);
             }
-            assert!(panel.graphics.pick(Page::Graphics, 7));
         }
     }
 }

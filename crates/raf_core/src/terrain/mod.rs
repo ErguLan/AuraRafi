@@ -41,7 +41,8 @@ pub use presets::{
     TERRAIN_PREVIEW_DEFAULT_PX, TERRAIN_PREVIEW_MAX_PX, TERRAIN_PREVIEW_MIN_PX,
 };
 pub use regions::{
-    point_in_polygon, region_at, regions_in_bounds, validate_region_layout, TerrainClimate,
+    point_in_polygon, region_at, regions_in_bounds, validate_region_layout,
+    validate_region_layout_for_extent, TerrainClimate,
     TerrainLayerPreset, TerrainRegionBounds, TerrainRegionPage, TerrainRegionPageKey,
     TerrainRegionRecord, TerrainRegionShape, TERRAIN_MAX_REGIONS, TERRAIN_MAX_REGION_NAME_CHARS,
     TERRAIN_MAX_REGION_PAGES, TERRAIN_MAX_REGION_POLYGON_POINTS, TERRAIN_REGION_BOUNDS_EPSILON,
@@ -59,6 +60,7 @@ pub use surface::{
 pub use types::{
     mix_seed, validate_asset_path, TerrainAssetRef, TerrainComponent, TerrainGeneratorParams,
     TerrainNoiseKind, TerrainRegionComponent, TerrainTerraceParams, TerrainWarpParams,
+    TerrainWorldExtent, TERRAIN_ENDLESS_MAX_CHUNK_COORD, TERRAIN_ENDLESS_MAX_COORD_M,
     TERRAIN_MANIFEST_EXTENSION, TERRAIN_MAX_ASSET_PATH_BYTES, TERRAIN_MAX_AUTO_RULES,
     TERRAIN_MAX_CHUNKS_PER_SIDE, TERRAIN_MAX_CHUNK_SIZE_M, TERRAIN_MAX_HEIGHT_EXAGGERATION,
     TERRAIN_MAX_HEIGHT_RESOLUTION_M, TERRAIN_MAX_HEIGHT_SCALE_M, TERRAIN_MAX_LAYERS,

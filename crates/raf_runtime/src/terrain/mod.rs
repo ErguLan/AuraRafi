@@ -41,7 +41,9 @@ use raf_core::scene::{SceneGraph, SceneNodeId};
 use raf_core::terrain::{
     chunk_cells, dequantize_height_m, evaluate_layer_weights, max_lod_for_cells, quantize_height_m,
     ChunkCoord, HeightField, RoadComponent, RoadNetwork, RoadPath, RoadSpline, TerrainAutoRule,
-    TerrainComponent, TerrainGenerator, TerrainLayerDef, TERRAIN_MAX_LOD, TERRAIN_PAGE_HALO,
+    TerrainComponent, TerrainGenerator, TerrainGeneratorParams, TerrainLayerDef,
+    TerrainRegionBounds, TERRAIN_ENDLESS_MAX_CHUNK_COORD, TERRAIN_MAX_LOD, TERRAIN_PAGE_HALO,
+    TERRAIN_REGION_BOUNDS_EPSILON,
 };
 use uuid::Uuid;
 
@@ -351,6 +353,37 @@ impl RuntimeTerrainSet {
         }
     }
 
+    /// Enables the full canvas footprint of any inactive region touched by a
+    /// chunk list. Returns true when the streamer mask changed.
+    fn activate_canvas_for_chunks(&mut self, chunks: &[ChunkCoord]) -> bool {
+        if !self.loader.flat_missing_pages || self.region_canvas_chunks.is_empty() {
+            return false;
+        }
+        let mut activated = false;
+        for chunk in chunks {
+            for index in 0..self.region_canvas_chunks.len() {
+                if !self.region_canvas_chunks[index].1.contains(chunk) {
+                    continue;
+                }
+                let uuid = self.region_canvas_chunks[index].0;
+                if !self.active_canvas_regions.insert(uuid) {
+                    continue;
+                }
+                let region_chunks = self.region_canvas_chunks[index].1.clone();
+                if let Some(canvas) = self.canvas_chunks.as_mut() {
+                    canvas.extend(region_chunks);
+                    activated = true;
+                }
+            }
+        }
+        if activated {
+            if let Some(canvas) = self.canvas_chunks.clone() {
+                self.streamer.set_authored_chunks(Some(canvas));
+            }
+        }
+        activated
+    }
+
     /// Install authored height pages in the live preview.
     ///
     /// Resident layer weights are preserved. The render revision advances so
@@ -370,6 +403,10 @@ impl RuntimeTerrainSet {
                 continue;
             }
             for edit in edits {
+                // The first interactive page authored in an empty region turns
+                // that region's full canvas on immediately, before the queued
+                // manifest write reaches the next preview reload.
+                node.activate_canvas_for_chunks(&[edit.chunk]);
                 let layers = edit
                     .layers
                     .clone()
@@ -383,11 +420,10 @@ impl RuntimeTerrainSet {
                             .get(&edit.chunk)
                             .and_then(|page| page.layers.clone())
                     });
-                let page = Arc::new(RuntimeTerrainPage::new(
-                    Arc::clone(&edit.height),
-                    layers,
-                ));
-                node.loader.disk.insert_shared_height(Arc::clone(&edit.height));
+                let page = Arc::new(RuntimeTerrainPage::new(Arc::clone(&edit.height), layers));
+                node.loader
+                    .disk
+                    .insert_shared_height(Arc::clone(&edit.height));
                 if edit.lod == 0 && node.critical.contains_key(&edit.chunk) {
                     node.critical.insert(edit.chunk, Arc::clone(&page));
                 }
@@ -419,6 +455,10 @@ impl RuntimeTerrainSet {
             if !node_asset_matches(node, &reference) {
                 continue;
             }
+            // A synchronous paint or relief stamp can author the first page of
+            // an empty region; enable that region's full canvas so the surface
+            // continues past the touched chunks instead of showing one slab.
+            node.activate_canvas_for_chunks(chunks);
             for chunk in chunks {
                 // Paint rewrites layer weights. Height entries stay cached so a
                 // queued sculpt write is not undone by a stale disk read.
@@ -698,6 +738,8 @@ pub struct TerrainNodeSnapshot {
     pub name: String,
     pub asset: String,
     pub collision: bool,
+    /// True for Endless worlds streaming signed chunks without a finite grid.
+    pub endless: bool,
     pub origin: [f32; 2],
     pub chunks_per_side: u32,
     pub max_lod: u8,
@@ -1003,12 +1045,22 @@ struct RuntimeTerrainNode {
     world_chunk_size_m: f32,
     resolution_m: f32,
     chunks_per_side: u32,
+    /// Endless worlds stream signed chunk coordinates without a finite grid
+    /// or authored canvas mask.
+    endless: bool,
     max_lod: u8,
     collision: bool,
     layers: Vec<TerrainLayerDef>,
     auto_rules: Vec<TerrainAutoRule>,
-    /// Authored chunk mask. Empty means no pages/render/collision work.
-    authored_chunks: Option<BTreeSet<ChunkCoord>>,
+    /// Rendering/collision canvas mask. Authored regions cover every chunk of
+    /// their authored visible regions; `None` streams the whole grid.
+    canvas_chunks: Option<BTreeSet<ChunkCoord>>,
+    /// Per-region canvas footprints for authored region worlds. Lets the live
+    /// preview expand the canvas when the first interactive page is created in
+    /// an empty region before a manifest reload reaches the preview.
+    region_canvas_chunks: Vec<(Uuid, BTreeSet<ChunkCoord>)>,
+    /// Regions whose canvas footprint is currently enabled.
+    active_canvas_regions: BTreeSet<Uuid>,
     loader: Arc<RuntimeTerrainPageLoader>,
     streamer: TerrainStreamer<RuntimeTerrainSource>,
     critical: BTreeMap<ChunkCoord, Arc<RuntimeTerrainPage>>,
@@ -1048,6 +1100,7 @@ impl RuntimeTerrainNode {
         let cells = chunk_cells(manifest.chunk_size_m, manifest.height_resolution_m)
             .ok_or_else(|| "terrain sampling does not fill a full chunk".to_string())?;
         let max_lod = max_lod_for_cells(cells).min(TERRAIN_MAX_LOD);
+        let endless = manifest.is_endless();
         let effective_seed = component.effective_seed(manifest.seed);
         let generator = TerrainGenerator::new(
             effective_seed,
@@ -1055,6 +1108,29 @@ impl RuntimeTerrainNode {
             manifest.base_height_m,
             manifest.height_scale_m,
         )?;
+        // Region generators are matched by the same overlap/order rule as
+        // `TerrainManifest::region_for_chunk`: smallest bounds area first, then
+        // authoring ordinal and UUID. Runtime applies region seeds and generator
+        // overrides; region layer stacks stay authored data because the
+        // renderer binds one node-wide layer stack per terrain node.
+        let mut ordered_regions = manifest.regions.iter().collect::<Vec<_>>();
+        ordered_regions.sort_by(|left, right| {
+            left.bounds
+                .area()
+                .partial_cmp(&right.bounds.area())
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| left.ordinal.cmp(&right.ordinal))
+                .then_with(|| left.uuid.cmp(&right.uuid))
+        });
+        let regions = ordered_regions
+            .into_iter()
+            .map(|region| RuntimeRegionGenerator {
+                bounds: region.bounds,
+                effective_seed: region.effective_seed(manifest.seed),
+                params: region.generator,
+                custom_seed: region.seed != 0,
+            })
+            .collect::<Vec<_>>();
         let (roads, render_roads, messages) = build_road_network(&name, placement, &roads)?;
         let road_count = roads.paths().len();
         // Disk pages are authored from the manifest alone. Instance seeds and
@@ -1063,13 +1139,12 @@ impl RuntimeTerrainNode {
         // and the road cut is applied to the loaded copy by the loader.
         let use_disk = component.seed == 0
             && (component.height_exaggeration - 1.0).abs() <= 1.0e-6;
-        // Authored region pages start flat. Generating a procedural page for
-        // a missing authored page would make the first brush dab materialize
-        // mountains the author never painted.
-        let flat_missing_pages = !manifest.is_legacy_world()
-            && !manifest.procedural_surface
-            && component.seed == 0
-            && (component.height_exaggeration - 1.0).abs() <= 1.0e-6;
+        // Authored regions render a flat base canvas. A missing page must
+        // resolve to that canvas instead of generating procedural mountains the
+        // author never painted, even on an instance that overrides seed or
+        // exaggeration. Endless worlds always generate procedural fallback.
+        let flat_missing_pages =
+            !endless && !manifest.is_legacy_world() && !manifest.procedural_surface;
         let disk = Arc::new(TerrainPageDisk::from_manifest(
             &manifest_path,
             TerrainDiskConfig::default(),
@@ -1083,6 +1158,8 @@ impl RuntimeTerrainNode {
             base_height_m: manifest.base_height_m,
             height_scale_m: manifest.height_scale_m,
             chunks_per_side: chunks_per_side as i32,
+            endless,
+            regions,
             max_lod,
             layers: manifest.layers.clone(),
             auto_rules: manifest.auto_rules.clone(),
@@ -1098,8 +1175,11 @@ impl RuntimeTerrainNode {
             TERRAIN_MAX_IN_FLIGHT_PAGES,
         );
         let world_chunk_size = placement.world_chunk_size(manifest.chunk_size_m);
+        // Streamer config accepts up to 512 ring chunks, so large view
+        // distances (e.g. 8192 m with 64 m chunks => radius 128) are not
+        // silently truncated.
         let max_ring_radius =
-            ((component.view_distance_m / world_chunk_size).ceil() as u32).clamp(1, 64);
+            ((component.view_distance_m / world_chunk_size).ceil() as u32).clamp(1, 512);
         let config = TerrainStreamerConfig {
             view_distance_m: component.view_distance_m,
             lod_bias: component.lod_bias,
@@ -1109,14 +1189,38 @@ impl RuntimeTerrainNode {
             max_ring_radius,
             ..TerrainStreamerConfig::default()
         };
-        let authored_chunks = if manifest.is_legacy_world() || manifest.procedural_surface {
-            None
-        } else {
-            Some(manifest.authored_chunks())
-        };
+        // Empty authored regions render and collide as nothing. Once a region
+        // owns at least one page record, its whole footprint streams as one
+        // continuous flat canvas: a missing page resolves to the flat
+        // authoring page in the loader, so a brush stroke changes the ground it
+        // touches instead of materializing isolated square slabs.
+        let (canvas_chunks, active_canvas_regions, region_canvas_chunks) =
+            if endless || manifest.is_legacy_world() || manifest.procedural_surface {
+                (None, BTreeSet::new(), Vec::new())
+            } else {
+                let active = manifest
+                    .regions
+                    .iter()
+                    .filter(|region| region.visible && !region.pages.is_empty())
+                    .map(|region| region.uuid)
+                    .collect::<BTreeSet<_>>();
+                let region_canvas = manifest
+                    .regions
+                    .iter()
+                    .filter(|region| region.visible)
+                    .map(|region| (region.uuid, manifest.region_canvas_chunks(region)))
+                    .filter(|(_, chunks)| !chunks.is_empty())
+                    .collect::<Vec<_>>();
+                (Some(manifest.canvas_chunks()), active, region_canvas)
+            };
         let mut streamer = TerrainStreamer::new(source, config, world_chunk_size)?;
-        streamer.set_chunk_bounds(Some(ChunkBounds::square(chunks_per_side)));
-        streamer.set_authored_chunks(authored_chunks.clone());
+        if endless {
+            streamer.set_chunk_bounds(None);
+            streamer.set_authored_chunks(None);
+        } else {
+            streamer.set_chunk_bounds(Some(ChunkBounds::square(chunks_per_side)));
+            streamer.set_authored_chunks(canvas_chunks.clone());
+        }
         streamer.set_origin(placement.origin);
         Ok((
             Self {
@@ -1129,11 +1233,14 @@ impl RuntimeTerrainNode {
                 world_chunk_size_m: world_chunk_size,
                 resolution_m: manifest.height_resolution_m,
                 chunks_per_side,
+                endless,
                 max_lod,
                 collision: manifest.collision && component.collision,
                 layers: manifest.layers.clone(),
                 auto_rules: manifest.auto_rules.clone(),
-                authored_chunks,
+                canvas_chunks,
+                region_canvas_chunks,
+                active_canvas_regions,
                 loader,
                 streamer,
                 critical: BTreeMap::new(),
@@ -1300,15 +1407,19 @@ impl RuntimeTerrainNode {
     }
 
     fn contains(&self, chunk: ChunkCoord) -> bool {
+        if self.endless {
+            return chunk.x.unsigned_abs() <= TERRAIN_ENDLESS_MAX_CHUNK_COORD as u32
+                && chunk.z.unsigned_abs() <= TERRAIN_ENDLESS_MAX_CHUNK_COORD as u32;
+        }
         let inside = chunk.x >= 0
             && chunk.z >= 0
             && chunk.x < self.chunks_per_side as i32
             && chunk.z < self.chunks_per_side as i32;
         inside
             && self
-                .authored_chunks
+                .canvas_chunks
                 .as_ref()
-                .map_or(true, |authored| authored.contains(&chunk))
+                .map_or(true, |canvas| canvas.contains(&chunk))
     }
 
     fn apply_stream_events(
@@ -1439,6 +1550,7 @@ impl RuntimeTerrainNode {
             name: self.name.clone(),
             asset: self.component.asset.path.clone(),
             collision: self.collision,
+            endless: self.endless,
             origin: self.placement.origin,
             chunks_per_side: self.chunks_per_side,
             max_lod: self.max_lod,
@@ -1714,6 +1826,15 @@ fn build_road_network(
     Ok((network, render_roads, messages))
 }
 
+/// Compact per-region generator data for procedural runtime pages.
+#[derive(Debug, Clone)]
+struct RuntimeRegionGenerator {
+    bounds: TerrainRegionBounds,
+    effective_seed: u64,
+    params: Option<TerrainGeneratorParams>,
+    custom_seed: bool,
+}
+
 /// Disk-first page generator shared by critical builds and workers.
 #[derive(Debug)]
 struct RuntimeTerrainPageLoader {
@@ -1725,6 +1846,8 @@ struct RuntimeTerrainPageLoader {
     base_height_m: f32,
     height_scale_m: f32,
     chunks_per_side: i32,
+    endless: bool,
+    regions: Vec<RuntimeRegionGenerator>,
     max_lod: u8,
     layers: Vec<TerrainLayerDef>,
     auto_rules: Vec<TerrainAutoRule>,
@@ -1795,6 +1918,44 @@ impl RuntimeTerrainPageLoader {
         }
     }
 
+    /// Region generator for a chunk, or `None` when no overlapping region
+    /// overrides the world generator or seed.
+    ///
+    /// Selection mirrors `TerrainManifest::region_for_chunk`: regions are
+    /// pre-sorted by bounds area, ordinal and UUID, and the first whose bounds
+    /// overlap the chunk wins.
+    fn region_generator_for_chunk(
+        &self,
+        chunk: ChunkCoord,
+    ) -> Result<Option<TerrainGenerator>, String> {
+        let min_x = chunk.x as f32 * self.chunk_size_m;
+        let min_z = chunk.z as f32 * self.chunk_size_m;
+        let chunk_bounds = TerrainRegionBounds::new(
+            min_x,
+            min_z,
+            min_x + self.chunk_size_m,
+            min_z + self.chunk_size_m,
+        );
+        let Some(region) = self.regions.iter().find(|region| {
+            region
+                .bounds
+                .overlaps_area(&chunk_bounds, TERRAIN_REGION_BOUNDS_EPSILON)
+        }) else {
+            return Ok(None);
+        };
+        if !region.custom_seed && region.params.is_none() {
+            return Ok(None);
+        }
+        let params = region.params.unwrap_or_else(|| *self.generator.params());
+        TerrainGenerator::new(
+            region.effective_seed,
+            params,
+            self.generator.base_height_m(),
+            self.generator.height_scale_m(),
+        )
+        .map(Some)
+    }
+
     fn build_height_page(&self, key: TerrainPageKey) -> Result<TerrainHeightPage, String> {
         let chunk = key.chunk;
         if key.lod > self.max_lod {
@@ -1803,7 +1964,16 @@ impl RuntimeTerrainPageLoader {
                 key.lod, self.max_lod
             ));
         }
-        if chunk.x < 0
+        if self.endless {
+            if chunk.x.unsigned_abs() > TERRAIN_ENDLESS_MAX_CHUNK_COORD as u32
+                || chunk.z.unsigned_abs() > TERRAIN_ENDLESS_MAX_CHUNK_COORD as u32
+            {
+                return Err(format!(
+                    "chunk ({}, {}) exceeds the Endless streaming range ±{}",
+                    chunk.x, chunk.z, TERRAIN_ENDLESS_MAX_CHUNK_COORD
+                ));
+            }
+        } else if chunk.x < 0
             || chunk.z < 0
             || chunk.x >= self.chunks_per_side
             || chunk.z >= self.chunks_per_side
@@ -1840,8 +2010,9 @@ impl RuntimeTerrainPageLoader {
         let grid = samples + self.halo * 2;
         let origin_x = chunk.x as f32 * self.chunk_size_m - self.halo as f32 * step;
         let origin_z = chunk.z as f32 * self.chunk_size_m - self.halo as f32 * step;
-        let field = self
-            .generator
+        let region_generator = self.region_generator_for_chunk(chunk)?;
+        let generator = region_generator.as_ref().unwrap_or(&self.generator);
+        let field = generator
             .generate_grid(origin_x, origin_z, grid, step)
             .map_err(|error| error.to_string())?;
         let needs_height_pass =

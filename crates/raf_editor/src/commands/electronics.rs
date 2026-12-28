@@ -101,6 +101,9 @@ pub fn execute(
         "pcb.move" => pcb_move(command, ctx),
         "pcb.rotate" => pcb_rotate(command, ctx),
         "pcb.describe" => pcb_describe(ctx),
+        "pcb.view3d" | "pcb.view2d" | "pcb.view3d.describe" => {
+            pcb_view3d(command_name, command, ctx)
+        }
         _ => CommandOutput::error(
             "Electronics command",
             format!("Unknown electronics command: {command_name}"),
@@ -291,85 +294,146 @@ fn generate_circuit(
     command: &ParsedCommand,
     ctx: &mut ElectronicsCommandContext<'_>,
 ) -> CommandOutput {
-    let kind = command.arg("kind").unwrap_or("led").to_ascii_lowercase();
-    if kind != "led" {
-        return CommandOutput::warning(
+    let supported_kinds = raf_electronics::CircuitKind::ALL
+        .iter()
+        .map(|kind| kind.slug())
+        .collect::<Vec<_>>();
+    let requested_kind = command
+        .arg("kind")
+        .or_else(|| command.arg("type"))
+        .unwrap_or("led");
+    let Some(kind) = raf_electronics::CircuitKind::parse(requested_kind) else {
+        return CommandOutput::error(
             "Generate circuit",
-            vec![
-                format!("Unsupported circuit kind: {kind}"),
-                "Generated circuit kinds available now: led".to_string(),
-            ],
-            serde_json::json!({"ok": false, "supported": ["led"]}),
+            format!(
+                "Unsupported circuit kind: {requested_kind}. Supported kinds: {}.",
+                supported_kinds.join(", ")
+            ),
         );
+    };
+    let supply_voltage = match command
+        .arg("voltage")
+        .or_else(|| command.arg("supply_voltage"))
+        .or_else(|| command.arg("supply"))
+    {
+        Some(raw) => match raw.trim().parse::<f64>() {
+            Ok(value) => Some(value),
+            Err(_) => {
+                return CommandOutput::error(
+                    "Generate circuit",
+                    "voltage must be a finite number between 0.1 and 1000 volts.",
+                )
+            }
+        },
+        None => None,
+    };
+    let request = raf_electronics::CircuitRequest {
+        kind,
+        supply_voltage,
+        resistance: command
+            .arg("resistance")
+            .or_else(|| command.arg("resistor"))
+            .or_else(|| command.arg("value"))
+            .map(str::to_string),
+        resistance_2: command
+            .arg("resistance_2")
+            .or_else(|| command.arg("r2"))
+            .map(str::to_string),
+        capacitance: command
+            .arg("capacitance")
+            .or_else(|| command.arg("capacitor"))
+            .or_else(|| command.arg("cap"))
+            .map(str::to_string),
+    };
+    let generated = match raf_electronics::generate_circuit(ctx.schematic_view.schematic, &request)
+    {
+        Ok(generated) => generated,
+        Err(error) => return CommandOutput::error("Generate circuit", error.to_string()),
+    };
+    if let Some(first) = generated.components.first() {
+        ctx.schematic_view.select_component(first.index);
     }
-
-    let start = ctx.schematic_view.schematic.components.len();
-    let mut battery = ElectronicComponent::dc_source(9.0);
-    battery.position = Vec2::new(0.0, 0.0);
-    let mut resistor = ElectronicComponent::resistor("1k");
-    resistor.position = Vec2::new(100.0, -40.0);
-    let mut led = ElectronicComponent::led();
-    led.position = Vec2::new(200.0, -40.0);
-    let mut ground = ElectronicComponent::ground();
-    ground.position = Vec2::new(200.0, 60.0);
-
-    ctx.schematic_view.schematic.add_component(battery);
-    ctx.schematic_view.schematic.add_component(resistor);
-    ctx.schematic_view.schematic.add_component(led);
-    ctx.schematic_view.schematic.add_component(ground);
-
-    let components = &ctx.schematic_view.schematic.components;
-    let v = &components[start];
-    let r = &components[start + 1];
-    let d = &components[start + 2];
-    let g = &components[start + 3];
-    let v_plus = component_pin_world_position(v, &v.pins[0]);
-    let v_minus = component_pin_world_position(v, &v.pins[1]);
-    let r_a = component_pin_world_position(r, &r.pins[0]);
-    let r_b = component_pin_world_position(r, &r.pins[1]);
-    let d_a = component_pin_world_position(d, &d.pins[0]);
-    let d_k = component_pin_world_position(d, &d.pins[1]);
-    let g_pin = component_pin_world_position(g, &g.pins[0]);
-
-    ctx.schematic_view.schematic.add_wire(v_plus, r_a, "VCC");
-    ctx.schematic_view.schematic.add_wire(r_b, d_a, "LED_A");
-    ctx.schematic_view.schematic.add_wire(d_k, g_pin, "GND");
-    ctx.schematic_view.schematic.add_wire(v_minus, g_pin, "GND");
-
-    ctx.schematic_view.select_component(start);
+    let mut lines = vec![
+        format!("kind: {}", generated.kind.slug()),
+        format!("created_components: {}", generated.components_created),
+        format!("created_wires: {}", generated.wires_created),
+        format!("nets: {}", generated.net_count),
+        format!("topology: {}", generated.topology),
+        format!(
+            "drc: {} (errors: {}, warnings: {})",
+            if generated.drc_passed {
+                "passed"
+            } else {
+                "issues"
+            },
+            generated.drc_errors,
+            generated.drc_warnings
+        ),
+    ];
+    for component in &generated.components {
+        lines.push(format!(
+            "{}: {} {} at [{:.1}, {:.1}]",
+            component.kind,
+            component.designator,
+            component.value,
+            component.position.x,
+            component.position.y
+        ));
+    }
+    for message in &generated.drc_messages {
+        lines.push(message.clone());
+    }
+    let simulation_json = match &generated.simulation {
+        Some(simulation) => {
+            if simulation.converged {
+                lines.push("simulation: converged".to_string());
+            } else {
+                lines.push("simulation: did not converge".to_string());
+            }
+            if let Some(voltage) = simulation.output_voltage {
+                lines.push(format!("output_voltage: {voltage:.4} V"));
+            }
+            if let Some(current) = simulation.led_current_amps {
+                lines.push(format!("led_current: {current:.6} A"));
+            }
+            serde_json::json!({
+                "converged": simulation.converged,
+                "messages": simulation.messages,
+                "led_current_amps": simulation.led_current_amps,
+                "output_voltage": simulation.output_voltage
+            })
+        }
+        None => serde_json::Value::Null,
+    };
     CommandOutput::changed(
-        "Generated LED circuit",
-        vec![
-            "created_components: 4".to_string(),
-            "created_wires: 4".to_string(),
-            "topology: Battery positive -> resistor -> LED -> ground; battery negative -> ground"
-                .to_string(),
-            format!(
-                "battery: {}",
-                ctx.schematic_view.schematic.components[start].designator
-            ),
-            format!(
-                "resistor: {}",
-                ctx.schematic_view.schematic.components[start + 1].designator
-            ),
-            format!(
-                "led: {}",
-                ctx.schematic_view.schematic.components[start + 2].designator
-            ),
-            format!(
-                "ground: {}",
-                ctx.schematic_view.schematic.components[start + 3].designator
-            ),
-        ],
+        generated.kind.title(),
+        lines,
         serde_json::json!({
             "ok": true,
-            "kind": "led",
-            "components_created": 4,
-            "wires_created": 4
+            "kind": generated.kind.slug(),
+            "supported_kinds": supported_kinds,
+            "components_created": generated.components_created,
+            "wires_created": generated.wires_created,
+            "nets": generated.net_count,
+            "topology": generated.topology,
+            "drc": {
+                "passed": generated.drc_passed,
+                "errors": generated.drc_errors,
+                "warnings": generated.drc_warnings,
+                "messages": generated.drc_messages
+            },
+            "simulation": simulation_json,
+            "components": generated.components.iter().map(|component| serde_json::json!({
+                "index": component.index,
+                "id": component.id.to_string(),
+                "designator": component.designator,
+                "kind": component.kind,
+                "value": component.value,
+                "position": [component.position.x, component.position.y]
+            })).collect::<Vec<_>>()
         }),
     )
 }
-
 fn autolayout(command: &ParsedCommand, ctx: &mut ElectronicsCommandContext<'_>) -> CommandOutput {
     let spacing = f32_arg(command, "spacing", 80.0).max(20.0);
     let columns = f32_arg(command, "columns", 4.0).max(1.0) as usize;
@@ -704,7 +768,9 @@ fn pcb_route_airwire(
     }
     ctx.pcb_view
         .select_trace(ctx.pcb_view.layout.traces.len().saturating_sub(1));
-    let trace = ctx.pcb_view.layout.traces.last().expect("trace exists");
+    let Some(trace) = ctx.pcb_view.layout.traces.last() else {
+        return CommandOutput::error("Route airwire", "The router did not create a trace.");
+    };
     CommandOutput::changed(
         format!("Routed airwire {index}"),
         trace_lines(trace),
@@ -787,6 +853,45 @@ fn pcb_rotate(command: &ParsedCommand, ctx: &mut ElectronicsCommandContext<'_>) 
         format!("Rotated PCB {}", component.designator),
         pcb_component_lines(index, component),
         pcb_component_json(index, component),
+    )
+}
+
+fn pcb_view3d(
+    command_name: &str,
+    command: &ParsedCommand,
+    ctx: &mut ElectronicsCommandContext<'_>,
+) -> CommandOutput {
+    let projected = raf_electronics::project_pcb_scene(ctx.pcb_view.layout);
+    let view = if command_name == "pcb.view2d" {
+        "2d"
+    } else if command_name == "pcb.view3d"
+        && command
+            .arg("enabled")
+            .is_some_and(|value| matches!(value, "false" | "0" | "no" | "off"))
+    {
+        "2d"
+    } else {
+        "3d"
+    };
+    CommandOutput::info(
+        "PCB 3D projection",
+        vec![
+            format!("view: {view}"),
+            format!("nodes: {}", projected.node_count()),
+            format!("components: {}", ctx.pcb_view.layout.components.len()),
+            "viewport: document".to_string(),
+        ],
+        serde_json::json!({
+            "ok": true,
+            "view": view,
+            "nodes": projected.node_count(),
+            "components": ctx.pcb_view.layout.components.len(),
+            "traces": ctx.pcb_view.layout.traces.len(),
+            "vias": ctx.pcb_view.layout.vias.len(),
+            "board_extent_m": projected.board_extent_m,
+            "units": "meters",
+            "source": "PcbLayout"
+        }),
     )
 }
 

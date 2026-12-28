@@ -68,7 +68,10 @@ pub fn build_status_surface_with_clock(
                 ..UiLayout::default()
             }
         } else {
-            UiLayout::fit_content()
+            UiLayout {
+                max_size: [220.0, 22.0],
+                ..UiLayout::fit_content()
+            }
         };
         root = root.with_child(
             UiNode::new(format!("editor.status.item.{index}"), UiNodeKind::Label)

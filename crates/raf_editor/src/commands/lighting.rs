@@ -46,11 +46,12 @@ fn execute_inner(command: &ParsedCommand, scene: &mut SceneGraph) -> Result<Comm
             .collect();
         let mut data = json!({"environment":before,"properties":properties,"scope":"world","technologies":["optimized_current","optimized_improved"],"shadows_supported":true,"shadow_resolutions":[256,512,1024],"shadow_cpu_max_resolution":256,"shadow_transparent_casters":false,"shadow_soft_filter_taps":{"optimized_current":4,"optimized_improved":9},"optimized_filter":{"samples":7,"flat_samples":5,"extra_rgba8_targets":1,"extra_hdr_targets":0,"budget_denial":"skip_filter_and_report"}});
         data["optional_effects"] = json!({
-            "temporal": {"backend":"vulkan","requires_hdr":true,"history_limit_bytes":67108864,
+            "temporal": {"backends":["vulkan","dx12"],"requires_hdr":true,"history_limit_bytes":67108864,
                 "bytes_per_pixel":16,"metering_bytes":16,"reprojection":"camera_depth"},
-            "ssao":{"requires":"vulkan_hdr_depth","samples":8},
-            "screen_gi":{"requires":"vulkan_hdr_depth","source":"visible_radiance"},
-            "volumetric_fog":{"requires":"vulkan_hdr_depth","steps":6},
+            "planar_reflections":{"backends":["vulkan","dx12"],"plane_y":"reflection_height","steps":12},
+            "ssao":{"backends":["vulkan","dx12"],"requires":"hdr_depth","samples":8},
+            "screen_gi":{"backends":["vulkan","dx12"],"requires":"hdr_depth","source":"visible_radiance"},
+            "volumetric_fog":{"backends":["vulkan","dx12"],"requires":"hdr_depth","steps":6},
             "auto_exposure":{"requires":"temporal","meter_samples":48},
             "local_shadows":{"property":"casts_shadows","spot_capacity":4,"point_capacity":1,"shared_tiles":4,"tile_side":512},
             "near_cascade":{"backend":"vulkan","solar_tiles":2},

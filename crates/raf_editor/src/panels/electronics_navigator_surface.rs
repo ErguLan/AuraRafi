@@ -143,6 +143,7 @@ pub fn build_electronics_navigator_surface_with_state(
                 .with_child(
                     UiNode::new("electronics.navigator.library-title", UiNodeKind::Label)
                         .with_text_key("electronics.desktop.library")
+                        .with_text_overflow(UiTextOverflow::Ellipsis)
                         .with_text_style(UiTextStyle::panel_title(
                             crate::panels::electronics_surface::electronics_tokens(palette).text,
                         ))
@@ -171,7 +172,7 @@ pub fn build_electronics_navigator_surface_with_state(
     // The search field filters every book list in the navigator, not only the
     // catalog: components and wires are the two long lists.
     if matches!(active_tab, "library" | "components" | "wires" | "objects") {
-        root = root.with_child(search(query));
+        root = root.with_child(search());
     }
 
     match active_tab {
@@ -232,7 +233,7 @@ fn project_documents(
         UiNode::new("electronics.navigator.documents", UiNodeKind::Panel).with_layout(UiLayout {
             flow: UiFlow::Column,
             gap: 1.0,
-            padding: UiSpacing::xy(6.0, 4.0),
+            padding: UiSpacing::xy(4.0, 3.0),
             ..UiLayout::fit_content().fill_width()
         });
     tree = tree.with_child(
@@ -241,7 +242,7 @@ fn project_documents(
             .with_icon(UiIcon::new(UiIconId::Project))
             .with_text_style(UiTextStyle::body(t.text))
             .with_text_overflow(UiTextOverflow::Ellipsis)
-            .with_layout(UiLayout::fixed(0.0, 30.0).fill_width()),
+            .with_layout(UiLayout::fixed(0.0, 26.0).fill_width()),
     );
     for (id, key, icon, cmd, selected) in [
         (
@@ -318,10 +319,18 @@ fn project_documents(
                     flow: UiFlow::Row,
                     align_items: UiAlign::Center,
                     gap: 6.0,
-                    padding: UiSpacing::xy(38.0, 0.0),
+                    padding: UiSpacing {
+                        left: 34.0,
+                        right: 4.0,
+                        ..UiSpacing::ZERO
+                    },
                     ..UiLayout::fixed(0.0, 28.0).fill_width()
                 })
-                .with_icon(UiIcon::new(icon))
+                .with_icon(UiIcon::new(icon).with_tint(if selected {
+                    t.accent
+                } else {
+                    t.text_muted
+                }))
                 .with_text_value(format!(
                     "{name} · {}",
                     if id == "pcb" { "PCB" } else { "SCH" }
@@ -487,7 +496,7 @@ fn header(palette: StudioUiPalette, _schematic_name: &str) -> UiNode {
             flow: UiFlow::Row,
             align_items: UiAlign::Center,
             gap: 6.0,
-            padding: UiSpacing::xy(8.0, 6.0),
+            padding: UiSpacing::xy(8.0, 2.0),
             ..UiLayout::fixed(0.0, 34.0).with_width_mode(UiSizeMode::Fill)
         })
         .with_child(
@@ -537,7 +546,7 @@ fn header(palette: StudioUiPalette, _schematic_name: &str) -> UiNode {
         )
 }
 
-fn search(query: &str) -> UiNode {
+fn search() -> UiNode {
     UiNode::text_input(
         "electronics.library.search",
         UiTextInput {
@@ -557,7 +566,6 @@ fn search(query: &str) -> UiNode {
     })
     .with_accessibility_role(UiAccessibilityRole::Textbox)
     .with_accessibility_label_key("app.electronics_search_components")
-    .with_text_value(query.to_string())
 }
 
 fn library_list(
@@ -644,7 +652,11 @@ fn library_list(
                 flow: UiFlow::Row,
                 align_items: UiAlign::Center,
                 gap: 8.0,
-                padding: UiSpacing::xy(29.0, 0.0),
+                padding: UiSpacing {
+                    left: 28.0,
+                    right: 4.0,
+                    ..UiSpacing::ZERO
+                },
                 ..UiLayout::fixed(0.0, 28.0).fill_width()
             })
             .with_child(if let Some(key) = entry.image_key.as_deref() {
@@ -1283,10 +1295,9 @@ fn style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
         electronics_flat_class_rule("electronics-library-card", [0, 0, 0, 0], tokens.text),
         electronics_flat_class_rule("electronics-document-row", [0, 0, 0, 0], tokens.text),
         // The active row uses the selection token instead of a hand-mixed tint.
-        electronics_class_rule(
+        electronics_flat_class_rule(
             "electronics-document-row-active",
             tokens.selection,
-            tokens.accent,
             tokens.text,
         ),
         electronics_class_rule(

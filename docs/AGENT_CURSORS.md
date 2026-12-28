@@ -7,8 +7,44 @@ own process and never links into the editor, renderer, or game runtime; it only
 reads project metadata under `<project>/.aura_rafi/`.
 
 The generated cursor icon asset lives at `assets/ui/cursors/agent_cursor.png`.
-The overlay runtime draws the cursor and labels procedurally so it needs no
-image decoder or font crate at runtime.
+The overlay runtime draws it procedurally so it needs no image decoder or font
+crate at runtime.
+
+## In-process presence v2 (editor and Pilot)
+
+The editor now renders the primary presence overlay inside its own compositor
+as a dedicated RafUI layer (`pilot_presence.rs`, layer owner
+`PilotWorkbench::presence_layer`). The standalone `raf-agent-cursors` process
+remains as a compatibility consumer of the shared feed; the in-process overlay
+does not depend on its heartbeat.
+
+- **Pilot cursor**: a precision reticle plus a dark glass nameplate built from
+  RafUI primitives and shared fonts. States map to vector icons and semantic
+  colors (Ready, Thinking, Acting, Waiting, Playing, Error, Paused). It appears
+  whenever the Pilot bar is open or a request is active, even with a single
+  agent. It hides at rest instead of leaving fake pointers behind.
+- **Anchors**: Pilot actions carry semantic anchors. Entity anchors project
+  through the same editor camera view-projection used by the viewport; world
+  anchors project directly; UI-free catalog edits that resolve no entity keep
+  an honest empty anchor instead of inventing a position. Off-viewport anchors
+  clamp to a small edge pin without a reticle. CLI/MCP feed agents use the
+  shared feed's normalized viewport coordinates.
+- **Guide annotations**: arrows, boxes, circles and labels anchor to entities,
+  world points or normalized viewport coordinates. Each has its own color,
+  step number, TTL (0.8–15 s) and the bar's Clear marks action.
+- **Multi-agent rail**: with two or more visible agents (Pilot plus CLI/MCP
+  clients), a compact numbered rail appears in the top-right of the viewport.
+  Outside Pilot, the single-CLI rule stays as before: external feed cursors
+  appear only when at least two external agents are active. Feed entries with
+  id `pilot` or harness `editor` are ignored to avoid duplicating the
+  built-in Pilot cursor.
+- **Settings**: `show_agent_cursors` gates the cursor and rail layer for Pilot
+  and external agents; hiding it keeps Guide annotations available. Camera
+  follow uses `pilot_camera_follow`; edit confirmation holds use the
+  `pilot_permission` profile (Ask, Auto, Wide, Free).
+- **Feed compatibility**: `.aura_rafi/agent_cursor_feed.json` version 1 keeps
+  its schema unchanged. The editor reads it at a bounded 150 ms cadence and
+  projects alive external agents with their latest journal cursor.
 
 ## Usage
 

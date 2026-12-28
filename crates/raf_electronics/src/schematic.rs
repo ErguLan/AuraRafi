@@ -257,10 +257,14 @@ impl Schematic {
             .iter()
             .map(|component| component.designator.as_str())
             .collect();
-        (1..)
-            .map(|number| format!("{prefix}{number}"))
-            .find(|candidate| !used.contains(candidate.as_str()))
-            .expect("a free designator")
+        let mut number = 1usize;
+        loop {
+            let candidate = format!("{prefix}{number}");
+            if !used.contains(candidate.as_str()) {
+                return candidate;
+            }
+            number += 1;
+        }
     }
 
     /// Run a full electrical / design rule check.

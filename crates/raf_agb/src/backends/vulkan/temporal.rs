@@ -1,9 +1,9 @@
 //! Optional camera reprojection for the Vulkan HDR resolve. The scene pass
 //! stores depth only while depth effects or history are active. Resizing destroys both banks.
 use super::{pipeline, Buffer, Frame, Gpu, RasterUniforms};
+use crate::backends::resolve::{ResolveParams, ResolveState};
 use crate::Result;
 use ash::vk;
-use crate::backends::resolve::{ResolveParams, ResolveState};
 use std::rc::Rc;
 
 pub(super) const SOURCE: &str = crate::backends::resolve::SOURCE;

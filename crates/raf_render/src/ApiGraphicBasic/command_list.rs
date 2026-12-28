@@ -178,6 +178,7 @@ fn mix_material(hash: &mut u64, material: &MeshMaterial) {
     });
     for value in [
         material.alpha_cutoff,
+        material.reflectance,
         material.metallic,
         material.roughness,
         material.normal_scale,
@@ -232,6 +233,9 @@ pub struct BasicCommandList {    /// World-space camera position supplied by the
     /// dynamic instance data. Disable it to force a full packet rebuild while
     /// diagnosing a renderer issue.
     pub packet_reuse: bool,
+    /// Keep lines and screen triangles interleaved with meshes when their
+    /// relative paint order defines the image (e.g. board material and pads).
+    pub(crate) preserve_paint_order: bool,
     /// Monotonic frame time in seconds for shader passes that consume time
     /// (highlight pulse). Frame state only: never part of a material row or
     /// the retained packet identity.
@@ -289,6 +293,7 @@ impl BasicCommandList {
             local_shadow_budget_exceeded: false,
             local_shadows: None,
             packet_reuse: true,
+            preserve_paint_order: false,
             time_seconds: 0.0,
             entity_lights: Default::default(),
             baked: crate::baked_lighting::BakedLightingFrame::default(),
@@ -1299,6 +1304,16 @@ impl BasicCommandList {
         } else {
             self.draw_opaque_instance(mesh_id, transform, color, None, None);
         }
+    }
+
+    /// One retained mesh and material for the entire decorative array.
+    pub(crate) fn draw_grid_instances(
+        &mut self, mesh_id: usize, grid: raf_core::scene::instance_grid::InstanceGrid,
+        anchor: Mat4, color: [u8;4], texture_id: Option<usize>, material: Option<usize>,
+    ) {
+        let texture_id = material.map_or(texture_id, |id| self.materials.get(id).and_then(MeshMaterial::base_texture));
+        let instances = grid.transforms(anchor).map(|transform| BasicMeshInstance {transform,color}).collect();
+        self.commands.push(GraphicCommand::DrawMeshBatch {mesh_id,texture_id,material,instances});
     }
 
     /// Scene-only path for adjacent opaque jobs with no per-node baked chart.

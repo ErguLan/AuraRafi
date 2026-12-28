@@ -10,16 +10,18 @@
 #endif
 #define RAF_BOARD_NAME "ESP32"
 #define RAF_ADC_MAX 4095
+#define RAF_DEFAULT_ADC_REFERENCE_VOLTS 3.3
 #else
 #ifndef RAF_ADC_PIN
 #define RAF_ADC_PIN A0
 #endif
 #define RAF_BOARD_NAME "Arduino"
 #define RAF_ADC_MAX 1023
+#define RAF_DEFAULT_ADC_REFERENCE_VOLTS 5.0
 #endif
 
 #ifndef RAF_ADC_REFERENCE_VOLTS
-#define RAF_ADC_REFERENCE_VOLTS 3.3
+#define RAF_ADC_REFERENCE_VOLTS RAF_DEFAULT_ADC_REFERENCE_VOLTS
 #endif
 
 #if !defined(RAF_LED_PIN) && defined(LED_BUILTIN)

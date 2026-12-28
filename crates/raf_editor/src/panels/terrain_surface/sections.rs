@@ -10,7 +10,6 @@ use raf_render::api_graphic_basic::ui_surface::{
     UiTextOverflow, UiTextStyle, UiToggle,
 };
 
-use crate::commands::terrain::TERRAIN_COMMAND_DEFAULT_MAX_CHUNKS;
 use crate::terrain_job::TerrainJobStatus;
 use crate::terrain_workspace::{TerrainMeasureState, TerrainPanelSection, TerrainTool};
 
@@ -28,7 +27,7 @@ pub fn build_section(
     palette: StudioUiPalette,
     view: &TerrainPanelView<'_>,
     width: f32,
-    height: f32,
+    _height: f32,
 ) -> UiNode {
     let host = view.host;
     let tool = view.tool;
@@ -337,7 +336,7 @@ fn sculpt_section(
         section = section.with_child(note_line(
             palette,
             "terrain.sculpt.stamp.hint",
-            "terrain.sculpt.stamp_hint",
+            "terrain.sculpt.stamp.hint",
         ));
     }
 
@@ -719,10 +718,9 @@ fn debug_section(palette: StudioUiPalette, host: &TerrainPanelHost, language: La
             palette,
             "terrain.debug.brush.line",
             &format!(
-                "{}: {} / {}",
+                "{}: {}",
                 t("terrain.brush.affected", language),
-                runtime.brush_chunks,
-                TERRAIN_COMMAND_DEFAULT_MAX_CHUNKS
+                runtime.brush_chunks
             ),
         ));
     }

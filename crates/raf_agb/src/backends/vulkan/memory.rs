@@ -95,7 +95,6 @@ pub(super) struct Image {
     gpu: Rc<Gpu>,
     pub raw: vk::Image,
     pub view: vk::ImageView,
-    pub mip_levels: u32,
     memory: vk::DeviceMemory,
 }
 
@@ -137,7 +136,6 @@ impl Image {
             gpu: Rc::clone(gpu),
             raw,
             view: vk::ImageView::null(),
-            mip_levels,
             memory: vk::DeviceMemory::null(),
         };
         let requirements = unsafe { gpu.device.get_image_memory_requirements(raw) };

@@ -42,8 +42,10 @@ pub struct MindAgentView {
 pub(crate) struct PendingStimulus {
     pub kind: String,
     pub strength: f32,
+    #[allow(dead_code)]
     pub position: [f32; 3],
     pub source: Option<Uuid>,
+    #[allow(dead_code)]
     pub radius: f32,
     pub propagated: bool,
 }

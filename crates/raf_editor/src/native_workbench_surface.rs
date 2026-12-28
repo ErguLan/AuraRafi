@@ -1,4 +1,4 @@
-﻿//! Native workbench compositor.
+//! Native workbench compositor.
 //!
 //! The shell state and input lifecycle stay in `native_workbench.rs`; this
 //! module owns only retained surface composition so the compositor does not
@@ -10,7 +10,6 @@ use crate::panels::electronics_context_menu_surface::{
     build_electronics_context_menu_surface, ELECTRONICS_CONTEXT_MENU_HEIGHT,
     ELECTRONICS_CONTEXT_MENU_WIDTH,
 };
-use crate::panels::electronics_footprint_surface::build_electronics_footprint_surface;
 use crate::panels::electronics_surface::{
     build_electronics_analysis_surface, build_electronics_delete_backdrop_surface,
     build_electronics_delete_modal_surface, ElectronicsAnalysisMotion,
@@ -352,6 +351,7 @@ impl NativeGameWorkbench {
                     electronics.is_some_and(NativeElectronicsEditor::can_redo),
                     electronics.is_some_and(|editor| editor.selection().is_some()),
                     electronics.is_some_and(NativeElectronicsEditor::can_rotate_selection),
+                    electronics.is_some_and(NativeElectronicsEditor::pcb_view_3d),
                     layout.window.width,
                 ),
                 layout.electronics_toolbar_rect(),
@@ -423,6 +423,15 @@ impl NativeGameWorkbench {
                 );
             }
         }
+        if self.project_type == ProjectType::Game && !self.interface.workspace.active() {
+            let mut view = self.pilot.bar_view(std::time::Instant::now());
+            view.compact = layout.canvas.width < 760.0;
+            if let Some((surface, rect)) =
+                crate::panels::pilot_surface::build_pilot_bar_surface(self.palette, &view, layout.canvas)
+            {
+                append(surface, rect);
+            }
+        }
         if self.project_type == ProjectType::Electronics {
             {
                 if let Some(editor) = electronics {
@@ -436,8 +445,26 @@ impl NativeGameWorkbench {
                         .max(0.0);
                     let height =
                         crate::panels::pcb_tool_options_surface::pcb_tool_options_height(width);
-                    append(crate::panels::pcb_tool_options_surface::build_pcb_tool_options_surface_with_zoom(self.palette,editor.pcb_route_layer(),editor.pcb_route_width(),editor.grid_step(),editor.camera().zoom*25.4/96.0*100.0,width,self.agent_settings.language,self.electronics_workspace.pcb_menu.as_deref()),
-                        crate::editor_layout::EditorRect{x:layout.canvas.x+crate::panels::electronics_desktop_surface::TOOL_RAIL_WIDTH,y:layout.canvas.y+crate::panels::electronics_desktop_surface::DOCUMENT_HEIGHT,width,height});
+                    let rules = &editor.pcb().rules;
+                    append(
+                        crate::panels::pcb_tool_options_surface::pcb_tool_options(
+                            self.palette,
+                            editor.pcb_route_layer(),
+                            editor.pcb_route_width(),
+                            editor.grid_step(),
+                            editor.camera().zoom * 25.4 / 96.0 * 100.0,
+                            width,
+                            self.agent_settings.language,
+                            self.electronics_workspace.pcb_menu.as_deref(),
+                            Some((rules.via_diameter, rules.via_drill)),
+                        ),
+                        EditorRect::new(
+                            layout.canvas.x + crate::panels::electronics_desktop_surface::TOOL_RAIL_WIDTH,
+                            layout.canvas.y + crate::panels::electronics_desktop_surface::DOCUMENT_HEIGHT,
+                            width,
+                            height,
+                        ),
+                    );
                     if editor.removed_trace_count() > 0 {
                         append(crate::panels::pcb_tool_options_surface::build_pcb_parked_traces_surface(self.palette,editor.removed_trace_count(),width,self.agent_settings.language),
                             crate::editor_layout::EditorRect{x:layout.electronics_canvas_for_pcb(true).x+10.0,y:layout.electronics_canvas_for_pcb(true).y+24.0,width:width.min(if width<340.0 {184.0}else{340.0}),height:if width<340.0 {64.0}else{36.0}});
@@ -1941,12 +1968,22 @@ impl NativeGameWorkbench {
         // host-level compass/search layers are suppressed while a modal is open.
         for root in &mut roots {
             let id = root.id.as_str();
-            let layer = if id.starts_with("editor.assets.import-backdrop.host")
+            let layer = if self.project_type == ProjectType::Electronics
+                && id.starts_with("editor.application-menu.")
+            {
+                Some(900)
+            } else if id == "electronics.context-menu.host" {
+                Some(850)
+            } else if id == "electronics.component_creator.backdrop.host"
+                || id == "electronics.delete.backdrop.host"
+                || id.starts_with("editor.assets.import-backdrop.host")
                 || id.starts_with("editor.assets.backdrop.host")
                 || id.starts_with("editor.add-component.backdrop.host")
             {
                 Some(ASSETS_BACKDROP_LAYER_Z)
-            } else if id.starts_with("editor.assets.import-modal.host")
+            } else if id == "electronics.component_creator.host"
+                || id == "electronics.delete.modal.host"
+                || id.starts_with("editor.assets.import-modal.host")
                 || id.starts_with("editor.assets.open-modal.host")
                 || id.starts_with("editor.assets.rename-modal.host")
                 || id.starts_with("editor.assets.delete-modal.host")
@@ -1957,6 +1994,8 @@ impl NativeGameWorkbench {
                 && (id.contains("menu") || id.contains("popover"))
             {
                 Some(ASSETS_MENU_LAYER_Z)
+            } else if id == "studio.host" {
+                Some(700)
             } else if id.starts_with("editor.inline.palette.host") {
                 Some(850)
             } else if id.starts_with("editor.particle.color-popover.host") {

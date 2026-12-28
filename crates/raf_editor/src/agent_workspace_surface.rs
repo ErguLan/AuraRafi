@@ -17,7 +17,10 @@ mod sessions;
 mod settings;
 mod tools;
 
-pub(crate) use layout::{button, loading_ring, workspace_tokens};
+pub(crate) use layout::{
+    button, hover_fill, loading_bar, loading_ring, tinted_surface, verification_state,
+    workspace_tokens, VerificationState, LOADING_BAR_HEIGHT,
+};
 pub(crate) use settings::{with_confirmation, EditorOpenFeedback, WorkspaceConfirmation};
 pub(crate) use tools::{
     attachment_image_key, collect_evidence_artifacts, evidence_image_key, EvidenceArtifact,
@@ -142,16 +145,20 @@ pub(crate) fn build_workspace_surface_with_navigation(
         width,
         editor_open,
         settings.language,
+        geometry.projects > 0.0,
     );
-    let rail_node = sessions::projects_rail(&tokens, service, projects, settings, rail, height);
     let mut root = UiNode::new("agent.workspace.root", UiNodeKind::Root)
         .with_layout(UiLayout::fill(UiFlow::None))
         .with_style(UiStyle {
             fill: tokens.background,
             ..UiStyle::transparent()
         })
-        .with_child(header)
-        .with_child(rail_node);
+        .with_child(header);
+    if geometry.projects > 0.0 {
+        root = root.with_child(sessions::projects_rail(
+            &tokens, service, projects, settings, rail, height, step,
+        ));
+    }
     let mut rules = Vec::new();
     if let Some(editor) = laboratory {
         for node in chat::laboratory_nodes(

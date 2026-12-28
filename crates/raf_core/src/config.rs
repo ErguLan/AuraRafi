@@ -37,6 +37,106 @@ pub const AGENT_MAX_RESPONSE_TOKENS_MIN: u32 = 1_024;
 pub const AGENT_MAX_RESPONSE_TOKENS_MAX: u32 = 32_768;
 pub const AGENT_MAX_RESPONSE_TOKENS_DEFAULT: u32 = 4_096;
 
+/// Pilot action pacing selected by the user. Pacing only controls how long the
+/// harness gathers reversible intent before applying it; provider latency is
+/// independent and never hidden by this setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PilotPace {
+    Precise,
+    #[default]
+    Fluid,
+    Turbo,
+}
+
+impl PilotPace {
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Precise => "precise",
+            Self::Fluid => "fluid",
+            Self::Turbo => "turbo",
+        }
+    }
+
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            Self::Precise => "pilot.pace.precise",
+            Self::Fluid => "pilot.pace.fluid",
+            Self::Turbo => "pilot.pace.turbo",
+        }
+    }
+}
+
+/// How much autonomy Pilot has when its host risk check asks for a hold.
+/// The profile is explicit and persisted; `Unrestricted` is opt-in and still
+/// keeps the per-intent action budget and real scene history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PilotPermission {
+    /// Ask before every mutating command (reversible, broad and destructive).
+    Strict,
+    /// Ask before broad and destructive commands; apply reversible edits live.
+    #[default]
+    Balanced,
+    /// Ask only before destructive commands; broad edits apply live.
+    Open,
+    /// Execute every catalog command without confirmation holds.
+    Unrestricted,
+}
+
+impl PilotPermission {
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Balanced => "balanced",
+            Self::Open => "open",
+            Self::Unrestricted => "unrestricted",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Strict => Self::Balanced,
+            Self::Balanced => Self::Open,
+            Self::Open => Self::Unrestricted,
+            Self::Unrestricted => Self::Strict,
+        }
+    }
+
+    pub const fn short_label_key(self) -> &'static str {
+        match self {
+            Self::Strict => "pilot.permission.short.strict",
+            Self::Balanced => "pilot.permission.short.balanced",
+            Self::Open => "pilot.permission.short.open",
+            Self::Unrestricted => "pilot.permission.short.unrestricted",
+        }
+    }
+
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            Self::Strict => "pilot.permission.strict",
+            Self::Balanced => "pilot.permission.balanced",
+            Self::Open => "pilot.permission.open",
+            Self::Unrestricted => "pilot.permission.unrestricted",
+        }
+    }
+
+    pub const fn description_key(self) -> &'static str {
+        match self {
+            Self::Strict => "pilot.permission.strict_desc",
+            Self::Balanced => "pilot.permission.balanced_desc",
+            Self::Open => "pilot.permission.open_desc",
+            Self::Unrestricted => "pilot.permission.unrestricted_desc",
+        }
+    }
+}
+
+/// Zero means unlimited (the default): the harness imposes no artificial
+/// action ceiling. A positive value is an optional user-chosen cap.
+pub const PILOT_ACTION_BUDGET_MIN: u32 = 4;
+pub const PILOT_ACTION_BUDGET_MAX: u32 = u32::MAX;
+pub const PILOT_ACTION_BUDGET_DEFAULT: u32 = 0;
+
 /// Optional per-run tool-call budget for the native Agent. It is disabled by
 /// default so large scene builds are not stopped by an arbitrary small cap.
 pub const AGENT_MAX_TOOL_CALLS_MIN: u32 = 1;
@@ -44,6 +144,41 @@ pub const AGENT_MAX_TOOL_CALLS_MAX: u32 = 4_096;
 pub const AGENT_MAX_TOOL_CALLS_DEFAULT: u32 = 256;
 /// Informational UI warning threshold; it does not stop the Agent.
 pub const AGENT_TOOL_CALL_WARNING_THRESHOLD: u32 = 45;
+
+/// Optional harness limits. Every limit is OFF by default: 0/unchecked means
+/// the harness imposes no ceiling. Values are only used when explicitly
+/// enabled in Settings > AI Providers > Agent > Harness limits (advanced).
+pub const AGENT_MAX_TURNS_MIN: u32 = 1;
+pub const AGENT_MAX_TURNS_MAX: u32 = 10_000_000;
+pub const AGENT_MAX_TURNS_DEFAULT: u32 = 256;
+
+pub const AGENT_MAX_RESULT_CHARS_MIN: u32 = 256;
+pub const AGENT_MAX_RESULT_CHARS_MAX: u32 = 100_000_000;
+pub const AGENT_MAX_RESULT_CHARS_DEFAULT: u32 = 65_536;
+
+pub const AGENT_HISTORY_COMPACTION_MAX_BYTES_MIN: u32 = 4_096;
+pub const AGENT_HISTORY_COMPACTION_MAX_BYTES_MAX: u32 = 1_000_000_000;
+pub const AGENT_HISTORY_COMPACTION_MAX_BYTES_DEFAULT: u32 = 98_304;
+pub const AGENT_HISTORY_COMPACTION_MAX_MESSAGES_MIN: u32 = 8;
+pub const AGENT_HISTORY_COMPACTION_MAX_MESSAGES_MAX: u32 = 1_000_000;
+pub const AGENT_HISTORY_COMPACTION_MAX_MESSAGES_DEFAULT: u32 = 96;
+
+pub const AGENT_MAX_SCENE_OPERATIONS_MIN: u32 = 1;
+pub const AGENT_MAX_SCENE_OPERATIONS_MAX: u32 = 1_000_000_000;
+pub const AGENT_MAX_SCENE_OPERATIONS_DEFAULT: u32 = 512;
+pub const AGENT_MAX_SCENE_ENTITIES_MIN: u32 = 1;
+pub const AGENT_MAX_SCENE_ENTITIES_MAX: u32 = 100_000_000;
+pub const AGENT_MAX_SCENE_ENTITIES_DEFAULT: u32 = 2_048;
+
+pub const AGENT_MAX_CONTRACT_CHARS_MIN: u32 = 1_024;
+pub const AGENT_MAX_CONTRACT_CHARS_MAX: u32 = 100_000_000;
+pub const AGENT_MAX_CONTRACT_CHARS_DEFAULT: u32 = 24_000;
+
+pub const AGENT_PROVIDER_RETRY_LIMIT_MAX: u32 = 1_000;
+pub const AGENT_PROVIDER_RETRY_LIMIT_DEFAULT: u32 = 0;
+pub const AGENT_REQUEST_TIMEOUT_SECONDS_MIN: u32 = 1;
+pub const AGENT_REQUEST_TIMEOUT_SECONDS_MAX: u32 = 86_400;
+pub const AGENT_REQUEST_TIMEOUT_SECONDS_DEFAULT: u32 = 1_800;
 
 fn default_true() -> bool {
     true
@@ -123,6 +258,54 @@ fn default_agent_tool_call_limit_enabled() -> bool {
 
 fn default_agent_max_tool_calls() -> u32 {
     AGENT_MAX_TOOL_CALLS_DEFAULT
+}
+
+fn default_agent_max_turns() -> u32 {
+    AGENT_MAX_TURNS_DEFAULT
+}
+
+fn default_agent_max_result_chars() -> u32 {
+    AGENT_MAX_RESULT_CHARS_DEFAULT
+}
+
+fn default_agent_history_compaction_max_bytes() -> u32 {
+    AGENT_HISTORY_COMPACTION_MAX_BYTES_DEFAULT
+}
+
+fn default_agent_history_compaction_max_messages() -> u32 {
+    AGENT_HISTORY_COMPACTION_MAX_MESSAGES_DEFAULT
+}
+
+fn default_agent_max_scene_operations() -> u32 {
+    AGENT_MAX_SCENE_OPERATIONS_DEFAULT
+}
+
+fn default_agent_max_scene_entities() -> u32 {
+    AGENT_MAX_SCENE_ENTITIES_DEFAULT
+}
+
+fn default_agent_max_contract_chars() -> u32 {
+    AGENT_MAX_CONTRACT_CHARS_DEFAULT
+}
+
+fn default_agent_provider_retry_limit() -> u32 {
+    AGENT_PROVIDER_RETRY_LIMIT_DEFAULT
+}
+
+fn default_agent_request_timeout_seconds() -> u32 {
+    AGENT_REQUEST_TIMEOUT_SECONDS_DEFAULT
+}
+
+fn default_pilot_pace() -> PilotPace {
+    PilotPace::Fluid
+}
+
+fn default_pilot_action_budget() -> u32 {
+    PILOT_ACTION_BUDGET_DEFAULT
+}
+
+fn default_true_pilot_studio() -> bool {
+    true
 }
 
 fn default_texture_quality() -> crate::project::TextureQualityMode {
@@ -247,6 +430,10 @@ pub struct EngineSettings {
     /// Multiplier applied to Electronics grid line alpha.
     #[serde(default = "default_electronics_grid_opacity")]
     pub electronics_grid_opacity: f32,
+    /// Enables the PCB 3D viewport. Disable it on machines that should stay on
+    /// the 2D CAD canvas only.
+    #[serde(default = "default_true")]
+    pub electronics_pcb_3d_enabled: bool,
 
     // -- Solid Mode Rendering --
     /// Show surface edge lines in solid render mode.
@@ -326,7 +513,7 @@ pub struct EngineSettings {
 
     // -- Scripting (v0.8.x) --
     /// Master switch for the script runtime. Off until the runtime is built.
-    /// See docs/SCRIPTING_SYSTEM.md.
+    /// See docs/SCRIPTING_INTERNALS.md.
     #[serde(default)]
     pub script_runtime_enabled: bool,
     /// Default language for "New Script" templates.
@@ -365,8 +552,8 @@ pub struct EngineSettings {
     #[serde(default)]
     pub default_ai_provider: AiProvider,
 
-    /// Agent permission mode: Passive asks before destructive commands,
-    /// Active executes them immediately after warning the user.
+    /// Agent permission mode: Active is the default and executes through the
+    /// shared command gateway; Inspect and Plan apply only when selected.
     #[serde(default)]
     pub agent_mode: AgentMode,
 
@@ -374,11 +561,44 @@ pub struct EngineSettings {
     #[serde(default = "default_true")]
     pub allow_external_agents: bool,
 
-    /// Shows the standalone-process agent cursor overlay over the editor
-    /// client area while at least two agents are active. Old settings files
-    /// default to enabled; the overlay also honors .aura_rafi/agent_cursors.json.
+    /// Shows the agent cursor overlay over the editor client area. The
+    /// in-process Pilot presence layer honors this preference together with
+    /// the external CLI cursor feed. Old settings files default to enabled.
     #[serde(default = "default_true")]
     pub show_agent_cursors: bool,
+
+    /// Pilot camera follow: when Pilot starts applying an action, the
+    /// viewport camera smoothly focuses its target. Disabling it keeps manual
+    /// camera control untouched.
+    #[serde(default = "default_true")]
+    pub pilot_camera_follow: bool,
+
+    /// Pilot action pacing. Persisted so a user's preferred tempo survives
+    /// restarts; the Pilot bar can change it live.
+    #[serde(default = "default_pilot_pace")]
+    pub pilot_pace: PilotPace,
+
+    /// Pilot edit permission profile. Persisted so the chosen trust level
+    /// survives restarts and can be changed live from the Pilot bar or Settings.
+    #[serde(default)]
+    pub pilot_permission: PilotPermission,
+
+    /// Legacy broad-review toggle retained for old settings files. New builds
+    /// use `pilot_permission`; the field is kept so existing settings still
+    /// deserialize cleanly.
+    #[serde(default = "default_true")]
+    pub pilot_review_broad: bool,
+
+    /// Optional tool-action cap for one user intent. 0 (the default) means no
+    /// artificial ceiling; the host only enforces a positive value when the
+    /// user explicitly configures one.
+    #[serde(default = "default_pilot_action_budget")]
+    pub pilot_action_budget: u32,
+
+    /// Pause Studio production after review milestones (Blockout, Assets,
+    /// Lookdev and Testing) until the user resumes. Disabled = autonomous run.
+    #[serde(default = "default_true_pilot_studio")]
+    pub pilot_studio_review_pauses: bool,
 
     /// Retained compatibility preference from the former manual page control.
     /// Native Agent rendering is now automatic and scroll-driven.
@@ -426,6 +646,51 @@ pub struct EngineSettings {
     /// Maximum native tool calls per Agent run when the optional limit is on.
     #[serde(default = "default_agent_max_tool_calls")]
     pub agent_max_tool_calls: u32,
+
+    /// Optional harness limits. Disabled by default: the Agent has no
+    /// artificial harness ceilings unless the user enables one below.
+    #[serde(default)]
+    pub agent_harness_advanced_open: bool,
+    #[serde(default)]
+    pub agent_turn_limit_enabled: bool,
+    #[serde(default = "default_agent_max_turns")]
+    pub agent_max_turns: u32,
+    #[serde(default)]
+    pub agent_result_budget_enabled: bool,
+    #[serde(default = "default_agent_max_result_chars")]
+    pub agent_max_result_chars: u32,
+    #[serde(default)]
+    pub agent_history_compaction_enabled: bool,
+    #[serde(default = "default_agent_history_compaction_max_bytes")]
+    pub agent_history_compaction_max_bytes: u32,
+    #[serde(default = "default_agent_history_compaction_max_messages")]
+    pub agent_history_compaction_max_messages: u32,
+    #[serde(default)]
+    pub agent_scene_budget_enabled: bool,
+    #[serde(default = "default_agent_max_scene_operations")]
+    pub agent_max_scene_operations: u32,
+    #[serde(default = "default_agent_max_scene_entities")]
+    pub agent_max_scene_entities: u32,
+    #[serde(default)]
+    pub agent_contract_char_limit_enabled: bool,
+    #[serde(default = "default_agent_max_contract_chars")]
+    pub agent_max_contract_chars: u32,
+    #[serde(default)]
+    pub agent_strict_evidence_gate: bool,
+    #[serde(default)]
+    pub agent_strict_visual_gate: bool,
+    #[serde(default)]
+    pub agent_strict_build_contract: bool,
+    #[serde(default)]
+    pub agent_repeated_call_guard: bool,
+    #[serde(default = "default_agent_provider_retry_limit")]
+    pub agent_provider_retry_limit: u32,
+    #[serde(default = "default_agent_request_timeout_seconds")]
+    pub agent_request_timeout_seconds: u32,
+    /// Compatibility escape hatch for endpoints that reject a large tool list.
+    /// Off by default: the full tool pack is always advertised in Active mode.
+    #[serde(default)]
+    pub agent_reduced_tool_pack: bool,
 
     // -- Window state (persisted) --
     pub window_width: u32,

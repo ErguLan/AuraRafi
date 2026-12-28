@@ -43,12 +43,12 @@ pub(super) fn style_sheet(tokens: &UiTokens) -> UiStyleSheet {
             UiStyleRuleState::Always,
             "electronics-toolbar-separator",
             UiStylePatch {
-                fill: Some(with_alpha(tokens.border, 120)),
+                fill: Some(with_alpha(tokens.border, 210)),
                 border: Some([0, 0, 0, 0]),
                 text: Some([0, 0, 0, 0]),
                 border_width: Some(0.0),
                 radius: Some(0.0),
-                opacity: Some(0.65),
+                opacity: Some(0.9),
                 ..UiStylePatch::default()
             },
         ),

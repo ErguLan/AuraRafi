@@ -38,6 +38,7 @@ pub(crate) fn ggx(
     albedo: Vec3,
     metal: f32,
     roughness: f32,
+    reflectance: f32,
 ) -> (Vec3, Vec3) {
     let h = (view + light).normalize_or_zero();
     let nl = n.dot(light).clamp(0.0, 1.0);
@@ -47,7 +48,7 @@ pub(crate) fn ggx(
     let d = a2 / (std::f32::consts::PI * (nh * nh * (a2 - 1.0) + 1.0).powi(2));
     let g = |v: f32| (v * v * (1.0 - a2) + a2).sqrt();
     let visibility = 0.5 / (nl * g(nv) + nv * g(nl)).max(0.0001);
-    let f0 = Vec3::splat(0.04).lerp(albedo, metal);
+    let f0 = Vec3::splat(reflectance).lerp(albedo, metal);
     let f = f0.lerp(Vec3::ONE, (1.0 - view.dot(h).clamp(0.0, 1.0)).powi(5));
     (
         albedo * (Vec3::ONE - f) * (1.0 - metal),
@@ -95,7 +96,11 @@ impl ColorGrade {
         let value = l
             + self.contrast * (l - 0.18) * (1. - l) * (l * 5.).min(1.)
             + self.lift * (1. - l) * (1. - l);
-        (Vec3::splat(value) + (rgb - Vec3::splat(l)) * saturation).clamp(Vec3::ZERO, Vec3::ONE)
+        let center = value.clamp(0., 1.);
+        let delta = (rgb - Vec3::splat(l)) * saturation;
+        let headroom = (1. - center) / delta.max_element().max(1e-6);
+        let footroom = center / (-delta.min_element()).max(1e-6);
+        Vec3::splat(center) + delta * headroom.min(footroom).min(1.)
     }
 }
 

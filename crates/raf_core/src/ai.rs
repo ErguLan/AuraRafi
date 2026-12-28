@@ -14,9 +14,9 @@ pub enum AgentMode {
     Inspect,
     /// Read normally and preview mutations against disposable state.
     #[serde(alias = "Passive")]
-    #[default]
     Plan,
     /// Execute mutations immediately through the shared command gateway.
+    #[default]
     Active,
 }
 

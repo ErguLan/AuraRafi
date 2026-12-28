@@ -29,6 +29,7 @@ impl NativeGameWorkbench {
             .with_style(UiStyle::transparent()),
         );
         let electronics_overlay_host = graphics.create_ui_host(overlay_surface, WORKBENCH_CLEAR);
+        let pilot = PilotWorkbench::new(graphics, palette, rect, &EngineSettings::default());
         Self {
             region: InputRegionId::from_static("native.editor.workbench"),
             ui_performance: Default::default(),
@@ -45,6 +46,7 @@ impl NativeGameWorkbench {
             search_surface: SearchSurfaceHost::new(graphics, rect, palette),
             viewport_compass: ViewportCompassHost::new(graphics, palette),
             agent_panel: std::rc::Rc::new(std::cell::RefCell::new(AgentPanel::default())),
+            pilot,
             agent_settings: EngineSettings::default(),
             agent_catalog: CommandCatalog::builtin(),
             agent_asset_tools: std::rc::Rc::new(std::cell::RefCell::new(
@@ -109,6 +111,7 @@ impl NativeGameWorkbench {
             electronics_menu_motion: UiTween::new(1.0, UiMotionSpec::dock()),
             electronics_tab_motion: UiTween::new(1.0, UiMotionSpec::dock()),
             electronics_menu_open: false,
+            electronics_creator_open: false,
             electronics_active_tab: None,
             electronics_analysis_running: false,
             electronics_analysis_phase: 0.0,
@@ -154,6 +157,7 @@ impl NativeGameWorkbench {
             last_console_revision: 0,
             last_electronics_revision: 0,
             last_agent_revision: 0,
+            last_agent_spinner_step: 0,
             agent_thumbnails: Default::default(),
             agent_scroll_projection_offset: 0.0,
             open_menu: None,
@@ -334,6 +338,7 @@ impl NativeGameWorkbench {
         }
         self.project_name = name;
         self.project_type = project_type;
+        self.pilot.reset_for_project();
         self.navigation_panel = NavigationPanelHost::default();
         self.set_viewport_size([self.rect.width, self.rect.height]);
         self.electronics_overlay_key = None;
@@ -393,6 +398,24 @@ impl NativeGameWorkbench {
             || self.assets_surface.delete_asset.is_some()
     }
 
+    pub(crate) fn toggle_application_menu(&mut self, menu_id: &str) {
+        self.open_menu =
+            (self.open_menu.as_deref() != Some(menu_id)).then(|| menu_id.to_string());
+        self.open_submenu = None;
+        self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+    }
+
+    /// The host owning a popup must also win pointer routing over CAD labels,
+    /// rulers and the minimap. The rules inspector stays beside the canvas.
+    pub(crate) fn electronics_popup_open(&self) -> bool {
+        self.open_menu.is_some()
+            || self.electronics_menu_open
+            || self.electronics_creator_open
+            || self.console.filters_open
+            || self.assets_modal_open()
+            || self.electronics_workspace.pcb_menu.as_deref().is_some_and(|menu| menu != "rules")
+    }
+
     pub fn compositor_layers(
         &mut self,
         scale_factor: f32,
@@ -402,6 +425,7 @@ impl NativeGameWorkbench {
         let logical_size = self.rect.logical_size();
         let raster_scale = scale_factor.max(1.0);
         let assets_modal_open = self.assets_modal_open();
+        let above_cad = self.electronics_overlay_active && self.electronics_popup_open();
         let main = EditorUiLayer {
             host: &mut self.host,
             target_rect: rect,
@@ -427,6 +451,15 @@ impl NativeGameWorkbench {
                     .compositor_layer(scale_factor, target_size),
             );
         }
+        if self.project_type == ProjectType::Game
+            && !assets_modal_open
+            && self.pilot.should_draw_presence()
+        {
+            layers.push(
+                self.pilot
+                    .presence_layer(scale_factor, target_size),
+            );
+        }
         if self.electronics_overlay_active {
             layers.push(EditorUiLayer {
                 host: &mut self.electronics_overlay_host,
@@ -437,14 +470,7 @@ impl NativeGameWorkbench {
                 raster_scale,
             });
         }
-        if self.electronics_overlay_active
-            && (self
-                .electronics_workspace
-                .pcb_menu
-                .as_deref()
-                .is_some_and(|menu| menu != "rules")
-                || self.console.filters_open)
-        {
+        if above_cad {
             let main = layers.remove(0);
             layers.push(main);
         }

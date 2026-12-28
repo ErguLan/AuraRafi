@@ -242,13 +242,13 @@ fn build_main(
                     if current.is_empty() {
                         t("app.agent_provider_default_short", settings.language)
                     } else {
-                        short_text(&current, 32)
+                        short_text(&current, 64)
                     }
                 })
         } else if current.is_empty() {
             t("app.agent_provider_default_short", settings.language)
         } else {
-            short_text(&current, 32)
+            short_text(&current, 64)
         }
     };
     let mode_key = match settings.agent_mode {

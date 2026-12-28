@@ -12,7 +12,7 @@
 use raf_core::i18n::t;
 use raf_core::Language;
 use raf_render::api_graphic_basic::ui_surface::{
-    StudioUiPalette, UiAlign, UiEventBinding, UiEventKind, UiFlow, UiIcon, UiIconId, UiLayout,
+    StudioUiPalette, UiAlign, UiEventBinding, UiEventKind, UiFlow, UiLayout,
     UiNode, UiNodeKind, UiSizeMode, UiSpacing, UiStyle, UiTextInput, UiTextOverflow, UiTextStyle,
     UiToggle,
 };

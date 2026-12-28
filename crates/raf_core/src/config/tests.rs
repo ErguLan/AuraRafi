@@ -25,6 +25,57 @@ fn default_settings() {
     assert!(!s.agent_tool_call_limit_enabled);
     assert_eq!(s.agent_max_tool_calls, AGENT_MAX_TOOL_CALLS_DEFAULT);
     assert!(!s.electronics_hardware_enabled);
+    assert_eq!(crate::ai::AgentMode::default(), crate::ai::AgentMode::Active);
+    assert_eq!(s.agent_mode, crate::ai::AgentMode::Active);
+    assert!(!s.agent_response_limit_enabled);
+    assert!(!s.agent_harness_advanced_open);
+    assert!(!s.agent_turn_limit_enabled);
+    assert!(!s.agent_result_budget_enabled);
+    assert!(!s.agent_history_compaction_enabled);
+    assert!(!s.agent_scene_budget_enabled);
+    assert!(!s.agent_contract_char_limit_enabled);
+    assert!(!s.agent_strict_evidence_gate);
+    assert!(!s.agent_strict_visual_gate);
+    assert!(!s.agent_strict_build_contract);
+    assert!(!s.agent_repeated_call_guard);
+    assert!(!s.agent_reduced_tool_pack);
+    assert_eq!(s.agent_provider_retry_limit, AGENT_PROVIDER_RETRY_LIMIT_DEFAULT);
+    assert_eq!(s.agent_request_timeout_seconds, AGENT_REQUEST_TIMEOUT_SECONDS_DEFAULT);
+}
+
+#[test]
+fn legacy_settings_without_harness_fields_load_unlimited_defaults() {
+    let raw = ron::to_string(&EngineSettings::default()).unwrap();
+    let restored: EngineSettings = ron::from_str(&raw).unwrap();
+    assert_eq!(restored.agent_mode, crate::ai::AgentMode::Active);
+    assert!(!restored.agent_harness_advanced_open);
+    assert!(!restored.agent_strict_evidence_gate);
+    assert_eq!(restored.agent_provider_retry_limit, 0);
+    assert_eq!(restored.agent_request_timeout_seconds, 1_800);
+}
+
+#[test]
+fn harness_settings_normalize_to_supported_ranges() {
+    let mut settings = EngineSettings::default();
+    settings.agent_max_turns = 0;
+    settings.agent_max_result_chars = 0;
+    settings.agent_history_compaction_max_bytes = 0;
+    settings.agent_history_compaction_max_messages = 0;
+    settings.agent_max_scene_operations = 0;
+    settings.agent_max_scene_entities = 0;
+    settings.agent_max_contract_chars = 0;
+    settings.agent_provider_retry_limit = u32::MAX;
+    settings.agent_request_timeout_seconds = 0;
+    settings.normalize_agent_harness_settings();
+    assert_eq!(settings.agent_max_turns, AGENT_MAX_TURNS_MIN);
+    assert_eq!(settings.agent_max_result_chars, AGENT_MAX_RESULT_CHARS_MIN);
+    assert_eq!(settings.agent_history_compaction_max_bytes, AGENT_HISTORY_COMPACTION_MAX_BYTES_MIN);
+    assert_eq!(settings.agent_history_compaction_max_messages, AGENT_HISTORY_COMPACTION_MAX_MESSAGES_MIN);
+    assert_eq!(settings.agent_max_scene_operations, AGENT_MAX_SCENE_OPERATIONS_MIN);
+    assert_eq!(settings.agent_max_scene_entities, AGENT_MAX_SCENE_ENTITIES_MIN);
+    assert_eq!(settings.agent_max_contract_chars, AGENT_MAX_CONTRACT_CHARS_MIN);
+    assert_eq!(settings.agent_provider_retry_limit, AGENT_PROVIDER_RETRY_LIMIT_MAX);
+    assert_eq!(settings.agent_request_timeout_seconds, AGENT_REQUEST_TIMEOUT_SECONDS_MIN);
 }
 
 #[test]

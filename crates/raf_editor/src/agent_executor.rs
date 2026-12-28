@@ -4,6 +4,7 @@
 //! command gateway used by RafUI, CLI and MCP; no tool is converted to a CLI
 //! command line and no transport is spawned inside the editor.
 
+mod capabilities;
 mod capture;
 mod evidence;
 mod execution;
@@ -19,6 +20,9 @@ mod tests;
 mod tool_pack;
 mod world_build;
 
+pub(crate) use evidence::response_to_tool_result;
+pub(crate) use execution::execute_command_request;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -27,8 +31,8 @@ use raf_ai::provider::AgentMode;
 use raf_core::project::{Project, ProjectType};
 use raf_core::scene::SceneGraph;
 use raf_core::{
-    CommandEndpoint, CommandSource, EngineCommandRequest, ExecutionBudget, Language,
-    TransactionLedger,
+    CommandEndpoint, CommandSource, EngineCommandRequest, EngineCommandResponse, ExecutionBudget,
+    Language, TransactionLedger,
 };
 use serde_json::Value;
 
@@ -42,7 +46,6 @@ use raf_render::bridge::RenderRuntime;
 use self::image::visual_review_tool_result;
 use evidence::{
     expects_observable_scene_change, live_scene_entity_count, request_preview,
-    response_to_tool_result,
 };
 use execution::AgentParsedExecutor;
 use world_build::translate_arguments;
@@ -121,6 +124,24 @@ impl AgentToolExecutor<'_> {
         tool_pack::build_tool_pack(catalog, language, project_type, mode, prompt)
     }
 
+    pub fn build_tool_pack_with_options(
+        catalog: &CommandCatalog,
+        language: Language,
+        project_type: Option<ProjectType>,
+        mode: AgentMode,
+        prompt: &str,
+        reduced: bool,
+    ) -> AgentToolPack {
+        tool_pack::build_tool_pack_with_options(
+            catalog,
+            language,
+            project_type,
+            mode,
+            prompt,
+            reduced,
+        )
+    }
+
     fn observation_context(&self) -> AgentObservationContext<'_> {
         AgentObservationContext {
             scene: self.scene,
@@ -168,7 +189,7 @@ impl AgentToolExecutor<'_> {
                         serde_json::json!({"connected":false}),
                     ));
                 };
-                let channels: Vec<_> = serial.latest.values().take(16).collect();
+                let channels: Vec<_> = serial.latest.values().collect();
                 Ok(AgentToolResult::success(
                     "Latest serial measurements.",
                     serde_json::json!({
@@ -230,13 +251,12 @@ impl AgentToolExecutor<'_> {
         request.confirm = mode == ToolExecutionMode::Apply;
         request.dry_run = kind == AgentToolKind::Mutation && mode == ToolExecutionMode::Preview;
         request.expected_revision = Some(gateway.ledger.revision());
-        request.budget = Some(native_agent_budget());
+        request.budget = Some(native_agent_budget(self.engine_settings));
         if !request.dry_run {
             request.idempotency_key = Some(call_id.to_string());
         }
         let mut response = gateway.execute(request);
-        if response.title.starts_with("commands.mesh_"){response.title=raf_core::i18n::t(&response.title,self.language);}
-        for line in &mut response.lines {if ["mesh.","model.","asset.metadata."].iter().any(|prefix|line.starts_with(prefix)){*line=raf_core::i18n::t(line,self.language);}}
+        localize_engine_response(&mut response, self.language);
         *self.ledger = gateway.ledger;
         // The command output already carries its own diff when it has one.
         // Building a second per-node JSON fingerprint of the entire scene
@@ -247,7 +267,11 @@ impl AgentToolExecutor<'_> {
             self.ledger.attach_diff(transaction_id, diff.clone());
         }
         let observed_scene_change = response.changed;
+        let irreversible = raf_core::capabilities::is_irreversible_command(command_name);
         let mut result = response_to_tool_result(response, request_preview(mode, kind), scene_diff);
+        if irreversible && result.ok {
+            result.data["irreversible"] = Value::Bool(true);
+        }
         if result.ok && kind == AgentToolKind::Mutation {
             let is_game_mutation = command_name.starts_with("game.")
                 || command_name.starts_with("behavior.")
@@ -352,17 +376,58 @@ impl AgentToolExecutor<'_> {
     }
 }
 
-fn native_agent_budget() -> ExecutionBudget {
+/// Translate command output strings that are locale keys into the active
+/// Agent language. Plain English diagnostics that are not locale keys pass
+/// through unchanged, so every domain benefits without a per-command list.
+fn localize_string(value: &mut String, language: Language) {
+    if value.trim().is_empty() {
+        return;
+    }
+    let translated = raf_core::i18n::t(value, language);
+    if translated != *value {
+        *value = translated;
+    }
+}
+
+fn localize_engine_response(response: &mut EngineCommandResponse, language: Language) {
+    localize_string(&mut response.title, language);
+    for line in &mut response.lines {
+        localize_string(line, language);
+    }
+    for warning in &mut response.warnings {
+        localize_string(warning, language);
+    }
+    if let Some(object) = response.data.get_mut("error").and_then(Value::as_object_mut) {
+        for key in ["message", "suggestion"] {
+            if let Some(text) = object.get(key).and_then(Value::as_str) {
+                let translated = raf_core::i18n::t(text, language);
+                if translated != text {
+                    object.insert(key.to_string(), Value::String(translated));
+                }
+            }
+        }
+    }
+}
+
+fn native_agent_budget(settings: &raf_core::config::EngineSettings) -> ExecutionBudget {
+    // Harness default: no execution ceiling. Optional scene budgets live in
+    // Settings > AI Providers > Agent > Harness limits (advanced) and are off
+    // by default.
+    let scene_budget = settings.agent_scene_budget_enabled;
     ExecutionBudget {
         max_tool_calls: None,
         max_milliseconds: None,
-        max_scene_operations: Some(512),
-        max_scene_entities: Some(2_048),
-        // Internal verification consumes the complete receipt. The model-facing
-        // result is bounded separately by AgentToolResult::model_content.
-        // A transport truncation must never become a failed postcondition.
+        max_scene_operations: scene_budget.then_some(settings.agent_max_scene_operations),
+        max_scene_entities: scene_budget.then_some(settings.agent_max_scene_entities),
         max_result_bytes: None,
-        profile: Some("native-agent-balanced".to_string()),
+        profile: Some(
+            if scene_budget {
+                "native-agent-configured"
+            } else {
+                "native-agent-unlimited"
+            }
+            .to_string(),
+        ),
     }
 }
 
@@ -482,6 +547,10 @@ impl ToolExecutor for AgentToolExecutor<'_> {
             return self.execute_capabilities_call(call_id, &arguments, mode);
         }
 
+        if name == "capabilities_describe" {
+            return Ok(self.execute_capabilities_describe(&arguments, mode));
+        }
+
         if name == "viewport_capture" {
             return self.execute_viewport_capture(arguments);
         }
@@ -522,7 +591,7 @@ impl ToolExecutor for AgentToolExecutor<'_> {
             return self.execute_project_rename(&arguments, mode);
         }
 
-        if name == "terrain_configure" {
+        if name == "world_streaming_configure" || name == "terrain_configure" {
             return self.execute_terrain_configure(&arguments, mode);
         }
 
@@ -632,7 +701,13 @@ fn laboratory_probe(
         .get("offset")
         .and_then(Value::as_u64)
         .unwrap_or(0)
-        .min(512) as usize;
+        .min(usize::MAX as u64) as usize;
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .filter(|limit| *limit > 0)
+        .map(|limit| limit.min(usize::MAX as u64) as usize)
+        .unwrap_or(usize::MAX);
     let mut page = run
         .values
         .iter()
@@ -642,10 +717,16 @@ fn laboratory_probe(
             })
         })
         .skip(offset)
-        .take(17)
+        .take(if limit == usize::MAX {
+            usize::MAX
+        } else {
+            limit.saturating_add(1)
+        })
         .collect::<Vec<_>>();
-    let more = page.len() > 16;
-    page.truncate(16);
+    let more = limit != usize::MAX && page.len() > limit;
+    if limit != usize::MAX {
+        page.truncate(limit);
+    }
     let stale = run.fingerprint != fingerprint;
     let mut result = AgentToolResult::success(
         if run.converged {
@@ -657,7 +738,7 @@ fn laboratory_probe(
             "source":"simulated", "analysis":"dc", "run":run.id, "revision":format!("{:016x}",run.fingerprint),
             "stale":stale, "converged":run.converged, "kcl_residual_a":run.kcl_residual_a,
             "power_residual_w":run.power_residual_w, "warnings":run.messages, "values":page,
-            "values_truncated":run.values_truncated, "next_offset":more.then_some(offset + 16),
+            "values_truncated":run.values_truncated, "next_offset":more.then_some(offset + page.len()),
         }),
     );
     result.ok = run.converged && !stale;

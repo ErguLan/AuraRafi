@@ -1,0 +1,95 @@
+{
+  "name": "mountains",
+  "label": "Mountain Range",
+  "description": "Ridged alpine range with warped peaks, terraces and a four-sector layout.",
+  "generator": {
+    "kind": "ridged_fbm",
+    "frequency": 0.0035,
+    "octaves": 6,
+    "lacunarity": 2.05,
+    "gain": 0.55,
+    "warp": {
+      "amplitude_m": 28,
+      "frequency": 0.005
+    },
+    "terrace": {
+      "step_m": 22,
+      "strength": 0.22
+    }
+  },
+  "height_scale_m": 190,
+  "base_height_m": 18,
+  "climate": {
+    "enabled": true,
+    "temperature_c": 4,
+    "moisture": 0.4,
+    "wind_direction_deg": 250,
+    "wind_strength": 0.55,
+    "snow_line_m": 140,
+    "fog_density": 0.05
+  },
+  "starter_palette": true,
+  "regions": [
+    {
+      "name": "West Massif",
+      "bounds_fraction": [
+        0,
+        0,
+        0.5,
+        0.5
+      ],
+      "seed": 101,
+      "generator": {
+        "kind": "ridged_fbm",
+        "frequency": 0.0038,
+        "octaves": 6,
+        "lacunarity": 2.05,
+        "gain": 0.56
+      }
+    },
+    {
+      "name": "High Pass",
+      "bounds_fraction": [
+        0.5,
+        0,
+        1,
+        0.5
+      ],
+      "seed": 202,
+      "generator": {
+        "kind": "fbm",
+        "frequency": 0.0045,
+        "octaves": 5,
+        "lacunarity": 2,
+        "gain": 0.48
+      }
+    },
+    {
+      "name": "Glacier Basin",
+      "bounds_fraction": [
+        0,
+        0.5,
+        0.5,
+        1
+      ],
+      "seed": 303,
+      "generator": {
+        "kind": "ridged_fbm",
+        "frequency": 0.003,
+        "octaves": 5,
+        "lacunarity": 2,
+        "gain": 0.5
+      }
+    },
+    {
+      "name": "East Range",
+      "bounds_fraction": [
+        0.5,
+        0.5,
+        1,
+        1
+      ],
+      "seed": 404
+    }
+  ]
+}

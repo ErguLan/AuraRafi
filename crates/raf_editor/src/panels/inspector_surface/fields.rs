@@ -480,6 +480,10 @@ pub(super) fn range_labeled(
                 .with_text_value(
                     if value_key.ends_with(".a") || value_key.ends_with(".opacity") {
                         format!("{:.0}%", value / max.max(1.0) * 100.0)
+                    } else if value_key.starts_with("inspector.grid.instance_step_") {
+                        format!("{value:.1}")
+                    } else if value_key.starts_with("inspector.material.factor.") {
+                        if step >= 0.1 { format!("{value:.1}") } else { format!("{value:.2}") }
                     } else if value_key == "inspector.physics.damping" {
                         format!("{value:.2}")
                     } else {

@@ -54,6 +54,64 @@ fn diffuse_neighborhood(rgb: vec3<f32>, p: vec2<i32>, origin: vec3<f32>, view: v
     return rgb*ao + incoming*(0.075*clamp(rgb+vec3<f32>(0.12),vec3<f32>(0.0),vec3<f32>(1.0)));
 }
 
+// Reflect only the authored horizontal plane. A miss leaves the inexpensive
+// baked or sky lobe in place. No mirrored camera or extra draw list.
+fn floor_reflection(rgb: vec3<f32>, pixel: vec2<i32>, origin: vec3<f32>, view: vec3<f32>) -> vec3<f32> {
+    if abs(origin.y-state.eye.w) > 0.025 || view.y <= 0.01 { return rgb; }
+    // Reject vertical edges crossing the floor without a normal attachment.
+    let slope = surface_axis(pixel, vec2<i32>(0, 1), origin);
+    if slope.y*slope.y > 0.01*dot(slope,slope) { return rgb; }
+    let ray = normalize(vec3<f32>(-view.x,view.y,-view.z));
+    let weight = 0.10+0.43*pow(1.0-ray.y,5.0);
+    var prior = 0.03;
+    for (var i=1; i<=12; i++) {
+        let t = 0.05+0.064*f32(i*i);
+        let q = state.vp*vec4<f32>(origin+ray*t,1.0);
+        if q.w <= 0.0 { break; }
+        let uv = (q.xy/q.w)*vec2<f32>(0.5,-0.5)+vec2<f32>(0.5);
+        let p = vec2<i32>(floor(state.viewport.xy+uv*state.viewport.zw));
+        if !canvas_contains(p) { break; }
+        let depth = textureLoad(scene_depth,p,0);
+        if depth < q.z/q.w {
+            // Reconstruct from the depth already in hand. Refine the hit
+            // vertically with its distance to avoid bands between ray steps.
+            let center = (vec2<f32>(p) + vec2<f32>(0.5) - state.viewport.xy) / state.viewport.zw;
+            let delta = world_at(vec4<f32>(center*vec2<f32>(2.0,-2.0)+vec2<f32>(-1.0,1.0),depth,1.0)) - origin;
+            let along = dot(delta,ray);
+            let off = length(delta-ray*along);
+            if delta.y>0.035 && along>0.0 && off < 0.10+(t-prior)*0.72 {
+                let border = min(uv,vec2<f32>(1.0)-uv);
+                let fade = smoothstep(0.0,0.06,min(border.x,border.y))*(1.0-t*0.09);
+                let hit = state.vp * vec4<f32>(origin+ray*clamp(along,prior,t),1.0);
+                let hit_uv = (hit.xy/max(0.0001,hit.w))*vec2<f32>(0.5,-0.5)+vec2<f32>(0.5);
+                let refined = vec2<i32>(floor(state.viewport.xy+hit_uv*state.viewport.zw));
+                let tap = select(p,refined,canvas_contains(refined));
+                return mix(rgb,textureLoad(source_texture,tap,0).rgb,weight*fade);
+            }
+        }
+        prior = t;
+    }
+    return rgb;
+}
+
+// A pair of lights already ranked by the scene. No light-list traversal.
+fn fog_lamp(p: vec3<f32>, index: u32) -> vec3<f32> {
+    let lamp = state.lamps[index];
+    let delta = p-lamp.xyz;
+    let d2 = dot(delta,delta);
+    if lamp.w <= 0.0 || d2 >= lamp.w*lamp.w { return vec3<f32>(0.0); }
+    let color = state.lamps[index+1u];
+    let axis = state.lamps[index+2u];
+    let cone = state.lamps[index+3u];
+    let falloff = 1.0-sqrt(d2)/lamp.w;
+    var gain = falloff*falloff*min(16.0,color.w);
+    if axis.w>0.5 {
+        gain *= smoothstep(cone.y,max(cone.x,cone.y+0.0001),
+            dot(delta,axis.xyz)*inverseSqrt(max(1e-6,d2)));
+    }
+    return color.rgb*gain;
+}
+
 // Six view-ray segments with height-dependent extinction. Estimate sunlight
 // visibility by projecting a short step from each segment toward the sun.
 // Fog character stays derived from existing frame uniforms: saturated sunlight
@@ -93,7 +151,8 @@ fn integrate_fog(rgb: vec3<f32>, clip: vec4<f32>, view: vec3<f32>) -> vec3<f32> 
                 visibility = 0.0;
             }
         }
-        glow += transmission*loss*(scattering + visibility*solar);
+        let local_glow = fog_lamp(sample_position,0u)+fog_lamp(sample_position,4u);
+        glow += transmission*loss*(scattering + visibility*solar + local_glow*0.45);
         transmission *= 1.0-loss;
     }
     return rgb*transmission + glow;
@@ -106,6 +165,7 @@ fn screen_lighting(rgb: vec3<f32>, pixel: vec2<i32>, clip: vec4<f32>) -> vec3<f3
     if state.effects.x != 0u || state.effects.y != 0u {
         result = diffuse_neighborhood(result,pixel,origin,view);
     }
-    if state.effects.z != 0u { result = integrate_fog(result,clip,view); }
+    if (state.effects.z & 2u) != 0u { result = floor_reflection(result,pixel,origin,view); }
+    if (state.effects.z & 1u) != 0u { result = integrate_fog(result,clip,view); }
     return result;
 }

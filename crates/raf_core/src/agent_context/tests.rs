@@ -121,6 +121,38 @@ fn scene_outline_honors_requested_hierarchy_depth() {
 }
 
 #[test]
+fn default_outline_returns_every_node_and_optional_paging_stays_explicit() {
+    let mut scene = SceneGraph::new();
+    for index in 0..55 {
+        scene.add_root_with_primitive(&format!("Node_{index}"), Primitive::Cube);
+    }
+    let result = scene_outline(&scene, &json!({}), &[]);
+    assert_eq!(result.data["total"], 55);
+    assert_eq!(result.data["returned"], 55);
+    let items = result.data["items"].as_array().unwrap();
+    assert_eq!(items.len(), 55);
+    assert!(result.data["next_cursor"].is_null());
+    assert_eq!(result.data["has_more"], false);
+    assert_eq!(items[0]["name"], "Node_0");
+    assert_eq!(result.data["detail"], "compact");
+    assert!(items[0].get("children").is_none());
+    assert!(items[0].get("rotation_deg").is_none());
+
+    let paged = scene_outline(&scene, &json!({"limit": 20}), &[]);
+    assert_eq!(paged.data["returned"], 20);
+    assert_eq!(paged.data["next_cursor"], 20);
+    assert_eq!(paged.data["has_more"], true);
+
+    let full = scene_outline(&scene, &json!({"detail": "full", "root": "Node_0"}), &[]);
+    assert_eq!(full.data["detail"], "full");
+    let item = &full.data["items"][0];
+    assert!(item.get("children").is_some());
+    assert!(item.get("rotation_deg").is_some());
+    assert!(item.get("color_rgba").is_some());
+    assert!(item.get("scripts").is_some());
+}
+
+#[test]
 fn spatial_map_reports_extents_and_renderable_overlaps() {
     let mut scene = SceneGraph::new();
     let root = scene.add_root_folder("Store");
@@ -458,6 +490,27 @@ fn scene_digest_reports_components_cameras_and_bounds() {
     assert_eq!(result.data["components"]["audio"], 1);
     assert!(result.data["bounds"].get("min").is_some());
     assert_eq!(result.data["top_tags"][0]["tag"], "prop.crate");
+    assert_eq!(result.data["items_included"], false);
+    assert_eq!(result.data["returned"], 0);
+    assert_eq!(result.data["has_more"], false);
+    assert!(result.data["items"].as_array().unwrap().is_empty());
+
+    let with_items = scene_digest(
+        &scene,
+        &[],
+        &json!({"include_items": true, "detail": "full"}),
+        &[],
+    );
+    assert_eq!(with_items.data["items_included"], true);
+    assert_eq!(with_items.data["returned"], 3);
+    let crate_item = with_items.data["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "Crate")
+        .expect("crate item");
+    assert!(crate_item.get("color_rgba").is_some());
+    assert!(crate_item.get("scripts").is_some());
 }
 
 #[test]
@@ -531,4 +584,12 @@ fn compact_result_lines_removes_renderer_dump_lines() {
         compact_result_lines(&lines),
         vec!["title: Created shelf", "changed: true"]
     );
+
+    let long = "x".repeat(8_000);
+    let data = json!({
+        "long": long,
+        "items": (0..300).collect::<Vec<_>>(),
+        "mesh": {"vertices": [0, 1, 2]}
+    });
+    assert_eq!(compact_result_data(&data), data);
 }

@@ -98,6 +98,28 @@ Every XZ coordinate in the commands below is **terrain-local meters** in the
 `0..=size_m` space, the same space used by region bounds, brushes, raycasts and
 page origins. They are not world or screen coordinates.
 
+### `terrain.pages.clear`
+
+Deletes physical terrain only. It removes authored height (`.rth`) and layer
+(`.rtw`) page files plus region page records while preserving the Terrain
+Root node, region nodes, the `.rterrain` manifest, layers and region layout.
+Omitting `region` clears every region and also sweeps orphaned page files;
+passing a region UUID or name clears only that region and keeps shared
+boundary pages that another region still owns. The command requires
+`confirm=true` and returns an `undo_token`; `terrain.undo` restores both the
+manifest records and the page bytes. Clearing an already empty asset is an
+idempotent no-op.
+
+```text
+/terrain.pages.clear path=terrain/hills.rterrain confirm=true
+/terrain.pages.clear path=terrain/hills.rterrain region=<uuid> dry_run=true
+```
+
+The same operation is exposed through MCP `raf_terrain_clear`, the attached
+CLI command `raf attach command terrain.pages.clear --confirm`, and the
+Agent typed tool `terrain_pages_clear` / `capabilities_call`
+`terrain.pages.clear`.
+
 ### `terrain.paint fill=true`
 
 `fill=true` writes one material layer with hard-edged, normalized weights. It
@@ -350,6 +372,10 @@ the entity transform still applies.
 bounded `tag` and `radius`. `/game.trigger` marks an entity as a static trigger
 volume, creates an AABB collider from the primitive when the entity has none, and
 reuses the existing `TriggerEnter`/`TriggerStay`/`TriggerExit` runtime events.
+Both commands default `action` to `attach`. `target` should be explicit; when it
+is omitted or `selected`, the current viewport selection is used only if one
+exists, otherwise the command returns the available target names instead of an
+opaque "selected not found" error.
 
 ```text
 /game.spawn action=attach target=PlayerStart tag=player.start radius=0.8
@@ -770,10 +796,26 @@ Electronics:
 - `/electronics.drc`, `/electronics.diagnose`, `/electronics.simulate`
 - `/electronics.netlist`, `/electronics.bom`, `/electronics.describe`
 
+`/electronics.generate_circuit` expands a declarative template into components,
+anchored wires and named nets, then returns netlist, DRC/ERC and DC simulation
+results. Supported `kind` values and parameters:
+
+- `kind=led` (default): `voltage` (default 9 V), `resistance` (default 1k).
+- `kind=voltage_divider`: `voltage`, `resistance` (R1, default 10k),
+  `resistance_2` (R2, default 10k); exposes the `OUT` midpoint.
+- `kind=rc_low_pass`: `voltage`, `resistance` (default 1k), `capacitance`
+  (default 100nF); exposes the `OUT` node.
+
+Invalid parameters or an unsupported kind return a structured error without
+touching the schematic. The editor history records the whole generation as one
+undoable transaction, and headless CLI/MCP callers must pass `confirm=true`
+after previewing with `dry_run=true`.
+
 PCB:
 
 - `/pcb.sync`, `/pcb.route_airwire`, `/pcb.set_board`
 - `/pcb.move`, `/pcb.rotate`, `/pcb.describe`
+- `/pcb.view3d`, `/pcb.view2d`, `/pcb.view3d.describe`
 
 Script (shared, all project types):
 
@@ -796,10 +838,13 @@ write a generated file or activate the product runtime.
 
 `/script.api.catalog` returns the registered Rhai gameplay API catalog with
 signatures, domains, host availability and docs paths. Filters are optional:
-`query`, `domain` and `host` (`play` or `script.run`). The MCP tool is
-`raf_script_api_catalog`; it is read-only and does not need a scene or a live
-attachment.
-See `docs/SCRIPTING_SYSTEM.md` for the full scripting architecture.
+`query` (tokenized keywords across names, domains, summaries, signatures and
+examples), `domain`, and `host` (`play` or `script.run`; any other host is
+rejected with the valid values). Results are paginated with `cursor` (default
+`0`) and `limit` (default `16`, max `48`); the response reports `total`,
+`returned` and `next_cursor`. The MCP tool is `raf_script_api_catalog`; it is
+read-only and does not need a scene or a live attachment.
+See `docs/SCRIPTING_INTERNALS.md` for the full scripting architecture.
 
 For external authoring setup and Windows examples, see
 `docs/CLI_MCP_QUICKSTART.md` and the reusable `.ai/skills/raf-game-authoring/`
@@ -963,6 +1008,32 @@ The former RafUI Studio preview command was removed with the Studio surface.
 It will only return after the new authoring workflow is designed and connected
 again deliberately.
 
+
+## Pilot control
+
+`pilot.*` commands are attached control commands for the interactive Pilot
+mode; they are read/control classified and never replace the scene command
+gateway. They are also available through the generic `raf_command` MCP tool.
+
+- `/pilot.status`: report mode, phase, action budget, waiting hold, annotation
+  count, Play lane status and external agent count. Read-only.
+- `/pilot.stop`: stop the current Pilot request. Already applied edits remain
+  in scene history. Escape pressed twice within one second performs the same
+  stop; Escape cancels a waiting hold first.
+- `/pilot.confirm` and `/pilot.cancel`: resolve the action currently waiting
+  at the Pilot hold gate. Confirmation is queued and runs on the next editor
+  frame through the shared gateway; a timeout cancels and never auto-approves.
+- `/pilot.takeover` and `/pilot.release`: hand Play input to the user or
+  return input control to Pilot while the Play runtime lane keeps running.
+
+The Pilot bar exposes five modes (Build, Guide, Play, Operate and Studio), pacing,
+the edit permission profile (Ask, Auto, Wide, Free), the intent field, Stop,
+clear annotations, Play takeover/release, Studio Continue/New and the hold
+buttons; those controls are editor presentation and do not require slash
+command privileges. Operate combines command, read-only query, guide and play
+tools while synchronizing the Play snapshot with authored revisions. Studio
+runs a persisted production plan with milestone completion, review pauses and
+checkpoints (see `docs/AI_SYSTEM.md`).
 
 ## Material blocks
 

@@ -143,9 +143,9 @@ window-mode lifecycle, audio and resource acceptance remain separate.
 - No native Play/Stop/window-mode visual acceptance, real audio-output check
   or whole-machine resource measurement is claimed.
 
-Artifacts use `target_runtime_validation_20261002/`; this pass puts compiler
-temporaries in `.codex-run-logs/runtime-tmp-20261003/`. It does not modify or
-launch the executable in the existing `target_gnu/` directory.
+Historical pass artifacts were kept outside the repository; only this
+verification summary is retained. The `target_gnu/` directory was not modified
+or launched.
 
 ## Verification checkpoint (2026-10-02)
 
@@ -165,12 +165,10 @@ launch the executable in the existing `target_gnu/` directory.
   No complete editor build, native Play/Stop smoke test, real audio output or
   combined-resource measurement is claimed at this checkpoint.
 
-Validation artifacts are isolated in
-`target_runtime_validation_20261002/`; temporaries use
-`.codex-run-logs/runtime-tmp-20261002/`. Existing `target_gnu/` permissions
-were not changed.
+Historical validation artifacts were isolated outside the repository; existing
+`target_gnu/` permissions were not changed.
 
-This feature follows `Agent.md`, `SCRIPTING_SYSTEM.md`, `EDITOR_RAFUI.md`,
+This feature follows `Agent.md`, `SCRIPTING_INTERNALS.md`, `EDITOR_RAFUI.md`,
 `RAF_UI.md`, and `APIGRAPHICBASIC.md`. It does not introduce another renderer,
 UI toolkit, scene format, or editor mutation path.
 
@@ -304,7 +302,32 @@ aurarafi-player --stream 127.0.0.1:9400 \
 It does not render while no client is connected. The self-made transport uses
 length-prefixed binary frames, a token handshake and authoritative input
 snapshots; the report records sent/dropped frames, bytes and input latency
-p50/p95. `--stream` and `--headless` are mutually exclusive. See
+p50/p95. `--stream` and `--headless` are mutually exclusive. ### Pilot Play lane
+
+Pilot Play reuses that authenticated streaming host instead of opening a
+second runtime. The editor snapshots the authored scene (and session camera and
+UI document reference) to `.aura_rafi/pilot/play-runtime.ron`, launches
+`aurarafi-player --stream 127.0.0.1:<ephemeral>` at 640×360 and 14 stream fps,
+and connects as the single authenticated client with a random per-session token.
+
+- The latest RGBA video frame becomes the editor viewport **Stage** through
+  the existing CPU canvas layer; older frames are dropped, never queued.
+- `pilot_play_input` tool calls map to bounded fixed-tick input horizons
+  (0–120 ticks, 8 s hard cap). The host resends the held state at 25 Hz and
+  sends one neutral snapshot when the horizon expires, a call releases it or
+  the user takes over. Key names map to canonical engine keys; digits, letters,
+  arrows, Space/Enter/Escape/Tab and Shift/Control/Alt/Command modifiers are
+  supported.
+- **Take control** feeds the editor's own input snapshot (keys, buttons,
+  modifiers, pointer mapped into stream coordinates, pointer delta and wheel)
+  into the same lane; **Release** returns control to Pilot and releases held
+  keys immediately.
+- Switching away from Play, switching projects or closing the editor sends
+  `Bye`, waits briefly, then terminates the player child. The authored scene
+  is never mutated; Play runs only on the manifest snapshot. Logs, the runtime
+  manifest and the optional stream report stay under `.aura_rafi/pilot/`.
+
+See
 [Cloud Streaming](CLOUD_STREAMING.md) for the protocol and deployment details.
 
 ## Acceptance gates

@@ -278,6 +278,7 @@ impl PresentationRecovery {
 ///
 /// This stays crate-visible because it names a backend type; editor, document,
 /// and surface-facing contracts only see [`PresentationFault`].
+#[allow(dead_code)]
 pub(crate) fn classify_surface_error(error: &raf_agb::Error) -> PresentationFault {
     match error {
         raf_agb::Error::SurfaceLost => PresentationFault::Lost,

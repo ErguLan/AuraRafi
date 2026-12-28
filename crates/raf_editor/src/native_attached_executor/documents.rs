@@ -99,8 +99,6 @@ pub(super) fn is_gameplay_audit_command(name: &str) -> bool {
     )
 }
 
-
-
 pub(super) fn execute_attached_project_save(
     request: &EngineCommandRequest,
     project: Option<&Project>,
@@ -345,7 +343,6 @@ pub(super) fn execute_attached_undo(
         }),
     }
 }
-
 
 pub(super) fn execute_attached_metadata(
     request: &EngineCommandRequest,

@@ -9,6 +9,159 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Terrain worlds for people and Agents**: Quick Start/starter now offers a
+  World row with 512 m (default), 1024 m, 2048 m and a real Endless mode.
+  Manifests gain an `extent` (bounded/endless), per-region generator and
+  climate overrides, and a built-in recipe library (`flat`, `hills`,
+  `mountains`, `islands`, `valley`, `endless`) under
+  `assets/terrain/recipes`. New commands: `terrain.world.create`,
+  `terrain.world.resize` (virgin worlds only), `terrain.region.grid`,
+  `terrain.region.generate`, `terrain.recipe`, `terrain.apply_plan`,
+  `terrain.stats`, `terrain.cross_section`, `terrain.sites` and
+  `terrain.map` (deterministic top-down PNG under `.aura_rafi/terrain/maps/`).
+  Sculpt/paint accept `stroke_path`/polyline, `polygon` and `lasso` shapes;
+  deform adds `smooth`, `noise`, `terrace`, `crater` and `ridge`; bake
+  defaults to LOD0 and command budgets are explicit opt-ins only. The Game
+  Agent derives every `terrain.*` catalog command as a typed tool, adds
+  `terrain_summary` and a terrain section in project perception, MCP exposes
+  full `raf_terrain_*` parity, and Rhai adds terrain helpers with unlimited
+  default queue budgets. See `docs/TERRAIN.md` and `docs/COMMANDS.md`.
+- **Physical terrain clear tool**: `terrain.pages.clear` removes
+  authored height/layer page files and region page records while preserving
+  the Terrain Root, region nodes, `.rterrain` manifest, layers and regions.
+  It supports `dry_run`, `confirm`, optional `region` scope and undo, and is
+  exposed through the attached CLI, MCP `raf_terrain_clear` and the Agent
+  typed tool `terrain_pages_clear` / `capabilities_call`.
+- **Agent row progress and completion notifications**: project rows in the
+  Agent workspace rail and conversation rows in the chat sidebar now paint an
+  indeterminate loading bar while work is live (driven by the shared phase
+  clock, honoring reduced motion). When a chat finishes, its row and project
+  keep a blue notification dot until the chat is viewed or selected; the
+  notification clears automatically while the workspace or Agent dock shows
+  the chat.
+- **PCB 3D viewport**: Electronics can open the board in the Game 3D
+  viewport. The PCB document is projected to a transient scene with extruded
+  outline, soldermask, silkscreen and procedural footprint bodies. Selecting a
+  component and moving or rotating it writes back to `PcbLayout` with undo.
+  `pcb.view3d`, `pcb.view2d` and `pcb.view3d.describe` expose the same view to
+  CLI, MCP and the Agent. The 3D path can be disabled in Settings.
+
+### Fixed
+
+- **Electronics PCB defaults use millimeter footprints**: schematic ids
+  `0805`, `MAG-10x5`, `BAT-18650` and `TP-GND` resolve to physical
+  `FootprintAsset` geometry and are embedded on `pcb.sync`, so generated
+  circuits stay inside the board instead of inheriting canvas-unit
+  illustrations.
+- **Electronics DRC and chrome routing**: Run DRC no longer loses the click
+  to the CAD canvas, panel resize events stay on the layout handler, the
+  idle tool hint no longer covers the schematic. The former dead 3D modal
+  is replaced by the live PCB 3D viewport.
+- **PCB airwire routing reports the blocking net**: a failed
+  `pcb.route_airwire` now names the net, endpoints and the last clearance
+  or outline error.
+
+- **Authored terrain regions render as one flat canvas once authored**:
+  empty region-model terrain owns no pages and renders and collides as
+  nothing, so a new project no longer shows an unrequested flat plane. After
+  the first page is authored, every chunk covered by that visible region
+  streams as an in-memory flat base canvas while page records are still
+  written only for sculpted, painted or baked chunks. The first brush stroke
+  therefore changes only the samples under the brush instead of materializing
+  isolated square terrain slabs.
+- **Terrain brush anchors to the editable canvas edge**: the Terrain brush
+  cursor and click pick resolve the base-plane anchor across the whole
+  terrain asset, clamp to the nearest editable region edge while the brush
+  footprint still overlaps it, and report "Outside terrain" only beyond
+  reach instead of "No editable surface" at the border.
+- **Pilot Operate and Studio production modes**: the Pilot bar now keeps
+  Build, Guide and Play separate and adds **Operate** (unified real-time
+  operator with command, query, guide and play tools in one session; the host
+  keeps the Play lane snapshot synchronized with authored edits) and **Studio**
+  (persistent eight-milestone production pipeline: brief, blockout, systems,
+  assets, lighting/lookdev, composition, testing, polish). Studio persists
+  `.aura_rafi/pilot/studio/plan.json`, per-milestone checkpoints, role-focused
+  handoff memory and QA artifacts; review pauses after review milestones can be
+  toggled in Settings. `pilot_query` adds read-only catalog inspection to
+  Build/Operate/Studio, and `pilot_studio` completes, pauses or blocks the
+  active milestone. Pilot actions are unlimited by default (budget 0 = no
+  ceiling; positive caps are optional) and Pilot observations/receipts no
+  longer silently truncate scene or result data. Selectable provider image
+  rejection now retries text-only inside the same session.
+- **Agent harness unlimited by default**: Active is the default mode, the
+  full project tool pack is advertised (no 76-tool cap, no prompt-keyword
+  filtering, no dropped tools), model turns and tool calls are unlimited, the
+  complete conversation history is sent to the provider, and complete tool
+  results are preserved (no 16 KB truncation, no compacting, no read cache, no
+  silent data wipe). `AGENTS.md` and matching skills load in full. All limits
+  (turns, tool calls, response tokens, result budget, history compaction, scene
+  budget, contract length, strict evidence/visual/build gates, repeated-call
+  guard, provider retries, request timeout, reduced tool pack) live collapsed
+  and off in Settings > AI Providers > Agent > Harness limits (advanced).
+- **Lossless command results**: gateway responses, CLI/MCP structured output and Agent mutation receipts no longer drop fields or truncate arrays/strings through result compaction; only human-readable duplicate renderer lines are filtered from console summaries. Structured data stays complete unless an explicit optional result budget is enabled.
+- **Demand-driven observation detail**: `scene_outline`, `scene_query`,
+  `scene_digest` and `scene_spatial_map` return every matching item by default
+  (no default page cap) with compact identity/navigation fields, and accept
+  explicit `detail=full`, `include_items=true`, `include_scripts=true`,
+  `cursor`/`limit` and `scene_inspect` requests for complete properties, so
+  the model chooses how much per-entity data to read instead of paying for
+  every property by default or receiving a dead `result_budget` marker.
+- **Native Agent capability discovery and completion contract**: the in-editor
+  Agent now resolves catalog commands through one mount table
+  (`raf_core::capabilities::agent_mount`), so `capabilities_search`,
+  `capabilities_describe` and `capabilities_call` only advertise executable
+  paths. Observation commands (`assets.catalog`, `scene.outline`,
+  `viewport.capture`, ...), `world.recipe`/`world.script`,
+  `scene.visual_diff` and `assembly.*` are reachable instead of reporting
+  "not mounted"; `help`, `commands` and `describe` work as real capability
+  queries; dead `ui.node.*` / `ui.document.*` catalog entries were removed.
+  `capabilities_search` is tokenized, ranked, filtered and returns every
+  match by default (optional `cursor`/`limit`), with descriptions and
+  parameters; `capabilities_describe` returns the parameter schema.
+  `script.api.catalog` is tokenized, returns every entry by default and
+  rejects unknown hosts with valid values. Command errors and verification
+  statuses are localized; `game.trigger`/`game.spawn` no longer fail with a
+  hidden "selected" target error and list available targets; irreversible
+  actions are labelled.
+- **Agent run robustness**: provider tool calls serialized as plain text are
+  detected (never executed) and retried with a corrective turn (unlimited by
+  default; optional provider retry limit); redacted diagnostics capture finish
+  reason, anomalies and HTTP errors. Completion gates (runtime evidence,
+  visual completion, build contract) and the repeated-call guard are optional
+  and off by default; strict modes remain available in the hidden advanced
+  section. Cancellation emits a summary; non-SSE provider responses are parsed
+  through the non-stream path. `game_completion_audit` only counts gameplay
+  signals from attached scripts and omits per-script reports unless
+  `include_scripts=true` is requested.
+
+### Added
+
+- **Pilot real-time world mode**: `raf_ai::pilot` streaming harness integrated
+  into the existing AI module, with early tool-call requests emitted as streamed
+  arguments close. The viewport Pilot bar exposes Build, Guide and Play modes,
+  pacing (Precise, Fluid, Turbo), action budgets and a non-blocking hold gate
+  computed host-side from the command catalog. Reversible catalog commands run
+  through the shared gateway and real scene history; broad and destructive
+  commands wait for explicit confirmation and a timeout cancels. Edit permission
+  profiles (Ask, Auto, Wide, Free) are selectable from the bar and General
+  settings, applied live, persisted and reflected in attached `pilot.status`.
+- **Pilot Guide and presence v2**: ephemeral annotations anchored to real
+  entities, world points or viewport points; smooth camera follow through the
+  existing viewport bridge; an in-process agent presence overlay built with
+  RafUI primitives that projects world anchors through the editor camera,
+  shows curated-nameplate cursors with state icons and input chips, reads the
+  shared CLI/MCP cursor feed without duplication, and renders a multi-agent
+  presence rail. Guide annotations persist until replaced or cleared.
+- **Pilot Play lane**: the editor starts the existing `raf_player` stream host
+  from an authored-scene snapshot, connects as an authenticated loopback
+  client, presents the latest frame as the viewport Stage, applies bounded
+  input horizons, supports user takeover and clean shutdown, and never writes
+  runtime state back to the authored document.
+- **Pilot control and settings**: attached `pilot.status`, `pilot.stop`,
+  `pilot.confirm`, `pilot.cancel`, `pilot.takeover` and `pilot.release`
+  commands for CLI/MCP; General settings rows for Pilot camera follow, broad
+  edit review and agent cursors; CollabHub registration/heartbeat for the
+  built-in Pilot agent; EN/ES keys for all Pilot UI and command text.
 - **Tab Mesh Editor v1**: focused Tab Mode with persisted `EditableMeshData`,
   vertex/edge/face selection, direct vertex dragging, extrude with side walls,
   inset, subdivide, delete, axis locks, Accept/Cancel and scene-history undo.

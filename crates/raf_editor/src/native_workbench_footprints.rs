@@ -341,11 +341,12 @@ impl NativeGameWorkbench {
     ) {
         let target = electronics.and_then(|editor| editor.footprint_target());
         let signature = format!(
-            "{:?}:{:?}:{}:{:?}",
+            "{:?}:{:?}:{}:{:?}:{:?}",
             target,
             self.palette,
             electronics.map_or(0, NativeElectronicsEditor::revision),
-            electronics.map(NativeElectronicsEditor::pcb_label_visibility)
+            electronics.map(NativeElectronicsEditor::pcb_label_visibility),
+            electronics.map(NativeElectronicsEditor::active_surface),
         );
         if self.inspector_footprint_signature == signature {
             return;
@@ -353,6 +354,11 @@ impl NativeGameWorkbench {
         self.inspector_footprint_signature = signature;
         self.inspector_footprint_presentation = Some(
             crate::panels::electronics_inspector_surface::ElectronicsInspectorPresentation {
+                board: electronics
+                    .filter(|e| e.active_surface() == raf_electronics::CadSurfaceKind::Pcb)
+                    .map(|e| {
+                        crate::panels::electronics_inspector_surface::BoardOverview::from(e.pcb())
+                    }),
                 board_label_visibility: electronics
                     .filter(|e| e.active_surface() == raf_electronics::CadSurfaceKind::Pcb)
                     .map(NativeElectronicsEditor::pcb_label_visibility),
@@ -387,14 +393,31 @@ impl NativeGameWorkbench {
             .iter()
             .find(|c| c.id == id)
             .map(|c| {
+                let names_match = c.footprint_pin_map.is_empty()
+                    && asset.pads.iter().any(|pad| {
+                        c.pins
+                            .iter()
+                            .any(|pin| pin.name.trim() == pad.number.trim())
+                    });
                 c.pins
                     .iter()
-                    .map(|p| {
-                        let number = c.footprint_pin_map.get(&p.name).unwrap_or(&p.name);
+                    .enumerate()
+                    .map(|(pin_index, p)| {
+                        let number = if let Some(mapped) = c.footprint_pin_map.get(&p.name) {
+                            mapped.clone()
+                        } else if names_match || !c.footprint_pin_map.is_empty() {
+                            p.name.clone()
+                        } else {
+                            asset
+                                .pads
+                                .get(pin_index)
+                                .map(|pad| pad.number.clone())
+                                .unwrap_or_default()
+                        };
                         (
                             p.name.clone(),
-                            if asset.pads.iter().any(|pad| pad.number == *number) {
-                                number.clone()
+                            if asset.pads.iter().any(|pad| pad.number == number) {
+                                number
                             } else {
                                 String::new()
                             },

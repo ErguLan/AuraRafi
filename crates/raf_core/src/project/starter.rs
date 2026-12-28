@@ -23,8 +23,10 @@ pub struct Starter {
     pub camera: usize,
     pub physics_props: bool,
     pub ai_npc: bool,
+    pub world: usize,
 }
 pub const CAMERAS: [&str; 5] = ["orbit", "shoulder", "first", "side", "none"];
+pub const WORLD_SIZES: [&str; 4] = ["512", "1024", "2048", "endless"];
 pub const JUMPS: [&str; 6] = [
     "off", "arcade", "natural", "grounded", "parkour", "adaptive",
 ];
@@ -42,7 +44,29 @@ impl Starter {
             camera: 0,
             physics_props: false,
             ai_npc: false,
+            world: 0,
         }
+    }
+    pub fn world_is_endless(self) -> bool {
+        self.world == WORLD_SIZES.len() - 1
+    }
+    pub fn world_size_m(self) -> Option<f32> {
+        match self.world {
+            0 => Some(512.0),
+            1 => Some(1024.0),
+            2 => Some(2048.0),
+            _ => None,
+        }
+    }
+    pub fn world_extent(self) -> &'static str {
+        if self.world_is_endless() {
+            "endless"
+        } else {
+            "bounded"
+        }
+    }
+    pub fn world_needs_resize(self) -> bool {
+        self.world != 0
     }
     pub fn install(self, p: &mut Project) -> Result<(), String> {
         if !self.player && !self.proximity && !self.physics_props && !self.ai_npc {
@@ -371,6 +395,35 @@ pub fn bind(s: &mut SceneGraph, id: SceneNodeId) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn starter_world_presets_cover_default_and_extended_sizes() {
+        let defaults = Starter::default();
+        assert_eq!(defaults.world, 0);
+        assert!(!defaults.world_is_endless());
+        assert_eq!(defaults.world_size_m(), Some(512.0));
+        assert_eq!(defaults.world_extent(), "bounded");
+        assert!(!defaults.world_needs_resize());
+        assert_eq!(Starter::suggested().world, 0);
+        for (index, size_m) in [(1, 1024.0), (2, 2048.0)] {
+            let starter = Starter {
+                world: index,
+                ..defaults
+            };
+            assert!(!starter.world_is_endless());
+            assert_eq!(starter.world_size_m(), Some(size_m));
+            assert_eq!(starter.world_extent(), "bounded");
+            assert!(starter.world_needs_resize());
+        }
+        let endless = Starter {
+            world: WORLD_SIZES.len() - 1,
+            ..defaults
+        };
+        assert!(endless.world_is_endless());
+        assert_eq!(endless.world_size_m(), None);
+        assert_eq!(endless.world_extent(), "endless");
+        assert!(endless.world_needs_resize());
+        assert_eq!(WORLD_SIZES, ["512", "1024", "2048", "endless"]);
+    }
     #[test]
     fn starter_project_roundtrip() {
         let temp = std::env::temp_dir();

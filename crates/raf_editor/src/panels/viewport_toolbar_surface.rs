@@ -287,7 +287,7 @@ fn top_toolbar_measured(
     } else {
         VIEW_SWITCH_WIDTH
     };
-    let mut row = UiNode::new("viewport.toolbar.top", UiNodeKind::Toolbar)
+    let row = UiNode::new("viewport.toolbar.top", UiNodeKind::Toolbar)
         .with_class("viewport-toolbar-top")
         .with_material(UiSurfaceMaterial::TranslucentChrome)
         .with_layout(top_toolbar_layout(toolbar_width))

@@ -959,6 +959,94 @@ impl NativeEditorApplication {
         }
     }
 
+    /// Pilot is polled on every editor wake, independent of the dock Agent's
+    /// live output. It drives streaming tool calls, the hold gate, camera
+    /// follow, the persistent Play lane and presence while its bar is open.
+    pub(super) fn poll_pilot_service(&mut self) {
+        let Some(project) = self.project.as_ref() else {
+            if self.pilot_collab_active {
+                self.attached_host
+                    .sync_local_pilot(std::path::Path::new(""), false);
+                self.pilot_collab_active = false;
+            }
+            return;
+        };
+        if project.project_type != ProjectType::Game {
+            return;
+        }
+        let Some(runtime) = self.runtime.as_mut() else {
+            return;
+        };
+        let Some(workbench) = self.workbench.as_mut() else {
+            return;
+        };
+        let Some(session) = self
+            .agents
+            .workspace(&project.path)
+            .and_then(|workspace| {
+                workspace
+                    .registry
+                    .sessions
+                    .iter()
+                    .find(|session| session.id == workbench.active_session_id())
+                    .cloned()
+            })
+        else {
+            return;
+        };
+        let settings = self.settings_state.clone();
+        let input = self.input.snapshot().clone();
+        let allow_takeover = !self.settings_open && !self.exit_confirmation_open && !self.agents_open;
+        let canvas = runtime.layout().canvas;
+        workbench.set_engine_settings(settings.clone());
+        let (viewport, graphics, history, nodes) = runtime.agent_document_ports_mut();
+        let result = workbench.poll_pilot(
+            &mut self.scene,
+            nodes,
+            &session,
+            viewport,
+            if self.agents_open { None } else { Some(graphics) },
+            self.electronics_editor.as_mut(),
+            Some(project),
+            &mut self.attached_ledger,
+            history,
+            &settings,
+            input,
+            canvas,
+            allow_takeover,
+        );
+        if result.scene_changed {
+            if let Err(error) = self.attached_ledger.persist_for_project(&project.path) {
+                tracing::warn!(%error, "Pilot ledger save failed");
+            }
+            runtime.request_document_frame();
+        }
+        let now = Instant::now();
+        if result.pilot_active {
+            if !self.pilot_collab_active
+                || now.duration_since(self.last_pilot_collab_sync) >= Duration::from_secs(2)
+            {
+                self.attached_host
+                    .sync_local_pilot(&project.path, true);
+                self.pilot_collab_active = true;
+                self.last_pilot_collab_sync = now;
+            }
+        } else if self.pilot_collab_active {
+            self.attached_host
+                .sync_local_pilot(&project.path, false);
+            self.pilot_collab_active = false;
+        }
+        if result.camera_requested {
+            runtime.request_canvas_frame();
+        }
+        if result.changed {
+            runtime.request_ui_frame();
+            if let Some(window) = self.window.as_ref() {
+                window.request_redraw();
+            }
+        }
+    }
+
     pub(super) fn detach_agent_document(&mut self) -> Result<(), String> {
         let Some(project) = self.project.clone() else {
             return Ok(());

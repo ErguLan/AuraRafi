@@ -19,6 +19,7 @@ rhai = { workspace = true }
 raf_runtime = { workspace = true }
 raf_player = { workspace = true }
 raf_ai = { workspace = true }
+raf_net = { workspace = true }
 raf_ui = { workspace = true }
 winit = { workspace = true }
 pollster = "0.3"

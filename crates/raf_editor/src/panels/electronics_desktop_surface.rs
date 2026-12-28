@@ -26,7 +26,11 @@ fn button(
             padding: UiSpacing::xy(8.0, 2.0),
             ..UiLayout::fixed(92.0, 28.0)
         })
-        .with_icon(UiIcon::new(icon).with_size(UiIconSize::Custom(26)))
+        .with_icon(
+            UiIcon::new(icon)
+                .with_size(UiIconSize::Custom(24))
+                .with_tint(if active { tokens.accent } else { tokens.text }),
+        )
         .with_text_key(label)
         .with_text_style(UiTextStyle::button(tokens.text))
         .with_text_overflow(UiTextOverflow::Ellipsis)
@@ -137,8 +141,9 @@ pub fn build_electronics_document_chrome(
         .with_layout(UiLayout {
             flow: UiFlow::Column,
             align_items: UiAlign::Center,
-            gap: 6.0,
+            gap: 3.0,
             padding: UiSpacing::xy(4.0, 8.0),
+            overflow: UiOverflow::Clip,
             ..UiLayout::absolute(UiRect::new(
                 0.0,
                 viewport.y,
@@ -213,57 +218,51 @@ pub fn build_electronics_document_chrome(
         );
         item.text_key = None;
         item.layout.basis = [36.0, 36.0];
+        item.layout.padding = UiSpacing::same(4.0);
         tools = tools.with_child(item);
+    }
+    // Keep the primary tools reachable on short canvases. The duplicated
+    // navigation actions only appear if the entire group fits.
+    if viewport.height >= if pcb { 330.0 } else { 216.0 } {
+        for (id, key, icon, command) in [
+            (
+                "via",
+                "electronics.pcb.via_help",
+                UiIconId::CadVia,
+                "electronics.pcb.via",
+            ),
+            (
+                "fit",
+                "electronics.tooltip.fit",
+                UiIconId::Frame,
+                "electronics.fit",
+            ),
+            (
+                "3d",
+                "electronics.desktop.preview_beta",
+                UiIconId::Pcb,
+                "electronics.pcb.preview.toggle",
+            ),
+        ] {
+            if !pcb && (id == "via" || id == "3d") {
+                continue;
+            }
+            let mut item = button(
+                &format!("electronics.desktop.tool.{id}"),
+                key,
+                icon,
+                command,
+                id == "3d" && editor.pcb_view_3d(),
+                t,
+            );
+            item.text_key = None;
+            item.layout.basis = [36.0, 36.0];
+            item.layout.padding = UiSpacing::same(4.0);
+            tools = tools.with_child(item);
+        }
     }
     root = root.with_child(tools);
 
-    if editor.pcb_preview_open() {
-        let width = (area.width - 70.0).clamp(180.0, 360.0);
-        root = root.with_child(
-            UiNode::new("electronics.desktop.preview-panel", UiNodeKind::Panel)
-                .with_layout(UiLayout {
-                    flow: UiFlow::Column,
-                    gap: 12.0,
-                    padding: UiSpacing::same(18.0),
-                    ..UiLayout::absolute(UiRect::new(
-                        (area.width - width) * 0.5,
-                        viewport.y + 36.0,
-                        width,
-                        184.0,
-                    ))
-                    .with_z_index(40)
-                })
-                .with_style(UiStyle {
-                    fill: t.surface_raised,
-                    border: t.border,
-                    text: t.text,
-                    border_width: 1.0,
-                    radius: 6.0,
-                    opacity: 1.0,
-                })
-                .with_child(
-                    UiNode::new("electronics.desktop.preview-title", UiNodeKind::Label)
-                        .with_text_key("electronics.desktop.preview_beta")
-                        .with_text_style(UiTextStyle::panel_title(t.text))
-                        .with_layout(UiLayout::fixed(0.0, 24.0).fill_width()),
-                )
-                .with_child(
-                    UiNode::new("electronics.desktop.preview-copy", UiNodeKind::Label)
-                        .with_text_key("electronics.desktop.preview_pending")
-                        .with_text_overflow(UiTextOverflow::Wrap)
-                        .with_text_style(UiTextStyle::body(t.text_muted))
-                        .with_layout(UiLayout::fixed(0.0, 62.0).fill_width()),
-                )
-                .with_child(button(
-                    "electronics.desktop.preview-close",
-                    "app.close",
-                    UiIconId::Close,
-                    "electronics.pcb.preview.toggle",
-                    false,
-                    t,
-                )),
-        );
-    }
     let mut surface = UiSurface::new("electronics.desktop", palette, root);
     for (state, fill, border) in [
         (UiStyleRuleState::Hovered, t.surface_raised, t.border),
@@ -292,7 +291,7 @@ pub fn ruler_overlay(
 ) -> UiNode {
     let camera = editor.camera();
     let zoom = camera.zoom.max(0.001);
-    let raw = 64.0 / zoom;
+    let raw = 58.0 / zoom;
     let power = 10.0_f32.powf(raw.log10().floor());
     let step = [1.0, 2.0, 5.0, 10.0]
         .into_iter()
@@ -316,6 +315,25 @@ pub fn ruler_overlay(
                 .with_style(UiStyle::transparent().with_fill(tokens.surface)),
         );
     }
+    for (id, rect) in [
+        (
+            "baseline",
+            UiRect::new(0.0, RULER_HEIGHT - 1.0, size.x + RULER_WIDTH, 1.0),
+        ),
+        (
+            "spine",
+            UiRect::new(RULER_WIDTH - 1.0, 0.0, 1.0, size.y + RULER_HEIGHT),
+        ),
+    ] {
+        root = root.with_child(
+            UiNode::new(
+                format!("electronics.desktop.ruler.{id}"),
+                UiNodeKind::Separator,
+            )
+            .with_layout(UiLayout::absolute(rect))
+            .with_style(UiStyle::transparent().with_fill(tokens.border)),
+        );
+    }
     root = root.with_child(
         UiNode::new("electronics.desktop.ruler.unit", UiNodeKind::Label)
             .with_text_value("mm")
@@ -329,10 +347,10 @@ pub fn ruler_overlay(
     for (axis, start, extent) in [(0, corner.x, size.x), (1, corner.y, size.y)] {
         let count = ((extent / (step * zoom)).ceil() as i32 + 2).clamp(0, 64);
         for i in 0..count {
-            let value = (start / step).ceil() * step + i as f32 * step;
+            let value = (start / step).floor() * step + i as f32 * step;
             let at = (value - start) * zoom;
-            if at < 24.0 || at > extent {
-                continue;
+            if at > extent {
+                break;
             }
             let (x, y, w, h) = if axis == 0 {
                 (at + RULER_WIDTH + 3.0, 1.0, 48.0, 17.0)
@@ -346,22 +364,27 @@ pub fn ruler_overlay(
                 value
             };
             let label = format!("{value:.precision$}");
-            root = root.with_child(
-                UiNode::new(
-                    format!("electronics.desktop.ruler.{axis}.{i}"),
-                    UiNodeKind::Label,
-                )
-                .with_layout(UiLayout::absolute(UiRect::new(x, y, w, h)))
-                .with_text_value(label)
-                .with_text_style(UiTextStyle {
-                    size_px: 10.0,
-                    line_height_px: 14.0,
-                    ..UiTextStyle::body(tokens.text_muted)
-                })
-                .with_text_overflow(UiTextOverflow::Clip),
-            );
+            if at >= 0.0 && at + 15.0 <= extent {
+                root = root.with_child(
+                    UiNode::new(
+                        format!("electronics.desktop.ruler.{axis}.{i}"),
+                        UiNodeKind::Label,
+                    )
+                    .with_layout(UiLayout::absolute(UiRect::new(x, y, w, h)))
+                    .with_text_value(label)
+                    .with_text_style(UiTextStyle {
+                        size_px: 11.0,
+                        line_height_px: 14.0,
+                        ..UiTextStyle::body(tokens.text_muted)
+                    })
+                    .with_text_overflow(UiTextOverflow::Clip),
+                );
+            }
             for minor in 0..5 {
                 let pos = at + minor as f32 * step * zoom / 5.0;
+                if pos < 0.0 {
+                    continue;
+                }
                 if pos > extent {
                     break;
                 }
@@ -377,7 +400,11 @@ pub fn ruler_overlay(
                         UiNodeKind::Separator,
                     )
                     .with_layout(UiLayout::absolute(rect))
-                    .with_style(UiStyle::transparent().with_fill(tokens.border)),
+                    .with_style(UiStyle::transparent().with_fill(if minor == 0 {
+                        tokens.text_muted
+                    } else {
+                        tokens.border
+                    })),
                 );
             }
         }

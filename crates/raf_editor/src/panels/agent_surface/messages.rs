@@ -12,10 +12,11 @@ use raf_render::api_graphic_basic::ui_surface::{
 
 use super::history::tool_needs_attention;
 use super::layout::{
-    bounded_text, copy_message_button, message_chrome_height, spacer, AgentSurfaceVariant,
-    MessageViewport, DOCK_TOOL_ROW_GAP, DOCK_TOOL_ROW_HEIGHT, MAX_VISIBLE_MESSAGE_CHARS,
-    MESSAGE_COLUMN_MAX_WIDTH, MESSAGE_TEXT_CHUNK_CHARS, MESSAGE_TEXT_CHUNK_LINES,
-    MESSAGE_TEXT_TILE_GAP, MESSAGE_TEXT_TILE_OVERSCAN, MESSAGE_WIDTH_RATIO, USER_MESSAGE_MAX_WIDTH,
+    bounded_text, copy_message_button, message_chrome_height, short_text, spacer,
+    AgentSurfaceVariant, MessageViewport, DOCK_TOOL_NOTICE_HEIGHT, DOCK_TOOL_ROW_GAP,
+    DOCK_TOOL_ROW_HEIGHT, MAX_VISIBLE_MESSAGE_CHARS, MESSAGE_COLUMN_MAX_WIDTH,
+    MESSAGE_TEXT_CHUNK_CHARS, MESSAGE_TEXT_CHUNK_LINES, MESSAGE_TEXT_TILE_GAP,
+    MESSAGE_TEXT_TILE_OVERSCAN, MESSAGE_WIDTH_RATIO, USER_MESSAGE_MAX_WIDTH,
 };
 
 #[cfg(test)]
@@ -57,7 +58,7 @@ pub(super) fn message_card_with_language(
             width,
             index,
             viewport,
-            tool_expanded || tool_needs_attention(message),
+            tool_expanded,
             language,
         );
     }
@@ -74,7 +75,7 @@ pub(super) fn message_card_with_language(
     };
     let card_width = message_card_width(width, message.role);
     let body_style = UiTextStyle::body(tokens.text);
-    let label_style = UiTextStyle::button(tokens.text_muted).with_size(11.0);
+    let label_style = UiTextStyle::button(tokens.text_muted).with_size(11.5);
     let display_chunks = message_text_tiles(&content, message.role);
     let body_height = display_chunks
         .iter()
@@ -201,7 +202,7 @@ pub(super) fn dock_tool_entry(
         .map(str::trim)
         .find(|line| !line.is_empty())
         .map(str::to_string);
-    let mut title_style = UiTextStyle::button(tokens.text_muted).with_size(12.0);
+    let mut title_style = UiTextStyle::button(tokens.text_muted).with_size(12.5);
     title_style.line_height_px = 17.0;
     let title_node = UiNode::new(
         format!("agent.message.{index}.row.title"),
@@ -218,7 +219,8 @@ pub(super) fn dock_tool_entry(
         title_node.with_text_value(title)
     } else {
         title_node.with_text_key("app.agent_tool_result")
-    };
+    }
+    .with_tooltip_value(short_text(content.trim(), 400));
     let mut toggle_row = UiNode::new(format!("agent.message.{index}.row"), UiNodeKind::Toolbar)
         .with_class("agent-tool-row")
         .with_layout(UiLayout {
@@ -285,6 +287,26 @@ pub(super) fn dock_tool_entry(
             .with_tooltip_key(status_key),
         )
         .with_child(title_node);
+    if matches!(
+        status_key,
+        "agent_workspace.verified"
+            | "agent_workspace.incomplete"
+            | "agent_workspace.validation_failed"
+    ) {
+        toggle_row = toggle_row.with_child(
+            UiNode::new(
+                format!("agent.message.{index}.row.outcome"),
+                UiNodeKind::Label,
+            )
+            .with_text_key(status_key)
+            .with_text_style(UiTextStyle::button(status_fill).with_size(11.5))
+            .with_text_overflow(UiTextOverflow::Ellipsis)
+            .with_layout(UiLayout {
+                max_size: [112.0, 18.0],
+                ..UiLayout::fit_content()
+            }),
+        );
+    }
     if let Some(result) = message
         .role
         .eq(&MessageRole::Tool)
@@ -356,7 +378,42 @@ pub(super) fn dock_tool_entry(
         }
     }
     if !tool_expanded {
-        return toggle_row;
+        let Some((notice_text, notice_color)) =
+            tool_attention_notice(message, &tokens, language)
+        else {
+            return toggle_row;
+        };
+        let notice = UiNode::new(
+            format!("agent.message.{index}.row.notice"),
+            UiNodeKind::Label,
+        )
+        .with_class("agent-tool-notice")
+        .with_text_value(short_text(&notice_text, 200))
+        .with_text_style(UiTextStyle::body(notice_color).with_size(12.0))
+        .with_text_overflow(UiTextOverflow::Ellipsis)
+        .with_tooltip_value(short_text(content.trim(), 600))
+        .with_accessibility_role(UiAccessibilityRole::Status)
+        .with_layout(UiLayout {
+            padding: UiSpacing::xy(26.0, 0.0),
+            width_mode: UiSizeMode::Fill,
+            height_mode: UiSizeMode::Fixed,
+            basis: [0.0, DOCK_TOOL_NOTICE_HEIGHT],
+            ..UiLayout::default()
+        });
+        return UiNode::new(
+            format!("agent.message.{index}.row.wrap"),
+            UiNodeKind::Toolbar,
+        )
+        .with_layout(UiLayout {
+            flow: UiFlow::Column,
+            align_items: UiAlign::Start,
+            width_mode: UiSizeMode::Fill,
+            height_mode: UiSizeMode::Fixed,
+            basis: [0.0, DOCK_TOOL_ROW_HEIGHT + DOCK_TOOL_NOTICE_HEIGHT],
+            ..UiLayout::default()
+        })
+        .with_child(toggle_row)
+        .with_child(notice);
     }
     let body_style = UiTextStyle::body(tokens.text);
     let display_chunks = message_text_tiles(&content, MessageRole::Tool);
@@ -401,7 +458,7 @@ pub(super) fn dock_tool_entry(
                 .with_child(
                     UiNode::new(format!("agent.message.{index}.label"), UiNodeKind::Label)
                         .with_text_key("app.agent_tool_result")
-                        .with_text_style(UiTextStyle::button(tokens.text_muted).with_size(11.0))
+                        .with_text_style(UiTextStyle::button(tokens.text_muted).with_size(11.5))
                         .with_layout(UiLayout {
                             grow: 1.0,
                             width_mode: UiSizeMode::Fill,
@@ -437,6 +494,52 @@ pub(super) fn dock_tool_entry(
         })
         .with_child(toggle_row)
         .with_child(card)
+}
+
+/// Visible one-line reason for a collapsed tool row that needs attention.
+/// Returns the message text and the semantic colour for its state.
+fn tool_attention_notice(
+    message: &ChatMessage,
+    tokens: &raf_render::api_graphic_basic::ui_surface::UiTokens,
+    language: Language,
+) -> Option<(String, [u8; 4])> {
+    use crate::agent_workspace_surface::{verification_state, VerificationState};
+    if !tool_needs_attention(message) {
+        return None;
+    }
+    let Ok(result) = serde_json::from_str::<AgentToolResult>(&message.content) else {
+        let text = message
+            .content
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| t("agent_workspace.validation_failed", language).to_string());
+        return Some((text, tokens.danger));
+    };
+    let verification = result
+        .verification
+        .as_ref()
+        .and_then(|verification| verification.get("status"))
+        .and_then(serde_json::Value::as_str)
+        .map(verification_state);
+    let color = match verification {
+        Some(VerificationState::Failed) => tokens.danger,
+        Some(VerificationState::Incomplete) => tokens.warning,
+        _ if !result.ok => tokens.danger,
+        _ => tokens.warning,
+    };
+    let summary = result.summary.trim();
+    let text = if !summary.is_empty() {
+        summary.to_string()
+    } else if !result.ok {
+        t("agent_workspace.validation_failed", language).to_string()
+    } else if let Some(warning) = result.warnings.first() {
+        format!("{}: {warning}", t("agent_workspace.incomplete", language))
+    } else {
+        t("agent_workspace.incomplete", language).to_string()
+    };
+    Some((text, color))
 }
 
 pub(super) fn media_height(message: &ChatMessage) -> f32 {
@@ -478,7 +581,7 @@ fn media_row(palette: StudioUiPalette, message: &ChatMessage, index: usize, lang
             .with_child(UiNode::new(format!("{id}.status"), UiNodeKind::Label)
                 .with_text_key(key)
                 .with_tooltip_value(format!("{} · {}", t(key, language), receipt.image.file))
-                .with_text_style(UiTextStyle::body(tokens.text_muted).with_size(11.0))
+                .with_text_style(UiTextStyle::body(tokens.text_muted).with_size(11.5))
                 .with_text_overflow(UiTextOverflow::Ellipsis)
                 .with_layout(UiLayout::fixed(118.0, 18.0))));
     }
@@ -489,6 +592,7 @@ pub(super) fn tool_status(
     palette: StudioUiPalette,
     message: &ChatMessage,
 ) -> ([u8; 4], &'static str) {
+    use crate::agent_workspace_surface::{verification_state, VerificationState};
     let tokens = crate::agent_workspace_surface::workspace_tokens(palette);
     let Ok(result) = serde_json::from_str::<AgentToolResult>(&message.content) else {
         return (
@@ -501,26 +605,33 @@ pub(super) fn tool_status(
         );
     };
     if !result.ok {
-        return (tokens.danger, "app.agent_tool_result");
+        return (tokens.danger, "agent_workspace.validation_failed");
     }
     if result.partial {
-        return (tokens.warning, "app.agent_tool_partial");
+        return (tokens.warning, "agent_workspace.incomplete");
     }
-    let verification_status = result
+    let verification = result
         .verification
         .as_ref()
         .and_then(|verification| verification.get("status"))
         .and_then(serde_json::Value::as_str)
-        .map(str::to_ascii_lowercase);
-    match verification_status.as_deref() {
-        Some("ok") | Some("passed") | Some("success") | Some("reviewed") => {
-            (tokens.positive, "app.agent_tool_result")
-        }
-        Some("failed") | Some("error") | Some("errors") => (tokens.danger, "app.agent_tool_result"),
-        _ if !result.warnings.is_empty() => (tokens.warning, "app.agent_tool_result"),
-        _ if result.changed => (tokens.positive, "app.agent_tool_result"),
-        _ => (tokens.text_muted, "app.agent_tool_result"),
+        .map(verification_state)
+        .filter(|state| *state != VerificationState::None);
+    if let Some(state) = verification {
+        return match state {
+            VerificationState::Verified => (tokens.positive, "agent_workspace.verified"),
+            VerificationState::Incomplete => (tokens.warning, "agent_workspace.incomplete"),
+            VerificationState::Failed => (tokens.danger, "agent_workspace.validation_failed"),
+            VerificationState::None => unreachable!(),
+        };
     }
+    if !result.warnings.is_empty() {
+        return (tokens.warning, "agent_workspace.incomplete");
+    }
+    if result.changed {
+        return (tokens.positive, "app.agent_tool_result");
+    }
+    (tokens.text_muted, "app.agent_tool_result")
 }
 
 pub(super) fn message_body_with_chrome(
@@ -830,10 +941,32 @@ pub(super) fn display_message_content_localized(
         .and_then(|verification| verification.get("status"))
         .and_then(serde_json::Value::as_str)
     {
-        lines.push(t("agent_workspace.verification_status", language).replace("{status}", status));
+        lines.push(
+            t("agent_workspace.verification_status", language)
+                .replace("{status}", &localized_verification_status(status, language)),
+        );
+    }
+    if !result.ok {
+        if let Some(code) = result
+            .data
+            .pointer("/error/code")
+            .and_then(serde_json::Value::as_str)
+        {
+            let suggestion_key = format!("agent.error.suggestion.{code}");
+            let suggestion = t(&suggestion_key, language);
+            if suggestion != suggestion_key {
+                lines.push(
+                    t("agent.error.suggestion_line", language)
+                        .replace("{suggestion}", &suggestion),
+                );
+            }
+        }
     }
     if result.partial {
         lines.push(t("agent_workspace.partial_result", language));
+    }
+    if result.data.get("irreversible").and_then(serde_json::Value::as_bool) == Some(true) {
+        lines.push(t("agent.result.irreversible", language));
     }
     if let Some(diff) = result.diff.as_ref() {
         let count = |key: &str| {
@@ -907,4 +1040,16 @@ pub(super) fn display_message_content_localized(
         }),
     );
     lines.join("\n")
+}
+
+/// Map verification status identifiers to localized labels instead of leaking
+/// raw English identifiers into Spanish UI text.
+pub(super) fn localized_verification_status(status: &str, language: Language) -> String {
+    let normalized = status.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    let key = format!("agent.verification.status.{normalized}");
+    let translated = t(&key, language);
+    if translated != key {
+        return translated;
+    }
+    status.replace('_', " ")
 }

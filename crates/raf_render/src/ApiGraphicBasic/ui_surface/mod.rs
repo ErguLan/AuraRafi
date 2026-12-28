@@ -285,6 +285,7 @@ impl UiSurface {
         frame
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn build_frame_with_intrinsic_sizes(
         &self,
         width: u32,
@@ -309,6 +310,7 @@ impl UiSurface {
         )
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn build_frame_with_intrinsic_sizes_and_text_scale(
         &self,
         width: u32,

@@ -2,7 +2,7 @@
 
 use super::spatial::scene_check_overlaps;
 use super::support::{bool_arg, page, paged_data, string_arg, string_array_arg};
-use super::{AgentObservationResult, MAX_PAGE_SIZE};
+use super::AgentObservationResult;
 use crate::scene::{Primitive, SceneGraph, SceneNode, SceneNodeId};
 use crate::transaction::VerificationSummary;
 use glam::Vec3;
@@ -16,7 +16,6 @@ pub fn scene_context(scene: &SceneGraph, selected: &[SceneNodeId]) -> Value {
     let live_nodes = scene.all_live_ids();
     let outline: Vec<Value> = live_nodes
         .iter()
-        .take(MAX_PAGE_SIZE)
         .filter_map(|id| scene_item(scene, *id, false))
         .collect();
     let selected = selected
@@ -35,9 +34,23 @@ pub fn scene_context(scene: &SceneGraph, selected: &[SceneNodeId]) -> Value {
         "root_count": root_count,
         "selected": selected,
         "outline": outline,
-        "truncated": live_nodes.len() > MAX_PAGE_SIZE,
+        "truncated": false,
         "identity": "uuid-first; name and path are display hints",
     })
+}
+
+/// Optional per-call detail level. Compact identity/navigation items are the
+/// default so the model does not pay for every property unless it asks for
+/// them; `detail: "full"` returns the complete scene item for each node.
+pub(super) fn detail_is_full(args: &Value) -> bool {
+    string_arg(args, "detail")
+        .map(str::trim)
+        .is_some_and(|detail| {
+            matches!(
+                detail.to_ascii_lowercase().as_str(),
+                "full" | "detailed" | "all"
+            )
+        })
 }
 
 /// One-call semantic snapshot for authoring Agents. It combines the counts,
@@ -122,26 +135,33 @@ pub fn scene_digest(
         "audio": audio_sources,
     });
     let total = scoped.len();
-    let items = scoped
-        .iter()
-        .skip(offset)
-        .take(limit)
-        .filter_map(|id| scene_item(scene, *id, false))
-        .collect::<Vec<_>>();
+    let include_items = bool_arg(args, "include_items", false);
+    let detail_full = detail_is_full(args);
+    let items_total = if include_items { total } else { 0 };
+    let items = if include_items {
+        scoped
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .filter_map(|id| {
+                if detail_full {
+                    scene_item(scene, *id, true)
+                } else {
+                    scene_outline_item(scene, *id)
+                }
+            })
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let mut top_roles = roles.into_iter().collect::<Vec<_>>();
     top_roles.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
-    top_roles.truncate(16);
     let mut top_tags = tags.into_iter().collect::<Vec<_>>();
     top_tags.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
-    top_tags.truncate(16);
     let check_collisions = bool_arg(args, "check_collisions", false);
     let overlaps = check_collisions
         .then(|| {
-            scene_check_overlaps(
-                scene,
-                &json!({"root": root_target, "max_pairs": 16}),
-                selected,
-            )
+            scene_check_overlaps(scene, &json!({"root": root_target}), selected)
         })
         .map(|observation| {
             json!({
@@ -162,13 +182,13 @@ pub fn scene_digest(
         ),
         paged_data(
             items,
-            total,
+            items_total,
             offset,
             limit,
             json!({
                 "scope": root.and_then(|id| scene_item_reference(scene, id)),
-                "roots": scene.roots().iter().filter_map(|id| scene_item_reference(scene, *id)).take(24).collect::<Vec<_>>(),
-                "selected": selected.iter().filter_map(|id| scene_item_reference(scene, *id)).take(16).collect::<Vec<_>>(),
+                "roots": scene.roots().iter().filter_map(|id| scene_compact_reference(scene, *id)).collect::<Vec<_>>(),
+                "selected": selected.iter().filter_map(|id| scene_compact_reference(scene, *id)).collect::<Vec<_>>(),
                 "counts": {
                     "live": total,
                     "renderable": renderable,
@@ -186,7 +206,9 @@ pub fn scene_digest(
                 "top_tags": top_tags.into_iter().map(|(tag, count)| json!({"tag": tag, "count": count})).collect::<Vec<_>>(),
                 "overlaps": overlaps,
                 "identity": "uuid-first; use ref or uuid for mutations",
-                "hint": "Use scene_program for large worlds, then scene_commit and scene_capture.",
+                "items_included": include_items,
+                "detail": if detail_full { "full" } else { "compact" },
+                "hint": "Pass include_items=true (and detail=\"full\" when needed) to list entities, or use scene_outline/scene_query/scene_inspect for demand-driven detail.",
             }),
         ),
     );
@@ -214,18 +236,25 @@ pub fn scene_outline(
     let max_depth = args
         .get("depth")
         .and_then(Value::as_u64)
-        .map(|depth| depth.min(64) as usize);
+        .map(|depth| depth as usize);
     let live_nodes = if root_target.is_some() && root.is_none() {
         Vec::new()
     } else {
         scoped_ids_to_depth(scene, root, max_depth)
     };
     let total = live_nodes.len();
+    let detail_full = detail_is_full(args);
     let items: Vec<Value> = live_nodes
         .iter()
         .skip(offset)
         .take(limit)
-        .filter_map(|id| scene_item(scene, *id, false))
+        .filter_map(|id| {
+            if detail_full {
+                scene_item(scene, *id, true)
+            } else {
+                scene_outline_item(scene, *id)
+            }
+        })
         .collect();
     let outline_roots = if root_target.is_some() {
         root.into_iter().collect::<Vec<_>>()
@@ -234,7 +263,7 @@ pub fn scene_outline(
     };
     let outline_root_refs = outline_roots
         .iter()
-        .filter_map(|id| scene_item_reference(scene, *id))
+        .filter_map(|id| scene_compact_reference(scene, *id))
         .collect::<Vec<_>>();
     let mut result = AgentObservationResult::new(
         "Scene outline",
@@ -245,10 +274,12 @@ pub fn scene_outline(
             offset,
             limit,
             json!({
-                "scope": root.and_then(|id| scene_item_reference(scene, id)),
+                "scope": root.and_then(|id| scene_compact_reference(scene, id)),
                 "roots": outline_root_refs,
                 "max_depth": max_depth,
-                "selected": selected.iter().filter_map(|id| scene_item_reference(scene, *id)).collect::<Vec<_>>(),
+                "selected": selected.iter().filter_map(|id| scene_compact_reference(scene, *id)).collect::<Vec<_>>(),
+                "detail": if detail_full { "full" } else { "compact" },
+                "detail_hint": "Items use compact identity/navigation fields unless detail=\"full\" is passed; scene_inspect returns complete details for exact targets. Omitting limit returns every node.",
                 "identity": "uuid-first; use ref or uuid for mutations",
             }),
         ),
@@ -289,7 +320,7 @@ pub fn scene_query(
         .filter(|tag| !tag.is_empty())
         .collect::<Vec<_>>();
     let match_all_tags = bool_arg(args, "match_all_tags", true);
-    let selected_only = bool_arg(args, "selected_only", false);
+    let selected_only = bool_arg(args, "selected_only", false) || bool_arg(args, "selected", false);
     let include_hidden = bool_arg(args, "include_hidden", true);
     let selected_ids: HashSet<SceneNodeId> = selected.iter().copied().collect();
     let root_target = string_arg(args, "root").or_else(|| string_arg(args, "scope"));
@@ -382,11 +413,18 @@ pub fn scene_query(
         .map(|(id, _)| id)
         .collect();
     let (offset, limit) = page(args);
+    let detail_full = detail_is_full(args);
     let items = matching_ids
         .iter()
         .skip(offset)
         .take(limit)
-        .filter_map(|id| scene_item(scene, *id, false))
+        .filter_map(|id| {
+            if detail_full {
+                scene_item(scene, *id, true)
+            } else {
+                scene_outline_item(scene, *id)
+            }
+        })
         .collect::<Vec<_>>();
     let mut result = AgentObservationResult::new(
         "Scene query",
@@ -407,7 +445,9 @@ pub fn scene_query(
                 "tags": requested_tags,
                 "match_all_tags": match_all_tags,
                 "selected_only": selected_only,
-                "scope": root.and_then(|id| scene_item_reference(scene, id))
+                "scope": root.and_then(|id| scene_compact_reference(scene, id)),
+                "detail": if detail_full { "full" } else { "compact" },
+                "detail_hint": "Items use compact identity/navigation fields unless detail=\"full\" is passed; scene_inspect returns complete details for exact targets. Omitting limit returns every match."
             }),
         ),
     );
@@ -523,7 +563,6 @@ pub fn selection_info(scene: &SceneGraph, selected: &[SceneNodeId]) -> AgentObse
     let items = selected
         .iter()
         .copied()
-        .take(MAX_PAGE_SIZE)
         .filter_map(|id| scene_item(scene, id, true))
         .collect::<Vec<_>>();
     AgentObservationResult::new(
@@ -535,6 +574,109 @@ pub fn selection_info(scene: &SceneGraph, selected: &[SceneNodeId]) -> AgentObse
             "identity": "uuid-first; use ref for mutations",
         }),
     )
+}
+
+/// Compact identity/navigation item used by outline, query, digest and spatial
+/// tools. Full component detail stays in `scene_inspect` or `detail="full"`,
+/// so default responses only carry the fields needed to identify and mutate
+/// entities unless the caller explicitly requests every property.
+pub(super) fn scene_outline_item(scene: &SceneGraph, id: SceneNodeId) -> Option<Value> {
+    if !scene.is_valid_node(id) {
+        return None;
+    }
+    let node = scene.get(id)?;
+    let mut item = Map::new();
+    item.insert("id".to_string(), json!(id.0));
+    item.insert("uuid".to_string(), json!(node.uuid));
+    item.insert("ref".to_string(), json!(format!("entity:{}", node.uuid)));
+    item.insert("name".to_string(), json!(presentation_name(id, node)));
+    item.insert("path".to_string(), json!(display_path(scene, id)));
+    item.insert("depth".to_string(), json!(hierarchy_depth(scene, id)));
+    if let Some((parent_id, parent)) = node
+        .parent
+        .and_then(|parent| scene.get(parent).map(|parent_node| (parent, parent_node)))
+    {
+        item.insert(
+            "parent".to_string(),
+            json!({
+                "id": parent_id.0,
+                "name": presentation_name(parent_id, parent),
+            }),
+        );
+    }
+    item.insert("kind".to_string(), json!(node_kind(node)));
+    item.insert("primitive".to_string(), json!(node.primitive.label()));
+    item.insert("is_folder".to_string(), json!(node.is_folder));
+    item.insert("children_count".to_string(), json!(node.children.len()));
+    if !node.visible {
+        item.insert("visible".to_string(), json!(false));
+    }
+    if node.locked {
+        item.insert("locked".to_string(), json!(true));
+    }
+    if let Some(role) = node.semantic_role.as_deref().filter(|role| !role.is_empty()) {
+        item.insert("semantic_role".to_string(), json!(role));
+    }
+    if let Some(key) = node.stable_key.as_deref().filter(|key| !key.is_empty()) {
+        item.insert("stable_key".to_string(), json!(key));
+    }
+    if !node.tags.is_empty() {
+        item.insert(
+            "tags".to_string(),
+            json!(node.tags),
+        );
+    }
+    if let Some(asset) = node.source_asset.as_deref().filter(|asset| !asset.is_empty()) {
+        item.insert("source_asset".to_string(), json!(asset));
+    }
+    if !node.scripts.is_empty() {
+        item.insert(
+            "scripts".to_string(),
+            json!(node.scripts),
+        );
+    }
+    if node.game_camera.is_some() {
+        item.insert("has_camera".to_string(), json!(true));
+    }
+    if node.light.is_some() {
+        item.insert("has_light".to_string(), json!(true));
+    }
+    if node.audio_source.enabled {
+        item.insert("has_audio".to_string(), json!(true));
+    }
+    if node.editable_mesh.is_some() {
+        item.insert("has_editable_mesh".to_string(), json!(true));
+    }
+    if let Some(mesh) = node.mesh_asset.as_ref() {
+        item.insert("mesh_asset".to_string(), json!(mesh.path));
+    }
+    item.insert(
+        "position".to_string(),
+        json!([node.position.x, node.position.y, node.position.z]),
+    );
+    if !node.is_folder && node.primitive != Primitive::Empty {
+        item.insert(
+            "size".to_string(),
+            json!(node.primitive.dimensions(node.scale).to_array()),
+        );
+    }
+    Some(Value::Object(item))
+}
+
+/// Compact entity reference for scope, root, selection and camera summaries.
+pub(super) fn scene_compact_reference(scene: &SceneGraph, id: SceneNodeId) -> Option<Value> {
+    if !scene.is_valid_node(id) {
+        return None;
+    }
+    let node = scene.get(id)?;
+    Some(json!({
+        "id": id.0,
+        "uuid": node.uuid,
+        "ref": format!("entity:{}", node.uuid),
+        "name": presentation_name(id, node),
+        "path": display_path(scene, id),
+        "kind": node_kind(node),
+    }))
 }
 
 pub(super) fn scene_item(
@@ -565,15 +707,11 @@ pub(super) fn scene_item(
     let children = node
         .children
         .iter()
-        .take(MAX_PAGE_SIZE)
         .filter_map(|child| scene_item_reference(scene, *child))
         .collect::<Vec<_>>();
     item.insert("children".to_string(), json!(children));
     item.insert("children_count".to_string(), json!(node.children.len()));
-    item.insert(
-        "children_truncated".to_string(),
-        json!(node.children.len() > MAX_PAGE_SIZE),
-    );
+    item.insert("children_truncated".to_string(), json!(false));
     item.insert("kind".to_string(), json!(node_kind(node)));
     item.insert("primitive".to_string(), json!(node.primitive.label()));
     item.insert("has_camera".to_string(), json!(node.game_camera.is_some()));

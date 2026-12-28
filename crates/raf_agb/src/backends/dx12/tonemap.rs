@@ -16,8 +16,8 @@ use super::{
     pipeline::{self, RasterFormats, RasterState, ShaderSource},
     COLOR, DEPTH,
 };
+use crate::backends::resolve::{ResolveParams, ResolveState, SOURCE};
 use crate::{Error, Result};
-use crate::backends::resolve::{ResolveState, ResolveParams, SOURCE};
 
 struct DepthResolve {
     state: ResolveState,
@@ -41,13 +41,25 @@ impl TonemapPass {
         let depth = if let Some(history_bytes) = mode {
             Some(DepthResolve {
                 state: ResolveState::default(),
-                params: super::buffer(device,512,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ)?,
-                banks: super::memory::history_buffer(device,history_bytes.max(16))?,
+                params: super::buffer(
+                    device,
+                    512,
+                    D3D12_HEAP_TYPE_UPLOAD,
+                    D3D12_RESOURCE_STATE_GENERIC_READ,
+                )?,
+                banks: super::memory::history_buffer(device, history_bytes.max(16))?,
                 history_bytes,
             })
-        } else { None };
-        let source = if depth.is_some() { SOURCE } else { crate::TONEMAP_SHADER };
-        let root = root_signature(device,depth.is_some()).map_err(|error| step("root signature", error))?;
+        } else {
+            None
+        };
+        let source = if depth.is_some() {
+            SOURCE
+        } else {
+            crate::TONEMAP_SHADER
+        };
+        let root = root_signature(device, depth.is_some())
+            .map_err(|error| step("root signature", error))?;
         let shader = ShaderSource::new(source, naga::back::hlsl::ShaderModel::V5_0)
             .map_err(|error| step("shader source", error))?;
         let vertex = shader
@@ -96,17 +108,33 @@ impl TonemapPass {
         self.depth.as_ref().map(|d| d.history_bytes)
     }
 
-    pub fn prepare(&mut self, frame: &crate::Frame, extent: [u32;2], camera: &mut crate::RasterUniforms) -> Result<u64> {
-        let Some(d) = &mut self.depth else { return Ok(0); };
-        let params = d.state.prepare(frame,extent,camera,d.history_bytes>0);
+    pub fn prepare(
+        &mut self,
+        frame: &crate::Frame,
+        extent: [u32; 2],
+        camera: &mut crate::RasterUniforms,
+    ) -> Result<u64> {
+        let Some(d) = &mut self.depth else {
+            return Ok(0);
+        };
+        let params = d.state.prepare(frame, extent, camera, d.history_bytes > 0);
         let len = size_of::<ResolveParams>();
-        super::write(&d.params,|dst|dst.copy_from_slice(bytemuck::bytes_of(&params)),len)?;
+        super::write(
+            &d.params,
+            |dst| dst.copy_from_slice(bytemuck::bytes_of(&params)),
+            len,
+        )?;
         Ok(len as u64)
     }
 
     /// Writes the scene source view. The source is either the HDR target or the
     /// HDR filter source.
-    pub fn bind_source(&self, device: &ID3D12Device, source: &ID3D12Resource, depth: &ID3D12Resource) {
+    pub fn bind_source(
+        &self,
+        device: &ID3D12Device,
+        source: &ID3D12Resource,
+        depth: &ID3D12Resource,
+    ) {
         let Some(heap) = self.heaps[0].as_ref() else {
             return;
         };
@@ -120,8 +148,10 @@ impl TonemapPass {
                 let mut view = source_view();
                 view.Format = DXGI_FORMAT_R32_FLOAT;
                 let mut dst = heap.GetCPUDescriptorHandleForHeapStart();
-                dst.ptr += device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) as usize;
-                device.CreateShaderResourceView(depth,Some(&view),dst);
+                dst.ptr += device
+                    .GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+                    as usize;
+                device.CreateShaderResourceView(depth, Some(&view), dst);
             }
         }
     }
@@ -164,8 +194,8 @@ impl TonemapPass {
                         },
                     }]);
                 }
-                list.SetGraphicsRootUnorderedAccessView(2,d.banks.GetGPUVirtualAddress());
-                list.SetGraphicsRootConstantBufferView(3,d.params.GetGPUVirtualAddress());
+                list.SetGraphicsRootUnorderedAccessView(2, d.banks.GetGPUVirtualAddress());
+                list.SetGraphicsRootConstantBufferView(3, d.params.GetGPUVirtualAddress());
             }
             list.SetPipelineState(&self.pipeline);
             list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -213,12 +243,17 @@ fn root_signature(device: &ID3D12Device, depth: bool) -> Result<ID3D12RootSignat
     // @binding(1) to t1. The table must match the compiled shader exactly or
     // pipeline creation fails with E_INVALIDARG.
     let mut range = descriptor_range(1);
-    if depth { range.NumDescriptors = 2; }
+    if depth {
+        range.NumDescriptors = 2;
+    }
     let root_buffer = |ty, register| D3D12_ROOT_PARAMETER {
         ParameterType: ty,
         ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
         Anonymous: D3D12_ROOT_PARAMETER_0 {
-            Descriptor: D3D12_ROOT_DESCRIPTOR { ShaderRegister:register, RegisterSpace:0 },
+            Descriptor: D3D12_ROOT_DESCRIPTOR {
+                ShaderRegister: register,
+                RegisterSpace: 0,
+            },
         },
     };
     let parameters = [
@@ -243,8 +278,8 @@ fn root_signature(device: &ID3D12Device, depth: bool) -> Result<ID3D12RootSignat
                 },
             },
         },
-        root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV,3),
-        root_buffer(D3D12_ROOT_PARAMETER_TYPE_CBV,4),
+        root_buffer(D3D12_ROOT_PARAMETER_TYPE_UAV, 3),
+        root_buffer(D3D12_ROOT_PARAMETER_TYPE_CBV, 4),
     ];
     pipeline::create_root_signature(
         device,

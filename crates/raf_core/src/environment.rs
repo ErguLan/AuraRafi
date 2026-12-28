@@ -179,6 +179,8 @@ pub struct EnvironmentSettings {
     pub edge_filter: bool,
     pub temporal: bool,
     pub auto_exposure: bool,
+    pub planar_reflections: bool,
+    pub reflection_height: f32,
     pub ssao: bool,
     pub screen_gi: bool,
     pub volumetric_fog: bool,
@@ -211,6 +213,8 @@ impl Default for EnvironmentSettings {
             edge_filter: false,
             temporal: false,
             auto_exposure: false,
+            planar_reflections: false,
+            reflection_height: 0.,
             ssao: false,
             screen_gi: false,
             volumetric_fog: false,
@@ -329,6 +333,16 @@ pub const ENVIRONMENT_PROPERTIES: &[EnvironmentProperty] = &[
         path: "auto_exposure",
         label: "lighting.auto_exposure",
         kind: Bool,
+    },
+    EnvironmentProperty {
+        path: "planar_reflections",
+        label: "lighting.planar_reflections",
+        kind: Bool,
+    },
+    EnvironmentProperty {
+        path: "reflection_height",
+        label: "lighting.reflection_height",
+        kind: Number { min: -10000., max: 10000., display_scale: 1., step: 0.01 },
     },
     EnvironmentProperty {
         path: "ssao",
@@ -801,6 +815,8 @@ impl EnvironmentSettings {
         mix(u32::from(self.edge_filter));
         mix(u32::from(self.temporal));
         mix(u32::from(self.auto_exposure));
+        mix(u32::from(self.planar_reflections));
+        mix(self.reflection_height.to_bits());
         mix(u32::from(self.ssao));
         mix(u32::from(self.screen_gi));
         mix(u32::from(self.volumetric_fog));
@@ -903,6 +919,8 @@ impl EnvironmentSettings {
             "filmic" => json!(self.filmic),
             "edge_filter" => json!(self.edge_filter),
             "auto_exposure" => json!(self.auto_exposure),
+            "planar_reflections" => json!(self.planar_reflections),
+            "reflection_height" => json!(self.reflection_height),
             "ssao" => json!(self.ssao),
             "screen_gi" => json!(self.screen_gi),
             "volumetric_fog" => json!(self.volumetric_fog),

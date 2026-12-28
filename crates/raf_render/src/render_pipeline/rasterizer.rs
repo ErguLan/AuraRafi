@@ -280,6 +280,7 @@ pub fn rasterize_triangle_lighting_shadowed(
 pub struct MaterialSample<'a> {
     pub textures: [Option<&'a CpuTexture>; 5],
     pub metallic: f32,
+    pub reflectance: f32,
     pub roughness: f32,
     pub normal_scale: f32,
     pub emissive: [f32; 3],
@@ -661,9 +662,9 @@ pub fn rasterize_triangle_material_shadowed(
                 let local = entity_lights.shade(normal, world);
                 let view = (camera_eye - world).normalize_or_zero();
                 if lighting.exposure > 0.0 {
-                    let (kd, ks) = crate::optimized_lighting::ggx(normal, view, light_dir, base_rgb, metallic, roughness);
+                    let (kd, ks) = crate::optimized_lighting::ggx(normal, view, light_dir, base_rgb, metallic, roughness, material.reflectance);
                     let solar = crate::optimized_lighting::direct(ndl, lighting.steps, lighting.softness);
-                    let f0 = glam::Vec3::splat(0.04).lerp(base_rgb, metallic);
+                    let f0 = glam::Vec3::splat(material.reflectance).lerp(base_rgb, metallic);
                     color = kd * (ambient + lighting.sun * (solar * visibility) + glam::Vec3::splat(local))
                         + ks * lighting.sun * visibility + f0 * ambient * (1.0 - 0.65 * roughness) + emissive;
                 } else {
@@ -1467,6 +1468,7 @@ mod tests {
         MaterialSample {
             textures,
             metallic: 0.0,
+            reflectance: 0.04,
             roughness: 0.5,
             normal_scale: 1.0,
             emissive: [0.0; 3],

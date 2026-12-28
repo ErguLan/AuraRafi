@@ -24,6 +24,7 @@ pub(super) fn workspace_header(
     width: f32,
     editor_open: &EditorOpenFeedback,
     language: Language,
+    projects_open: bool,
 ) -> UiNode {
     let back_key = if is_lab {
         "lab.back"
@@ -77,18 +78,22 @@ pub(super) fn workspace_header(
                 "agent.workspace.review",
                 tokens,
             )
+            .with_tooltip_key("agent_workspace.review_hint")
             .disabled(ready.is_none()),
         )
-        .with_child(button(
-            "agent.workspace.settings",
-            if is_lab {
-                "lab.provider"
-            } else {
-                "app.settings_menu"
-            },
-            "agent.workspace.settings",
-            tokens,
-        ))
+        .with_child(
+            button(
+                "agent.workspace.settings",
+                if is_lab {
+                    "lab.provider"
+                } else {
+                    "app.settings_menu"
+                },
+                "agent.workspace.settings",
+                tokens,
+            )
+            .with_tooltip_key("agent_workspace.settings_hint"),
+        )
         .with_child(editor_open_button(
             tokens,
             ready.is_some(),
@@ -116,14 +121,37 @@ pub(super) fn workspace_header(
             )
         });
     } else {
+        let mut rail_toggle = button(
+            "agent.workspace.projects.rail",
+            if projects_open {
+                "agent_workspace.collapse_projects"
+            } else {
+                "agent_workspace.expand_projects"
+            },
+            "agent.workspace.projects.rail",
+            tokens,
+        )
+        .with_tooltip_key("agent_workspace.toggle_projects");
+        rail_toggle.text_key = None;
+        rail_toggle.layout = UiLayout::fixed(34.0, 32.0);
+        rail_toggle = rail_toggle.with_icon(
+            UiIcon::new(if projects_open {
+                UiIconId::ChevronLeft
+            } else {
+                UiIconId::ChevronRight
+            })
+            .with_tint(tokens.text),
+        );
+        header.children.insert(2, rail_toggle);
         header.children.insert(
-            2,
+            3,
             button(
                 "agent.workspace.projects",
                 "agent_workspace.projects",
                 "agent.workspace.projects",
                 tokens,
-            ),
+            )
+            .with_tooltip_key("agent_workspace.projects_hint"),
         );
     }
     header = header
@@ -150,7 +178,8 @@ pub(super) fn workspace_header(
             UiNode::new("agent.workspace.scope", UiNodeKind::Label)
                 .with_text_value(workspace.project.name.clone())
                 .with_text_overflow(UiTextOverflow::Ellipsis)
-                .with_text_style(UiTextStyle::button(tokens.accent_hot))
+                .with_text_style(UiTextStyle::button(tokens.text_muted))
+                .with_tooltip_value(workspace.project.name.clone())
                 .with_layout(UiLayout::fixed(150.0, 24.0)),
         );
     }

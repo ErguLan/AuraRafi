@@ -195,6 +195,7 @@ mod win32 {
 
 /// Normalizes the first non-empty line produced by a platform dialog helper.
 /// External helpers are allowed to append warnings or trailing newlines.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 fn normalize_picker_path(output: &[u8]) -> Option<PathBuf> {
     let text = String::from_utf8_lossy(output);
     let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;

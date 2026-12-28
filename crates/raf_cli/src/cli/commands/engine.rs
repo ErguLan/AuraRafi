@@ -6,21 +6,21 @@ use crate::cli::commands::support::{
     scene_document_fingerprint, string_param, used_asset_count, valid_project_name,
 };
 use crate::cli::mcp::read_plan_resource;
-use crate::cli::{CliResult, PROTOCOL_VERSION, PROGRAM};
+use crate::cli::{CliResult, PROGRAM, PROTOCOL_VERSION};
 use raf_core::agent_context::{self, AgentObservationResult};
 use raf_core::capabilities::CapabilityCatalog;
 use raf_core::performance::BenchmarkStore;
 use raf_core::project::{Project, ProjectType};
 use raf_core::session::ProjectSessionRegistry;
-use raf_core::transaction::{
-    ArtifactRef, TransactionId, TransactionLedger, VerificationSummary,
-};
+use raf_core::transaction::{ArtifactRef, TransactionId, TransactionLedger, VerificationSummary};
 use raf_core::{CommandEndpoint, EngineCommandRequest, EngineCommandResponse};
 use serde_json::json;
 use serde_json::Value;
 use std::env;
 use std::path::{Path, PathBuf};
 
+#[path = "electronics.rs"]
+mod headless_electronics;
 #[path = "../../../../raf_script/src/api_catalog.rs"]
 mod script_api_catalog;
 
@@ -468,10 +468,10 @@ impl HeadlessEngine {
                 "Provide id, session or name for the session to activate.",
             );
         };
-        let mut registry = ProjectSessionRegistry::load_or_legacy(&project.path, project.project_type);
+        let mut registry =
+            ProjectSessionRegistry::load_or_legacy(&project.path, project.project_type);
         let Some(session) = registry.sessions.iter().find(|session| {
-            session.id.0.to_string() == target
-                || session.name.eq_ignore_ascii_case(target)
+            session.id.0.to_string() == target || session.name.eq_ignore_ascii_case(target)
         }) else {
             return self.error(
                 request.id,
@@ -621,10 +621,7 @@ impl HeadlessEngine {
                     .map(|benchmark| {
                         format!(
                             "{} — {:.1} FPS avg, p95 {:.2} ms ({})",
-                            benchmark.id,
-                            benchmark.fps_avg,
-                            benchmark.frame_p95,
-                            benchmark.verdict
+                            benchmark.id, benchmark.fps_avg, benchmark.frame_p95, benchmark.verdict
                         )
                     })
                     .collect();
@@ -896,7 +893,8 @@ impl HeadlessEngine {
                 if let Ok(entries) = std::fs::read_dir(&directory) {
                     for entry in entries.flatten() {
                         let path = entry.path();
-                        if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+                        if path.extension().and_then(|extension| extension.to_str()) != Some("json")
+                        {
                             continue;
                         }
                         let Ok(bytes) = std::fs::read(&path) else {
@@ -1103,6 +1101,9 @@ impl CommandEndpoint for HeadlessEngine {
                 "Agent task control requires an attached native editor.",
             ),
             "engine.doctor" | "doctor" => self.execute_doctor(&request),
+            _ if headless_electronics::electronics_command_available(&name) => {
+                self.execute_headless_electronics(&request, &name)
+            }
             _ => self.error(
                 request.id,
                 "Headless command unavailable",

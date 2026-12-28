@@ -1,13 +1,8 @@
-//! ML / AI training data bridge (future).
+//! Prepared ML training-data types.
 //!
-//! Provides interfaces for:
-//! - Exporting simulation data as training datasets (CSV, JSON)
-//! - Running inference from a trained model to control entities
-//! - Headless batch simulation for parallel training runs
-//!
-//! This module is a structural placeholder. The actual ML runtime
-//! will be integrated when the node executor and headless mode
-//! are fully operational.
+//! These structures describe export formats and session configuration.
+//! They are not an active inference runtime and must not be presented as
+//! a live training or control path.
 
 use serde::{Deserialize, Serialize};
 

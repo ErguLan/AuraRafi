@@ -347,6 +347,8 @@ pub(super) fn node_json(
             "name": material.asset.name,
             "metallic": material.asset.metallic,
             "roughness": material.asset.roughness,
+            "reflectance": material.asset.reflectance,
+            "emissive_strength": material.asset.emissive_strength,
             "normal_scale": material.asset.normal_scale,
             "emissive": material.asset.emissive,
             "alpha_mode": material.asset.alpha_mode.gltf_label(),

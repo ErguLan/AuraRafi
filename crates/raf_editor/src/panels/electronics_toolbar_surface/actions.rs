@@ -14,7 +14,6 @@ use raf_ui::{
 };
 
 use crate::electronics_controller::ElectronicsTool;
-use crate::panels::electronics_surface::electronics_tokens;
 
 use super::pcb;
 use super::schematic;

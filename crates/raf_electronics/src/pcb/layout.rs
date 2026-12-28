@@ -191,10 +191,18 @@ impl PcbLayout {
         netlist: &crate::netlist::Netlist,
     ) -> Vec<String> {
         if let Some(asset) = self.footprint_assets.get(&component.footprint) {
+            let names_match = component.footprint_pin_map.is_empty()
+                && asset.pads.iter().any(|pad| {
+                    component
+                        .pins
+                        .iter()
+                        .any(|pin| pin.name.trim() == pad.number.trim())
+                });
             asset
                 .pads
                 .iter()
-                .map(|pad| {
+                .enumerate()
+                .map(|(pad_index, pad)| {
                     if matches!(
                         &pad.technology,
                         super::footprint_asset::FootprintPadTechnology::NonPlatedThroughHole
@@ -202,21 +210,27 @@ impl PcbLayout {
                     {
                         return String::new();
                     }
-                    component
-                        .pins
-                        .iter()
-                        .enumerate()
-                        .find(|(_, pin)| {
-                            if component.footprint_pin_map.is_empty() {
-                                pin.name.trim() == pad.number.trim()
-                            } else {
-                                component
-                                    .footprint_pin_map
-                                    .get(&pin.name)
-                                    .is_some_and(|number| number.trim() == pad.number.trim())
-                            }
-                        })
-                        .and_then(|(pin_idx, _)| netlist.net_for_pin(index, pin_idx))
+                    let pin_index = if component.footprint_pin_map.is_empty() && !names_match {
+                        (pad_index < component.pins.len()).then_some(pad_index)
+                    } else {
+                        component
+                            .pins
+                            .iter()
+                            .enumerate()
+                            .find_map(|(pin_idx, pin)| {
+                                let matched = if component.footprint_pin_map.is_empty() {
+                                    pin.name.trim() == pad.number.trim()
+                                } else {
+                                    component
+                                        .footprint_pin_map
+                                        .get(&pin.name)
+                                        .is_some_and(|number| number.trim() == pad.number.trim())
+                                };
+                                matched.then_some(pin_idx)
+                            })
+                    };
+                    pin_index
+                        .and_then(|pin_idx| netlist.net_for_pin(index, pin_idx))
                         .map(|net| net.name.clone())
                         .unwrap_or_default()
                 })
@@ -322,14 +336,14 @@ impl PcbLayout {
             .board_outline
             .bounds()
             .unwrap_or((Vec2::ZERO, Vec2::new(420.0, 280.0)));
-        let gap = 5.0;
+        let gap = self.rules.edge_clearance.max(1.0);
         let occupied: Vec<_> = existing
             .values()
             .chain(placed.iter())
             .map(|p| self.placement_bounds(&p.footprint, p.pad_nets.len(), p.position, p.rotation))
             .collect();
         let mut corner = board_min + Vec2::splat(gap);
-        loop {
+        for _ in 0..4096 {
             if let Some((_, max)) = occupied.iter().find(|(min, max)| {
                 corner.x < max.x + gap
                     && corner.x + size.x + gap > min.x
@@ -348,12 +362,53 @@ impl PcbLayout {
                         .fold(corner.y + gap, f32::max);
                 }
             } else {
-                return corner - local_min;
+                return self.keep_inside_board(corner - local_min, local_min, local_max);
+            }
+        }
+        self.keep_inside_board(corner - local_min, local_min, local_max)
+    }
+
+    fn keep_inside_board(&self, position: Vec2, local_min: Vec2, local_max: Vec2) -> Vec2 {
+        let (board_min, board_max) = self
+            .board_outline
+            .bounds()
+            .unwrap_or((Vec2::ZERO, Vec2::new(420.0, 280.0)));
+        let clearance = self.rules.edge_clearance.max(0.2);
+        let mut placed = position;
+        let min = placed + local_min;
+        let max = placed + local_max;
+        if min.x < board_min.x + clearance {
+            placed.x += board_min.x + clearance - min.x;
+        }
+        if min.y < board_min.y + clearance {
+            placed.y += board_min.y + clearance - min.y;
+        }
+        if max.x > board_max.x - clearance {
+            placed.x -= max.x - (board_max.x - clearance);
+        }
+        if max.y > board_max.y - clearance {
+            placed.y -= max.y - (board_max.y - clearance);
+        }
+        placed
+    }
+
+    fn embed_builtin_footprints(&mut self, schematic: &Schematic) {
+        for component in &schematic.components {
+            if component.footprint.trim().is_empty()
+                || self.footprint_assets.contains_key(&component.footprint)
+            {
+                continue;
+            }
+            if let Some(asset) = crate::pcb::builtin_footprints::asset_for_id(&component.footprint)
+            {
+                self.footprint_assets
+                    .insert(component.footprint.clone(), asset);
             }
         }
     }
 
     pub fn sync_from_schematic(&mut self, schematic: &Schematic) -> PcbSyncSummary {
+        self.embed_builtin_footprints(schematic);
         self.name = schematic.name.clone();
 
         let netlist = schematic.netlist();
@@ -773,6 +828,47 @@ mod tests {
         let placements = pcb.components.clone();
         pcb.sync_from_schematic(&schematic);
         assert_eq!(pcb.components, placements);
+        assert!(pcb.footprint_assets.contains_key("0805"));
+        assert!(pcb.footprint_assets.contains_key("BAT-18650"));
+        for placement in &pcb.components {
+            let (min, max) = pcb.placement_bounds(
+                &placement.footprint,
+                placement.pad_nets.len(),
+                placement.position,
+                placement.rotation,
+            );
+            assert!(min.x >= -0.01 && min.y >= -0.01, "{min:?}");
+            assert!(max.x <= 420.01 && max.y <= 280.01, "{max:?}");
+        }
+    }
+
+    #[test]
+    fn generated_led_sync_keeps_every_pad_inside_the_default_board() {
+        let mut schematic = crate::schematic::Schematic::new("LedBoard");
+        crate::circuit_generator::generate_circuit(
+            &mut schematic,
+            &crate::circuit_generator::CircuitRequest::default(),
+        )
+        .expect("generate LED template");
+        let mut pcb = super::PcbLayout::new("LedBoard");
+        pcb.sync_from_schematic(&schematic);
+        assert_eq!(pcb.components.len(), 4);
+        for (index, placement) in pcb.components.iter().enumerate() {
+            assert!(
+                placement.pad_nets.iter().any(|net| !net.is_empty()),
+                "{} lost its pad nets: {:?}",
+                placement.designator,
+                placement.pad_nets
+            );
+            for pad in 0..placement.pad_nets.len() {
+                let point = pcb.pad_world_position(index, pad).expect("pad");
+                assert!(
+                    point.x >= 0.0 && point.y >= 0.0 && point.x <= 420.0 && point.y <= 280.0,
+                    "{} pad {pad} at {point:?}",
+                    placement.designator
+                );
+            }
+        }
     }
     #[test]
     fn curve_clearance_bounds_do_not_create_false_electrical_contact() {

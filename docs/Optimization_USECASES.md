@@ -6,13 +6,14 @@ Revision date: 2026-09-22.
 
 This document describes the technical mechanisms that keep AuraRafi lightweight
 and the concrete use cases where they apply. Its reference is the modern
-checkout: `Winit + RafUI + ApiGraphicBasic`, with WGPU as a private adapter and
-CPU as the recovery path.
+checkout: `Winit + RafUI + ApiGraphicBasic`, with native AGB executors
+(Vulkan, DX12, Metal, WebGPU) and CPU as the recovery path.
 
 This file is not a changelog and does not replace
-`docs/APIGRAPHICBASIC.md`, `docs/RAF_UI.md`, or `docs/RENDERER.md`. It also
-does not add entries to `docs/STABILIZATION_STATUS.md`; that document keeps its
-own history.
+`docs/APIGRAPHICBASIC.md`, `docs/RAF_UI.md`, or `docs/RENDERER.md`. Current
+status and evidence live in [ROADMAP.md](ROADMAP.md) and
+[ARCHITECTURE_MAP.md](ARCHITECTURE_MAP.md); the retired stabilization log is
+kept only in git history.
 
 ## How to read the status
 

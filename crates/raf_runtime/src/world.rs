@@ -1211,8 +1211,8 @@ impl RuntimeWorld {
         for message in self.terrain.update(&self.scene, terrain_focus) {
             self.note(message);
         }
-        if self.settings.enable_physics {
-            let gravity = self.physics_gravity();
+        let animation_gravity = self.settings.enable_physics.then(|| self.physics_gravity());
+        if let Some(gravity) = animation_gravity {
             if self.settings.runtime.advanced_physics {
                 self.animation.drive_bodies(&mut self.scene);
                 crate::wind::step(&mut self.scene, self.status.elapsed_seconds, dt);
@@ -1242,6 +1242,8 @@ impl RuntimeWorld {
             }
         }
         let starter_camera = self.active_camera_uuid();
+        let terrain = self.terrain.collision();
+        let fall_gravity = animation_gravity.unwrap_or(Vec3::ZERO);
         self.starter.pose(
             &mut self.scene,
             &input,
@@ -1249,6 +1251,8 @@ impl RuntimeWorld {
             &mut self.physics,
             self.settings.runtime.proximity,
             starter_camera,
+            Some(&terrain),
+            fall_gravity,
         );
         for controller in &mut self.other_players {
             controller.pose(
@@ -1258,6 +1262,8 @@ impl RuntimeWorld {
                 &mut self.physics,
                 self.settings.runtime.proximity,
                 None,
+                Some(&terrain),
+                fall_gravity,
             );
         }
         let impacts = if self.settings.enable_physics {
@@ -1266,7 +1272,6 @@ impl RuntimeWorld {
             &[]
         };
         let animation_time = (self.status.fixed_ticks.saturating_add(1)) as f64 * self.fixed_step();
-        let animation_gravity = self.settings.enable_physics.then(|| self.physics_gravity());
         self.animation.tick(
             &mut self.scene,
             animation_time,

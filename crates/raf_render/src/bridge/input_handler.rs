@@ -5,7 +5,6 @@
 //! `SceneNode::editable_mesh`; this session only stores selection and drag
 //! gesture state so undo and commands share one source of truth.
 
-use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use glam::{EulerRot, Mat4, Quat, Vec3};
@@ -693,7 +692,7 @@ impl ViewportEditSession {
 
     fn with_pick_mesh<T>(
         &self,
-        id: SceneNodeId,
+        _id: SceneNodeId,
         node: &SceneNode,
         callback: impl FnOnce(&MeshData) -> T,
     ) -> T {

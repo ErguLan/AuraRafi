@@ -1,4 +1,4 @@
-//! Receipts, diffs, result compaction, and postcondition verification.
+//! Receipts, diffs, complete result projection, and postcondition verification.
 
 use std::collections::HashSet;
 
@@ -62,7 +62,7 @@ pub(super) fn command_output_to_tool_result(output: CommandOutput) -> AgentToolR
     result
 }
 
-pub(super) fn response_to_tool_result(
+pub(crate) fn response_to_tool_result(
     response: EngineCommandResponse,
     preview: bool,
     scene_diff: Option<Value>,
@@ -72,7 +72,7 @@ pub(super) fn response_to_tool_result(
         "revision": response.revision});
     let references = collect_references(&response.data);
     let details = compact_response_lines(&response.lines);
-    let summary = if details.is_empty() {
+    let summary = if details.is_empty() || details[0] == response.title {
         response.title.clone()
     } else {
         format!("{}: {}", response.title, details[0])
@@ -109,147 +109,11 @@ fn compact_response_lines(lines: &[String]) -> Vec<String> {
     raf_core::agent_context::compact_result_lines(lines)
 }
 
+/// Kept as a stable helper name for callers/tests. Structured command data is
+/// now returned complete: no fields, arrays or strings are silently removed.
+/// Only an explicitly enabled optional result budget may compact output later.
 pub(super) fn compact_command_data(data: Value) -> Value {
-    let Some(object) = data.as_object() else {
-        return raf_core::agent_context::compact_result_data(&data);
-    };
-    // `game.mesh` returns indexed topology at the top level when the caller asks
-    // for `topology=true`. The generic compaction drops keys named `indices` and
-    // any key containing `vertex`, which would make the Agent-facing inspect
-    // result unusable. Keep this bounded per-entity payload intact; `model_content`
-    // still applies its own array/string budget before the model sees it.
-    if object.contains_key("has_editable_mesh") && object.contains_key("editable_mesh") {
-        return data;
-    }
-    if let Some(entity) = object.get("entity").and_then(Value::as_object) {
-        return serde_json::json!({
-            "entity": {
-                "id": entity.get("id"),
-                "uuid": entity.get("uuid"),
-                "name": entity.get("name"),
-                "path": entity.get("path"),
-                "parent_id": entity.get("parent_id"),
-                "parent_path": entity.get("parent_path"),
-                "children": entity.get("children"),
-                "child_names": entity.get("child_names"),
-                "ref": entity.get("ref"),
-                "kind": entity.get("kind"),
-                "is_folder": entity.get("is_folder"),
-                "primitive": entity.get("primitive"),
-                "position": entity.get("position"),
-                "rotation_deg": entity.get("rotation_deg"),
-                "scale": entity.get("scale"),
-                "world_position": entity.get("world_position"),
-                "world_bounds": entity.get("world_bounds"),
-                "color_rgba": entity.get("color_rgba"),
-                "visible": entity.get("visible"),
-                "locked": entity.get("locked"),
-                "source_asset": entity.get("source_asset"),
-                "scripts": entity.get("scripts"),
-                "semantic_role": entity.get("semantic_role"),
-                "stable_key": entity.get("stable_key"),
-                "tags": entity.get("tags"),
-                "agent_origin": entity.get("agent_origin")
-            }
-        });
-    }
-    if object.get("operations").and_then(Value::as_array).is_some() {
-        let mut compact = serde_json::Map::new();
-        for key in [
-            "ok",
-            "created_ids",
-            "entity_count",
-            "build",
-            "reconcile",
-            "repair",
-        ] {
-            if let Some(value) = object.get(key) {
-                compact.insert(key.to_string(), value.clone());
-            }
-        }
-        if let Some(operations) = object.get("operations").and_then(Value::as_array) {
-            compact.insert(
-                "operations".to_string(),
-                Value::Array(operations.iter().map(compact_operation_result).collect()),
-            );
-        }
-        if let Some(entities) = object.get("entities").and_then(Value::as_array) {
-            compact.insert(
-                "entities".to_string(),
-                Value::Array(entities.iter().map(compact_entity_data).collect()),
-            );
-        }
-        return Value::Object(compact);
-    }
-    raf_core::agent_context::compact_result_data(&data)
-}
-
-fn compact_operation_result(operation: &Value) -> Value {
-    let Some(operation) = operation.as_object() else {
-        return operation.clone();
-    };
-    let mut compact = serde_json::Map::new();
-    for key in ["name", "ok", "summary", "changed"] {
-        if let Some(value) = operation.get(key) {
-            compact.insert(key.to_string(), value.clone());
-        }
-    }
-    if let Some(entity) = operation.get("entity") {
-        compact.insert("entity".to_string(), compact_entity_data(entity));
-    }
-    Value::Object(compact)
-}
-
-fn compact_entity_data(entity: &Value) -> Value {
-    let Some(entity) = entity.as_object() else {
-        return entity.clone();
-    };
-    let mut compact = serde_json::Map::new();
-    for key in [
-        "id",
-        "uuid",
-        "ref",
-        "name",
-        "path",
-        "parent_id",
-        "parent_path",
-        "children",
-        "child_names",
-        "kind",
-        "is_folder",
-        "primitive",
-        "position",
-        "rotation_deg",
-        "scale",
-        "size",
-        "world_position",
-        "color_rgba",
-        "visible",
-        "locked",
-        "source_asset",
-        "source_schema_version",
-        "scripts",
-        "semantic_role",
-        "stable_key",
-        "tags",
-        "agent_origin",
-    ] {
-        if let Some(value) = entity.get(key) {
-            compact.insert(key.to_string(), value.clone());
-        }
-    }
-    if let Some(mesh) = entity.get("mesh").and_then(Value::as_object) {
-        let mut mesh_summary = serde_json::Map::new();
-        for key in ["vertex_count", "index_count"] {
-            if let Some(value) = mesh.get(key) {
-                mesh_summary.insert(key.to_string(), value.clone());
-            }
-        }
-        if !mesh_summary.is_empty() {
-            compact.insert("mesh".to_string(), Value::Object(mesh_summary));
-        }
-    }
-    Value::Object(compact)
+    data
 }
 
 fn collect_references(value: &Value) -> Vec<String> {
@@ -258,7 +122,6 @@ fn collect_references(value: &Value) -> Vec<String> {
     collect_reference_field(value, "path", &mut references);
     references.sort();
     references.dedup();
-    references.truncate(64);
     references
 }
 

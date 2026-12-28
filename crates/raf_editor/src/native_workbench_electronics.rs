@@ -66,6 +66,7 @@ impl ElectronicsAnalysisPanel {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn title_key(self) -> &'static str {
         match self {
             Self::Drc => "electronics.analysis.drc_title",
@@ -74,6 +75,7 @@ impl ElectronicsAnalysisPanel {
     }
 
     /// i18n title. Presentation only: the panel identity never depends on it.
+    #[allow(dead_code)]
     pub(crate) fn title(self, language: Language) -> String {
         i18n::t(self.title_key(), language)
     }

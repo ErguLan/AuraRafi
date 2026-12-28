@@ -12,7 +12,7 @@ use std::path::Path;
 use glam::{Mat3, Mat4, Vec3};
 use raf_core::scene::geometry::node_geometry_matrix;
 use raf_core::scene::{
-    EditableMeshData, LightKind, MaterialAsset, Primitive, SceneGraph, SceneLight, SceneNode,
+    EditableMeshData, LightKind, MaterialAsset, Primitive, SceneGraph, SceneNode,
     SceneNodeId,
 };
 use uuid::Uuid;
@@ -208,18 +208,39 @@ pub fn build_soup(
             )));
         }
         let mut local = build_node_triangles(node, world, options, &mut models)?;
-        if let Some(region) = options.region {
-            let (min, max) = triangle_bounds(&local).ok_or_else(|| {
-                BakeError::invalid(format!("Node '{}' produced no finite triangles.", node.name))
-            })?;
-            if !region.intersects(min.to_array(), max.to_array()) {
-                continue;
-            }
-        }
         if local.is_empty() {
             continue;
         }
-        let projected_triangles = soup.triangles.len() + local.len();
+        let (min, max) = triangle_bounds(&local).ok_or_else(|| {
+            BakeError::invalid(format!("Node '{}' produced no finite triangles.", node.name))
+        })?;
+        // Each copy differs only by world translation. Collect intersecting
+        // offsets before allocating any triangles, even if the anchor is outside.
+        let grid = raf_core::scene::instance_grid::InstanceGrid::from_node(node);
+        let mut offsets = Vec::new();
+        let intersects = |offset: Vec3| {
+            options.region.is_none_or(|region| {
+                region.intersects((min + offset).to_array(), (max + offset).to_array())
+            })
+        };
+        if let Some(grid) = grid {
+            for transform in grid.transforms(world) {
+                let offset = (transform.w_axis - world.w_axis).truncate();
+                if !offset.is_finite() {
+                    return Err(BakeError::invalid("Non-finite instance translation."));
+                }
+                if intersects(offset) {
+                    offsets.push(offset);
+                }
+            }
+            if offsets.is_empty() {
+                continue;
+            }
+        } else if !intersects(Vec3::ZERO) {
+            continue;
+        }
+        let added = local.len().saturating_mul(offsets.len().max(1));
+        let projected_triangles = soup.triangles.len().saturating_add(added);
         if projected_triangles > options.budgets.max_triangles as usize {
             return Err(BakeError::budget(format!(
                 "Scene exceeds the {} triangle bake budget.",
@@ -256,16 +277,32 @@ pub fn build_soup(
                 material_hash.write_u32(value.to_bits());
             }
         }
-        let (min, max) = triangle_bounds(&local).ok_or_else(|| {
-            BakeError::invalid(format!("Node '{}' produced no finite triangles.", node.name))
-        })?;
         let node_index = soup.nodes.len() as u32;
         for triangle in &mut local {
             triangle.node = node_index;
         }
         let triangle_start = soup.triangles.len();
         let triangle_count = local.len();
-        soup.triangles.extend(local);
+        let (min, max) = if offsets.is_empty() {
+            soup.triangles.extend(local);
+            (min, max)
+        } else {
+            // Keep one chart range for this UUID. Every copy participates in
+            // visibility, indirect bounce and reflection rays via the BVH.
+            soup.triangles.reserve(added);
+            let mut lo = Vec3::splat(f32::INFINITY);
+            let mut hi = Vec3::splat(f32::NEG_INFINITY);
+            for offset in offsets {
+                options.control.check()?;
+                lo = lo.min(min + offset);
+                hi = hi.max(max + offset);
+                soup.triangles.extend(local.iter().copied().map(|mut tri| {
+                    tri.positions = tri.positions.map(|p| p + offset);
+                    tri
+                }));
+            }
+            (lo, hi)
+        };
         soup.nodes.push(SoupNode {
             uuid: node.uuid,
             name: node.name.clone(),
@@ -637,11 +674,7 @@ fn material_from_asset(asset: &MaterialAsset) -> MaterialSample {
             clamp_unit(asset.albedo[1]),
             clamp_unit(asset.albedo[2]),
         ],
-        emissive: [
-            clamp_unit(asset.emissive[0]),
-            clamp_unit(asset.emissive[1]),
-            clamp_unit(asset.emissive[2]),
-        ],
+        emissive: asset.emissive.map(|v| clamp_unit(v) * asset.emissive_strength.clamp(0., 16.)),
     }
 }
 
@@ -756,6 +789,7 @@ impl StableHash {
 pub(crate) mod tests {
     use super::*;
     use crate::lighting::{BakeSettings, VisibilityChannel, VisibilityEncoding};
+    use raf_core::scene::{instance_grid::InstanceGrid, SceneLight};
 
     pub(crate) fn single_triangle_soup() -> SceneSoup {
         let material = MaterialSample::default();
@@ -795,6 +829,35 @@ pub(crate) mod tests {
             ..SceneLight::default()
         });
         (scene, cube)
+    }
+
+    #[test]
+    fn grid_bake_includes_copies_outside_the_anchor_and_respects_budget() {
+        let (mut scene, cube) = small_scene();
+        let control = BakeControl::new();
+        let budgets = BakeBudgets::default();
+        let options = SoupBuildOptions {
+            asset_root: None,
+            region: None,
+            budgets: &budgets,
+            control: &control,
+        };
+        let single = build_soup(&scene, &options).unwrap();
+        let count = single.triangles.len();
+        InstanceGrid::set(scene.get_mut(cube).unwrap(), "instance_columns", 3.);
+        let grid = build_soup(&scene, &options).unwrap();
+        assert_eq!(grid.triangles.len(), 3 * count);
+        assert_eq!(grid.nodes.len(), 1);
+        assert_eq!(grid.nodes[0].triangle_count, count);
+        let mut limited = budgets.clone();
+        limited.max_triangles = count as u64;
+        assert!(build_soup(&scene, &SoupBuildOptions { budgets: &limited, ..options }).is_err());
+        let last = build_soup(&scene, &SoupBuildOptions {
+            region: Some(BakeRegion::new([3., -1., -1.], [5., 1., 1.])),
+            budgets: &limited, ..options
+        }).unwrap();
+        assert_eq!(last.triangles.len(), count);
+        assert!(last.bounds.unwrap().0.x > 3.);
     }
 
     #[test]

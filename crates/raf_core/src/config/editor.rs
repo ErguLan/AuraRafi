@@ -60,7 +60,7 @@ impl Language {
 // ---------------------------------------------------------------------------
 
 /// Scripting language for the AuraRafi Host API.
-/// See docs/SCRIPTING_SYSTEM.md for the tier system.
+/// See docs/SCRIPTING_INTERNALS.md for the tier system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScriptLanguage {
     /// Tier 1: sandboxed, pure Rust, beginner-friendly.

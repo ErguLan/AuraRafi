@@ -29,6 +29,7 @@ pub mod image_worker;
 pub mod mesh_provider;
 pub mod model_capabilities;
 pub mod openai_client;
+pub mod pilot;
 pub mod provider;
 pub mod puerto;
 pub mod tool_registry;
@@ -48,6 +49,7 @@ pub use image_worker::{
 };
 pub use mesh_provider::{MeshChunk, MeshProviderConfig, MeshProviderState, MeshProviderType};
 pub use openai_client::{OpenAiClient, OpenAiConfig, DEFAULT_MAX_TOKENS};
+pub use pilot::{PilotEvent, PilotMode, PilotPhase, PilotRisk, PilotSession};
 pub use provider::{AgentMode, AiProvider, AiProviderConfig};
 pub use puerto::{ConnectionStatus, PuertoClient, PuertoConfig};
 pub use raf_core::{

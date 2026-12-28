@@ -10,6 +10,7 @@ struct HistoryState {
     sunlight: vec4<f32>,
     effects: vec4<u32>,
     vp: mat4x4<f32>,
+    lamps: array<vec4<f32>,8>,
 };
 @group(0) @binding(2) var scene_depth: texture_depth_2d;
 @group(0) @binding(3) var<storage, read_write> history: array<vec2<u32>>;

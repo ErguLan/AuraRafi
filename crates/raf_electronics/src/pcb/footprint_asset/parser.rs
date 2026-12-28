@@ -8,9 +8,7 @@ use super::types::{
     FootprintPadTechnology, FootprintProvenance, FootprintRules, FootprintStrokeStyle,
     FootprintTextRole, PointMm, SizeMm, UnsupportedFootprintFeature,
 };
-use super::{
-    ASSET_SCHEMA_VERSION, MAX_FOOTPRINT_SOURCE_BYTES, MAX_NESTING_DEPTH, MAX_SEXPR_NODES,
-};
+use super::{ASSET_SCHEMA_VERSION, MAX_FOOTPRINT_SOURCE_BYTES, MAX_NESTING_DEPTH, MAX_SEXPR_NODES};
 
 /// Syntax or data error reported while reading one KiCad footprint.
 #[derive(Debug, Clone, PartialEq, Eq)]

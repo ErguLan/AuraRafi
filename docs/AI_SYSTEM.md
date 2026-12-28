@@ -21,11 +21,11 @@ User types message
     -> AgentPanel + AgentRuntime                      Session/state machine
       -> OpenAiClient (openai_client.rs)              HTTP to LLM API
         <- Response with tool calls or text
-      -> ProjectSnapshot + contextual Agent tool pack
+      -> ProjectSnapshot + full Agent tool pack for the project type
       -> AgentToolExecutor (agent_executor.rs)        Native typed tool layer
         -> EngineCommandRequest -> CommandGateway -> domain kernel
         <- EngineCommandResponse + verification + diff
-      -> Compact AgentToolResult formatted for LLM and UI
+      -> Complete AgentToolResult formatted for LLM and UI
 ```
 
 ## Key Files
@@ -37,7 +37,7 @@ User types message
 | `src/panels/agent_surface.rs` | Retained native Agent surface: sidebar, transcript, model/mode controls, approvals and input |
 | `src/panels/ai_chat.rs` | AgentPanel session/readiness model consumed by the native surface |
 | `src/agent_context.rs` | ProjectSnapshot, scene hierarchy/query/inspect, asset/script catalog, health, gameplay completion audit and verification reads |
-| `src/agent_executor.rs` | Contextual semantic tool packs and typed Agent tool-call-to-CommandGateway adapter |
+| `src/agent_executor.rs` | Full/reduced Agent tool packs and typed Agent tool-call-to-CommandGateway adapter |
 | `src/agent_scene_capture.rs` | Read-only framed/offscreen scene captures for visual Agent evidence |
 | `src/agent_artifacts.rs` | Bounded PNG artifact creation and live viewport capture |
 | `src/native_workbench.rs` | Owns the active native editor composition and connects the Agent surface to the editor runtime |
@@ -70,6 +70,87 @@ User types message
 | File | Role |
 |------|------|
 | `catalog.json` | 40+ command definitions with parameters, domains, aliases |
+
+## Harness capability contract, discovery and diagnostics
+
+The in-editor Agent defaults to **Active** mode with the complete tool set for
+the active project type. There is no harness ceiling on model turns, tool
+calls, tool count, tool-result size, conversation history, scene detail,
+authoring budgets or project contract length unless the user explicitly enables
+a hidden optional limit in Settings > AI Providers > Agent > Harness limits
+(advanced). All optional limits and strict completion gates are off/unlimited
+by default. The full doctrine lives in `crates/raf_ai/AGENT.md`,
+`crates/raf_ai/agent_contract/AGENTS.md`, `Agent.md` and `AGENTS.md`.
+
+The in-editor Agent, CLI/MCP and console share `assets/commands/catalog.json`. A
+catalog entry is only advertised as executable when the in-editor mount table
+(`raf_core::capabilities::agent_mount`) maps it to a real executor branch:
+
+- **Full tool pack:** `build_tool_pack_with_options(..., reduced: false)`
+  advertises all tools for the project type with no prompt-keyword filtering
+  and no 76-tool ceiling. The opt-in reduced compatibility pack
+  (`agent_reduced_tool_pack`, off by default) exists only for endpoints that
+  reject a large tool list.
+- **Demand-driven observation tools:** the Agent chooses how much per-entity
+  detail to receive instead of paying for every property by default.
+  `scene_outline` and `scene_query` return all matching items with compact
+  identity/navigation fields by default; `detail="full"` returns the complete
+  scene item. `scene_digest` is a summary without per-entity items unless
+  `include_items=true` is passed. `scene_spatial_map` returns all nodes in
+  scope with bounds; `detail="full"` adds every property.
+  `game_completion_audit` omits per-script reports unless
+  `include_scripts=true`. `scene_inspect` remains the complete-detail view
+  for exact targets. Omitting `limit` returns every item; `cursor`/`limit`
+  are optional explicit pagination.
+- **No silent result truncation:** tool results are sent and persisted
+  complete by default (`AgentToolResult::full_content`). The optional result
+  budget (`agent_result_budget_enabled`, off by default) is the only path that
+  compacts oversized results, and even then it preserves data/paging metadata.
+- **History and turn limits:** the complete conversation history is sent to
+  the provider by default; history compaction is optional and off. Model turns
+  and tool calls are unlimited by default; optional turn/tool-call caps live
+  in the hidden advanced section.
+- **Contracts and skills:** `AGENTS.md`, project skills and the embedded agent
+  contract load in full; matching skills are all loaded instead of a top-2 or
+  24 KB truncation.
+- `capabilities_search` tokenizes multi-word queries over names, aliases,
+  categories, localized descriptions, parameters and examples, ranks by matched
+  terms, filters by `kind`/`category`/`enabled_only`, and returns every
+  match by default (`cursor`/`limit` optional). Each item reports its
+  localized description, parameter summary, risk, whether it is irreversible,
+  `enabled_in_pack`, and an honest `execution` value.
+- `capabilities_describe` returns the full description, parameter JSON schema,
+  examples and execution route for one exact catalog command.
+- `capabilities_call` executes mounted commands. Native observation commands
+  (`assets.catalog`, `scene.outline`, `viewport.capture`, ...) route to
+  their native handlers; `help`, `commands` and `describe` are real
+  capability queries; unavailable commands return `capability_unavailable`
+  instead of "not mounted". `game.trigger`/`game.spawn` require an explicit
+  target or a live selection and list candidate targets on failure.
+- `script.api.catalog` is tokenized; it returns every entry by default and
+  offers optional `cursor`/`limit`. An unknown `host` is rejected with the
+  valid values (`play`, `script.run`).
+- **Scene budgets:** the native Agent command gateway applies no scene
+  operation/entity ceiling by default. `agent_scene_budget_enabled` (off) can
+  opt into `agent_max_scene_operations`/`agent_max_scene_entities`.
+- **Completion gates are optional:** runtime evidence, visual completion and
+  build-contract gates are disabled by default. With strict gates off, the
+  verification tools remain available and recommended, but a text completion is
+  not blocked or forced to loop. Enabling `agent_strict_evidence_gate`,
+  `agent_strict_visual_gate` or `agent_strict_build_contract` restores the
+  strict behavior.
+- **Provider anomaly diagnostics:** tool calls serialized as plain text
+  (XML/JSON envelopes or vendor markers) are never executed; the runtime records
+  the anomaly and retries a corrective turn (unlimited by default, optional
+  `agent_provider_retry_limit`). Transient HTTP errors use the same optional
+  retry limit. Diagnostics (provider, model, turns, `finish_reason`, anomaly
+  tail, HTTP errors) are exposed through `AgentRuntime::diagnostics_snapshot`.
+- Command errors and verification statuses are localized before they reach the
+  chat or the Changes tab; irreversible commands such as asset deletion are
+  labelled as irreversible while Active mode still executes them immediately.
+- Cancelling a run appends a short summary of completed steps and the last
+  known revision. Providers that ignore `stream: true` and answer with one
+  JSON document are parsed through the non-stream path.
 
 ## How it works
 
@@ -143,14 +224,14 @@ makes it available through the normal Undo/Redo stack. Agent-requested Undo
 and Redo are queued back to the editor after the tool callback releases its
 temporary document borrows.
 
-Every request has bounded editor-side limits: a turn limit, a tool-call limit,
-and a maximum tool-result size. Malformed tool arguments stay visible for
-review but are never passed to the command executor. These guardrails keep an
-ambitious generation request cooperative with the editor; they do not give the
-Agent control of the separate local game runtime or create an autonomous
-in-game agent.
+Every harness limit is opt-in and off by default: turn cap, tool-call cap and
+maximum tool-result size are unlimited unless the user explicitly enables them
+in Settings > AI Providers > Agent > Harness limits (advanced). Malformed tool
+arguments stay visible for review but are never passed to the command executor.
+These correctness boundaries do not give the Agent control of the separate local
+game runtime or create an autonomous in-game agent.
 
-### 3. Native Agent perception and contextual tool packs
+### 3. Native Agent perception and demand-driven tool packs
 
 Before the first provider request for a submitted prompt, the workbench builds
 a compact `ProjectSnapshot` from the mounted `SceneGraph`, selection, active
@@ -161,14 +242,20 @@ a fake chat message, or rendered as user text. The Agent therefore starts with
 real project evidence while the conversation history remains truthful and
 compact.
 
-The pack is selected by project domain and prompt intent. A Game project never
-receives Electronics tools. Normal questions receive read tools only;
-authoring prompts receive semantic mutation tools. Observation tools are
-bounded and paginated: `project_summary`, `scene_outline`, `scene_query`,
-`scene_spatial_map`, `scene_check_overlaps`, `scene_diff`, `scene_design_audit`,
-`scene_inspect`, `assets_catalog`, `assets_recommend`, `scripts_catalog`,
-`project_health`, `game_completion_audit`, `scene_verify`, and
-`game_validate_layout`.
+The pack is selected by project domain. A Game project never receives
+Electronics tools; in Active mode the Agent receives the full Game/Electronics
+tool set for that domain with no prompt-keyword filtering or 76-tool ceiling.
+Inspect exposes read tools only and Plan previews mutations only when the user
+explicitly selects those modes. The hidden `agent_reduced_tool_pack` toggle
+(off by default) is only a compatibility escape hatch for endpoints that reject
+a large tool list. Observation tools are demand-driven and unbounded by default:
+`project_summary`, `scene_outline`, `scene_query`, `scene_spatial_map`,
+`scene_check_overlaps`, `scene_diff`, `scene_design_audit`, `scene_inspect`,
+`assets_catalog`, `assets_recommend`, `scripts_catalog`, `project_health`,
+`game_completion_audit`, `scene_verify`, and `game_validate_layout`. Scene
+reads return compact identity/navigation items by default and accept
+`detail="full"`, `include_items=true` or `scene_inspect` when every property
+is needed; omitting `limit` returns every matching item.
 
 Game mutations use `scene_create`, `scene_update`, `scene_delete`,
 `scene_duplicate`, `scene_reparent`, `scene_snap`, `scene_arrange`,
@@ -191,7 +278,7 @@ characters. The system automatically sanitizes command names:
 - `workspace.read` becomes `workspace_read`
 - Leading digits get an underscore prefix
 
-A contextual route table maps the provider-safe name to either a native read or
+The Agent route table maps the provider-safe name to either a native read or
 a typed command route. It no longer reconstructs a slash command string.
 
 ### 5. Settings Linkage
@@ -230,6 +317,38 @@ client until the response finishes, then converted into the same normal tool
 calls used by passive approvals and active execution. This is important because
 executing a partially received JSON argument would be unsafe. Providers that
 do not support `stream: true` can be used with the toggle disabled.
+
+## Pilot Operate and Studio production
+
+The Pilot harness inside `raf_ai::pilot` now covers five modes: Build, Guide,
+Play, Operate and Studio. Operate exposes `pilot_command`, `pilot_query`
+(read-only catalog inspection), `pilot_guide` and `pilot_play_input` in one
+session. The editor keeps the Play stream lane synchronized with the authored
+scene revision: any scene edit stops the stale lane and starts it again from
+the current snapshot, while the Stage/guide/presence layers follow the active
+state.
+
+Studio is the long-horizon production pipeline. The plan is persisted at
+`.aura_rafi/pilot/studio/plan.json` and tracks eight role-led milestones:
+brief (art director), blockout (level architect), systems (gameplay
+programmer), assets (asset modeler), lighting/lookdev (material and lighting
+artist), composition (art director), testing (visual reviewer) and polish
+(visual reviewer). Each milestone runs in a fresh Pilot session with the goal,
+role objective, acceptance criteria, completed milestone summaries, steering
+notes and QA artifact references; completing a milestone with `pilot_studio`
+writes a checkpoint under `.aura_rafi/pilot/studio/checkpoints/` and advances
+to the next role. Review pauses after blockout, assets, lighting and testing
+are enabled by default and can be disabled in General settings. Testing and
+polish phases start the real Play lane and show the runtime Stage; completed
+plans stop the lane and wait for a new brief or Reset. Paused, blocked or
+interrupted plans persist and resume through Continue after reopening the
+project.
+
+Pilot action budgets default to unlimited (0); positive caps remain optional.
+Observations include the full entity list and Studio context, tool receipts
+are stored complete, and Studio attaches visual evidence when the selected
+model family can attempt images; an explicit provider image rejection retries
+the same request text-only with an honest note.
 
 ### Automatic visual evidence loop
 

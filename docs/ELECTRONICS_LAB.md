@@ -59,7 +59,25 @@ The [reference sketch](../examples/electronics/raf_serial_lab/raf_serial_lab.ino
 reports an ADC voltage estimate on Arduino Uno and classic ESP32 development
 boards, so a firmware channel can be compared with a DC voltage probe using the
 same `V` unit. Configure `RAF_ADC_PIN`, `RAF_ADC_REFERENCE_VOLTS` and
-`RAF_LED_PIN` for the actual board. Use an input within the ADC's permitted
+`RAF_LED_PIN` for the actual board. The sketch defaults its reference to 3.3 V
+on ESP32 and 5.0 V on Arduino Uno. Use an input within the ADC's permitted
 range and a shared ground. The value is uncalibrated and assumes the configured
 reference voltage. The sketch advertises the onboard LED only when its pin is
 defined.
+
+## Board profiles and simulated transport
+
+`raf_hardware::board::BoardProfile` describes the supported boards as data:
+ADC pin, resolution and reference voltage, baud rate, LED output pin, a pin map
+with roles, and the firmware `#define` lines for the reference sketch.
+Built-in profiles are `esp32-devkit` and `arduino-uno`; unknown profile ids
+are rejected instead of silently falling back to a different board.
+
+`raf_hardware::simulated::open(profile)` pairs a real `SerialSession` worker
+with an in-memory device. The simulated device answers `identify` with the
+same `hello` frame (declared outputs and OTA metadata), accepts output `set`
+commands with ACKs, and publishes telemetry through the real bounded parser and
+history. `SerialSession::telemetry_frame` returns the latest link state,
+board identity, declared outputs, OTA capability and one sorted reading per
+channel for the Electronics laboratory and runtime tools. Tests use this path
+without opening a physical serial port.

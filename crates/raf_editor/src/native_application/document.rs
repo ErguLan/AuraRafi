@@ -13,10 +13,7 @@ use raf_core::TransactionLedger;
 
 use crate::electronics_controller::NativeElectronicsEditor;
 use crate::native_editor_runtime::NativeEditorRuntime;
-use crate::native_project_controller::{
-    initial_node_graph_for_session, initial_scene_for_session, project_capabilities,
-    save_project_document, save_project_document_for_session,
-};
+use crate::native_project_controller::{project_capabilities, save_project_document};
 use crate::native_studio::{remember_project, NativeStudioSurface};
 use crate::panels::exit_confirmation_surface_host::ExitConfirmationAction;
 

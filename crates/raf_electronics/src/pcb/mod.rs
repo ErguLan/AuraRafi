@@ -17,7 +17,8 @@ pub use footprint_asset::{
     FootprintTextRole, FootprintValidationIssue, PointMm, SizeMm, UnsupportedFootprintFeature,
 };
 pub use layout::{
-    BoardOutline, PcbAirwire, PcbComponentPlacement, PcbLayer, PcbLayout, PcbSyncSummary, PcbTrace, PcbVia,
+    BoardOutline, PcbAirwire, PcbComponentPlacement, PcbLayer, PcbLayout, PcbSyncSummary, PcbTrace,
+    PcbVia,
 };
 pub(crate) mod geometry;
 
@@ -27,14 +28,32 @@ pub fn geometry_outline_is_simple(points: &[glam::Vec2]) -> bool {
 }
 
 pub mod builtin_footprints;
+pub mod scene_mesh;
+pub mod scene_project;
+pub use scene_project::{
+    apply_component_pose, pcb_to_scene, project_pcb_scene, scene_to_pcb, PcbProjectedScene,
+    PcbSceneTarget,
+};
 
 #[cfg(test)]
 mod outline_authoring_regressions {
     #[test]
     fn heart_is_valid_but_crossed_contour_is_not() {
-        let heart = [(0.,-4.),(4.,-8.),(8.,-4.),(8.,0.),(0.,8.),(-8.,0.),(-8.,-4.),(-4.,-8.),(0.,-4.)].map(|(x,y)|glam::Vec2::new(x,y));
+        let heart = [
+            (0., -4.),
+            (4., -8.),
+            (8., -4.),
+            (8., 0.),
+            (0., 8.),
+            (-8., 0.),
+            (-8., -4.),
+            (-4., -8.),
+            (0., -4.),
+        ]
+        .map(|(x, y)| glam::Vec2::new(x, y));
         assert!(super::geometry_outline_is_simple(&heart));
-        let crossed = [(0.,0.),(8.,8.),(0.,8.),(8.,0.),(0.,0.)].map(|(x,y)|glam::Vec2::new(x,y));
+        let crossed =
+            [(0., 0.), (8., 8.), (0., 8.), (8., 0.), (0., 0.)].map(|(x, y)| glam::Vec2::new(x, y));
         assert!(!super::geometry_outline_is_simple(&crossed));
     }
 }

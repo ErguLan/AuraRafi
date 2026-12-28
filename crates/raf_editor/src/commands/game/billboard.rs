@@ -144,7 +144,10 @@ fn parse_vec4_text(raw: &str) -> Result<[f32; 4], String> {
     Ok([parsed[0], parsed[1], parsed[2], parsed[3]])
 }
 
-fn facing_arg(command: &ParsedCommand, default: MaterialBillboardMode) -> Result<MaterialBillboardMode, String> {
+fn facing_arg(
+    command: &ParsedCommand,
+    default: MaterialBillboardMode,
+) -> Result<MaterialBillboardMode, String> {
     match string_arg(command, &["facing", "billboard_mode", "billboard"]) {
         None => Ok(default),
         Some(raw) => match MaterialBillboardMode::from_slug(&raw) {
@@ -157,7 +160,9 @@ fn facing_arg(command: &ParsedCommand, default: MaterialBillboardMode) -> Result
     }
 }
 
-fn alpha_mode_arg(command: &ParsedCommand) -> Result<Option<raf_core::scene::MaterialAlphaMode>, String> {
+fn alpha_mode_arg(
+    command: &ParsedCommand,
+) -> Result<Option<raf_core::scene::MaterialAlphaMode>, String> {
     let Some(raw) = string_arg(command, &["alpha_mode"]) else {
         return Ok(None);
     };
@@ -172,8 +177,10 @@ fn alpha_mode_arg(command: &ParsedCommand) -> Result<Option<raf_core::scene::Mat
 }
 
 fn project_root() -> Result<PathBuf, String> {
-    world::active_project_root()
-        .ok_or_else(|| "billboard requires an active project so .rafbillboard documents stay project-relative.".to_string())
+    world::active_project_root().ok_or_else(|| {
+        "billboard requires an active project so .rafbillboard documents stay project-relative."
+            .to_string()
+    })
 }
 
 fn save_billboard_for_node(
@@ -221,10 +228,7 @@ pub(crate) fn parse_billboard_component(
     }
 }
 
-fn parse_size(
-    command: &ParsedCommand,
-    current: [f32; 2],
-) -> Result<[f32; 2], String> {
+fn parse_size(command: &ParsedCommand, current: [f32; 2]) -> Result<[f32; 2], String> {
     let size = vec2_arg(command, "size")?;
     let width = f32_arg(command, &["width", "w"])?;
     let height = f32_arg(command, &["height", "h"])?;
@@ -264,7 +268,8 @@ fn apply_asset_patch(
     if let Some(texture) = string_arg(command, &["texture", "texture_path", "source", "image"])
         .filter(|value| !value.trim().is_empty())
     {
-        let image = validate_material_texture_for_slot(root, MaterialTextureSlot::BaseColor, &texture)?;
+        let image =
+            validate_material_texture_for_slot(root, MaterialTextureSlot::BaseColor, &texture)?;
         asset.texture = image.path;
     }
     if string_arg(command, &["facing", "billboard_mode", "billboard"]).is_some() {
@@ -292,11 +297,7 @@ fn apply_asset_patch(
     Ok(())
 }
 
-fn sync_billboard_instances(
-    scene: &mut SceneGraph,
-    normalized: &str,
-    asset: &BillboardAsset,
-) {
+fn sync_billboard_instances(scene: &mut SceneGraph, normalized: &str, asset: &BillboardAsset) {
     let ids: Vec<SceneNodeId> = scene
         .iter()
         .filter(|(_, node)| {
@@ -308,10 +309,7 @@ fn sync_billboard_instances(
         .map(|(id, _)| id)
         .collect();
     for id in ids {
-        if let Some(component) = scene
-            .get_mut(id)
-            .and_then(|node| node.billboard.as_mut())
-        {
+        if let Some(component) = scene.get_mut(id).and_then(|node| node.billboard.as_mut()) {
             component.asset = normalized.to_string();
             component.snapshot = asset.clone();
         }
@@ -451,7 +449,9 @@ fn attach_billboard(
     }
     let mut component = target
         .and_then(|id| ctx.scene.get(id)?.billboard.clone())
-        .unwrap_or_else(|| BillboardComponent::resolved(normalized.clone(), document.asset.clone()));
+        .unwrap_or_else(|| {
+            BillboardComponent::resolved(normalized.clone(), document.asset.clone())
+        });
     component.asset = normalized.clone();
     component.snapshot = document.asset.clone();
     if let Some(visible) = bool_arg(command, "visible") {
@@ -490,7 +490,11 @@ fn attach_billboard(
                 if x.is_none() && y.is_none() && z.is_none() {
                     None
                 } else {
-                    Some(glam::Vec3::new(x.unwrap_or(0.0), y.unwrap_or(0.0), z.unwrap_or(0.0)))
+                    Some(glam::Vec3::new(
+                        x.unwrap_or(0.0),
+                        y.unwrap_or(0.0),
+                        z.unwrap_or(0.0),
+                    ))
                 }
             }
         };
@@ -524,7 +528,10 @@ fn attach_billboard(
         vec![
             format!("asset: {normalized}"),
             format!("facing: {}", document.asset.facing.slug()),
-            format!("visible: {}", node.billboard.as_ref().is_some_and(|c| c.visible)),
+            format!(
+                "visible: {}",
+                node.billboard.as_ref().is_some_and(|c| c.visible)
+            ),
         ],
         json!({
             "ok": true,
@@ -602,7 +609,10 @@ mod tests {
         let create = parsed_command("billboard.create", json!({"name":"ShopSign"}));
         let preview = execute(&create, &mut ctx, true);
         assert_eq!(preview.changed, true);
-        assert!(!root.exists(), "preview must not write the starter texture or document");
+        assert!(
+            !root.exists(),
+            "preview must not write the starter texture or document"
+        );
         let commit = execute(&create, &mut ctx, false);
         assert_eq!(commit.json["ok"].as_bool(), Some(true));
         let row = "billboards/ShopSign.rafbillboard";
@@ -616,10 +626,15 @@ mod tests {
         let attached = execute(&attach, &mut ctx, false);
         assert_eq!(attached.json["ok"].as_bool(), Some(true));
         let id = SceneNodeId(attached.json["entity"].as_u64().expect("entity id") as usize);
-        let node = scene.get(id).expect("billboard entity");
-        assert_eq!(node.position.to_array(), [1.0, 2.0, 3.0]);
-        assert_eq!(node.billboard.as_ref().map(|c| c.asset.as_str()), Some(row));
-        assert_eq!(node.billboard.as_ref().map(|c| c.snapshot.facing), Some(MaterialBillboardMode::CameraYaw));
+        {
+            let node = ctx.scene.get(id).expect("billboard entity");
+            assert_eq!(node.position.to_array(), [1.0, 2.0, 3.0]);
+            assert_eq!(node.billboard.as_ref().map(|c| c.asset.as_str()), Some(row));
+            assert_eq!(
+                node.billboard.as_ref().map(|c| c.snapshot.facing),
+                Some(MaterialBillboardMode::CameraYaw)
+            );
+        }
 
         let update = parsed_command(
             "billboard.update",
@@ -627,14 +642,28 @@ mod tests {
         );
         let updated = execute(&update, &mut ctx, false);
         assert_eq!(updated.json["ok"].as_bool(), Some(true));
-        let snapshot = &scene.get(id).expect("billboard entity").billboard.as_ref().expect("component").snapshot;
-        assert_eq!(snapshot.facing, MaterialBillboardMode::Camera);
-        assert_eq!(snapshot.size[0], 2.0);
+        {
+            let snapshot = &ctx
+                .scene
+                .get(id)
+                .expect("billboard entity")
+                .billboard
+                .as_ref()
+                .expect("component")
+                .snapshot;
+            assert_eq!(snapshot.facing, MaterialBillboardMode::Camera);
+            assert_eq!(snapshot.size[0], 2.0);
+        }
 
         let detach = parsed_command("billboard.detach", json!({"target": "ShopSign"}));
         let detached = execute(&detach, &mut ctx, false);
         assert_eq!(detached.json["ok"].as_bool(), Some(true));
-        assert!(scene.get(id).expect("entity preserved").billboard.is_none());
+        assert!(ctx
+            .scene
+            .get(id)
+            .expect("entity preserved")
+            .billboard
+            .is_none());
         std::fs::remove_dir_all(root).ok();
     }
 }

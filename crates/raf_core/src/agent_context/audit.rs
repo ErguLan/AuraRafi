@@ -530,6 +530,7 @@ pub fn scene_design_audit(
             .take(12)
             .filter_map(|id| scene_item_reference(scene, *id))
             .collect::<Vec<_>>();
+        let entities_truncated = ids.len() > references.len();
         let required = required_features
             .iter()
             .any(|requested| requested.eq_ignore_ascii_case(feature));
@@ -542,6 +543,7 @@ pub fn scene_design_audit(
             "count": ids.len(),
             "renderable_count": renderable_ids.len(),
             "entities": references,
+            "entities_truncated": entities_truncated,
         }));
         if required && !present {
             let message = format!("Required design feature '{feature}' was not found in scope.");

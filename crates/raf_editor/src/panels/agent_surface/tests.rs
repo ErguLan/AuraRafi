@@ -380,6 +380,175 @@ fn harness_workspace_tools_are_compact_and_failures_remain_visible() {
     );
 }
 
+#[test]
+fn status_strip_rows_stack_above_history_without_overlap() {
+    let mut panel = AgentPanel::default();
+    panel.runtime.messages = vec![message("Agent build prompt")];
+    let mut settings = EngineSettings::default();
+    settings.agent_mode = AgentMode::Active;
+    let surface = build_agent_surface_with_variant(
+        StudioUiPalette::IndustrialDark,
+        &panel,
+        &settings,
+        AgentReadiness::ProviderDisabled,
+        ProjectType::Game,
+        [720.0, 640.0],
+        0.0,
+        0.0,
+        AgentSurfaceVariant::Embedded,
+        None,
+    );
+    let mut host = CpuUiSurfaceHost::new(surface, [9, 9, 10, 255]);
+    let rendered = host.render([720, 640], |key| t(key, Language::English));
+    let rect = |id: &str| {
+        rendered
+            .frame
+            .layout_boxes
+            .iter()
+            .find(|item| item.id == id)
+            .unwrap_or_else(|| panic!("missing layout box {id}"))
+            .rect
+    };
+    let active = rect("agent.active-warning");
+    let readiness = rect("agent.status.provider-disabled");
+    let history = rect("agent.history");
+    assert!(
+        readiness.bottom() <= active.y + 0.5 || active.bottom() <= readiness.y + 0.5,
+        "readiness {readiness:?} overlaps active {active:?}"
+    );
+    let status_bottom = active.bottom().max(readiness.bottom());
+    assert!(
+        history.y >= status_bottom - 0.5,
+        "history {history:?} overlaps status bottom {status_bottom}"
+    );
+    assert!(history.height > 80.0);
+    if let Some(dir) = std::env::var_os("RAF_AGENT_UI_QA_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        image::save_buffer(
+            dir.join("agent-status-strip.png"),
+            rendered.pixels,
+            720,
+            640,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn model_menu_filters_rows_and_keeps_them_clear_of_the_scrollbar() {
+    let mut panel = AgentPanel::default();
+    let profile = EngineSettings::default();
+    let full = build_model_menu(
+        StudioUiPalette::IndustrialDark,
+        &panel,
+        &profile,
+        720.0,
+        344.0,
+        AgentSurfaceVariant::Embedded,
+    );
+    for id in [
+        "agent.model.search-row",
+        "agent.model.query",
+        "agent.model.section.openrouter",
+        "agent.model.option.openrouter.openai/gpt-5-mini",
+        "agent.model.tier.low",
+        "agent.model.tier.high",
+        "agent.model.tier.max",
+    ] {
+        assert!(node(&full, id).is_some(), "missing model menu node {id}");
+    }
+
+    panel.model_query = "claude".into();
+    let filtered = build_model_menu(
+        StudioUiPalette::IndustrialDark,
+        &panel,
+        &profile,
+        720.0,
+        344.0,
+        AgentSurfaceVariant::Embedded,
+    );
+    assert!(node(
+        &filtered,
+        "agent.model.option.openrouter.anthropic/claude-sonnet-4.5"
+    )
+    .is_some());
+    assert!(node(
+        &filtered,
+        "agent.model.option.openrouter.openai/gpt-5-mini"
+    )
+    .is_none());
+
+    panel.model_query.clear();
+    panel.remember_recent_model(raf_core::ai::AiProvider::OpenRouter, "openai/gpt-5-mini");
+    let mut pinned = EngineSettings::default();
+    if let Some(config) = pinned
+        .ai_providers
+        .iter_mut()
+        .find(|config| config.provider == raf_core::ai::AiProvider::OpenRouter)
+    {
+        config.pinned_models.push("openai/gpt-5-mini".into());
+    }
+    let organized = build_model_menu(
+        StudioUiPalette::IndustrialDark,
+        &panel,
+        &pinned,
+        720.0,
+        344.0,
+        AgentSurfaceVariant::Embedded,
+    );
+    assert!(node(&organized, "agent.model.section.favorites").is_some());
+    assert!(node(&organized, "agent.model.section.recent").is_some());
+
+    let menu = build_model_menu(
+        StudioUiPalette::IndustrialDark,
+        &panel,
+        &profile,
+        720.0,
+        344.0,
+        AgentSurfaceVariant::Embedded,
+    );
+    let mut surface = UiSurface::new(
+        "agent-model-menu-fixture",
+        StudioUiPalette::IndustrialDark,
+        UiNode::new("root", UiNodeKind::Root)
+            .with_layout(UiLayout::fill(UiFlow::None))
+            .with_child(menu),
+    );
+    surface.style_sheet = agent_style_sheet(StudioUiPalette::IndustrialDark);
+    let mut host = CpuUiSurfaceHost::new(surface, [9, 9, 10, 255]);
+    let rendered = host.render([720, 400], |key| t(key, Language::English));
+    let pin = rendered
+        .frame
+        .layout_boxes
+        .iter()
+        .find(|item| item.id.starts_with("agent.model.pin."))
+        .expect("visible model pin control");
+    let track = rendered
+        .frame
+        .layout_boxes
+        .iter()
+        .find(|item| item.id == "__rafui.scrollbar.agent.model.scroll.track")
+        .expect("model menu scrollbar track");
+    assert!(
+        pin.rect.right() <= track.rect.x + 0.5,
+        "model pin {pin:?} overlaps scrollbar {track:?}"
+    );
+    if let Some(dir) = std::env::var_os("RAF_AGENT_UI_QA_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        image::save_buffer(
+            dir.join("agent-model-menu.png"),
+            rendered.pixels,
+            720,
+            400,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+    }
+}
+
 fn node<'a>(root: &'a UiNode, id: &str) -> Option<&'a UiNode> {
     if root.id == id {
         return Some(root);
@@ -622,6 +791,69 @@ fn session_rows_keep_distinct_vertical_tracks() {
     assert_eq!(first.rect.height, 30.0);
     assert_eq!(second.rect.height, 30.0);
     assert!(second.rect.y >= first.rect.bottom());
+}
+
+#[test]
+fn session_rows_show_work_progress_and_completion_notification() {
+    fn find<'a>(node: &'a UiNode, id: &str) -> Option<&'a UiNode> {
+        if node.id == id {
+            return Some(node);
+        }
+        node.children.iter().find_map(|child| find(child, id))
+    }
+    let snapshot = |panel: &AgentPanel| {
+        UiSurface::new(
+            "agent-sessions-progress",
+            StudioUiPalette::IndustrialDark,
+            UiNode::new("root", UiNodeKind::Root)
+                .with_layout(UiLayout::fill(UiFlow::None))
+                .with_child(build_sidebar(
+                    StudioUiPalette::IndustrialDark,
+                    panel,
+                    280.0,
+                    180.0,
+                    AgentSurfaceVariant::Embedded,
+                )),
+        )
+    };
+    let mut panel = AgentPanel::default();
+    panel.history.start_session("First chat");
+    panel.history.start_session("Active chat");
+    // The active conversation is running right now.
+    panel.runtime.status = AgentStatus::Thinking;
+
+    let running = snapshot(&panel);
+    assert!(find(&running.root, "agent.session.loading.1").is_some());
+    assert!(find(&running.root, "agent.session.loading.0").is_none());
+    let working_dot = find(&running.root, "agent.session.dot.1").expect("working status dot");
+    assert_eq!(
+        working_dot.style.fill,
+        StudioUiPalette::IndustrialDark.tokens().positive
+    );
+    assert_eq!(
+        working_dot.accessibility_label_key.as_deref(),
+        Some("agent_workspace.running")
+    );
+
+    // Finishing removes the bar and leaves an attention dot until the chat is
+    // viewed.
+    panel.runtime.status = AgentStatus::Done;
+    panel.note_run_completion(&AgentStatus::Thinking);
+    let finished = snapshot(&panel);
+    assert!(find(&finished.root, "agent.session.loading.1").is_none());
+    let notified = find(&finished.root, "agent.session.dot.1").expect("completion notification");
+    assert_eq!(
+        notified.style.fill,
+        StudioUiPalette::IndustrialDark.tokens().info
+    );
+    assert_eq!(
+        notified.accessibility_label_key.as_deref(),
+        Some("agent_workspace.finished_notification")
+    );
+
+    panel.mark_active_session_viewed();
+    let viewed = snapshot(&panel);
+    assert!(find(&viewed.root, "agent.session.dot.1").is_none());
 }
 
 #[test]
@@ -891,6 +1123,7 @@ fn selector_click_dispatches_the_shared_select_contract() {
 fn model_menu_custom_id_action_is_reachable_and_compact_selectors_keep_their_width() {
     let mut panel = AgentPanel::default();
     panel.model_menu_open = true;
+    panel.add_model_open = true;
     let settings = EngineSettings::default();
     let surface = build_agent_surface(
         StudioUiPalette::IndustrialDark,

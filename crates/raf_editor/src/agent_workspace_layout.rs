@@ -14,6 +14,8 @@ pub(crate) struct WorkspaceLayout {
     pub projects: f32,
     pub sessions: f32,
     pub review: f32,
+    /// Projects rail visibility. Collapsing gives the chat the full width.
+    pub projects_open: bool,
 }
 
 #[cfg(test)]
@@ -64,10 +66,17 @@ mod tests {
 impl Default for WorkspaceLayout {
     fn default() -> Self {
         Self {
-            projects: 216.0,
-            sessions: 216.0,
+            projects: 224.0,
+            sessions: 232.0,
             review: 320.0,
+            projects_open: true,
         }
+    }
+}
+
+impl WorkspaceLayout {
+    pub fn toggle_projects(&mut self) {
+        self.projects_open = !self.projects_open;
     }
 }
 
@@ -86,20 +95,23 @@ impl WorkspaceLayout {
         sessions_open: bool,
     ) -> WorkspaceGeometry {
         let width = size[0].max(1.0);
-        let projects = self
-            .projects
-            .clamp(140.0, 320.0)
-            .min((width * 0.24).max(140.0));
+        let projects = if self.projects_open {
+            self.projects
+                .clamp(168.0, 320.0)
+                .min((width * 0.24).max(140.0))
+        } else {
+            0.0
+        };
         let review_width = if review_open {
             self.review
-                .clamp(320.0, (width - projects - 340.0).max(320.0))
+                .clamp(280.0, (width - projects - 340.0).max(320.0))
                 .min((width - projects - 200.0).max(0.0))
         } else {
             0.0
         };
         let chat_width = (width - projects - review_width).max(1.0);
         let sessions = if sessions_open && chat_width >= 560.0 {
-            self.sessions.clamp(160.0, (chat_width - 340.0).min(340.0))
+            self.sessions.clamp(180.0, (chat_width - 340.0).min(320.0))
         } else {
             0.0
         };
@@ -143,10 +155,13 @@ impl WorkspaceGeometry {
         })
     }
     pub fn dividers(self) -> Vec<(WorkspaceDivider, UiRect)> {
-        let mut values = vec![(
-            WorkspaceDivider::Projects,
-            UiRect::new(self.projects - 4.0, 52.0, 8.0, self.chat.height),
-        )];
+        let mut values = Vec::new();
+        if self.projects > 0.0 {
+            values.push((
+                WorkspaceDivider::Projects,
+                UiRect::new(self.projects - 4.0, 52.0, 8.0, self.chat.height),
+            ));
+        }
         if self.sessions > 0.0 {
             values.push((
                 WorkspaceDivider::Sessions,

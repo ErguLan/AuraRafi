@@ -185,6 +185,48 @@ class Icon:
         )
 
 
+def rounded_rect_points(
+    left: float,
+    top: float,
+    right: float,
+    bottom: float,
+    radius: float,
+    steps: int = 2,
+) -> list[tuple[float, float]]:
+    points: list[tuple[float, float]] = []
+    corners = (
+        (right - radius, top + radius, -90.0),
+        (right - radius, bottom - radius, 0.0),
+        (left + radius, bottom - radius, 90.0),
+        (left + radius, top + radius, 180.0),
+    )
+    for cx, cy, start in corners:
+        for index in range(steps + 1):
+            angle = math.radians(start + 90.0 * index / steps)
+            points.append(
+                (
+                    round(cx + radius * math.cos(angle), 2),
+                    round(cy + radius * math.sin(angle), 2),
+                )
+            )
+    points.append(points[0])
+    return points
+
+
+def circle_points(
+    cx: float, cy: float, radius: float, steps: int = 12
+) -> list[tuple[float, float]]:
+    points = [
+        (
+            round(cx + radius * math.cos(math.tau * index / steps), 2),
+            round(cy + radius * math.sin(math.tau * index / steps), 2),
+        )
+        for index in range(steps)
+    ]
+    points.append(points[0])
+    return points
+
+
 def draw_icon(name: str) -> Icon:
     icon = Icon()
     L = icon.line
@@ -194,10 +236,13 @@ def draw_icon(name: str) -> Icon:
     D = icon.dot
 
     if name == "camera":
-        L([(10,20),(38,20),(38,52),(10,52),(10,20)])
-        L([(38,30),(54,22),(54,50),(38,42)])
-        L([(15,20),(17,10),(29,10),(33,20)])
-        L([(15,36),(31,36)])
+        # Rounded body, rounded viewfinder hump, open lens wedge and a ring
+        # lens. Every part is a polyline so the 3D billboard parser and the
+        # runtime PNG share this one vector description.
+        L(rounded_rect_points(10, 20, 40, 52, 6, 2))
+        L([(40, 31), (55, 22), (55, 50), (40, 41)])
+        L([(15, 20), (16.4, 13.2), (17.8, 11.6), (26.2, 11.6), (28.2, 13.2), (30, 20)])
+        L(circle_points(24.5, 36.5, 5.5, 12))
     elif name == "scene-preview":
         R(8,12,56,46,4)
         P([(27,21),(42,29),(27,38)])

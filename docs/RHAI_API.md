@@ -10,7 +10,11 @@ raf mcp serve
 ```
 
 En MCP, la herramienta dedicada es `raf_script_api_catalog`; acepta los filtros
-opcionales `query`, `domain` y `host` (`play` o `script.run`). Cada resultado
+opcionales `query`, `domain` y `host` (`play` o `script.run`, cualquier otro
+host se rechaza indicando los valores válidos). `query` se tokeniza y busca por
+palabras en nombres, dominios, resúmenes, firmas y ejemplos. Los resultados se
+paginan con `cursor` (por defecto `0`) y `limit` (por defecto `16`, máximo
+`48`); la respuesta incluye `total`, `returned` y `next_cursor`. Cada resultado
 incluye `domain`, `name`, `signatures`, `summary`, `host_availability`,
 `docs_path` y, cuando existe, `example`.
 

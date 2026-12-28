@@ -10,5 +10,4 @@ raf_core = { workspace = true }
 glam = { workspace = true }
 serde = { workspace = true }
 uuid = { workspace = true }
-tracing = { workspace = true }
 ron = { workspace = true }

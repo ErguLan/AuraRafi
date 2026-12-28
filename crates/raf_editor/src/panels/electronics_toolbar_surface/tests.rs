@@ -13,7 +13,7 @@ use crate::panels::electronics_surface::{
 #[test]
 fn desktop_ribbon_keeps_tools_visible_and_usable_at_real_window_widths() {
     for language in [raf_core::Language::English, raf_core::Language::Spanish] {
-        for width in [1100.0, 1280.0, 1600.0] {
+        for width in [1100.0, 1280.0, 1320.0, 1440.0, 1480.0, 1600.0] {
             for kind in [CadSurfaceKind::Pcb, CadSurfaceKind::Schematic] {
                 let surface = build_electronics_toolbar_surface(
                     StudioUiPalette::IndustrialDark,
@@ -26,6 +26,7 @@ fn desktop_ribbon_keeps_tools_visible_and_usable_at_real_window_widths() {
                     true,
                     true,
                     true,
+                    false,
                     width,
                 );
                 let mut host = raf_render::api_graphic_basic::ui_surface::CpuUiSurfaceHost::new(
@@ -89,6 +90,18 @@ fn desktop_ribbon_keeps_tools_visible_and_usable_at_real_window_widths() {
                     assert!(node.event_handlers.iter().any(
                         |e| matches!(&e.action,raf_ui::UiAction::Command{name} if name==command)
                     ));
+                }
+                if kind == CadSurfaceKind::Pcb && width >= 1320.0 {
+                    let preview = surface.root.find("electronics.toolbar.3d").unwrap();
+                    assert_eq!(
+                        preview.text_key.as_deref(),
+                        Some("electronics.desktop.preview")
+                    );
+                    let export = rect_of(&capture.frame, "electronics.toolbar.export");
+                    assert!(
+                        export.right() <= width && export.width >= 88.0,
+                        "{export:?} at {width}"
+                    );
                 }
                 let connect = if kind == CadSurfaceKind::Pcb {
                     "electronics.route"
@@ -170,6 +183,7 @@ fn build_with(state: ToolbarState, width: f32) -> UiSurface {
         state.can_redo,
         state.has_selection,
         state.can_rotate,
+        state.view_3d,
         width,
     )
 }
@@ -755,6 +769,7 @@ fn the_engaged_tool_and_an_engaged_option_do_not_share_a_treatment() {
             true,
             true,
             true,
+            false,
             LABELLED_WIDTH,
         );
         let tokens = crate::panels::electronics_surface::electronics_tokens(palette);

@@ -19,10 +19,11 @@ mod scene;
 mod scripts;
 mod spatial;
 mod support;
+mod terrain;
 #[cfg(test)]
 mod tests;
 
-pub const DEFAULT_PAGE_SIZE: usize = 48;
+pub const DEFAULT_PAGE_SIZE: usize = 20;
 pub const MAX_PAGE_SIZE: usize = 128;
 
 pub use assets::{
@@ -39,6 +40,7 @@ pub use scene::{
 };
 pub use scripts::scripts_catalog;
 pub use spatial::{scene_check_overlaps, scene_spatial_map};
+pub use terrain::terrain_context;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AgentObservationResult {

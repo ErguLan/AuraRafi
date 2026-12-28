@@ -36,7 +36,6 @@ use crate::panels::electronics_inspector_surface::{
 };
 use crate::panels::electronics_navigator_surface::build_electronics_navigator_surface;
 use crate::panels::electronics_toolbar_surface::build_electronics_toolbar_surface;
-use crate::panels::pcb_tool_options_surface::build_pcb_tool_options_surface_with_zoom;
 
 const TEST_CLEAR: [u8; 4] = [10, 10, 11, 255];
 const QA_CAPTURE_ENV: &str = "RAF_ELECTRONICS_WORKSPACE_QA_DIR";
@@ -47,8 +46,7 @@ mod tests {
 
     #[test]
     fn integrated_workspace_cpu_capture_composes_schematic_and_pcb_fixtures() {
-        // The first frame follows the default open schematic library. PCB uses
-        // the compact rail. Both retain the selected component inspector.
+        // Both desktop views keep the library and selected component visible.
         for (surface, size) in [
             (CadSurfaceKind::Schematic, [1600, 900]),
             (CadSurfaceKind::Pcb, [1600, 1000]),
@@ -62,6 +60,7 @@ mod tests {
         let palette = StudioUiPalette::IndustrialDark;
         let language = Language::Spanish;
         let mut editor = electronics_fixture(surface);
+        assert!(editor.select_component(0), "select fixture component");
         editor.apply_engine_settings(&raf_core::EngineSettings {
             language,
             ..Default::default()
@@ -203,6 +202,7 @@ mod tests {
             footprint_pad_count: Some(footprint.pads.len()),
             footprint_preview_image_key: Some(preview_key.clone()),
             pin_pad_mapping: inspector_pin_pad_mapping(&editor, selection.source_id, footprint),
+            ..Default::default()
         };
 
         let mut root = UiNode::new("electronics.workspace.qa", UiNodeKind::Root)
@@ -251,6 +251,7 @@ mod tests {
             editor.can_redo(),
             editor.selection().is_some(),
             editor.can_rotate_selection(),
+            editor.pcb_view_3d(),
             layout.window.width,
         );
         let toolbar_rect = layout.electronics_toolbar_rect();
@@ -274,7 +275,7 @@ mod tests {
             root = append_surface(
                 root,
                 &mut rules,
-                build_pcb_tool_options_surface_with_zoom(
+                crate::panels::pcb_tool_options_surface::pcb_tool_options(
                     palette,
                     editor.pcb_route_layer(),
                     editor.pcb_route_width(),
@@ -283,6 +284,10 @@ mod tests {
                     width,
                     language,
                     None,
+                    Some((
+                        editor.pcb().rules.via_diameter,
+                        editor.pcb().rules.via_drill,
+                    )),
                 ),
                 EditorRect::new(
                     layout.canvas.x + crate::panels::electronics_desktop_surface::TOOL_RAIL_WIDTH,
@@ -544,6 +549,19 @@ mod tests {
             )
             .expect("register real physical footprint preview");
 
+        if surface == CadSurfaceKind::Pcb {
+            if let Some(dir) = std::env::var_os("RAF_ELECTRONICS_AGB_QA_DIR") {
+                capture_pcb_agb(
+                    &host,
+                    &editor,
+                    cad.frame,
+                    layout,
+                    size,
+                    language,
+                    dir.into(),
+                );
+            }
+        }
         let frame = host.render(size, |key| raf_core::i18n::t(key, language));
         let required_nodes: &[&str] = if left.width <= ELECTRONICS_RAIL_WIDTH + 0.5 {
             &[
@@ -609,6 +627,153 @@ mod tests {
         frame.pixels.to_vec()
     }
 
+    // Opt-in hardware evidence. The CPU fixture embeds the CAD raster as an
+    // image, which cannot detect packet ordering on a layered AGB executor.
+    fn capture_pcb_agb(
+        host: &CpuUiSurfaceHost,
+        editor: &NativeElectronicsEditor,
+        frame: raf_render::scene_renderer::SceneRenderFrame,
+        layout: EditorFrameLayout,
+        size: [u32; 2],
+        language: Language,
+        dir: std::path::PathBuf,
+    ) {
+        use raf_render::api_graphic_basic::{
+            device::SceneFrameOutput, ui_surface::NativeUiWindowHost, EditorCanvasLayer,
+            NativeEditorCompositor,
+        };
+        use std::sync::Arc;
+
+        let mut window = NativeUiWindowHost::create_headless(size, Default::default())
+            .expect("native Electronics QA requires an AGB capture device");
+        let graphics = window.graphics_context();
+        let mut compositor = NativeEditorCompositor::new(&graphics, TEST_CLEAR);
+        let mut workbench = crate::native_workbench::NativeGameWorkbench::new(
+            &graphics,
+            host.surface().palette,
+            layout.window,
+        );
+        workbench.set_project_info("RC Sensor", ProjectType::Electronics);
+        workbench.set_engine_settings(raf_core::config::EngineSettings {
+            language,
+            prefers_reduced_motion: true,
+            ..Default::default()
+        });
+        let project = raf_core::project::Project {
+            id: uuid::Uuid::new_v4(),
+            name: "RC Sensor".into(),
+            project_type: ProjectType::Electronics,
+            path: dir.join("rc-sensor"),
+            created_at: chrono::Utc::now(),
+            modified_at: chrono::Utc::now(),
+            engine_version: env!("CARGO_PKG_VERSION").into(),
+            settings: Default::default(),
+        };
+        let scene = raf_core::scene::SceneGraph::new();
+        let graph = raf_nodes::NodeGraph::new("Main");
+        let cad = layout.electronics_canvas_for_pcb(true);
+        let mut canvas = EditorCanvasLayer {
+            source_size: [frame.width, frame.height],
+            target_rect: cad.to_physical(1.0, size),
+            output: Arc::new(SceneFrameOutput::Scene(Arc::new(frame))),
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut overview = electronics_fixture(CadSurfaceKind::Pcb);
+        overview.apply_engine_settings(workbench.engine_settings());
+        overview.apply_project_settings(&project.settings);
+        assert!(overview.selection().is_none());
+        for (index, name) in ["electronics-pcb-agb.png", "electronics-pcb-menu-agb.png"]
+            .into_iter()
+            .enumerate()
+        {
+            let menu_open = index == 1;
+            let editor = if menu_open {
+                workbench.toggle_application_menu("file");
+                let options = overview.render_options(cad, host.surface().palette, 1.0);
+                let board = build_cad_surface_frame(
+                    overview.scene(),
+                    canvas.source_size[0],
+                    canvas.source_size[1],
+                    options,
+                );
+                canvas.output = Arc::new(SceneFrameOutput::Scene(Arc::new(board.frame)));
+                &overview
+            } else {
+                editor
+            };
+            workbench.electronics_workspace_policy(Some(&project), Some(editor));
+            workbench.sync_electronics_overlay(Some(editor), cad);
+            workbench.sync(
+                layout,
+                &scene,
+                &[],
+                false,
+                false,
+                false,
+                &graph,
+                None,
+                0,
+                false,
+                false,
+                None,
+                Some(&project),
+                1.0 + index as f64,
+                Default::default(),
+                Some(editor),
+                raf_core::project::EditorViewMode::View2d,
+            );
+            let mut layers = workbench.compositor_layers(1.0, size);
+            assert!(layers.len() >= 2);
+            assert_eq!(
+                layers.last().unwrap().logical_size == size,
+                menu_open,
+                "the File menu must paint above the ruler"
+            );
+            window
+                .render_editor_layers(&mut compositor, Some(canvas.clone()), &mut layers, |key| {
+                    raf_core::i18n::t(key, language)
+                })
+                .expect("native PCB composition");
+            let capture = window.capture_frame_rgba().expect("read back native PCB");
+            image::save_buffer(
+                dir.join(name),
+                &capture.rgba8,
+                size[0],
+                size[1],
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+            eprintln!("PCB capture {} · {name}", window.api_label());
+            if menu_open {
+                continue;
+            }
+            // Check the copper itself, excluding labels, pad outlines and minimap.
+            let mut copper = 0;
+            for component in &editor.pcb().components {
+                let point = editor
+                    .camera()
+                    .screen_from_world(component.position, Vec2::new(cad.width, cad.height));
+                let x = (cad.x + point.x) as usize;
+                let y = (cad.y + point.y) as usize;
+                for row in y.saturating_sub(12)..(y + 12).min(size[1] as usize) {
+                    for col in x.saturating_sub(48)..(x + 48).min(size[0] as usize) {
+                        let i = 4 * (row * size[0] as usize + col);
+                        let [r, g, b] = capture.rgba8[i..i + 3] else {
+                            unreachable!()
+                        };
+                        if r > 150 && g > 95 && b < 140 && r.saturating_sub(g) > 24 {
+                            copper += 1;
+                        }
+                    }
+                }
+            }
+            assert!(
+                copper > 220,
+                "copper disappeared under the substrate ({copper} pixels)"
+            );
+        }
+    }
+
     fn electronics_fixture(surface: CadSurfaceKind) -> NativeElectronicsEditor {
         // A test-only 0805 KiCad footprint supplies genuine copper-pad geometry
         // for the inspector preview and physical PCB surface.
@@ -654,7 +819,6 @@ mod tests {
             editor.pcb.rebuild_airwires();
             editor.set_surface(CadSurfaceKind::Pcb);
         }
-        assert!(editor.select_component(0), "select fixture component");
         editor
     }
 

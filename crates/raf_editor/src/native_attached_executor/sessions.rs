@@ -69,7 +69,6 @@ pub(super) fn execute_attached_session_write(
     response
 }
 
-
 pub(super) fn is_attached_session_activation_command(name: &str) -> bool {
     matches!(
         name.trim_start_matches('/').to_ascii_lowercase().as_str(),
@@ -136,7 +135,13 @@ pub(super) fn execute_attached_session_activation(
         }
     }
     if !ok || switch.is_none() {
-        let mut response = metadata_response(request.id, &output.title, output.lines, output.json, revision);
+        let mut response = metadata_response(
+            request.id,
+            &output.title,
+            output.lines,
+            output.json,
+            revision,
+        );
         response.ok = false;
         return (response, None);
     }
@@ -166,7 +171,13 @@ pub(super) fn execute_attached_session_activation(
             );
         };
         if let Err(error) = crate::native_session_switch::reload_session_documents(
-            project, previous, id, scene, runtime, electronics, ledger,
+            project,
+            previous,
+            id,
+            scene,
+            runtime,
+            electronics,
+            ledger,
         ) {
             return (
                 EngineCommandResponse::error(request.id, "Session command", error),
@@ -177,7 +188,13 @@ pub(super) fn execute_attached_session_activation(
     if let Some(workbench) = workbench {
         workbench.set_agent_sessions(project, registry.clone());
     }
-    let mut response = metadata_response(request.id, &output.title, output.lines, output.json, revision);
+    let mut response = metadata_response(
+        request.id,
+        &output.title,
+        output.lines,
+        output.json,
+        revision,
+    );
     response.ok = true;
     response.changed = reloaded;
     (

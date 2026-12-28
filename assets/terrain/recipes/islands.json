@@ -1,0 +1,77 @@
+{
+  "name": "islands",
+  "label": "Archipelago",
+  "description": "Tropical low-lying archipelago with scattered peaks and four sector regions.",
+  "generator": {
+    "kind": "fbm",
+    "frequency": 0.0055,
+    "octaves": 5,
+    "lacunarity": 2,
+    "gain": 0.52,
+    "warp": {
+      "amplitude_m": 38,
+      "frequency": 0.0035
+    }
+  },
+  "height_scale_m": 42,
+  "base_height_m": -9,
+  "climate": {
+    "enabled": true,
+    "temperature_c": 25,
+    "moisture": 0.78,
+    "wind_direction_deg": 200,
+    "wind_strength": 0.45,
+    "snow_line_m": 900,
+    "fog_density": 0.02
+  },
+  "starter_palette": true,
+  "regions": [
+    {
+      "name": "Lagoon",
+      "bounds_fraction": [
+        0,
+        0,
+        0.5,
+        0.5
+      ],
+      "seed": 7
+    },
+    {
+      "name": "Coral Shelf",
+      "bounds_fraction": [
+        0.5,
+        0,
+        1,
+        0.5
+      ],
+      "seed": 19
+    },
+    {
+      "name": "Outer Atolls",
+      "bounds_fraction": [
+        0,
+        0.5,
+        0.5,
+        1
+      ],
+      "seed": 31
+    },
+    {
+      "name": "Volcanic Spire",
+      "bounds_fraction": [
+        0.5,
+        0.5,
+        1,
+        1
+      ],
+      "seed": 47,
+      "generator": {
+        "kind": "ridged_fbm",
+        "frequency": 0.007,
+        "octaves": 4,
+        "lacunarity": 2,
+        "gain": 0.5
+      }
+    }
+  ]
+}

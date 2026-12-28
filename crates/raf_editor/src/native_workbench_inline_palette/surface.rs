@@ -16,8 +16,10 @@ use crate::editor_layout::EditorRect;
 
 use super::registry::{
     matching_project_assets, particle_picker_items, InlinePalettePage, ParticlePickerItem,
-    AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, PRIMITIVE_SPECS, TOOLS,
+    AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, TOOLS,
 };
+#[cfg(test)]
+use super::registry::PRIMITIVE_SPECS;
 use super::state::InlinePaletteState;
 
 pub const INLINE_PALETTE_WIDE_WIDTH: f32 = 332.0;

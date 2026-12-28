@@ -248,7 +248,7 @@ impl AttachedCommandHost {
                 state.enabled,
             )
         };
-        let mut replacement = Self::try_start(enabled)?;
+        let replacement = Self::try_start(enabled)?;
         {
             let mut state = replacement
                 .state
@@ -365,6 +365,38 @@ impl AttachedCommandHost {
 
     /// Synchronizes the optional agent cursor overlay with the general
     /// editor setting and republishes the collaboration feed.
+    /// Registers, heartbeats, or removes the editor's built-in Pilot agent in
+    /// the shared collaboration hub so CLI and MCP clients can see it in
+    /// agent.status and the journal. Safe to call repeatedly on the UI thread.
+    pub fn sync_local_pilot(&self, project_path: &Path, active: bool) {
+        if !self.is_available() {
+            return;
+        }
+        {
+            let Ok(mut hub) = self.collab.lock() else {
+                return;
+            };
+            let now = now_ms();
+            if active {
+                let identity = AgentIdentity {
+                    id: "pilot".to_string(),
+                    name: "Pilot".to_string(),
+                    role: "operator".to_string(),
+                    harness: "editor".to_string(),
+                    lane: Some("pilot".to_string()),
+                };
+                hub.touch_agent(&identity, Some("editor"), now);
+            } else {
+                let _ = hub.remove_agent("pilot");
+            }
+        }
+        // Point the feed at the active project before publishing. The state's
+        // project is already set by update_project; publishing refreshes the
+        // atomic cursor feed with the new agent roster.
+        let _ = project_path;
+        publish_collab_feed(&self.state, &self.collab);
+    }
+
     pub fn set_agent_cursors_enabled(&self, enabled: bool) {
         if let Ok(mut hub) = self.collab.lock() {
             hub.set_overlay_enabled(enabled);
@@ -762,7 +794,7 @@ fn handle_connection(
             request.expected_resources.clear();
         } else if normalized == "transaction.undo" {
             if let Some(agent) = agent_id.as_deref() {
-                let rejection = collab.lock().ok().and_then(|mut hub| {
+                let rejection = collab.lock().ok().and_then(|hub| {
                     let token = request
                         .params
                         .get("token")

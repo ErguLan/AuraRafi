@@ -120,12 +120,14 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
         ),
         mcp_tool(
             "raf_scene_outline",
-            "Read the bounded scene hierarchy with UUID-first references, paths, parent/child links and compact transforms.",
+            "Read the scene hierarchy. By default every node in scope is returned as a compact identity/navigation item; pass detail=full for every property, or omit limit to return all nodes (cursor/limit are optional pagination). Use raf_scene_inspect for exact targets.",
             schema(
                 vec![
-                    ("root", json!({"type":"string","description":"Optional root ref, UUID, name or path to limit the outline."})),
-                    ("cursor", json!({"type":"integer","minimum":0})),
-                    ("limit", json!({"type":"integer","minimum":1,"maximum":128})),
+                    ("root", json!({"type":"string","description":"Optional root ref, UUID, name or path to scope the outline."})),
+                    ("depth", json!({"type":"integer","minimum":0,"description":"Optional maximum hierarchy depth; omit for every level."})),
+                    ("detail", json!({"type":"string","enum":["compact","full"],"description":"Per-item detail: compact (default) or full complete properties."})),
+                    ("cursor", json!({"type":"integer","minimum":0,"description":"Optional zero-based cursor; omit to start at the first item."})),
+                    ("limit", json!({"type":"integer","minimum":0,"description":"Optional maximum items; omit or pass 0 to return every node."})),
                 ],
                 &[],
                 false,
@@ -133,19 +135,20 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
         ),
         mcp_tool(
             "raf_scene_query",
-            "Find scene entities by name, path, asset, primitive or current selection without scanning project files.",
+            "Find scene entities by name, path, asset, primitive, semantic role, tags or current selection without scanning project files. Returns all matches by default as compact identity/navigation items; pass detail=full for every property or limit/cursor to paginate.",
             schema(
                 vec![
                     ("query", json!({"type":"string"})),
-                    ("root", json!({"type":"string","description":"Optional root ref, UUID, name or path to limit the query."})),
+                    ("root", json!({"type":"string","description":"Optional root ref, UUID, name or path to scope the query."})),
                     ("primitive", json!({"type":"string","enum":["group","empty","cube","sphere","plane","cylinder", "capsule"]})),
                     ("semantic_role", json!({"type":"string","description":"Exact role or parent role prefix."})),
-                    ("tags", json!({"type":"array","items":{"type":"string"},"maxItems":32})),
+                    ("tags", json!({"type":"array","items":{"type":"string"}})),
                     ("match_all_tags", json!({"type":"boolean"})),
                     ("selected_only", json!({"type":"boolean"})),
                     ("include_hidden", json!({"type":"boolean"})),
-                    ("cursor", json!({"type":"integer","minimum":0})),
-                    ("limit", json!({"type":"integer","minimum":1,"maximum":128})),
+                    ("detail", json!({"type":"string","enum":["compact","full"],"description":"Per-item detail: compact (default) or full complete properties."})),
+                    ("cursor", json!({"type":"integer","minimum":0,"description":"Optional zero-based cursor; omit to start at the first item."})),
+                    ("limit", json!({"type":"integer","minimum":0,"description":"Optional maximum items; omit or pass 0 to return every match."})),
                 ],
                 &[],
                 false,
@@ -153,13 +156,15 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
         ),
         mcp_tool(
             "raf_scene_digest",
-            "Read one compact but complete scene snapshot: counts, hierarchy roots, bounds, cameras, component coverage, semantic roles, optional overlaps and a cursor for large scopes.",
+            "Read one scene snapshot: counts, hierarchy roots, bounds, cameras, component coverage, semantic roles and optional overlaps. Per-entity items are omitted by default; pass include_items=true to list them (detail=full for complete properties). No pagination is applied unless limit/cursor is passed.",
             schema(
                 vec![
                     ("root", json!({"type":"string"})),
                     ("check_collisions", json!({"type":"boolean"})),
+                    ("include_items", json!({"type":"boolean","description":"Include per-entity items; defaults to false."})),
+                    ("detail", json!({"type":"string","enum":["compact","full"],"description":"Per-item detail when include_items=true."})),
                     ("cursor", json!({"type":"integer","minimum":0})),
-                    ("limit", json!({"type":"integer","minimum":1,"maximum":128})),
+                    ("limit", json!({"type":"integer","minimum":0,"description":"Optional maximum items; omit or pass 0 to return every item."})),
                 ],
                 &[],
                 false,
@@ -266,14 +271,15 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
         ),
         mcp_tool(
             "raf_scene_spatial_map",
-            "Read bounded world-space bounds, scene extents, visible renderable entities and conservative overlaps before layout changes.",
+            "Read world-space bounds, scene extents, visible renderable entities and conservative overlaps for a scene scope before layout changes. Returns all nodes in scope by default; detail=full adds complete scene item properties.",
             schema(
                 vec![
-                    ("root", json!({"type":"string","description":"Optional root ref, UUID, name or path to limit the map."})),
+                    ("root", json!({"type":"string","description":"Optional root ref, UUID, name or path to scope the map."})),
                     ("include_hidden", json!({"type":"boolean"})),
                     ("check_collisions", json!({"type":"boolean"})),
+                    ("detail", json!({"type":"string","enum":["compact","full"],"description":"Per-item detail: compact (default) or full complete properties."})),
                     ("cursor", json!({"type":"integer","minimum":0})),
-                    ("limit", json!({"type":"integer","minimum":1,"maximum":128})),
+                    ("limit", json!({"type":"integer","minimum":0,"description":"Optional maximum items; omit or pass 0 to return every node."})),
                 ],
                 &[],
                 false,
@@ -281,13 +287,13 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
         ),
         mcp_tool(
             "raf_scene_overlaps",
-            "Check bounded world-space overlaps and return penetration plus deterministic scene_snap repair suggestions.",
+            "Check world-space overlaps and return penetration plus deterministic scene_snap repair suggestions. Omitting max_pairs returns every overlapping pair.",
             schema(
                 vec![
                     ("root", json!({"type":"string"})),
                     ("include_hidden", json!({"type":"boolean"})),
                     ("margin", json!({"type":"number","minimum":0})),
-                    ("max_pairs", json!({"type":"integer","minimum":1,"maximum":256})),
+                    ("max_pairs", json!({"type":"integer","minimum":0,"description":"Optional maximum pairs; omit or pass 0 to return every pair."})),
                 ],
                 &[],
                 false,
@@ -300,7 +306,7 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
                 vec![
                     ("root", json!({"type":"string"})),
                     ("spawn", json!({"type":"string"})),
-                    ("goals", json!({"type":"array","items":{"type":"string"},"maxItems":32})),
+                    ("goals", json!({"type":"array","items":{"type":"string"}})),
                     ("resolution", json!({"type":"number","minimum":0.1,"maximum":8})),
                     ("agent_radius", json!({"type":"number","minimum":0,"maximum":8})),
                 ],
@@ -332,11 +338,11 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
         ),
         mcp_tool(
             "raf_scene_inspect",
-            "Inspect one entity by ref, UUID, path or exact name; selection is the fallback when target is omitted.",
+            "Inspect exact entities by ref, UUID, path or exact name and return complete properties for every target; selection is the fallback when targets are omitted.",
             schema(
                 vec![
                     ("target", json!({"type":"string"})),
-                    ("targets", json!({"type":"array","items":{"type":"string"},"maxItems":64})),
+                    ("targets", json!({"type":"array","items":{"type":"string"}})),
                 ],
                 &[],
                 false,
@@ -361,7 +367,7 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
                     ("view", json!({"type":"string","enum":["current","front","back","left","right","top","bottom","isometric","custom"]})),
                     ("frame", json!({"type":"string","enum":["selection","scene"]})),
                     ("target", json!({"type":"string"})),
-                    ("targets", json!({"type":"array","items":{"type":"string"},"maxItems":64})),
+                    ("targets", json!({"type":"array","items":{"type":"string"}})),
                     ("yaw_deg", json!({"type":"number"})),
                     ("pitch_deg", json!({"type":"number"})),
                     ("distance", json!({"type":"number","exclusiveMinimum":0})),
@@ -438,14 +444,14 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
         ),
         mcp_tool(
             "raf_assets_search",
-            "Search the project asset catalog and report whether each asset is used by the live scene.",
+            "Search the project asset catalog and report whether each asset is used by the live scene. Returns every match by default; cursor/limit are optional pagination.",
             schema(
                 vec![
                     ("query", json!({"type":"string"})),
                     ("usage", json!({"type":"string","enum":["all","used","unused"]})),
                     ("kind", json!({"type":"string","enum":["image","model","audio","script","data","file"]})),
                     ("cursor", json!({"type":"integer","minimum":0})),
-                    ("limit", json!({"type":"integer","minimum":1,"maximum":128})),
+                    ("limit", json!({"type":"integer","minimum":0,"description":"Optional maximum items; omit or pass 0 to return every match."})),
                 ],
                 &[],
                 false,
@@ -465,7 +471,7 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
                     ("with_previews",json!({"type":"boolean"})),
                     ("intent", json!({"type":"string","minLength":1})),
                     ("kind", json!({"type":"string","enum":["image","model","audio","script","data","file"]})),
-                    ("limit", json!({"type":"integer","minimum":1,"maximum":24})),
+                    ("limit", json!({"type":"integer","minimum":0,"description":"Optional maximum recommendations; defaults to 8; pass 0 for the default."})),
                 ],
                 &["intent"],
                 false,
@@ -473,12 +479,12 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
         ),
         mcp_tool(
             "raf_scripts_search",
-            "List scripts attached to scene entities, bounded and searchable by path.",
+            "List scripts attached to scene entities, searchable by path. Returns every match by default; cursor/limit are optional pagination.",
             schema(
                 vec![
                     ("query", json!({"type":"string"})),
                     ("cursor", json!({"type":"integer","minimum":0})),
-                    ("limit", json!({"type":"integer","minimum":1,"maximum":128})),
+                    ("limit", json!({"type":"integer","minimum":0,"description":"Optional maximum items; omit or pass 0 to return every match."})),
                 ],
                 &[],
                 false,
@@ -486,12 +492,12 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
         ),
         mcp_tool(
             "raf_script_list",
-            "List project scripts and attached scene references without starting Play.",
+            "List project scripts and attached scene references without starting Play. Returns every script by default; cursor/limit are optional pagination.",
             schema(
                 vec![
                     ("query", json!({"type":"string"})),
                     ("cursor", json!({"type":"integer","minimum":0})),
-                    ("limit", json!({"type":"integer","minimum":1,"maximum":128})),
+                    ("limit", json!({"type":"integer","minimum":0,"description":"Optional maximum items; omit or pass 0 to return every script."})),
                 ],
                 &[],
                 false,
@@ -610,8 +616,12 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
         ),
         mcp_tool(
             "raf_game_completion_audit",
-            "Audit whether the attached Game foundation is playable rather than geometry alone: renderable geometry, camera/startup camera, lighting, attached scripts, gameplay signals, enabled systems, missing pieces, and next actions.",
-            schema(Vec::new(), &[], false),
+            "Audit whether the attached Game foundation is playable rather than geometry alone: renderable geometry, camera/startup camera, lighting, attached scripts, gameplay signals, enabled systems, missing pieces, and next actions. Per-script reports are included unless include_scripts=false.",
+            schema(
+                vec![("include_scripts", json!({"type":"boolean","description":"Include per-script reports; defaults to true for CLI/MCP audit clients."}))],
+                &[],
+                false,
+            ),
         ),
         mcp_tool(
             "raf_project_health",
@@ -882,6 +892,174 @@ pub(super) fn mcp_semantic_tools() -> Vec<Value> {
                 ],
                 &["a", "b"],
                 false,
+            ),
+        ),
+        mcp_tool(
+            "raf_electronics_generate_circuit",
+            "Generate a validated schematic template (led, voltage_divider or rc_low_pass) with anchored wires, named nets, DRC/ERC and DC simulation summary. Requires confirm=true on the headless CLI/MCP host; dry_run previews without writing. The editor adapter records the whole generation as one undoable transaction.",
+            schema(
+                vec![
+                    ("kind", json!({"type":"string","enum":["led","voltage_divider","rc_low_pass"],"default":"led"})),
+                    ("voltage", json!({"type":"number","minimum":0.1,"maximum":1000,"description":"Supply voltage in volts (default 9)."})),
+                    ("resistance", json!({"type":"string","maxLength":32,"description":"Series resistor or divider R1 value."})),
+                    ("resistance_2", json!({"type":"string","maxLength":32,"description":"Divider R2 value."})),
+                    ("capacitance", json!({"type":"string","maxLength":32,"description":"RC low-pass capacitor value."})),
+                ],
+                &[],
+                true,
+            ),
+        ),
+        mcp_tool(
+            "raf_terrain_create",
+            "Create a terrain asset manifest and deterministic height pages. Requires confirm=true; dry_run previews without writing.",
+            schema(
+                vec![
+                    ("path", json!({"type":"string","minLength":1,"maxLength":512})),
+                    ("seed", json!({"type":"integer"})),
+                    ("size", json!({"type":"number","exclusiveMinimum":0})),
+                    ("chunk_size", json!({"type":"number","exclusiveMinimum":0})),
+                    ("resolution", json!({"type":"number","exclusiveMinimum":0})),
+                    ("height_scale", json!({"type":"number","minimum":0})),
+                    ("base_height", json!({"type":"number"})),
+                    ("overwrite", json!({"type":"boolean"})),
+                ],
+                &["path"],
+                true,
+            ),
+        ),
+        mcp_tool(
+            "raf_terrain_info",
+            "Read terrain asset summary, region rows and page diagnostics from the active scene or a project-relative terrain path.",
+            schema(vec![("path", json!({"type":"string","maxLength":512}))], &[], false),
+        ),
+        mcp_tool(
+            "raf_terrain_sample",
+            "Sample authored terrain height and layer data at a world X/Z coordinate.",
+            schema(
+                vec![
+                    ("path", json!({"type":"string","minLength":1,"maxLength":512})),
+                    ("x", json!({"type":"number"})),
+                    ("z", json!({"type":"number"})),
+                    ("lod", json!({"type":"integer","minimum":0,"maximum":8})),
+                ],
+                &["path", "x", "z"],
+                false,
+            ),
+        ),
+        mcp_tool(
+            "raf_terrain_raycast",
+            "Raycast authored terrain height pages and return the first hit with sampled height.",
+            schema(
+                vec![
+                    ("path", json!({"type":"string","minLength":1,"maxLength":512})),
+                    ("origin", vec3_schema()),
+                    ("direction", vec3_schema()),
+                    ("max_distance", json!({"type":"number","exclusiveMinimum":0})),
+                ],
+                &["path", "origin", "direction"],
+                false,
+            ),
+        ),
+        mcp_tool(
+            "raf_terrain_sculpt",
+            "Sculpt authored terrain with a deterministic brush stroke, preset stamp or explicit samples. Requires confirm=true; dry_run previews and reports affected chunks.",
+            schema(
+                vec![
+                    ("path", json!({"type":"string","minLength":1,"maxLength":512})),
+                    ("mode", json!({"type":"string"})),
+                    ("x", json!({"type":"number"})),
+                    ("z", json!({"type":"number"})),
+                    ("radius", json!({"type":"number","exclusiveMinimum":0})),
+                    ("strength", json!({"type":"number"})),
+                    ("amplitude", json!({"type":"number"})),
+                    ("frequency", json!({"type":"number"})),
+                    ("noise_seed", json!({"type":"integer"})),
+                    ("step", json!({"type":"number"})),
+                    ("target_height", json!({"type":"number"})),
+                    ("falloff", json!({"type":"string"})),
+                    ("symmetry", json!({"type":"string"})),
+                    ("spacing", json!({"type":"number"})),
+                    ("snap", json!({"type":"number"})),
+                    ("preset", json!({"type":"string"})),
+                    ("samples", json!({})),
+                    ("stroke_id", json!({"type":"string"})),
+                    ("region", json!({"type":"string"})),
+                    ("lod", json!({"type":"integer","minimum":0,"maximum":8})),
+                    ("max_pages", json!({"type":"integer","minimum":1})),
+                ],
+                &["path", "x", "z", "radius"],
+                true,
+            ),
+        ),
+        mcp_tool(
+            "raf_terrain_paint",
+            "Paint a layer on authored terrain pages with a brush, region fill or explicit samples. Requires confirm=true; dry_run previews.",
+            schema(
+                vec![
+                    ("path", json!({"type":"string","minLength":1,"maxLength":512})),
+                    ("x", json!({"type":"number"})),
+                    ("z", json!({"type":"number"})),
+                    ("radius", json!({"type":"number","exclusiveMinimum":0})),
+                    ("region", json!({"type":"string"})),
+                    ("fill", json!({"type":"boolean"})),
+                    ("layer", json!({"type":"integer","minimum":0})),
+                    ("strength", json!({"type":"number","minimum":0,"maximum":1})),
+                    ("samples", json!({})),
+                    ("stroke_id", json!({"type":"string"})),
+                    ("lod", json!({"type":"integer","minimum":0,"maximum":8})),
+                    ("max_pages", json!({"type":"integer","minimum":1})),
+                ],
+                &["path"],
+                true,
+            ),
+        ),
+        mcp_tool(
+            "raf_terrain_clear",
+            "Delete physical terrain only: remove authored height/layer page files and region page records while keeping the Terrain Root, region nodes, .rterrain manifest, layers and regions. Optional region limits deletion to one region. Requires confirm=true; dry_run previews and undo restores the pages.",
+            schema(
+                vec![
+                    ("path", json!({"type":"string","minLength":1,"maxLength":512})),
+                    ("region", json!({"type":"string","maxLength":512})),
+                ],
+                &[],
+                true,
+            ),
+        ),
+        mcp_tool(
+            "raf_terrain_road",
+            "Create, update or remove authored terrain roads and report grade/carve results. Requires confirm=true; dry_run previews.",
+            schema(
+                vec![
+                    ("path", json!({"type":"string","maxLength":512})),
+                    ("json", json!({})),
+                    ("max_grade", json!({"type":"number"})),
+                ],
+                &["json"],
+                true,
+            ),
+        ),
+        mcp_tool(
+            "raf_terrain_undo",
+            "Undo the latest terrain edit recorded in the terrain history journal. Requires confirm=true.",
+            schema(
+                vec![
+                    ("path", json!({"type":"string","maxLength":512})),
+                    ("token", json!({"type":"string"})),
+                ],
+                &[],
+                true,
+            ),
+        ),
+        mcp_tool(
+            "raf_terrain_redo",
+            "Redo the next terrain edit recorded in the terrain history journal. Requires confirm=true.",
+            schema(
+                vec![
+                    ("path", json!({"type":"string","maxLength":512})),
+                    ("token", json!({"type":"string"})),
+                ],
+                &[],
+                true,
             ),
         ),
     ]
@@ -1406,12 +1584,19 @@ pub(super) fn mcp_tool(name: &str, description: &str, input_schema: Value) -> Va
     ]
     .iter()
     .any(|suffix| name.contains(suffix))
-        || matches!(name, "raf_mesh_select" | "raf_script_api_catalog");
+        || matches!(
+            name,
+            "raf_mesh_select"
+                | "raf_script_api_catalog"
+                | "raf_terrain_sample"
+                | "raf_terrain_raycast"
+        );
     let destructive = [
-        "_delete", "_revert", "_undo", "_commit", "_repair", "_close", "_cancel",
+        "_delete", "_revert", "_undo", "_redo", "_commit", "_repair", "_close", "_cancel",
     ]
     .iter()
-    .any(|suffix| name.contains(suffix));
+    .any(|suffix| name.contains(suffix))
+        || matches!(name, "raf_terrain_clear");
     let idempotent = [
         "_plan",
         "_program",
@@ -1506,5 +1691,63 @@ mod tests {
         );
         assert_eq!(surface["properties"]["alpha_cutoff"]["minimum"], 0);
         assert_eq!(surface["properties"]["alpha_cutoff"]["maximum"], 1);
+    }
+
+    #[test]
+    fn electronics_template_and_terrain_tools_advertise_catalog_parity_fields() {
+        let tools = mcp_semantic_tools();
+        let generate = tool(&tools, "raf_electronics_generate_circuit");
+        let properties = &generate["inputSchema"]["properties"];
+        for field in [
+            "kind",
+            "voltage",
+            "resistance",
+            "resistance_2",
+            "capacitance",
+            "confirm",
+            "dry_run",
+            "expected_revision",
+            "idempotency_key",
+        ] {
+            assert!(properties[field].is_object(), "missing {field}");
+        }
+        assert_eq!(
+            properties["kind"]["enum"],
+            serde_json::json!(["led", "voltage_divider", "rc_low_pass"])
+        );
+        assert_eq!(generate["annotations"]["readOnlyHint"], false);
+
+        let info = tool(&tools, "raf_terrain_info");
+        assert_eq!(info["annotations"]["readOnlyHint"], true);
+        let sample = tool(&tools, "raf_terrain_sample");
+        assert_eq!(sample["annotations"]["readOnlyHint"], true);
+        let raycast = tool(&tools, "raf_terrain_raycast");
+        assert_eq!(raycast["annotations"]["readOnlyHint"], true);
+
+        let sculpt = tool(&tools, "raf_terrain_sculpt");
+        let sculpt_properties = &sculpt["inputSchema"]["properties"];
+        for field in ["path", "x", "z", "radius", "preset", "confirm", "dry_run"] {
+            assert!(
+                sculpt_properties[field].is_object(),
+                "missing sculpt field {field}"
+            );
+        }
+        assert_eq!(sculpt["annotations"]["readOnlyHint"], false);
+        let paint = tool(&tools, "raf_terrain_paint");
+        assert_eq!(paint["annotations"]["readOnlyHint"], false);
+        let road = tool(&tools, "raf_terrain_road");
+        assert_eq!(road["inputSchema"]["required"], serde_json::json!(["json"]));
+        let redo = tool(&tools, "raf_terrain_redo");
+        assert_eq!(redo["annotations"]["destructiveHint"], true);
+        let clear = tool(&tools, "raf_terrain_clear");
+        let clear_properties = &clear["inputSchema"]["properties"];
+        for field in ["path", "region", "confirm", "dry_run"] {
+            assert!(
+                clear_properties[field].is_object(),
+                "missing clear field {field}"
+            );
+        }
+        assert_eq!(clear["annotations"]["readOnlyHint"], false);
+        assert_eq!(clear["annotations"]["destructiveHint"], true);
     }
 }

@@ -17,7 +17,7 @@ The agent-specific non-negotiable rules are in
 the product and implementation boundary used by contributors.
 
 Use the [product migration guide](AGB_MIGRATION.md) for integration steps and
-the [native probe](AGB_NATIVE_PROBE.md) for standalone execution and evidence.
+the [native probe evidence](AGB_MIGRATION.md#evidencia-del-probe-nativo-2026-11-20) for standalone execution and evidence.
 
 ## Current Shape
 

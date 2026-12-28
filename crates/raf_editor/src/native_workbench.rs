@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use raf_core::ai::AgentMode;
-use raf_core::config::{EngineSettings, Language, RenderExecutionPolicy, RenderQuality, Theme};
+use raf_core::config::{EngineSettings, Language, RenderExecutionPolicy, Theme};
 use raf_core::project::{Project, ProjectType};
 use raf_core::scene::{SceneGraph, SceneNodeId};
 use raf_core::session::{ProjectSessionRegistry, SessionId};
@@ -57,7 +57,7 @@ use crate::panels::assets_surface::{
     build_assets_import_backdrop_surface, build_assets_import_modal_surface,
     build_assets_open_modal_surface, build_assets_particle_popover_surface,
     build_assets_primitive_popover_surface, build_assets_rename_modal_surface,
-    build_assets_script_popover_surface, build_assets_surface, build_assets_surface_with_width,
+    build_assets_script_popover_surface, build_assets_surface_with_width,
     format_row_name, AssetFilter, AssetsImportModalState, AssetsMotion, AssetsOperation,
     AssetsStatus, AssetsSurfaceParams, ASSETS_CONTEXT_MENU_BUILTIN_HEIGHT,
     ASSETS_CONTEXT_MENU_HEIGHT, ASSETS_CREATE_MENU_HEIGHT, ASSETS_DELETE_MODAL_HEIGHT,
@@ -77,9 +77,7 @@ use crate::panels::editor_bottom_dock_surface::{
 use crate::panels::editor_panel_splitter_surface::{
     build_editor_splitter_surface, EditorSplitterKind,
 };
-use crate::panels::editor_status_surface::{
-    build_status_surface, build_status_surface_with_clock,
-};
+use crate::panels::editor_status_surface::build_status_surface_with_clock;
 use crate::panels::electronics_canvas_overlay_surface::ElectronicsCanvasOverlayParams;
 use crate::panels::electronics_toolbar_surface::build_electronics_toolbar_surface;
 use crate::panels::hierarchy_model::HierarchyModel;
@@ -99,11 +97,11 @@ use crate::panels::viewport_compass::{
     ViewportCompassConfig, ViewportCompassHost, ViewportCompassState,
 };
 use crate::panels::viewport_toolbar_surface::{
-    build_viewport_toolbar_surface, parse_viewport_toolbar_action,
-    parse_viewport_toolbar_select_action, ViewportTool, ViewportToolbarAction,
-    ViewportToolbarState,
+    parse_viewport_toolbar_action, parse_viewport_toolbar_select_action, ViewportTool,
+    ViewportToolbarAction, ViewportToolbarState,
 };
 use crate::performance_pressure::{self, PerformanceReadout};
+use crate::pilot_controller::PilotWorkbench;
 use crate::project_catalog::ProjectCatalog;
 use crate::settings_surface::SettingsSection;
 use crate::terrain_panel::TerrainPanelAction;
@@ -128,6 +126,10 @@ pub(crate) mod inline_palette;
 mod interfaces;
 #[path = "native_workbench_performance.rs"]
 mod performance;
+#[path = "native_workbench/pilot.rs"]
+mod pilot;
+#[path = "native_workbench/pilot_exec.rs"]
+mod pilot_exec;
 #[path = "native_workbench_regions.rs"]
 mod regions;
 pub(crate) use input::parse_agent_action;
@@ -157,9 +159,7 @@ pub(crate) use helpers::{
 pub(crate) use settings::{
     ai_provider_from_id, apply_settings_command, apply_settings_range, apply_settings_reset,
     apply_settings_select, apply_settings_text, apply_settings_toggle,
-    is_settings_numeric_text_key,
 };
-pub(crate) use sync::nodes_graph_bounds;
 use sync::sync_hierarchy_scroll_state;
 
 const WORKBENCH_CLEAR: [u8; 4] = [0, 0, 0, 0];
@@ -225,6 +225,8 @@ pub enum NativeWorkbenchIntent {
     },
     ProjectSettingCommand(String),
     AgentSettingsChanged(EngineSettings),
+    PilotPaceChanged(raf_core::config::PilotPace),
+    PilotPermissionChanged(raf_core::config::PilotPermission),
     RestartAttachHost,
     OpenProjectFolder,
     ImportAssetFile,
@@ -309,6 +311,7 @@ pub struct NativeGameWorkbench {
     search_surface: SearchSurfaceHost,
     viewport_compass: ViewportCompassHost,
     agent_panel: SharedAgentPanel,
+    pilot: PilotWorkbench,
     agent_settings: EngineSettings,
     agent_catalog: CommandCatalog,
     agent_asset_tools: std::rc::Rc<std::cell::RefCell<crate::agent_asset_tools::AgentAssetTools>>,
@@ -384,6 +387,7 @@ pub struct NativeGameWorkbench {
     /// Latest observable Electronics menu state, refreshed from the editor before
     /// `tick_electronics_motion` runs so the tween stays a pure function of time.
     electronics_menu_open: bool,
+    electronics_creator_open: bool,
     /// Last Electronics analysis dock tab, used to restart the crossfade.
     electronics_active_tab: Option<String>,
     /// Whether an Electronics analysis task is in flight, sampled from the editor
@@ -443,6 +447,7 @@ pub struct NativeGameWorkbench {
     last_console_revision: u64,
     last_electronics_revision: u64,
     last_agent_revision: u64,
+    last_agent_spinner_step: u8,
     agent_thumbnails: crate::agent_media::AgentThumbnails,
     agent_scroll_projection_offset: f32,
     open_menu: Option<String>,

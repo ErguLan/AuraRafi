@@ -15,6 +15,21 @@ impl NativeGameWorkbench {
     where
         F: FnMut(&str) -> String,
     {
+        if native_input
+            .snapshot()
+            .key_pressed(raf_core::InputKey::Escape)
+            && self.pilot.is_running()
+            && !self.search_surface.is_open()
+        {
+            let now = std::time::Instant::now();
+            if self.pilot.hold.is_some() {
+                let _ = self.pilot.handle_command("pilot.hold.cancel", now);
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+            } else if self.pilot.note_stop_escape(now) {
+                let _ = self.pilot.handle_command("pilot.stop", now);
+                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+            }
+        }
         self.handle_inline_palette_pointer(native_input, scene, selected);
         self.claim_inline_palette_pointer(native_input, router);
         self.popup_press_consumed = native_input
@@ -129,8 +144,9 @@ impl NativeGameWorkbench {
             .has_focus("electronics.inspector.value");
         let search_open = self.search_surface.is_open();
         let mut intents = Vec::new();
+        self.studio_release(native_input.snapshot());
         if self.starter.is_some() && native_input.snapshot().key_pressed(raf_core::InputKey::Escape) {
-            self.starter_action("back", &mut intents);
+            if self.studio_environment().is_some(){self.cancel_studio()}else{self.starter_action("back", &mut intents);}
         }
         self.flush_lighting_session(scene, &mut intents);
         if self.hierarchy_drag.is_some() {
@@ -229,14 +245,7 @@ impl NativeGameWorkbench {
                 router.cancel_owner(self.owner());
             }
             actions.extend(compass_actions);
-            if self.electronics_overlay_active
-                && self
-                    .electronics_workspace
-                    .pcb_menu
-                    .as_deref()
-                    .is_none_or(|menu| menu == "rules")
-                && !self.console.filters_open
-            {
+            if self.electronics_overlay_active && !self.electronics_popup_open() {
                 let overlay_actions = self.electronics_overlay_host.process_routed_input(
                     self.electronics_overlay_canvas.logical_size(),
                     native_input.scale_factor() as f32,
@@ -331,6 +340,7 @@ impl NativeGameWorkbench {
             self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
         }
         for dispatched in &actions {
+            if self.studio_action(&dispatched.action, scene, selected, &mut intents) {continue;}
             if self.handle_animation_action(&dispatched.action, scene, selected, &mut intents) {
                 continue;
             }
@@ -464,7 +474,17 @@ impl NativeGameWorkbench {
             }
             match &dispatched.action {
                 UiAction::SetText { key, value } => {
-                    self.handle_set_text(key, value, selected, &mut intents);
+                    if key == "pilot.input" {
+                        self.pilot.set_input_text(value.clone());
+                        self.host.session_mut().interaction.controls.set_text(
+                            "pilot.input",
+                            value,
+                            raf_ai::pilot::PILOT_MAX_INTENT_CHARS,
+                        );
+                        self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                    } else {
+                        self.handle_set_text(key, value, selected, &mut intents);
+                    }
                 }
                 UiAction::SetToggle { key, value } => {
                     if key == "inspector.material.highlight.enabled" {
@@ -591,10 +611,22 @@ impl NativeGameWorkbench {
                     }
                     match id.as_str() {
                         "agent.model.trigger" => {
-                            self.agent_panel.borrow_mut().model_menu_open = open;
+                            {
+                                let mut panel = self.agent_panel.borrow_mut();
+                                panel.model_menu_open = open;
+                                if open {
+                                    panel.mode_menu_open = false;
+                                    panel.add_model_open = false;
+                                    panel.model_query.clear();
+                                }
+                            }
                             if open {
-                                self.agent_panel.borrow_mut().mode_menu_open = false;
-                                self.agent_panel.borrow_mut().add_model_open = false;
+                                self.host
+                                    .session_mut()
+                                    .interaction
+                                    .focus
+                                    .request_focus("agent.model.query");
+                                self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                             }
                         }
                         "agent.mode.trigger" => {
@@ -668,6 +700,8 @@ impl NativeGameWorkbench {
                 }
                 UiAction::SetRange { key, value }
                     if key.starts_with("inspector.material.highlight.")
+                        || key.starts_with("inspector.material.factor.")
+                        || key.starts_with("inspector.grid.")
                         || key.starts_with("inspector.particle.color_tint.") =>
                 {
                     if let Some(target) = selected.first().copied() {
@@ -825,6 +859,23 @@ impl NativeGameWorkbench {
                     if self.handle_hierarchy_structure_command(name, scene, selected, &mut intents)
                     {
                         continue;
+                    }
+                    if name.starts_with("pilot.") {
+                        let effect = self
+                            .pilot
+                            .handle_command(name, std::time::Instant::now());
+                        if effect.consumed {
+                            if let Some(pace) = effect.pace_changed {
+                                intents.push(NativeWorkbenchIntent::PilotPaceChanged(pace));
+                            }
+                            if let Some(permission) = effect.permission_changed {
+                                intents.push(NativeWorkbenchIntent::PilotPermissionChanged(
+                                    permission,
+                                ));
+                            }
+                            self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                            continue;
+                        }
                     }
                     if self.handle_app_command(name, dispatched, &mut intents) {
                         continue;
@@ -1047,6 +1098,7 @@ pub(crate) fn parse_agent_action(name: &str, language: raf_core::Language) -> Op
         "agent.sidebar.close" => AgentAction::CloseSidebar,
         "agent.new-chat" => AgentAction::NewChat,
         "agent.model.toggle" => AgentAction::ToggleModelMenu,
+        "agent.model.custom.toggle" => AgentAction::ToggleAddModel,
         "agent.mode.toggle" => AgentAction::ToggleModeMenu,
         "agent.model.confirm" => AgentAction::AddModel,
         "agent.open-settings" => AgentAction::OpenSettings,
@@ -1119,6 +1171,8 @@ pub(crate) fn parse_agent_action(name: &str, language: raf_core::Language) -> Op
                 AgentAction::DeleteSession(raw.parse().ok()?)
             } else if let Some(raw) = name.strip_prefix("agent.model.select:") {
                 AgentAction::SelectModel(raw.to_string())
+            } else if let Some(raw) = name.strip_prefix("agent.reasoning.set:") {
+                AgentAction::SetReasoningEffort(raw.to_string())
             } else if let Some(raw) = name.strip_prefix("agent.model.pin:") {
                 AgentAction::PinModel(raw.to_string())
             } else if let Some(key) = name.strip_prefix("agent.suggestion:") {

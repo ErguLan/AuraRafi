@@ -16,8 +16,9 @@ use crate::panels::ai_chat::AgentPanel;
 use super::evidence::{plan_review_card, plan_review_from_message};
 use super::layout::{
     bounded_text, copy_message_button, message_chrome_height, short_text, spacer,
-    AgentSurfaceVariant, MessageViewport, ACTIVITY_GROUP_HEIGHT, DOCK_TOOL_ROW_GAP,
-    DOCK_TOOL_ROW_HEIGHT, HISTORY_OVERSCAN, HISTORY_VIEWPORT_ESTIMATE, MAX_VISIBLE_MESSAGE_CHARS,
+    AgentSurfaceVariant, MessageViewport, ACTIVITY_GROUP_HEIGHT, DOCK_TOOL_NOTICE_HEIGHT,
+    DOCK_TOOL_ROW_GAP, DOCK_TOOL_ROW_HEIGHT, HISTORY_OVERSCAN, HISTORY_VIEWPORT_ESTIMATE,
+    MAX_VISIBLE_MESSAGE_CHARS,
     MESSAGE_TEXT_TILE_GAP, PLAN_REVIEW_HEIGHT, SESSION_DOT_SIZE, SESSION_ROW_HEIGHT,
     SIDEBAR_CTA_HEIGHT, SIDEBAR_HEADER_HEIGHT,
 };
@@ -25,6 +26,10 @@ use super::messages::{
     display_message_content_localized, estimated_text_tile_height, message_card_with_language,
     message_text_tiles,
 };
+
+/// Right-edge gutter for scroll views so rows and their action buttons never
+/// sit underneath the shared retained scrollbar.
+const SCROLLBAR_GUTTER: f32 = 20.0;
 
 pub(super) fn build_sidebar(
     palette: StudioUiPalette,
@@ -35,6 +40,7 @@ pub(super) fn build_sidebar(
 ) -> UiNode {
     let tokens = crate::agent_workspace_surface::workspace_tokens(palette);
     let active = panel.history.active_index;
+    let session_row_width = (width - 16.0 - SCROLLBAR_GUTTER).max(1.0);
     let mut sessions = UiNode::scroll_view("agent.sessions.scroll", UiScrollAxis::Vertical)
         .with_class("agent-sessions-scroll")
         .with_layout(UiLayout {
@@ -60,6 +66,8 @@ pub(super) fn build_sidebar(
         for (index, session) in panel.history.sessions.iter().enumerate() {
             let is_active = active == Some(index);
             let running = panel.session_is_running(index);
+            let notified = panel.session_has_notification(index);
+            let flagged = running || notified;
             let mut select = UiNode::new(format!("agent.session.{index}"), UiNodeKind::Button)
                 .with_class(if is_active {
                     "agent-session-active"
@@ -74,18 +82,23 @@ pub(super) fn build_sidebar(
                     width_mode: UiSizeMode::Fill,
                     height_mode: UiSizeMode::Fixed,
                     basis: [0.0, SESSION_ROW_HEIGHT],
-                    padding: UiSpacing::xy(if running { 18.0 } else { 8.0 }, 4.0),
+                    padding: UiSpacing::xy(if flagged { 18.0 } else { 8.0 }, 4.0),
                     overflow: UiOverflow::Clip,
                     ..UiLayout::default()
                 })
                 .with_text_overflow(UiTextOverflow::Ellipsis)
-                .with_text_style(UiTextStyle::button(if is_active {
-                    tokens.text
-                } else {
-                    tokens.text_muted
-                }));
-            if !running {
-                select = select.with_text_value(short_text(&session.title, 72));
+                .with_text_style(
+                    UiTextStyle::button(if is_active {
+                        tokens.text
+                    } else {
+                        tokens.text_muted
+                    })
+                    .with_size(12.5),
+                );
+            if !flagged {
+                select = select
+                    .with_text_value(session.title.clone())
+                    .with_tooltip_value(session.title.clone());
             }
             if is_active {
                 select = select.with_child(
@@ -103,7 +116,12 @@ pub(super) fn build_sidebar(
                         }),
                 );
             }
-            if running {
+            if flagged {
+                let (dot_fill, dot_key) = if running {
+                    (tokens.positive, "agent_workspace.running")
+                } else {
+                    (tokens.info, "agent_workspace.finished_notification")
+                };
                 select = select.with_child(
                     UiNode::new(format!("agent.session.dot.{index}"), UiNodeKind::Panel)
                         .with_layout(UiLayout::absolute(UiRect::new(
@@ -113,22 +131,27 @@ pub(super) fn build_sidebar(
                             SESSION_DOT_SIZE,
                         )))
                         .with_style(UiStyle {
-                            fill: tokens.positive,
+                            fill: dot_fill,
                             radius: SESSION_DOT_SIZE * 0.5,
                             ..UiStyle::transparent()
                         })
                         .with_accessibility_role(UiAccessibilityRole::Status)
-                        .with_tooltip_key("agent_workspace.running"),
+                        .with_accessibility_label_key(dot_key)
+                        .with_tooltip_key(dot_key),
                 );
                 select = select.with_child(
                     UiNode::new(format!("agent.session.name.{index}"), UiNodeKind::Label)
-                        .with_text_value(short_text(&session.title, 72))
+                        .with_text_value(session.title.clone())
                         .with_text_overflow(UiTextOverflow::Ellipsis)
-                        .with_text_style(UiTextStyle::button(if is_active {
-                            tokens.text
-                        } else {
-                            tokens.text_muted
-                        }))
+                        .with_tooltip_value(session.title.clone())
+                        .with_text_style(
+                            UiTextStyle::button(if is_active {
+                                tokens.text
+                            } else {
+                                tokens.text_muted
+                            })
+                            .with_size(12.5),
+                        )
                         .with_layout(UiLayout {
                             grow: 1.0,
                             width_mode: UiSizeMode::Fill,
@@ -147,8 +170,7 @@ pub(super) fn build_sidebar(
             let mut row = UiNode::new(format!("agent.session.row.{index}"), UiNodeKind::Toolbar)
                 .with_class("agent-session-row")
                 .with_layout({
-                    let mut layout =
-                        UiLayout::fixed(0.0, SESSION_ROW_HEIGHT).with_width_mode(UiSizeMode::Fill);
+                    let mut layout = UiLayout::fixed(session_row_width, SESSION_ROW_HEIGHT);
                     layout.flow = UiFlow::Row;
                     layout.gap = 2.0;
                     layout.align_items = UiAlign::Center;
@@ -170,6 +192,25 @@ pub(super) fn build_sidebar(
                             UiEventKind::Click,
                             format!("agent.session.delete:{index}"),
                         )),
+                );
+            }
+            if running {
+                let bar_width = (session_row_width - if is_active { 24.0 } else { 0.0 }).max(1.0);
+                row = row.with_child(
+                    crate::agent_workspace_surface::loading_bar(
+                        format!("agent.session.loading.{index}"),
+                        &tokens,
+                        bar_width,
+                        panel.spinner_step,
+                    )
+                    .with_layout(UiLayout::absolute(UiRect::new(
+                        0.0,
+                        SESSION_ROW_HEIGHT
+                            - crate::agent_workspace_surface::LOADING_BAR_HEIGHT
+                            - 1.0,
+                        bar_width,
+                        crate::agent_workspace_surface::LOADING_BAR_HEIGHT,
+                    ))),
                 );
             }
             sessions = sessions.with_child(row);
@@ -312,31 +353,86 @@ pub(super) fn history_entries(
     entries
 }
 
+/// Worst outcome inside a contiguous activity segment. Keeps grouped tool
+/// runs honest: a failed or unverified step is never summarised as success.
+pub(super) fn activity_segment_outcome(
+    palette: StudioUiPalette,
+    messages: &[&ChatMessage],
+    first: usize,
+) -> ([u8; 4], &'static str) {
+    let tokens = crate::agent_workspace_surface::workspace_tokens(palette);
+    let mut failed = false;
+    let mut incomplete = false;
+    let mut verified = false;
+    let mut index = first;
+    while index < messages.len() {
+        let message = messages[index];
+        if message.role == MessageRole::User
+            || (message.role == MessageRole::Tool && plan_review_from_message(message).is_some())
+        {
+            break;
+        }
+        if message.role == MessageRole::Tool {
+            let (fill, key) = super::messages::tool_status(palette, message);
+            if fill == tokens.danger || key == "agent_workspace.validation_failed" {
+                failed = true;
+            } else if fill == tokens.warning || key == "agent_workspace.incomplete" {
+                incomplete = true;
+            } else if key == "agent_workspace.verified" {
+                verified = true;
+            }
+        }
+        index += 1;
+    }
+    if failed {
+        (tokens.danger, "agent.activity.status_failed")
+    } else if incomplete {
+        (tokens.warning, "agent.activity.status_partial")
+    } else if verified {
+        (tokens.positive, "agent.activity.status_verified")
+    } else {
+        (tokens.text_muted, "agent.activity.status_done")
+    }
+}
+
 pub(super) fn activity_group(
     palette: StudioUiPalette,
     panel: &AgentPanel,
-    message: &ChatMessage,
+    messages: &[&ChatMessage],
+    first: usize,
     count: usize,
     expanded: bool,
 ) -> UiNode {
     let tokens = crate::agent_workspace_surface::workspace_tokens(palette);
-    let summary = t("agent_workspace.activity_summary", panel.language)
-        .replace("{count}", &count.to_string());
+    let mut errors = 0usize;
+    for message in messages.iter().skip(first) {
+        if message.role == MessageRole::User
+            || (message.role == MessageRole::Tool && plan_review_from_message(message).is_some())
+        {
+            break;
+        }
+        if message.role == MessageRole::Tool
+            && serde_json::from_str::<raf_ai::agent_runtime::AgentToolResult>(&message.content)
+                .is_ok_and(|result| !result.ok)
+        {
+            errors += 1;
+        }
+    }
+    let summary = if errors > 0 {
+        t("agent_workspace.activity_summary_errors", panel.language)
+            .replace("{count}", &count.to_string())
+            .replace("{errors}", &errors.to_string())
+    } else {
+        t("agent_workspace.activity_summary", panel.language)
+            .replace("{count}", &count.to_string())
+    };
+    let (status_color, status_key) = activity_segment_outcome(palette, messages, first);
+    let message = messages[first];
     UiNode::new(format!("agent.activity.{}", message.id), UiNodeKind::Button)
         .with_class("agent-activity-group")
-        .with_icon(
-            UiIcon::new(if expanded {
-                UiIconId::ChevronDown
-            } else {
-                UiIconId::ChevronRight
-            })
-            .with_size(UiIconSize::Toolbar)
-            .with_tint(tokens.text_muted),
-        )
-        .with_text_value(summary)
-        .with_text_style(UiTextStyle::button(tokens.text_muted))
-        .with_text_overflow(UiTextOverflow::Ellipsis)
         .with_layout(UiLayout {
+            flow: UiFlow::Row,
+            align_items: UiAlign::Center,
             gap: 6.0,
             padding: UiSpacing::xy(8.0, 4.0),
             min_size: [0.0, ACTIVITY_GROUP_HEIGHT],
@@ -352,6 +448,46 @@ pub(super) fn activity_group(
             UiEventKind::Click,
             format!("agent.tool.toggle:group:{}", message.id),
         ))
+        .with_child(
+            UiNode::new(
+                format!("agent.activity.{}.chevron", message.id),
+                UiNodeKind::Label,
+            )
+            .with_icon(
+                UiIcon::new(if expanded {
+                    UiIconId::ChevronDown
+                } else {
+                    UiIconId::ChevronRight
+                })
+                .with_size(UiIconSize::Toolbar)
+                .with_tint(tokens.text_muted),
+            )
+            .with_text_value("")
+            .with_layout(UiLayout::fixed(16.0, 16.0)),
+        )
+        .with_child(
+            UiNode::new(
+                format!("agent.activity.{}.summary", message.id),
+                UiNodeKind::Label,
+            )
+            .with_text_value(summary)
+            .with_text_style(UiTextStyle::button(tokens.text_muted).with_size(12.5))
+            .with_text_overflow(UiTextOverflow::Ellipsis)
+            .with_layout(UiLayout {
+                grow: 1.0,
+                width_mode: UiSizeMode::Fill,
+                ..UiLayout::fit_content()
+            }),
+        )
+        .with_child(
+            UiNode::new(
+                format!("agent.activity.{}.status", message.id),
+                UiNodeKind::Label,
+            )
+            .with_text_key(status_key)
+            .with_text_style(UiTextStyle::button(status_color).with_size(11.5))
+            .with_layout(UiLayout::fit_content()),
+        )
 }
 
 pub(super) fn build_history(
@@ -490,7 +626,7 @@ pub(super) fn build_history(
                     first,
                     count,
                     expanded,
-                } => activity_group(palette, panel, messages[*first], *count, *expanded),
+                } => activity_group(palette, panel, messages, *first, *count, *expanded),
                 HistoryEntry::Plan(index) => {
                     activity_first = None;
                     if let Some(review) = plan_review_from_message(messages[*index]) {
@@ -738,15 +874,23 @@ pub(super) fn tool_needs_attention(message: &ChatMessage) -> bool {
     if !message.image_delivery.is_empty() {
         return true;
     }
+    use crate::agent_workspace_surface::{verification_state, VerificationState};
     serde_json::from_str::<AgentToolResult>(&message.content)
         .map(|result| {
             !result.ok
+                || result.partial
                 || result
                     .verification
                     .as_ref()
                     .and_then(|v| v.get("status"))
                     .and_then(serde_json::Value::as_str)
-                    == Some("failed")
+                    .map(verification_state)
+                    .is_some_and(|state| {
+                        matches!(
+                            state,
+                            VerificationState::Failed | VerificationState::Incomplete
+                        )
+                    })
         })
         // Legacy unstructured errors must remain visible too.
         .unwrap_or_else(|_| message.content.trim_start().starts_with("Error:"))
@@ -801,8 +945,13 @@ pub(super) fn estimated_message_height_with_language(
     });
     if message.role == MessageRole::Tool {
         let summary = DOCK_TOOL_ROW_HEIGHT + DOCK_TOOL_ROW_GAP;
-        if !tool_expanded && !tool_needs_attention(message) {
-            return DOCK_TOOL_ROW_HEIGHT;
+        if !tool_expanded {
+            return DOCK_TOOL_ROW_HEIGHT
+                + if tool_needs_attention(message) {
+                    DOCK_TOOL_NOTICE_HEIGHT
+                } else {
+                    0.0
+                };
         }
         return summary + chrome + body_height + super::messages::media_height(message);
     }

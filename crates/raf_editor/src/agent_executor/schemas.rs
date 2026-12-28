@@ -66,8 +66,7 @@ pub(super) fn command_to_openai_tool(
                 serde_json::json!({
                     "type": "array",
                     "description": description,
-                    "items": {"type": "string"},
-                    "maxItems": 128
+                    "items": {"type": "string"}
                 })
             }
             "array" if parameter.name == "color_rgba" => {
@@ -331,11 +330,19 @@ pub(super) fn paginated_schema(extra: &[(&str, Value)]) -> Value {
     let mut properties = Map::from_iter([
         (
             "cursor".to_string(),
-            integer_schema("Zero-based result cursor.", 0, 100000),
+            integer_schema(
+                "Optional zero-based result cursor. Omit to start at the first item.",
+                0,
+                i32::MAX as i64,
+            ),
         ),
         (
             "limit".to_string(),
-            integer_schema("Maximum rows to return.", 1, 128),
+            integer_schema(
+                "Optional maximum rows. Omit (or pass 0) to return every matching item.",
+                0,
+                i32::MAX as i64,
+            ),
         ),
     ]);
     for (name, schema) in extra {

@@ -8,7 +8,44 @@ pub(super) fn order_contextual_tools(tools: &mut Vec<OpenAiTool>) {
     const PRIORITY: &[&str] = &[
         "ask_user",
         "project_rename",
-        "terrain_configure",
+        "world_streaming_configure",
+        "terrain_summary",
+        "terrain_info",
+        "terrain_recipe",
+        "terrain_world_create",
+        "terrain_root_create",
+        "terrain_world_resize",
+        "terrain_apply_plan",
+        "terrain_region_grid",
+        "terrain_region_generate",
+        "terrain_root_update",
+        "terrain_root_remove",
+        "terrain_root_migrate",
+        "terrain_region_create",
+        "terrain_region_update",
+        "terrain_region_split",
+        "terrain_region_merge",
+        "terrain_region_resize",
+        "terrain_region_move",
+        "terrain_region_duplicate",
+        "terrain_region_remove",
+        "terrain_region_select",
+        "terrain_road",
+        "terrain_map",
+        "terrain_stats",
+        "terrain_cross_section",
+        "terrain_sites",
+        "terrain_sculpt",
+        "terrain_paint",
+        "terrain_bake",
+        "terrain_deform",
+        "terrain_sample",
+        "terrain_raycast",
+        "terrain_brush_preview",
+        "terrain_debug",
+        "terrain_pages_clear",
+        "terrain_undo",
+        "terrain_redo",
         "billboard_add",
         "billboard_create",
         "billboard_update",
@@ -27,6 +64,7 @@ pub(super) fn order_contextual_tools(tools: &mut Vec<OpenAiTool>) {
         "session_manage",
         "assets_manage",
         "capabilities_search",
+        "capabilities_describe",
         "capabilities_call",
         "project_summary",
         "scene_digest",
@@ -440,21 +478,29 @@ pub(super) fn classify_prompt(prompt: &str) -> PromptIntent {
 }
 
 pub(super) fn catalog_tool_kind(command: &CommandDefinition) -> AgentToolKind {
+    // Use the shared catalog risk classification so observation commands
+    // (`viewport.capture`, `assets.catalog`, `scene.outline`, ...) are never
+    // treated as mutations by capability search or capabilities_call, while
+    // keeping the editor-specific read suffixes (`validate`, `netlist`, `bom`,
+    // `ui.document.read`).
     let name = command.name.as_str();
     if matches!(
         name,
-        "game.animation.sample"
-            | "game.animation.bake"
-            | "game.animation.retarget"
-            | "runtime.capture"
-            | "runtime.state"
-            | "assets.refresh"
-    ) || name.ends_with(".describe")
+        "terrain.info"
+            | "terrain.debug"
+            | "terrain.brush_preview"
+            | "terrain.sample"
+            | "terrain.raycast"
+            | "terrain.region.select"
+            | "terrain.stats"
+            | "terrain.cross_section"
+            | "terrain.sites"
+            | "terrain.map"
+    ) || command.is_read_only()
         || name == "ui.document.read"
         || name.ends_with(".netlist")
         || name.ends_with(".bom")
         || name.ends_with(".validate")
-        || name.ends_with(".list")
     {
         AgentToolKind::Read
     } else {

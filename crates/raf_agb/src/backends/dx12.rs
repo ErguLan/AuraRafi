@@ -127,7 +127,6 @@ struct BakedPageSlot {
 /// a new bake rewrites descriptors and page images only.
 struct BakedState {
     heap: ID3D12DescriptorHeap,
-    gpu_handle: u64,
     cpu_handle: usize,
     dummy: ID3D12Resource,
     radiance: Vec<Option<BakedPageSlot>>,
@@ -163,7 +162,7 @@ impl BakedState {
             D3D12_RESOURCE_FLAG_NONE,
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
         )?;
-        let mut slots = buffer(
+        let slots = buffer(
             device,
             BAKED_SLOT_TABLE_BYTES,
             D3D12_HEAP_TYPE_UPLOAD,
@@ -174,7 +173,7 @@ impl BakedState {
             |mapped| mapped.fill(0),
             BAKED_SLOT_TABLE_BYTES as usize,
         )?;
-        let mut probes = buffer(
+        let probes = buffer(
             device,
             BAKED_PROBE_BYTES.max(16),
             D3D12_HEAP_TYPE_UPLOAD,
@@ -191,11 +190,9 @@ impl BakedState {
             BAKED_DESCRIPTORS,
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
         )?;
-        let gpu_handle = unsafe { heap.GetGPUDescriptorHandleForHeapStart() }.ptr;
         let cpu_handle = unsafe { heap.GetCPUDescriptorHandleForHeapStart() }.ptr;
         let state = Self {
             heap,
-            gpu_handle,
             cpu_handle,
             dummy,
             radiance: (0..MAX_BAKED_PAGES).map(|_| None).collect(),

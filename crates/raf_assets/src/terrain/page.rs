@@ -783,8 +783,7 @@ impl TerrainPageBuilder {
     }
 
     pub fn contains_chunk(&self, chunk: ChunkCoord) -> bool {
-        let side = self.manifest.chunks_per_side() as i32;
-        chunk.x >= 0 && chunk.z >= 0 && chunk.x < side && chunk.z < side
+        self.manifest.contains_chunk(chunk)
     }
 
     /// Builds a flat page at the manifest base height.
@@ -897,7 +896,7 @@ impl TerrainPageBuilder {
         }
         let generator = TerrainGenerator::new(
             region.effective_seed(self.manifest.seed),
-            self.manifest.generator,
+            region.generator_for(&self.manifest.generator),
             self.manifest.base_height_m,
             self.manifest.height_scale_m,
         )

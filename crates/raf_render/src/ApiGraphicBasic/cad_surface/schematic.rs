@@ -59,10 +59,14 @@ pub(super) fn record_grid(
         // visual_grid_step enforces >=12px spacing: a 4K canvas stays bounded.
         for ix in start_x..=end_x {
             for iy in start_y..=end_y {
-                let point=Vec2::new(ix as f32*step,iy as f32*step);
-                let major=ix.rem_euclid(5)==0 && iy.rem_euclid(5)==0;
-                let color=if major {options.major_grid_color}else{options.grid_color};
-                record_line(commands,point,point+Vec2::new(0.75*density.world_per_pixel,0.0),0.95,if major {1.7}else{1.0},color,density);
+                let point = Vec2::new(ix as f32 * step, iy as f32 * step);
+                let major = ix.rem_euclid(5) == 0 && iy.rem_euclid(5) == 0;
+                let color = if major { options.major_grid_color } else { options.grid_color };
+                // A subpixel segment can miss every pixel center on the native
+                // rasterizer. Center a square mark on the actual snap point.
+                let width = if major { 1.8 } else { 1.1 };
+                let half = Vec2::X * density.world(density.pixels(width) * 0.5);
+                record_line(commands, point - half, point + half, 0.95, width, color, density);
             }
         }
         return;

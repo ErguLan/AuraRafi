@@ -8,10 +8,8 @@ use crate::agent_context::resolve_target;
 use crate::agent_scene_capture::{capture_scene_angle, SceneCaptureRequest};
 
 use super::AgentToolExecutor;
-/// Keep the most useful perception and semantic authoring tools inside the
-/// provider budget. Low-level convenience commands remain reachable through
-/// `scene_batch`, but must not displace the tools that let the model see scale,
-/// bounds and structure before it acts.
+/// Read every explicit capture target in the order the caller supplied it.
+/// There is no local target-count ceiling.
 pub(crate) fn capture_target_values(arguments: &Value) -> Vec<String> {
     if let Some(targets) = arguments.get("targets").and_then(Value::as_array) {
         return targets
@@ -19,7 +17,6 @@ pub(crate) fn capture_target_values(arguments: &Value) -> Vec<String> {
             .filter_map(Value::as_str)
             .map(str::trim)
             .filter(|target| !target.is_empty())
-            .take(64)
             .map(str::to_string)
             .collect();
     }

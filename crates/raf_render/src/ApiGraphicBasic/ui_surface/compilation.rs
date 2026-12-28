@@ -147,6 +147,7 @@ struct CachedPaint {
 pub(super) struct UiSurfaceCompiledFrame {
     pub frame: Arc<UiSurfaceFrame>,
     pub draw_list: Arc<UiSurfaceDrawList>,
+    #[allow(dead_code)]
     pub draw_list_revision: u64,
 }
 
@@ -294,6 +295,7 @@ impl UiSurfaceCompilationCache {
         self.paint_snapshot_invalidated = true;
     }
 
+    #[allow(dead_code)]
     pub fn compile<F>(
         &mut self,
         surface: &UiSurface,

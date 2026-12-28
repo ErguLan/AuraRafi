@@ -14,14 +14,14 @@ use raf_ai::agent_runtime::{
     AgentRuntime, AgentStatus, AgentToolResult, ToolExecutionMode, ToolExecutor,
 };
 use raf_ai::chat::ChatMessage;
-use raf_ai::openai_client::{OpenAiConfig, OpenAiTool};
+use raf_ai::openai_client::{OpenAiClient, OpenAiConfig, OpenAiTool};
 use raf_ai::provider::{AgentMode, AiProvider, AiProviderConfig};
 use raf_core::config::EngineSettings;
 use raf_core::i18n::t;
 use raf_core::project::{Project, ProjectType};
 use raf_core::Language;
 
-use crate::agent_context::{build_agent_contract, build_agent_system_prompt, AgentProjectSnapshot};
+use crate::agent_context::{build_agent_contract_with_limit, build_agent_system_prompt, AgentProjectSnapshot};
 use crate::agent_executor::{AgentRuntimeCaptures, AgentToolExecutor, AgentToolRoute};
 use crate::commands::catalog::CommandCatalog;
 
@@ -87,8 +87,37 @@ struct RuntimeKey {
     reasoning_effort: String,
     chatgpt_plan: bool,
     chatgpt_registration: Option<String>,
-    tool_call_limit_enabled: bool,
-    max_tool_calls: u32,
+    harness: raf_ai::agent_runtime::HarnessOptions,
+}
+
+fn harness_options(settings: &EngineSettings) -> raf_ai::agent_runtime::HarnessOptions {
+    raf_ai::agent_runtime::HarnessOptions {
+        max_turns: settings
+            .agent_turn_limit_enabled
+            .then_some(settings.agent_max_turns as usize),
+        max_tool_calls: settings
+            .agent_tool_call_limit_enabled
+            .then_some(settings.agent_max_tool_calls as usize),
+        max_result_chars: settings
+            .agent_result_budget_enabled
+            .then_some(settings.agent_max_result_chars as usize),
+        history_compaction: settings.agent_history_compaction_enabled.then_some(
+            raf_ai::agent_runtime::HistoryCompaction {
+                max_bytes: settings.agent_history_compaction_max_bytes as usize,
+                max_messages: settings.agent_history_compaction_max_messages as usize,
+            },
+        ),
+        max_contract_chars: settings
+            .agent_contract_char_limit_enabled
+            .then_some(settings.agent_max_contract_chars as usize),
+        strict_evidence_gate: settings.agent_strict_evidence_gate,
+        strict_visual_gate: settings.agent_strict_visual_gate,
+        strict_build_contract: settings.agent_strict_build_contract,
+        repeated_call_guard: settings.agent_repeated_call_guard,
+        provider_retry_limit: settings.agent_provider_retry_limit as usize,
+        text_tool_call_retry_limit: settings.agent_provider_retry_limit as usize,
+        request_timeout_seconds: settings.agent_request_timeout_seconds as u64,
+    }
 }
 
 /// The editor-facing Agent state.
@@ -114,6 +143,8 @@ pub struct AgentPanel {
     pub(crate) draft_selection: bool,
     pub new_model_id: String,
     pub new_model_error: Option<String>,
+    pub(crate) model_query: String,
+    pub(crate) recent_models: Vec<String>,
     pub open_settings_requested: bool,
     pub settings_changed: bool,
     pub(crate) attach_restart_requested: bool,
@@ -158,6 +189,8 @@ pub struct AgentPanel {
     pub(crate) evidence_compare: bool,
     pub(crate) evidence_pinned: Option<String>,
     pub(crate) spinner_step: u8,
+    /// Session ids whose latest run finished and have not been opened since.
+    session_notifications: HashSet<String>,
     context_requested: bool,
 }
 
@@ -185,6 +218,8 @@ impl Default for AgentPanel {
             runtime_captures: AgentRuntimeCaptures::default(),
             new_model_id: String::new(),
             new_model_error: None,
+            model_query: String::new(),
+            recent_models: Vec::new(),
             open_settings_requested: false,
             settings_changed: false,
             attach_restart_requested: false,
@@ -229,6 +264,7 @@ impl Default for AgentPanel {
             evidence_compare: true,
             evidence_pinned: None,
             spinner_step: 0,
+            session_notifications: HashSet::new(),
             context_requested: false,
         }
     }
@@ -385,6 +421,7 @@ impl AgentPanel {
         let previous_message_count = self.runtime.messages.len();
         let previous_task = self.runtime.task_snapshot();
         let status = self.runtime.poll(Some(executor));
+        self.note_run_completion(&previous_status);
         let message_revision = self.runtime.message_revision();
         let elapsed_second = self
             .runtime
@@ -415,6 +452,65 @@ impl AgentPanel {
 
     pub(crate) fn visual_revision(&self) -> u64 {
         self.visual_revision
+    }
+
+    /// True while any conversation of this project is running or awaiting
+    /// the user's input.
+    pub(crate) fn any_session_running(&self) -> bool {
+        self.runtime.status.blocks_input()
+            || self
+                .parked_runs
+                .values()
+                .any(|run| run.runtime.status.blocks_input())
+    }
+
+    /// True when this chat finished since the user last opened it.
+    pub(crate) fn session_has_notification(&self, index: usize) -> bool {
+        self.history
+            .sessions
+            .get(index)
+            .is_some_and(|session| self.session_notifications.contains(&session.id))
+    }
+
+    pub(crate) fn has_session_notifications(&self) -> bool {
+        !self.session_notifications.is_empty()
+    }
+
+    /// Dismiss the active chat's completion notification once the chat is on
+    /// screen; background chats keep theirs until selected.
+    pub(crate) fn mark_active_session_viewed(&mut self) {
+        let Some(id) = self
+            .history
+            .active_session()
+            .map(|session| session.id.clone())
+        else {
+            return;
+        };
+        self.clear_session_notification(&id);
+    }
+
+    fn clear_session_notification(&mut self, session_id: &str) {
+        if self.session_notifications.remove(session_id) {
+            self.visual_revision = self.visual_revision.wrapping_add(1);
+        }
+    }
+
+    /// Record a run that just stopped for the polled session so its row keeps
+    /// a completion notification until the user opens it.
+    pub(crate) fn note_run_completion(&mut self, previous: &AgentStatus) {
+        if !previous.blocks_input() || self.runtime.status.blocks_input() {
+            return;
+        }
+        let Some(session_id) = self
+            .history
+            .active_session()
+            .map(|session| session.id.clone())
+        else {
+            return;
+        };
+        if self.session_notifications.insert(session_id) {
+            self.visual_revision = self.visual_revision.wrapping_add(1);
+        }
     }
 
     pub(crate) fn has_live_output(&self) -> bool {
@@ -658,6 +754,28 @@ impl AgentPanel {
                 self.visual_revision = self.visual_revision.wrapping_add(1);
             }
             AgentAction::SetInput(value) => self.input_text = value,
+            AgentAction::SetModelQuery(value) => {
+                self.model_query = value;
+                self.visual_revision = self.visual_revision.wrapping_add(1);
+            }
+            AgentAction::ToggleAddModel => {
+                self.add_model_open = !self.add_model_open;
+                self.new_model_error = None;
+                self.visual_revision = self.visual_revision.wrapping_add(1);
+            }
+            AgentAction::SetReasoningEffort(level) => {
+                if !self.runtime.status.blocks_input() {
+                    let effort = match level.as_str() {
+                        "low" | "medium" | "high" | "max" => level,
+                        _ => String::new(),
+                    };
+                    if settings.agent_reasoning_effort != effort {
+                        settings.agent_reasoning_effort = effort;
+                        self.settings_changed = true;
+                        self.visual_revision = self.visual_revision.wrapping_add(1);
+                    }
+                }
+            }
             AgentAction::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
             AgentAction::ToggleDockView => {
                 self.dock_classic = !self.dock_classic;
@@ -739,8 +857,11 @@ impl AgentPanel {
                     self.selected_model = MODEL_SENTINEL.to_string();
                     self.settings_changed = true;
                     self.visual_revision = self.visual_revision.wrapping_add(1);
+                    self.remember_recent_model(target_provider, &model_id);
                 }
                 self.model_menu_open = false;
+                self.model_query.clear();
+                self.add_model_open = false;
             }
             AgentAction::PinModel(value) => {
                 let model_id = value
@@ -780,16 +901,19 @@ impl AgentPanel {
                 self.model_menu_open = !self.model_menu_open;
                 self.mode_menu_open = false;
                 self.add_model_open = false;
+                self.model_query.clear();
             }
             AgentAction::ToggleModeMenu => {
                 self.mode_menu_open = !self.mode_menu_open;
                 self.model_menu_open = false;
                 self.add_model_open = false;
+                self.model_query.clear();
             }
             AgentAction::CloseMenus => {
                 self.model_menu_open = false;
                 self.mode_menu_open = false;
                 self.add_model_open = false;
+                self.model_query.clear();
             }
             AgentAction::SetMode(mode) => {
                 if let Some(session) = self.history.active_session_mut() {
@@ -844,6 +968,9 @@ impl AgentPanel {
                 self.new_model_id.clear();
                 self.new_model_error = None;
                 self.model_menu_open = false;
+                self.model_query.clear();
+                self.add_model_open = false;
+                self.remember_recent_model(settings.default_ai_provider, &model_id);
                 self.visual_revision = self.visual_revision.wrapping_add(1);
             }
             AgentAction::OpenSettings | AgentAction::ConfigureProvider => {
@@ -1012,6 +1139,21 @@ impl AgentPanel {
         self.add_model_open = false;
         self.attachment_menu = false;
         self.new_model_error = None;
+        self.model_query.clear();
+    }
+
+    /// Records one model selection for the picker's Recent section. Keys use
+    /// the same provider id + ordered value contract as selection commands.
+    pub(crate) fn remember_recent_model(&mut self, provider: AiProvider, value: &str) {
+        let value = value.trim();
+        if value.is_empty() {
+            return;
+        }
+        let key = format!("{}:{value}", crate::settings_surface::provider_id(provider));
+        self.recent_models.retain(|entry| entry != &key);
+        self.recent_models.insert(0, key);
+        self.recent_models.truncate(8);
+        self.visual_revision = self.visual_revision.wrapping_add(1);
     }
 
     pub(crate) fn has_open_menu(&self) -> bool {
@@ -1146,6 +1288,7 @@ impl AgentPanel {
             return None;
         }
         let session = self.history.active_session_mut()?;
+        let session_id = session.id.clone();
         let text = self.input_text.trim().to_string();
         if text.is_empty() && session.draft_images.is_empty() {
             return None;
@@ -1164,7 +1307,7 @@ impl AgentPanel {
             }
         }
         let restored_mode = session.draft_mode.take();
-        Some(AgentPrompt {
+        let prompt = AgentPrompt {
             text,
             images,
             selection: self.dock_context.take().or(session.draft_selection.take()),
@@ -1174,7 +1317,9 @@ impl AgentPanel {
                 restored_mode.unwrap_or(settings.agent_mode)
             },
             steer,
-        })
+        };
+        self.clear_session_notification(&session_id);
+        Some(prompt)
     }
 
     fn queue_prompt(&mut self, settings: &EngineSettings, steer: bool) {
@@ -1288,6 +1433,8 @@ impl AgentPanel {
         project_type: Option<ProjectType>,
         mode: AgentMode,
         _viewport_available: bool,
+        reduced_tool_pack: bool,
+        contract_char_limit: Option<usize>,
     ) {
         let Some(AgentPrompt { text: content, images, selection, mode: submitted_mode, .. }) = self.pending_submission.take() else {
             return;
@@ -1310,12 +1457,13 @@ impl AgentPanel {
         } else {
             content.clone()
         };
-        let mut pack = AgentToolExecutor::build_tool_pack(
+        let mut pack = AgentToolExecutor::build_tool_pack_with_options(
             catalog,
             self.language,
             project_type,
             mode,
             &tool_prompt,
+            reduced_tool_pack,
         );
         if !self.external_studio_enabled {
             pack.tools
@@ -1332,8 +1480,12 @@ impl AgentPanel {
                 "\nViewport selection at composer open: {context}. Resolve these UUIDs in the active document before using them. If a target disappeared, report it explicitly."
             ));
         }
-        let contract =
-            build_agent_contract(self.loaded_project_path.as_deref(), project_type, &content);
+        let contract = build_agent_contract_with_limit(
+            self.loaded_project_path.as_deref(),
+            project_type,
+            &content,
+            contract_char_limit,
+        );
         if !contract.is_empty() {
             self.system_prompt.push_str("\n\n");
             self.system_prompt.push_str(&contract);
@@ -1450,8 +1602,7 @@ impl AgentPanel {
             } else {
                 None
             },
-            tool_call_limit_enabled: settings.agent_tool_call_limit_enabled,
-            max_tool_calls: settings.agent_max_tool_calls,
+            harness: harness_options(settings),
         };
         if self.runtime_key.as_ref() == Some(&key) {
             return;
@@ -1481,12 +1632,7 @@ impl AgentPanel {
         self.runtime.messages = messages;
         self.runtime.build_contract = build_contract;
         self.runtime_captures = AgentRuntimeCaptures::default();
-        self.runtime.set_run_limits(
-            128,
-            key.tool_call_limit_enabled
-                .then_some(key.max_tool_calls as usize),
-            16 * 1024,
-        );
+        self.runtime.configure_harness(&key.harness);
         self.runtime.set_system_prompt(self.system_prompt.clone());
         self.bind_conversation_session();
         self.runtime_key = Some(key);
@@ -1523,6 +1669,7 @@ impl AgentPanel {
         self.park_current_run();
         self.history.active_index = Some(index);
         self.load_session_into_runtime(index);
+        self.clear_active_session_notification();
         self.enqueue_history_snapshot();
     }
 
@@ -1535,8 +1682,21 @@ impl AgentPanel {
         {
             if self.history.active_index != Some(index) {
                 self.select_session(index);
+            } else {
+                self.clear_active_session_notification();
             }
         }
+    }
+
+    fn clear_active_session_notification(&mut self) {
+        let Some(id) = self
+            .history
+            .active_session()
+            .map(|session| session.id.clone())
+        else {
+            return;
+        };
+        self.clear_session_notification(&id);
     }
 
     fn load_session_into_runtime(&mut self, index: usize) {
@@ -1620,7 +1780,9 @@ impl AgentPanel {
             return;
         }
         self.park_current_run();
-        self.parked_runs.remove(&self.history.sessions[index].id);
+        let removed_id = self.history.sessions[index].id.clone();
+        self.parked_runs.remove(&removed_id);
+        self.session_notifications.remove(&removed_id);
         self.history.sessions.remove(index);
         self.history.active_index = self.history.active_index.and_then(|active| {
             if active == index {
@@ -1981,6 +2143,9 @@ pub(crate) enum AgentAction {
     DeleteSession(usize),
     SelectModel(String),
     PinModel(String),
+    SetModelQuery(String),
+    ToggleAddModel,
+    SetReasoningEffort(String),
     ToggleModelMenu,
     ToggleModeMenu,
     CloseMenus,
@@ -2406,5 +2571,102 @@ mod tests {
         panel.prepare(&settings, None, &CommandCatalog::builtin());
 
         assert_eq!(panel.runtime.client.config.max_tokens, 8_192);
+    }
+
+    #[test]
+    fn finished_chat_keeps_a_notification_until_the_user_opens_it() {
+        let mut panel = AgentPanel::default();
+        let first = panel.history.start_session("First");
+        panel.load_session_into_runtime(first);
+        panel.runtime.status = AgentStatus::Thinking;
+        panel.start_new_chat();
+        let second = panel.history.active_index.expect("second chat");
+        assert!(panel.session_is_running(first));
+        assert!(panel.any_session_running());
+        assert!(!panel.session_has_notification(first));
+        assert!(!panel.has_session_notifications());
+
+        // The parked run finishes while the user looks at another chat.
+        panel.visit_runs(|run| {
+            if run.history.active_index == Some(first) {
+                let previous = run.runtime.status.clone();
+                run.runtime.status = AgentStatus::Done;
+                run.note_run_completion(&previous);
+            }
+        });
+        assert!(panel.session_has_notification(first));
+        assert!(panel.has_session_notifications());
+        assert!(!panel.session_is_running(first));
+        assert!(!panel.any_session_running());
+        assert!(!panel.session_has_notification(second));
+
+        // Opening the chat clears its notification.
+        panel.select_session(first);
+        assert!(!panel.session_has_notification(first));
+        assert!(!panel.has_session_notifications());
+
+        // Finishing on screen notifies until the user actually sees it.
+        panel.runtime.status = AgentStatus::Thinking;
+        let previous = AgentStatus::Thinking;
+        panel.runtime.status = AgentStatus::Done;
+        panel.note_run_completion(&previous);
+        assert!(panel.session_has_notification(first));
+        panel.mark_active_session_viewed();
+        assert!(!panel.session_has_notification(first));
+
+        // Deleting a notified chat drops its notification with it.
+        panel.select_session(second);
+        panel.runtime.status = AgentStatus::Thinking;
+        let previous = AgentStatus::Thinking;
+        panel.runtime.status = AgentStatus::Done;
+        panel.note_run_completion(&previous);
+        assert!(panel.session_has_notification(second));
+        panel.delete_session(second);
+        assert!(!panel.has_session_notifications());
+    }
+}
+
+impl AgentPanel {
+    /// Builds a dedicated provider client for the Pilot harness from the same
+    /// selected provider, model and credentials as the native Agent. Returns
+    /// None when the provider is not ready instead of issuing a failing call.
+    pub(crate) fn pilot_client(
+        &self,
+        settings: &EngineSettings,
+    ) -> Option<(OpenAiClient, OpenAiConfig)> {
+        if self.readiness(settings) != AgentReadiness::Ready {
+            return None;
+        }
+        let provider = self.effective_provider(settings)?.clone();
+        let chatgpt_plan = provider.provider == AiProvider::OpenAI
+            && settings.agent_openai_use_plan;
+        let config = OpenAiConfig {
+            base_url: if chatgpt_plan {
+                "https://api.openai.com/v1".into()
+            } else {
+                provider.base_url.clone()
+            },
+            model: self.effective_model(&provider),
+            api_key: if chatgpt_plan {
+                String::new()
+            } else {
+                provider.api_key.clone()
+            },
+            max_tokens: if settings.agent_response_limit_enabled {
+                settings.agent_max_response_tokens
+            } else {
+                0
+            },
+            reasoning_effort: settings.agent_reasoning_effort.clone(),
+            chatgpt_plan,
+            chatgpt_registration: if chatgpt_plan {
+                raf_ai::chatgpt_auth::active_registration()
+            } else {
+                None
+            },
+            temperature: None,
+            streaming: settings.agent_streaming_enabled,
+        };
+        Some((OpenAiClient::new(config.clone()), config))
     }
 }

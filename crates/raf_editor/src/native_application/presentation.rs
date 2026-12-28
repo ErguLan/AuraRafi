@@ -119,7 +119,7 @@ impl NativeEditorApplication {
                     surface.suspend_preview_input(runtime.input_router_mut());
                 }
                 runtime.set_continuous_ui_motion(
-                    self.agents.loading()
+                    self.agents.has_working_indicator()
                         || surface.preview.moving
                         || surface.has_entrance_motion(),
                 );
@@ -526,6 +526,18 @@ impl NativeEditorApplication {
                                 self.settings_state = settings;
                                 persist_agent_settings = true;
                             }
+                            crate::native_workbench::NativeWorkbenchIntent::PilotPaceChanged(
+                                pace,
+                            ) => {
+                                self.settings_state.pilot_pace = pace;
+                                persist_agent_settings = true;
+                            }
+                            crate::native_workbench::NativeWorkbenchIntent::PilotPermissionChanged(
+                                permission,
+                            ) => {
+                                self.settings_state.pilot_permission = permission;
+                                persist_agent_settings = true;
+                            }
                             crate::native_workbench::NativeWorkbenchIntent::RestartAttachHost => {
                                 if let Err(error) = self.attached_host.restart() {
                                     tracing::warn!(
@@ -557,7 +569,9 @@ impl NativeEditorApplication {
                                 }
                             }
                             crate::native_workbench::NativeWorkbenchIntent::Command(command) => {
-                                if command == "agent.workspace" {
+                                if command == "studio.commit" {
+                                    workbench.commit_studio(runtime,&mut self.scene);
+                                } else if command == "agent.workspace" {
                                     self.pending_agents_open = true;
                                 } else if command == "agent.lab.open.simulation" || command == "agent.lab.open.device" {
                                     self.pending_lab_open = Some(if command.ends_with(".device") { "device" } else { "simulation" });
@@ -731,6 +745,24 @@ impl NativeEditorApplication {
                                         );
                                         continue;
                                     }
+                                    if let Some(raw_resize) = command.strip_prefix("layout.resize.")
+                                    {
+                                        if let Some((side, raw_value)) = raw_resize.split_once(':')
+                                        {
+                                            if let Ok(value) = raw_value.parse::<f32>() {
+                                                match side {
+                                                    "left" => runtime.resize_left_panel(value),
+                                                    "right" => runtime.resize_right_panel(value),
+                                                    "bottom" => {
+                                                        workbench.set_bottom_dock_height(value);
+                                                        runtime.resize_bottom_dock(value);
+                                                    }
+                                                    _ => {}
+                                                }
+                                            }
+                                        }
+                                        continue;
+                                    }
                                     if command != "sessions.reload"
                                         // `project.save` belongs to the application
                                         // boundary: the controller does not own the
@@ -878,8 +910,7 @@ impl NativeEditorApplication {
                         for output in console_outputs {
                             workbench.log_console_output(output);
                         }
-                    }
-                    if runtime.project_type() == ProjectType::Electronics {
+                    } else if runtime.project_type() == ProjectType::Electronics {
                         let electronics_canvas_rect = runtime.layout().electronics_canvas_for_pcb(
                             self.electronics_editor.as_ref().is_some_and(|e| {
                                 e.active_surface() == raf_electronics::CadSurfaceKind::Pcb
@@ -905,11 +936,68 @@ impl NativeEditorApplication {
                                 .electronics_editor
                                 .as_ref()
                                 .is_some_and(NativeElectronicsEditor::has_pending_gesture);
-                        if (cancel_canvas_gesture
+                        let ui_consumed_pointer = domain_intents.iter().any(|intent| {
+                            matches!(
+                                intent,
+                                crate::native_workbench::NativeWorkbenchIntent::Command(_)
+                            )
+                        }) && self
+                            .input
+                            .snapshot()
+                            .button_pressed(raf_core::PointerButton::Primary);
+                        if cancel_canvas_gesture
                             || ((!workbench.has_interactive_hover() || canvas_owns_pointer)
-                                && (!workbench.captures_keyboard_input() || canvas_owns_pointer)))
+                                && (!workbench.captures_keyboard_input() || canvas_owns_pointer)
+                                && !ui_consumed_pointer)
                         {
-                            if let Some(editor) = self.electronics_editor.as_mut() {
+                            if self
+                                .electronics_editor
+                                .as_ref()
+                                .is_some_and(NativeElectronicsEditor::pcb_view_3d)
+                            {
+                                runtime
+                                    .game_viewport_mut()
+                                    .apply_engine_settings(&self.settings_state);
+                                if let Some(editor) = self.electronics_editor.as_mut() {
+                                    if editor.ensure_pcb_projection() {
+                                        runtime.request_document_frame();
+                                    }
+                                    if let Some((center, extent)) =
+                                        editor.take_pcb_3d_frame_request()
+                                    {
+                                        runtime
+                                            .game_viewport_mut()
+                                            .focus_pcb_board(center, extent);
+                                    }
+                                }
+                                let update = if let Some(scene) = self
+                                    .electronics_editor
+                                    .as_mut()
+                                    .and_then(NativeElectronicsEditor::pcb_scene_mut)
+                                {
+                                    runtime.update_scene_input_in(
+                                        self.input.snapshot(),
+                                        scene,
+                                        electronics_canvas_rect,
+                                        false,
+                                    )
+                                } else {
+                                    Default::default()
+                                };
+                                if let Some(editor) = self.electronics_editor.as_mut() {
+                                    editor.sync_pcb_3d_selection(
+                                        runtime.game_viewport().selected.as_slice(),
+                                    );
+                                    if (update.scene_changed || update.gesture_finished)
+                                        && !runtime.game_viewport().transform_drag_active()
+                                    {
+                                        editor.commit_pcb_scene_edits();
+                                    }
+                                }
+                                if update.needs_redraw || update.scene_changed {
+                                    runtime.request_animation_frame();
+                                }
+                            } else if let Some(editor) = self.electronics_editor.as_mut() {
                                 let result = editor.process_input(
                                     self.input.snapshot(),
                                     runtime.input_router_mut(),
@@ -1193,6 +1281,7 @@ impl NativeEditorApplication {
         let Some(runtime) = self.runtime.as_mut() else {
             return;
         };
+        runtime.preview_graphics(self.workbench.as_ref().and_then(|w|w.studio_environment()));
         runtime.set_continuous_text_input(has_active_text_repeat);
         runtime.finish_input_frame(self.input.snapshot());
 
@@ -1311,39 +1400,68 @@ impl NativeEditorApplication {
         let canvas_layer = if loading_active {
             None
         } else if project_open && runtime.project_type() == ProjectType::Game {
-            if let Some(workbench) = self.workbench.as_ref() {
-                runtime.set_particle_preview_override(workbench.particle_preview_snapshot());
-            }
-            let preview = self.workbench.as_ref().and_then(|workbench| {
-                workbench.animation_preview_scene(&self.scene, &runtime.game_viewport().selected)
+            let scale_factor = self.input.scale_factor() as f32;
+            let canvas_rect = runtime.layout().canvas;
+            let pilot_stage = self.workbench.as_mut().and_then(|workbench| {
+                workbench.pilot_stage_layer(canvas_rect, scale_factor, target_size)
             });
-            let Some(canvas_layer) = runtime.render_game_canvas(&self.scene, preview) else {
-                runtime.cancel_frame();
-                self.input.begin_frame();
-                return;
-            };
-            Some(canvas_layer)
+            if let Some(stage_layer) = pilot_stage {
+                // Pilot Play Stage: the streamed runtime frame replaces the
+                // authoring canvas without resubmitting the scene packet.
+                Some(stage_layer)
+            } else {
+                if let Some(workbench) = self.workbench.as_ref() {
+                    runtime.set_particle_preview_override(workbench.particle_preview_snapshot());
+                }
+                let preview = self.workbench.as_ref().and_then(|workbench| {
+                    workbench.studio_scene(&self.scene).or_else(||workbench.animation_preview_scene(&self.scene, &runtime.game_viewport().selected))
+                });
+                let Some(canvas_layer) = runtime.render_game_canvas(&self.scene, preview) else {
+                    runtime.cancel_frame();
+                    self.input.begin_frame();
+                    return;
+                };
+                Some(canvas_layer)
+            }
         } else if project_open {
             let electronics_canvas_rect = runtime.layout().electronics_canvas_for_pcb(
                 self.electronics_editor
                     .as_ref()
                     .is_some_and(|e| e.active_surface() == raf_electronics::CadSurfaceKind::Pcb),
             );
-            let canvas_target =
-                electronics_canvas_rect.to_physical(self.input.scale_factor() as f32, target_size);
-            let palette = app_palette;
-            sync_electronics_canvas(
-                self.electronics_editor.as_mut(),
-                self.electronics_canvas.as_mut(),
-                &mut self.electronics_frame_key,
-                electronics_canvas_rect,
-                canvas_target,
-                palette,
-                self.input.scale_factor() as f32,
-            );
-            self.electronics_canvas
-                .as_mut()
-                .and_then(|canvas| canvas.render_layer(runtime.graphics_mut(), canvas_target))
+            if self
+                .electronics_editor
+                .as_ref()
+                .is_some_and(NativeElectronicsEditor::pcb_view_3d)
+            {
+                if let Some(editor) = self.electronics_editor.as_mut() {
+                    if editor.ensure_pcb_projection() {
+                        runtime.request_document_frame();
+                    }
+                }
+                self.electronics_editor
+                    .as_ref()
+                    .and_then(NativeElectronicsEditor::pcb_scene)
+                    .and_then(|scene| {
+                        runtime.render_scene_canvas_in(scene, None, electronics_canvas_rect)
+                    })
+            } else {
+                let canvas_target = electronics_canvas_rect
+                    .to_physical(self.input.scale_factor() as f32, target_size);
+                let palette = app_palette;
+                sync_electronics_canvas(
+                    self.electronics_editor.as_mut(),
+                    self.electronics_canvas.as_mut(),
+                    &mut self.electronics_frame_key,
+                    electronics_canvas_rect,
+                    canvas_target,
+                    palette,
+                    self.input.scale_factor() as f32,
+                );
+                self.electronics_canvas
+                    .as_mut()
+                    .and_then(|canvas| canvas.render_layer(runtime.graphics_mut(), canvas_target))
+            }
         } else {
             None
         };
@@ -1462,8 +1580,12 @@ impl NativeEditorApplication {
                 return;
             };
             if runtime.project_type() == ProjectType::Electronics {
+                let overlay_editor = self
+                    .electronics_editor
+                    .as_ref()
+                    .filter(|editor| !editor.pcb_view_3d());
                 workbench.sync_electronics_overlay(
-                    self.electronics_editor.as_ref(),
+                    overlay_editor,
                     runtime.layout().electronics_canvas_for_pcb(
                         self.electronics_editor.as_ref().is_some_and(|e| {
                             e.active_surface() == raf_electronics::CadSurfaceKind::Pcb
@@ -1635,6 +1757,9 @@ impl NativeEditorApplication {
             }
             self.input.begin_frame();
             return;
+        }
+        if let (Some(workbench),Some(metrics))=(self.workbench.as_mut(),composed){
+            workbench.studio_metrics(metrics);
         }
         let scene_rendered_this_frame = runtime.scene_rendered_this_frame();
         let scene_metrics = runtime.graphics().snapshot().last_frame_metrics;

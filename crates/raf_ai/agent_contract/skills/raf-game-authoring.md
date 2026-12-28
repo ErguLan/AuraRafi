@@ -26,12 +26,15 @@ asset, Assembly or procedural mesh before claiming detailed quality.
 
 World Program entities and archetype parts accept `mesh_recipe`; operation
 `mesh` accepts `name`, `recipe`, stable key, parent and existing scene components.
-Programs share the normal recipe budgets and fail before committing excessive
-geometry. Save and reuse successful compositions with `scene_recipe` and
-Assemblies; do not introduce a second recipe store.
+Programs are validated by the engine domain rules and fail with an explicit error
+when a physical or domain limit is exceeded; the harness does not impose extra
+authoring budgets by default. Save and reuse successful compositions with
+`scene_recipe` and Assemblies; do not introduce a second recipe store.
 
 Use authored materials rather than color alone. Inspect scalar and texture
 support through `capabilities_search`/`capabilities_call` for `game.material` and
 existing entity material components. Missing textures and unavailable assets
-remain explicit. Finish by capturing a contact sheet, requesting a structured
-visual review, repairing concrete findings and capturing the revised scene.
+remain explicit. For final quality, capture a contact sheet, request a structured visual review
+when a reviewer is available, repair concrete findings and capture the revised
+scene. These verification steps are recommended, not hard completion gates when
+strict verification is off.

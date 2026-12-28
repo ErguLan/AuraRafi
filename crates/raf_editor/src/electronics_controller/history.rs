@@ -11,7 +11,7 @@ impl NativeElectronicsEditor {
         self.history.can_redo()
     }
 
-    pub(super) fn snapshot(&self) -> ElectronicsDocumentSnapshot {
+    pub(crate) fn snapshot(&self) -> ElectronicsDocumentSnapshot {
         ElectronicsDocumentSnapshot {
             schematic: self.schematic.clone(),
             pcb: self.pcb.clone(),

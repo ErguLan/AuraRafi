@@ -4,9 +4,10 @@ use raf_core::ai::AgentMode;
 use raf_core::config::EngineSettings;
 use raf_core::i18n::t;
 use raf_render::api_graphic_basic::ui_surface::{
-    StudioUiPalette, UiAccessibilityRole, UiAction, UiEventBinding, UiEventKind, UiFlow, UiLayout,
-    UiNode, UiNodeKind, UiOverflow, UiRect, UiSelectOption, UiSizeMode, UiSpacing,
-    UiSurfaceMaterial, UiTextStyle,
+    StudioUiPalette, UiAccessibilityRole, UiAction, UiAlign, UiEventBinding, UiEventKind,
+    UiFlow, UiIcon, UiIconId, UiIconSize, UiJustify, UiLayout, UiNode, UiNodeKind, UiOverflow,
+    UiRect, UiSelectOption, UiSizeMode, UiSpacing, UiStyle, UiSurfaceMaterial, UiTextOverflow,
+    UiTextStyle,
 };
 
 use super::layout::{selector_widths_with_variant, AgentSurfaceVariant, REVIEW_CHIP_WIDTH};
@@ -25,11 +26,12 @@ pub(super) fn build_mode_menu(
     } else {
         50.0
     };
+    let menu_width = mode_width.max(248.0);
     let mut menu_layout = UiLayout::absolute(UiRect::new(
-        (width - right_reserved - mode_width).max(8.0),
+        (width - right_reserved - menu_width).max(8.0),
         48.0,
-        mode_width,
-        102.0,
+        menu_width,
+        212.0,
     ));
     menu_layout.flow = UiFlow::Column;
     menu_layout.overflow = UiOverflow::Clip;
@@ -41,6 +43,7 @@ pub(super) fn build_mode_menu(
         .with_child(mode_option(
             tokens,
             "app.agent_mode_inspect",
+            "app.agent_mode_inspect_desc",
             "inspect",
             0,
             settings.agent_mode == AgentMode::Inspect,
@@ -48,6 +51,7 @@ pub(super) fn build_mode_menu(
         .with_child(mode_option(
             tokens,
             "app.agent_mode_plan",
+            "app.agent_mode_plan_desc",
             "plan",
             1,
             settings.agent_mode == AgentMode::Plan,
@@ -55,15 +59,58 @@ pub(super) fn build_mode_menu(
         .with_child(mode_option(
             tokens,
             "app.agent_mode_active",
+            "app.agent_mode_active_desc",
             "active",
             2,
             settings.agent_mode == AgentMode::Active,
         ))
+        .with_child(
+            UiNode::new("agent.mode.menu.divider", UiNodeKind::Separator)
+                .with_layout(UiLayout {
+                    padding: UiSpacing::xy(10.0, 0.0),
+                    height_mode: UiSizeMode::Fixed,
+                    basis: [0.0, 1.0],
+                    ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+                })
+                .with_style(UiStyle {
+                    fill: tokens.border,
+                    ..UiStyle::transparent()
+                }),
+        )
+        .with_child(
+            UiNode::new("agent.mode.menu.settings", UiNodeKind::Button)
+                .with_class("agent-menu-item")
+                .with_layout(UiLayout {
+                    flow: UiFlow::Row,
+                    align_items: UiAlign::Center,
+                    gap: 8.0,
+                    padding: UiSpacing::xy(10.0, 6.0),
+                    ..UiLayout::fixed(0.0, 36.0).with_width_mode(UiSizeMode::Fill)
+                })
+                .with_icon(UiIcon::new(UiIconId::Settings).with_size(UiIconSize::Small))
+                .with_text_key("agent_workspace.open_settings")
+                .with_text_style(UiTextStyle::button(tokens.text_muted).with_size(12.5))
+                .with_accessibility_role(UiAccessibilityRole::Button)
+                .with_tooltip_key("agent_workspace.settings_hint")
+                .focusable()
+                .with_event(UiEventBinding::command(
+                    UiEventKind::Click,
+                    "agent.open-settings",
+                ))
+                .with_event(UiEventBinding {
+                    event: UiEventKind::Click,
+                    action: UiAction::SetSelectOpen {
+                        id: "agent.mode.trigger".to_string(),
+                        open: false,
+                    },
+                }),
+        )
 }
 
 pub(super) fn mode_option(
     tokens: raf_render::api_graphic_basic::ui_surface::UiTokens,
     label_key: &str,
+    desc_key: &str,
     value: &str,
     index: usize,
     selected: bool,
@@ -71,13 +118,16 @@ pub(super) fn mode_option(
     UiNode::new(format!("agent.mode.option.{value}"), UiNodeKind::Button)
         .with_class("agent-menu-item")
         .with_layout(UiLayout {
-            padding: UiSpacing::xy(10.0, 8.0),
-            ..UiLayout::fixed(0.0, 34.0).with_width_mode(UiSizeMode::Fill)
+            flow: UiFlow::Column,
+            gap: 2.0,
+            justify_content: UiJustify::Center,
+            padding: UiSpacing::xy(10.0, 6.0),
+            ..UiLayout::fixed(0.0, 56.0).with_width_mode(UiSizeMode::Fill)
         })
-        .with_text_key(label_key)
-        .with_text_style(UiTextStyle::button(tokens.text))
         .with_accessibility_role(UiAccessibilityRole::Option)
         .with_accessibility_selected(selected)
+        .with_accessibility_label_key(label_key)
+        .with_accessibility_description_key(desc_key)
         .focusable()
         .with_event(UiEventBinding {
             event: UiEventKind::Click,
@@ -94,6 +144,36 @@ pub(super) fn mode_option(
                 open: false,
             },
         })
+        .with_child(
+            UiNode::new(
+                format!("agent.mode.option.{value}.label"),
+                UiNodeKind::Label,
+            )
+            .with_text_key(label_key)
+            .with_text_overflow(UiTextOverflow::Ellipsis)
+            .with_text_style(UiTextStyle::button(if selected {
+                tokens.text
+            } else {
+                tokens.text
+            }))
+            .with_layout(UiLayout {
+                width_mode: UiSizeMode::Fill,
+                ..UiLayout::fit_content()
+            }),
+        )
+        .with_child(
+            UiNode::new(
+                format!("agent.mode.option.{value}.desc"),
+                UiNodeKind::Label,
+            )
+            .with_text_key(desc_key)
+            .with_text_overflow(UiTextOverflow::Ellipsis)
+            .with_text_style(UiTextStyle::body(tokens.text_muted).with_size(12.0))
+            .with_layout(UiLayout {
+                width_mode: UiSizeMode::Fill,
+                ..UiLayout::fit_content()
+            }),
+        )
 }
 
 pub(super) fn mode_selector_button(
@@ -114,7 +194,7 @@ pub(super) fn mode_selector_button(
         AgentMode::Active => (2, "agent-mode-active"),
     };
     let value = t(mode_key, settings.language);
-    let tooltip = t("app.agent_mode", settings.language);
+    let tooltip = format!("{} · {}", t("app.agent_mode", settings.language), value);
     agent_select_trigger(
         id,
         "agent.mode",

@@ -170,6 +170,31 @@ impl EngineCommandResponse {
             verification: None,
         }
     }
+
+    /// Error response with a transport-neutral structured diagnostic payload.
+    /// Hosts keep the human-readable line and also expose machine-readable
+    /// code, field path and recovery suggestion for CLI, MCP and Agent callers.
+    pub fn error_structured(
+        id: CommandId,
+        title: impl Into<String>,
+        code: &str,
+        message: impl Into<String>,
+        path: Option<&str>,
+        suggestion: impl Into<String>,
+    ) -> Self {
+        let message = message.into();
+        let mut response = Self::error(id, title, message.clone());
+        response.data = serde_json::json!({
+            "ok": false,
+            "error": {
+                "code": code,
+                "message": message,
+                "path": path,
+                "suggestion": suggestion.into()
+            }
+        });
+        response
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -268,6 +293,29 @@ mod tests {
         assert_eq!(
             decoded.budget.as_ref().unwrap().profile.as_deref(),
             Some("potato")
+        );
+    }
+
+    #[test]
+    fn structured_errors_keep_human_lines_and_machine_readable_code() {
+        let id = CommandId::new();
+        let response = EngineCommandResponse::error_structured(
+            id,
+            "Confirmation required",
+            "confirmation_required",
+            "pass confirm=true",
+            Some("confirm"),
+            "Use dry_run for preview.",
+        );
+        assert!(!response.ok);
+        assert_eq!(response.lines, vec!["pass confirm=true"]);
+        assert_eq!(response.data["ok"], false);
+        assert_eq!(response.data["error"]["code"], "confirmation_required");
+        assert_eq!(response.data["error"]["message"], "pass confirm=true");
+        assert_eq!(response.data["error"]["path"], "confirm");
+        assert_eq!(
+            response.data["error"]["suggestion"],
+            "Use dry_run for preview."
         );
     }
 

@@ -87,10 +87,9 @@ fn comments_escaped_strings_and_malformed_input_have_clear_behavior() {
     let footprint = parse_kicad_footprint(source).expect("escaped input parses");
     assert_eq!(footprint.name, "Escaped \"name\"");
     assert!(footprint.provenance.license.unwrap().contains("\\"));
-    let error = parse_kicad_footprint(
-        "(footprint \"Broken\"\n  (pad \"1\" smd rect (at 0 0) (size 1 1)",
-    )
-    .expect_err("unclosed list must fail");
+    let error =
+        parse_kicad_footprint("(footprint \"Broken\"\n  (pad \"1\" smd rect (at 0 0) (size 1 1)")
+            .expect_err("unclosed list must fail");
     assert!(error.message.contains("unclosed list"));
     assert_eq!(error.line, Some(2));
 }

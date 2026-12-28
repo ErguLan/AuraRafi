@@ -7,6 +7,8 @@
 mod image_resource_loader;
 #[path = "material_preview.rs"]
 mod material_preview;
+#[path = "look_preview.rs"]
+mod look_preview;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -589,6 +591,14 @@ impl UiSurfaceImageStore {
     /// Resolves generated UI sources without making product surfaces understand
     /// how renderer-owned pixels are rasterized.
     pub fn ensure_builtin_key(&mut self, key: &str) {
+        if let Some(id) = key.strip_prefix("builtin://look/") {
+            if !self.images.contains_key(key) {
+                if let Some(pixels) = look_preview::render(id) {
+                    let _ = self.insert_rgba(key, look_preview::SIZE, pixels);
+                }
+            }
+            return;
+        }
         if let Some(payload) = key.strip_prefix(material_preview::PREFIX) {
             if self.images.contains_key(key) { return; }
             if let Some(pixels) = material_preview::render(payload) {

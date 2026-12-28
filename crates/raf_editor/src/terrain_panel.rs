@@ -14,10 +14,7 @@ use raf_core::terrain::{
 use serde_json::{json, Value};
 
 use crate::commands::output::CommandOutput;
-use crate::commands::terrain::{
-    plan_bake_chunks, plan_brush_chunks, TerrainBakePlan, TERRAIN_COMMAND_DEFAULT_MAX_CHUNKS,
-    TERRAIN_COMMAND_DEFAULT_MAX_PAGES,
-};
+use crate::commands::terrain::{plan_bake_chunks, plan_brush_chunks, TerrainBakePlan};
 use crate::native_editor_runtime::NativeEditorRuntime;
 
 /// Maximum interactive pointer ray length in meters.
@@ -550,14 +547,15 @@ pub fn apply_panel_action(
                 x.unwrap_or_else(|| resolve_brush_xz(runtime, scene, &reference, None, None)[0]);
             let z =
                 z.unwrap_or_else(|| resolve_brush_xz(runtime, scene, &reference, None, None)[1]);
+            // The panel worker shows progress and supports cancellation; it
+            // never rejects a bake because of a hidden page or chunk ceiling.
             let chunks = if let Some(radius) = radius {
-                match plan_brush_chunks(&manifest, x, z, radius, TERRAIN_COMMAND_DEFAULT_MAX_CHUNKS)
-                {
+                match plan_brush_chunks(&manifest, x, z, radius, usize::MAX) {
                     Ok(chunks) => chunks,
                     Err(error) => return panel_error(runtime, error),
                 }
             } else {
-                match plan_bake_chunks(&manifest, TERRAIN_COMMAND_DEFAULT_MAX_CHUNKS) {
+                match plan_bake_chunks(&manifest, usize::MAX) {
                     Ok(chunks) => chunks,
                     Err(error) => return panel_error(runtime, error),
                 }
@@ -573,14 +571,6 @@ pub fn apply_panel_action(
                 include_layers: !manifest.layers.is_empty(),
             };
             let page_count = plan.page_count(&manifest);
-            if page_count > TERRAIN_COMMAND_DEFAULT_MAX_PAGES {
-                return panel_error(
-                    runtime,
-                    format!(
-                        "Bake would write {page_count} pages; the budget is {TERRAIN_COMMAND_DEFAULT_MAX_PAGES}."
-                    ),
-                );
-            }
             if let Err(error) =
                 runtime
                     .terrain_mut()

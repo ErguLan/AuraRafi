@@ -11,6 +11,9 @@ use raf_core::project::{Project, ProjectType};
 use raf_core::{CommandEndpoint, CommandSource, EngineCommandRequest};
 use serde_json::json;
 use std::fs;
+use std::sync::Mutex;
+
+static MCP_MODE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
 fn parser_keeps_json_and_boolean_options() {
@@ -153,6 +156,9 @@ fn project_create_dry_run_does_not_touch_disk() {
 
 #[test]
 fn mcp_modes_gate_mutations_until_active() {
+    let _guard = MCP_MODE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut engine = HeadlessEngine::new(None).unwrap();
     let set = handle_mcp_message(
         &mut engine,
@@ -241,12 +247,11 @@ fn mcp_image_content_is_bounded_and_project_confined() {
     fs::write(
         artifacts.join("front.png"),
         [
-            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I',
-            b'H', b'D', b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06,
-            0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, b'I', b'D',
-            b'A', b'T', 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00,
-            0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N',
-            b'D', 0xAE, 0x42, 0x60, 0x82,
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H',
+            b'D', b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, b'I', b'D', b'A', b'T', 0x78,
+            0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99,
+            0x3D, 0x1D, 0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
         ],
     )
     .unwrap();
@@ -337,11 +342,21 @@ fn mcp_initialize_and_tool_catalog_are_json_rpc() {
     assert_eq!(mcp_tool_command("raf_scene_cancel"), Some("game.cancel"));
     assert_eq!(mcp_tool_command("raf_scene_patch"), Some("game.plan"));
     let attached = mcp_tools(true);
-    assert_eq!(mcp_tool_command("raf_model_generate_external"), Some("asset.studio_generate"));
-    let external = attached.iter().find(|item| item["name"] == "raf_model_generate_external").unwrap();
+    assert_eq!(
+        mcp_tool_command("raf_model_generate_external"),
+        Some("asset.studio_generate")
+    );
+    let external = attached
+        .iter()
+        .find(|item| item["name"] == "raf_model_generate_external")
+        .unwrap();
     assert_eq!(external["annotations"]["readOnlyHint"], false);
     assert_eq!(external["annotations"]["openWorldHint"], true);
-    for (tool, action) in [("raf_mesh_generate", "generate"), ("raf_mesh_select", "select"), ("raf_mesh_export", "export")] {
+    for (tool, action) in [
+        ("raf_mesh_generate", "generate"),
+        ("raf_mesh_select", "select"),
+        ("raf_mesh_export", "export"),
+    ] {
         assert_eq!(mcp_tool_command(tool), Some("game.mesh"));
         let schema = attached.iter().find(|item| item["name"] == tool).unwrap();
         assert_eq!(schema["annotations"]["readOnlyHint"], action == "select");
@@ -412,6 +427,261 @@ fn headless_context_is_compact_and_does_not_scan_internal_metadata() {
     assert!(response.data["scene"]["outline"].is_array());
     assert_eq!(
         response.data["workspace"]["internal_metadata_skipped"],
+        true
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn headless_electronics_templates_are_persisted_gated_and_replay_safely() {
+    let root = std::env::temp_dir().join(format!(
+        "raf-cli-electronics-{}",
+        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let project = Project::create("ElectronicsDemo", ProjectType::Electronics, &root).unwrap();
+    let registry = raf_core::session::ProjectSessionRegistry::load_or_legacy(
+        &project.path,
+        ProjectType::Electronics,
+    );
+    let session = registry.active().expect("active electronics session");
+    let schematic_path = session.path(&project.path, &session.schematic_file);
+    let pcb_path = session.path(&project.path, &session.pcb_file);
+
+    let mut engine = HeadlessEngine::new(Some(&project.path)).unwrap();
+    let mut preview = EngineCommandRequest::new(
+        "electronics.generate_circuit",
+        json!({"kind": "led", "voltage": 9, "resistance": "330"}),
+        CommandSource::Cli,
+    );
+    preview.dry_run = true;
+    let preview_response = engine.execute(preview);
+    assert!(preview_response.ok, "{:?}", preview_response.lines);
+    assert!(!preview_response.changed);
+    assert_eq!(preview_response.data["preview"], true);
+    assert_eq!(preview_response.data["would_change"], true);
+    assert_eq!(preview_response.revision, 0);
+    assert!(
+        !schematic_path.exists(),
+        "preview must not write the document"
+    );
+
+    let mut rejected = EngineCommandRequest::new(
+        "electronics.generate_circuit",
+        json!({"kind": "led"}),
+        CommandSource::Cli,
+    );
+    rejected.confirm = false;
+    let rejected_response = engine.execute(rejected);
+    assert!(!rejected_response.ok);
+    assert_eq!(
+        rejected_response.data["error"]["code"],
+        "confirmation_required"
+    );
+    assert!(!schematic_path.exists());
+
+    let mut bad_kind = EngineCommandRequest::new(
+        "electronics.generate_circuit",
+        json!({"kind": "motor"}),
+        CommandSource::Cli,
+    );
+    bad_kind.confirm = true;
+    let bad_kind_response = engine.execute(bad_kind);
+    assert!(!bad_kind_response.ok);
+    assert_eq!(bad_kind_response.data["error"]["code"], "unsupported_kind");
+    assert!(!schematic_path.exists());
+
+    let mut apply = EngineCommandRequest::new(
+        "electronics.generate_circuit",
+        json!({
+            "kind": "voltage_divider",
+            "voltage": 9,
+            "resistance": "10k",
+            "resistance_2": "10k"
+        }),
+        CommandSource::Cli,
+    );
+    apply.confirm = true;
+    apply.idempotency_key = Some("divider-1".to_string());
+    let applied = engine.execute(apply.clone());
+    assert!(applied.ok, "{:?}", applied.lines);
+    assert!(applied.changed);
+    assert_eq!(applied.revision, 1);
+    assert!(schematic_path.is_file());
+    assert_eq!(applied.data["kind"], "voltage_divider");
+    assert_eq!(applied.data["components_created"], 4);
+    assert_eq!(applied.data["wires_created"], 4);
+    assert_eq!(applied.data["nets"], 3);
+    assert_eq!(applied.data["drc"]["passed"], true);
+    assert_eq!(applied.data["simulation"]["converged"], true);
+    let output = applied.data["simulation"]["output_voltage"]
+        .as_f64()
+        .expect("divider output voltage");
+    assert!((output - 4.5).abs() < 0.05, "unexpected output {output}");
+
+    let replay = engine.execute(apply);
+    assert!(replay.ok);
+    assert_eq!(replay.data["replayed"], true);
+    assert_eq!(replay.revision, 1);
+
+    let mut stale = EngineCommandRequest::new("pcb.sync", json!({}), CommandSource::Cli);
+    stale.confirm = true;
+    stale.expected_revision = Some(0);
+    let stale_response = engine.execute(stale);
+    assert!(!stale_response.ok);
+    assert_eq!(stale_response.data["error"]["code"], "revision_conflict");
+    assert_eq!(stale_response.revision, 1);
+
+    let mut sync = EngineCommandRequest::new("pcb.sync", json!({}), CommandSource::Cli);
+    sync.confirm = true;
+    sync.expected_revision = Some(1);
+    let synced = engine.execute(sync);
+    assert!(synced.ok, "{:?}", synced.lines);
+    assert_eq!(synced.data["added_components"], 4);
+    assert_eq!(synced.data["nets"], 3);
+    assert_eq!(synced.revision, 2);
+    assert!(pcb_path.is_file());
+
+    let pcb = engine.execute(EngineCommandRequest::new(
+        "pcb.describe",
+        json!({}),
+        CommandSource::Cli,
+    ));
+    assert!(pcb.ok);
+    assert_eq!(pcb.data["components"], 4);
+    assert!(pcb.data["airwires"].as_u64().unwrap_or_default() > 0);
+
+    let view3d = engine.execute(EngineCommandRequest::new(
+        "pcb.view3d.describe",
+        json!({}),
+        CommandSource::Cli,
+    ));
+    assert!(view3d.ok, "{:?}", view3d.lines);
+    assert!(view3d.data["nodes"].as_u64().unwrap_or_default() > 0);
+    assert_eq!(view3d.data["units"], "meters");
+
+    // A fresh engine reloads the persisted documents and can analyze them.
+    let mut reloaded = HeadlessEngine::new(Some(&project.path)).unwrap();
+    let describe = reloaded.execute(EngineCommandRequest::new(
+        "electronics.describe",
+        json!({}),
+        CommandSource::Cli,
+    ));
+    assert!(describe.ok, "{:?}", describe.lines);
+    assert_eq!(describe.data["components"], 4);
+    assert_eq!(describe.data["wires"], 4);
+    let drc = reloaded.execute(EngineCommandRequest::new(
+        "electronics.drc",
+        json!({}),
+        CommandSource::Cli,
+    ));
+    assert!(drc.ok, "{:?}", drc.lines);
+    assert_eq!(drc.data["passed"], true);
+    let simulation = reloaded.execute(EngineCommandRequest::new(
+        "electronics.simulate",
+        json!({}),
+        CommandSource::Cli,
+    ));
+    assert!(simulation.ok);
+    assert_eq!(simulation.data["converged"], true);
+    let netlist = reloaded.execute(EngineCommandRequest::new(
+        "electronics.netlist",
+        json!({}),
+        CommandSource::Cli,
+    ));
+    assert!(netlist.ok);
+    assert!(netlist.data["content"]
+        .as_str()
+        .is_some_and(|text| text.contains("OUT")));
+
+    let mut add = EngineCommandRequest::new(
+        "electronics.add_part",
+        json!({"kind": "resistor", "value": "1k", "x": 40, "y": 40}),
+        CommandSource::Cli,
+    );
+    add.confirm = true;
+    add.expected_revision = Some(2);
+    let added = reloaded.execute(add);
+    assert!(added.ok, "{:?}", added.lines);
+    assert_eq!(added.revision, 3);
+    assert!(added.data["component"]["designator"]
+        .as_str()
+        .is_some_and(|designator| designator.starts_with('R')));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn mcp_electronics_generate_circuit_reaches_headless_documents() {
+    let _guard = MCP_MODE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let root = std::env::temp_dir().join(format!(
+        "raf-mcp-electronics-{}",
+        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let project = Project::create("McpElectronics", ProjectType::Electronics, &root).unwrap();
+    let mut engine = HeadlessEngine::new(Some(&project.path)).unwrap();
+    let set_mode = handle_mcp_message(
+        &mut engine,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "raf_set_mode", "arguments": {"mode": "active"}}
+        }),
+    )
+    .unwrap();
+    assert_eq!(set_mode["result"]["structuredContent"]["mode"], "active");
+
+    let response = handle_mcp_message(
+        &mut engine,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "raf_electronics_generate_circuit",
+                "arguments": {
+                    "kind": "led",
+                    "voltage": 5,
+                    "resistance": "220",
+                    "confirm": true,
+                    "idempotency_key": "mcp-led-1"
+                }
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(response["result"]["isError"], false, "{response}");
+    let structured = &response["result"]["structuredContent"];
+    assert_eq!(structured["ok"], true, "{response}");
+    assert_eq!(structured["changed"], true, "{response}");
+    assert_eq!(structured["data"]["kind"], "led", "{response}");
+    assert_eq!(structured["data"]["components_created"], 4, "{response}");
+    assert_eq!(structured["data"]["drc"]["passed"], true, "{response}");
+
+    let replay = handle_mcp_message(
+        &mut engine,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "raf_electronics_generate_circuit",
+                "arguments": {
+                    "kind": "led",
+                    "voltage": 5,
+                    "resistance": "220",
+                    "confirm": true,
+                    "idempotency_key": "mcp-led-1"
+                }
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        replay["result"]["structuredContent"]["data"]["replayed"],
         true
     );
     let _ = fs::remove_dir_all(root);

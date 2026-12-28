@@ -13,7 +13,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 pub struct AttachLastCommand {
     pub name: String,
     pub client: String,
+    #[allow(dead_code)]
     pub ok: bool,
+    #[allow(dead_code)]
     pub at: Instant,
 }
 
@@ -27,17 +29,12 @@ pub struct AttachStatus {
     pub clients: usize,
     pub project_path: Option<PathBuf>,
     pub endpoint: Option<String>,
+    #[allow(dead_code)]
     pub revision: u64,
     pub last: Option<AttachLastCommand>,
 }
 
 impl AttachStatus {
-    pub fn last_age_seconds(&self) -> Option<f64> {
-        self.last
-            .as_ref()
-            .map(|last| last.at.elapsed().as_secs_f64())
-    }
-
     pub fn client_label(&self) -> Option<&'static str> {
         let last = self.last.as_ref()?;
         let lower = last.client.to_ascii_lowercase();
@@ -98,16 +95,6 @@ const CURSOR_OVERLAY_MAX_AGE_MS: u64 = 5_000;
 pub struct CursorOverlayStatus {
     pub detected: bool,
     pub pid: Option<u32>,
-}
-
-impl AttachStatus {
-    pub fn cursor_overlay(&self) -> CursorOverlayStatus {
-        cursor_overlay_status(self.project_path.as_deref())
-    }
-
-    pub fn cursor_overlay_json(&self) -> serde_json::Value {
-        cursor_overlay_json(self.project_path.as_deref())
-    }
 }
 
 /// Reads `<project>/.aura_rafi/cursor_overlay.json` and reports it only when

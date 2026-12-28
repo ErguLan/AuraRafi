@@ -16,6 +16,7 @@ pub const MATERIAL_TEXTURE_SLOTS: usize = 5;
 pub struct MeshMaterial {
     pub alpha_mode: MaterialAlphaMode,
     pub alpha_cutoff: f32,
+    pub reflectance: f32,
     pub metallic: f32,
     pub roughness: f32,
     pub normal_scale: f32,
@@ -53,6 +54,7 @@ impl MeshMaterial {
 pub(crate) struct MeshMaterialKey {
     alpha_mode: u8,
     alpha_cutoff: u32,
+    reflectance: u32,
     metallic: u32,
     roughness: u32,
     normal_scale: u32,
@@ -74,6 +76,7 @@ impl From<&MeshMaterial> for MeshMaterialKey {
                 MaterialAlphaMode::Blend => 2,
             },
             alpha_cutoff: material.alpha_cutoff.to_bits(),
+            reflectance: material.reflectance.to_bits(),
             metallic: material.metallic.to_bits(),
             roughness: material.roughness.to_bits(),
             normal_scale: material.normal_scale.to_bits(),
@@ -93,6 +96,7 @@ impl Default for MeshMaterial {
         Self {
             alpha_mode: MaterialAlphaMode::Opaque,
             alpha_cutoff: 0.5,
+            reflectance: 0.04,
             metallic: 0.0,
             roughness: 0.5,
             normal_scale: 1.0,

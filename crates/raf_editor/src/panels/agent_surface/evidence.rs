@@ -462,7 +462,7 @@ pub(super) fn plan_review_card(
         );
     }
     card = card.with_child(tree);
-    let mut actions = UiNode::new(
+    let actions = UiNode::new(
         format!("agent.plan.review.{index}.actions"),
         UiNodeKind::Toolbar,
     )

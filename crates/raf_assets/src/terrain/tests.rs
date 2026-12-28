@@ -892,6 +892,48 @@ fn empty_region_owns_no_pages_and_split_moves_ownership_without_duplication() {
 }
 
 #[test]
+fn empty_region_has_no_canvas_and_authored_region_covers_its_bounds() {
+    let mut manifest = sample_manifest();
+    // A legacy world keeps streaming the whole grid.
+    assert_eq!(manifest.canvas_chunks().len(), 4);
+
+    manifest.region_model = true;
+    manifest.procedural_surface = false;
+    let region = manifest.ensure_default_region("Main");
+    assert!(manifest.regions[0].pages.is_empty());
+    assert!(
+        manifest.canvas_chunks().is_empty(),
+        "an empty region costs zero pages, render work and collision"
+    );
+
+    // A region covering one chunk renders only that chunk once authored.
+    manifest.region_mut(region).unwrap().bounds =
+        TerrainRegionBounds::new(64.0, 64.0, 128.0, 128.0);
+    manifest.validate().unwrap();
+    assert!(manifest.canvas_chunks().is_empty());
+    assert!(manifest
+        .region_canvas_chunks(manifest.region(region).unwrap())
+        .contains(&ChunkCoord::new(1, 1)));
+    manifest
+        .region_mut(region)
+        .unwrap()
+        .pages
+        .push(TerrainRegionPage {
+            chunk_x: 1,
+            chunk_z: 1,
+            lod: 0,
+            ..TerrainRegionPage::default()
+        });
+    let canvas = manifest.canvas_chunks();
+    assert_eq!(canvas.len(), 1);
+    assert!(canvas.contains(&ChunkCoord::new(1, 1)));
+
+    // Hidden regions do not render their canvas.
+    manifest.region_mut(region).unwrap().visible = false;
+    assert!(manifest.canvas_chunks().is_empty());
+}
+
+#[test]
 fn region_resize_and_move_reassign_or_orphan_pages_deterministically() {
     let mut manifest = sample_manifest();
     manifest.region_model = true;

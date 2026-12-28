@@ -80,6 +80,7 @@ const TOOLBAR_BUTTON_HEIGHT: f32 = ELECTRONICS_CONTROL_HEIGHT;
 const TOOLBAR_ICON_BUTTON_WIDTH: f32 = 24.0;
 /// Smallest width a labelled control may claim, in logical points. The resolved
 /// label almost always measures wider; this only protects a one-letter label.
+#[allow(dead_code)]
 const TOOLBAR_BUTTON_MIN_WIDTH: f32 = 24.0;
 /// Gap between compact controls and around a group hairline, in logical points.
 /// The narrower rhythm preserves the mode labels and all commands at the 590pt
@@ -280,6 +281,7 @@ struct ToolbarState {
     can_redo: bool,
     has_selection: bool,
     can_rotate: bool,
+    view_3d: bool,
 }
 
 impl ToolbarState {
@@ -297,6 +299,7 @@ impl ToolbarState {
             can_redo: true,
             has_selection: true,
             can_rotate: true,
+            view_3d: false,
         }
     }
 
@@ -331,6 +334,7 @@ pub fn build_electronics_toolbar_surface(
     can_redo: bool,
     has_selection: bool,
     can_rotate: bool,
+    view_3d: bool,
     width: f32,
 ) -> UiSurface {
     if width >= 1100.0 {
@@ -344,6 +348,7 @@ pub fn build_electronics_toolbar_surface(
             can_redo,
             has_selection,
             can_rotate,
+            view_3d,
         };
         return build_desktop_ribbon(palette, &state, width);
     }
@@ -358,6 +363,7 @@ pub fn build_electronics_toolbar_surface(
         can_redo,
         has_selection,
         can_rotate,
+        view_3d,
         width,
     )
 }
@@ -373,6 +379,7 @@ fn build_compact_electronics_toolbar_surface(
     can_redo: bool,
     has_selection: bool,
     can_rotate: bool,
+    view_3d: bool,
     width: f32,
 ) -> UiSurface {
     let state = ToolbarState {
@@ -385,6 +392,7 @@ fn build_compact_electronics_toolbar_surface(
         can_redo,
         has_selection,
         can_rotate,
+        view_3d,
     };
     let tokens = crate::panels::electronics_surface::electronics_tokens(palette);
     let density = ToolbarDensity::for_width(width);

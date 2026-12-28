@@ -1,11 +1,12 @@
 //! Parsed command execution for the Agent tool gateway.
 
 use raf_core::scene::SceneGraph;
+use raf_core::{CommandEndpoint, EngineCommandRequest, EngineCommandResponse, TransactionLedger};
 
 use crate::commands::game::{
     self, GameCommandContext, GameViewportPort, HeadlessGameViewportPort, SceneSelectionState,
 };
-use crate::commands::gateway::ParsedCommandExecutor;
+use crate::commands::gateway::{CommandGateway, ParsedCommandExecutor};
 use crate::commands::output::CommandOutput;
 use crate::commands::parser::ParsedCommand;
 use crate::electronics_controller::NativeElectronicsEditor;
@@ -38,15 +39,9 @@ impl AgentParsedExecutor<'_> {
         if command.name.starts_with("lighting.") {
             return crate::commands::lighting::execute(command, self.scene);
         }
-        if command.name.starts_with("game.") || command.name.starts_with("billboard.") {
-            let mut context = GameCommandContext {
-                scene: self.scene,
-                selection: self.selection,
-                viewport: self.viewport as &mut dyn GameViewportPort,
-            };
-            game::execute(&command.name, command, &mut context)
-        } else if command.name.starts_with("electronics.") || command.name.starts_with("pcb.") {
-            self.electronics
+        if command.name.starts_with("electronics.") || command.name.starts_with("pcb.") {
+            return self
+                .electronics
                 .as_deref_mut()
                 .map(|editor| editor.execute_catalog_command(&command.name, command))
                 .unwrap_or_else(|| {
@@ -54,37 +49,54 @@ impl AgentParsedExecutor<'_> {
                         "Agent command",
                         "The native Electronics document is not mounted for this session.",
                     )
-                })
-        } else if let Some(output) = scripting::execute(
+                });
+        }
+        if let Some(output) = scripting::execute(
             command,
             self.scene,
             self.project
                 .map(|project| project.root.join("assets"))
                 .as_deref(),
         ) {
-            output
-        } else {
-            match command.name.as_str() {
-                "undo" => {
-                    self.editor_actions.push(AgentEditorAction::Undo);
-                    CommandOutput::info(
-                        "Undo",
-                        vec!["Undo queued.".to_string()],
-                        serde_json::json!({"ok": true, "queued": true}),
-                    )
-                }
-                "redo" => {
-                    self.editor_actions.push(AgentEditorAction::Redo);
-                    CommandOutput::info(
-                        "Redo",
-                        vec!["Redo queued.".to_string()],
-                        serde_json::json!({"ok": true, "queued": true}),
-                    )
-                }
-                _ => CommandOutput::error(
-                    "Agent command",
-                    format!("Command '{}' is not mounted.", command.name),
-                ),
+            return output;
+        }
+        if game::supports(&command.name) || game::is_game_surface(&command.name) {
+            let mut context = GameCommandContext {
+                scene: self.scene,
+                selection: self.selection,
+                viewport: self.viewport as &mut dyn GameViewportPort,
+            };
+            return game::execute(&command.name, command, &mut context);
+        }
+        match command.name.as_str() {
+            "undo" => {
+                self.editor_actions.push(AgentEditorAction::Undo);
+                CommandOutput::info(
+                    "Undo",
+                    vec!["Undo queued.".to_string()],
+                    serde_json::json!({"ok": true, "queued": true}),
+                )
+            }
+            "redo" => {
+                self.editor_actions.push(AgentEditorAction::Redo);
+                CommandOutput::info(
+                    "Redo",
+                    vec!["Redo queued.".to_string()],
+                    serde_json::json!({"ok": true, "queued": true}),
+                )
+            }
+            _ => {
+                let details = match raf_core::capabilities::agent_mount(&command.name) {
+                    raf_core::capabilities::AgentMount::Unavailable(reason) => format!(
+                        "Command '{}' is not available from the in-editor Agent ({}). Call capabilities_search to see mounted capabilities.",
+                        command.name, reason
+                    ),
+                    _ => format!(
+                        "Command '{}' is not mounted in this executor. Call capabilities_search for mounted capabilities; no command was executed.",
+                        command.name
+                    ),
+                };
+                CommandOutput::error("Agent command", details)
             }
         }
     }
@@ -189,6 +201,21 @@ impl ParsedCommandExecutor for AgentParsedExecutor<'_> {
                 }),
             );
         }
+        if matches!(
+            command.name.as_str(),
+            "world.recipe" | "world.script" | "scene.visual_diff" | "game.visual_diff"
+        ) {
+            return CommandOutput::info(
+                format!("Preview {}", command.name),
+                vec!["No project state was changed.".to_string()],
+                serde_json::json!({
+                    "command": command.name,
+                    "params": command.args,
+                    "preview": true,
+                    "would_change": true
+                }),
+            );
+        }
         if command.name.starts_with("billboard.") {
             let mut scene = self.scene.clone();
             let mut selection = self.selection.clone();
@@ -200,7 +227,7 @@ impl ParsedCommandExecutor for AgentParsedExecutor<'_> {
                 viewport: &mut viewport,
             };
             game::execute_with_mode(&command.name, command, &mut context, true)
-        } else if command.name.starts_with("game.") {
+        } else if game::supports(&command.name) || game::is_game_surface(&command.name) {
             let mut scene = self.scene.clone();
             let mut selection = self.selection.clone();
             let mut viewport = HeadlessGameViewportPort::default();
@@ -210,7 +237,7 @@ impl ParsedCommandExecutor for AgentParsedExecutor<'_> {
                 selection: &mut selection,
                 viewport: &mut viewport,
             };
-            game::execute(&command.name, command, &mut context)
+            game::execute_with_mode(&command.name, command, &mut context, true)
         } else {
             CommandOutput::changed(
                 format!("Preview {}", command.name),
@@ -223,4 +250,35 @@ impl ParsedCommandExecutor for AgentParsedExecutor<'_> {
             )
         }
     }
+}
+
+/// Runs one structured catalog command through the same gateway and parsed
+/// executor used by every Agent tool. Pilot shares this path so its edits keep
+/// the same routing, validation, revision and undo semantics.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_command_request(
+    scene: &mut SceneGraph,
+    selection: &mut SceneSelectionState,
+    viewport: &mut dyn GameViewportPort,
+    electronics: Option<&mut NativeElectronicsEditor>,
+    project: Option<&AgentProjectContext>,
+    editor_actions: &mut Vec<AgentEditorAction>,
+    ledger: &mut TransactionLedger,
+    request: EngineCommandRequest,
+) -> EngineCommandResponse {
+    let executor = AgentParsedExecutor {
+        scene,
+        selection,
+        viewport,
+        electronics,
+        project,
+        editor_actions,
+    };
+    let mut gateway = CommandGateway {
+        executor,
+        ledger: std::mem::take(ledger),
+    };
+    let response = gateway.execute(request);
+    *ledger = gateway.ledger;
+    response
 }

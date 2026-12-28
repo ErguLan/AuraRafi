@@ -1009,16 +1009,40 @@ const API_ENTRIES: &[ApiEntry] = &[
     ),
 ];
 
+/// Valid values for the `host` filter. Any other value is rejected by the
+/// command handler instead of silently returning zero functions.
+pub const VALID_HOSTS: &[&str] = &["play", "script.run"];
+
 /// Search the registered Rhai API without loading a project or scene.
 ///
-/// `host` accepts `play` or `script.run`; an unknown host deliberately matches
-/// nothing instead of silently broadening the result.
+/// This compatibility entry point returns the complete result set. Tool and
+/// command callers use [`search_page`] when they want explicit cursor/limit
+/// pagination; omitting limit returns every match.
 pub fn search(query: Option<&str>, domain: Option<&str>, host: Option<&str>) -> Value {
+    search_page(query, domain, host, 0, 0)
+}
+
+/// Tokenized, paginated search over the registered Rhai API.
+///
+/// `limit == 0` returns every match (used by the library compatibility entry
+/// point and existing callers). A positive limit is honored as given.
+pub fn search_page(
+    query: Option<&str>,
+    domain: Option<&str>,
+    host: Option<&str>,
+    cursor: usize,
+    limit: usize,
+) -> Value {
     let query = normalize_filter(query);
     let domain = normalize_filter(domain);
     let host = normalize_filter(host);
+    let terms = query.as_deref().map(search_terms).unwrap_or_default();
+    let host_valid = host
+        .as_deref()
+        .is_none_or(|filter| VALID_HOSTS.contains(&filter));
+    let limit = if limit == 0 { usize::MAX } else { limit };
 
-    let functions: Vec<Value> = API_ENTRIES
+    let mut matches: Vec<(usize, &ApiEntry)> = API_ENTRIES
         .iter()
         .filter(|entry| {
             domain
@@ -1029,28 +1053,36 @@ pub fn search(query: Option<&str>, domain: Option<&str>, host: Option<&str>) -> 
             let Some(filter) = host.as_deref() else {
                 return true;
             };
+            if !host_valid {
+                return false;
+            }
             match filter {
                 "play" => entry.play,
                 "script.run" => entry.script_run,
                 _ => false,
             }
         })
-        .filter(|entry| {
-            query.as_deref().is_none_or(|filter| {
-                entry.name.to_ascii_lowercase().contains(filter)
-                    || entry.domain.to_ascii_lowercase().contains(filter)
-                    || entry.summary.to_ascii_lowercase().contains(filter)
-                    || entry.docs_path.to_ascii_lowercase().contains(filter)
-                    || entry
-                        .signatures
-                        .iter()
-                        .any(|signature| signature.to_ascii_lowercase().contains(filter))
-                    || entry
-                        .example
-                        .is_some_and(|example| example.to_ascii_lowercase().contains(filter))
-            })
+        .filter_map(|entry| {
+            if terms.is_empty() {
+                return Some((0, entry));
+            }
+            let matched = terms
+                .iter()
+                .filter(|term| entry_matches_term(entry, term))
+                .count();
+            (matched > 0).then_some((matched, entry))
         })
-        .map(|entry| {
+        .collect();
+    if !terms.is_empty() {
+        matches.sort_by(|left, right| right.0.cmp(&left.0));
+    }
+    let total = matches.len();
+    let cursor = cursor.min(total);
+    let page: Vec<Value> = matches
+        .into_iter()
+        .skip(cursor)
+        .take(limit)
+        .map(|(_, entry)| {
             let mut value = json!({
                 "domain": entry.domain,
                 "name": entry.name,
@@ -1068,17 +1100,71 @@ pub fn search(query: Option<&str>, domain: Option<&str>, host: Option<&str>) -> 
             value
         })
         .collect();
+    let returned = page.len();
+    let next_cursor = (cursor.saturating_add(returned) < total).then_some(cursor + returned);
+    let page_limit = if limit == usize::MAX { total } else { limit };
 
     json!({
         "version": 1,
         "filters": {
             "query": query,
             "domain": domain,
-            "host": host
+            "host": host,
+            "host_valid": host_valid,
+            "valid_hosts": VALID_HOSTS,
         },
-        "count": functions.len(),
-        "functions": functions
+        "total": total,
+        "count": total,
+        "returned": returned,
+        "cursor": cursor,
+        "limit": page_limit,
+        "next_cursor": next_cursor,
+        "functions": page
     })
+}
+
+fn entry_matches_term(entry: &ApiEntry, term: &str) -> bool {
+    let normalized = term.replace('_', " ");
+    entry.name.to_ascii_lowercase().contains(term)
+        || entry
+            .name
+            .to_ascii_lowercase()
+            .contains(&term.replace('-', "_"))
+        || entry.domain.to_ascii_lowercase().contains(term)
+        || entry.summary.to_ascii_lowercase().contains(term)
+        || entry.summary.to_ascii_lowercase().contains(&normalized)
+        || entry.docs_path.to_ascii_lowercase().contains(term)
+        || entry
+            .signatures
+            .iter()
+            .any(|signature| signature.to_ascii_lowercase().contains(term))
+        || entry
+            .example
+            .is_some_and(|example| example.to_ascii_lowercase().contains(term))
+}
+
+fn search_terms(query: &str) -> Vec<String> {
+    const STOP_WORDS: &[&str] = &[
+        "a", "an", "and", "any", "are", "can", "de", "del", "el", "en", "for", "how", "i", "in",
+        "is", "la", "las", "los", "me", "of", "on", "or", "para", "por", "que", "show", "the",
+        "to", "un", "una", "use", "with", "y",
+    ];
+    query
+        .split(|character: char| {
+            character.is_whitespace()
+                || matches!(
+                    character,
+                    ',' | ';' | ':' | '?' | '!' | '(' | ')' | '/' | '|'
+                )
+        })
+        .map(|term| {
+            term.trim_matches(|character: char| {
+                !character.is_ascii_alphanumeric() && character != '_' && character != '.'
+            })
+        })
+        .filter(|term| !term.is_empty() && !STOP_WORDS.contains(term))
+        .map(str::to_string)
+        .collect()
 }
 
 fn normalize_filter(value: Option<&str>) -> Option<String> {
@@ -1201,5 +1287,34 @@ mod tests {
             .find(|entry| entry["name"] == "mind_emit_stimulus")
             .unwrap();
         assert_eq!(stimulus["signatures"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn paginated_search_reports_cursor_and_bounds() {
+        let first = super::search_page(None, None, None, 0, 8);
+        assert_eq!(first["returned"], 8);
+        assert_eq!(first["total"], 93);
+        assert_eq!(first["next_cursor"], 8);
+        let last = super::search_page(None, None, None, 88, 8);
+        assert_eq!(last["returned"], 5);
+        assert!(last["next_cursor"].is_null());
+        let page = super::search_page(Some("nav path"), None, None, 0, 16);
+        assert!(page["total"].as_u64().unwrap() >= 1);
+        assert!(page["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["name"] == "nav_path"));
+    }
+
+    #[test]
+    fn unknown_host_is_reported_without_silent_broadening() {
+        let result = super::search_page(None, None, Some("editor"), 0, 16);
+        assert_eq!(result["total"], 0);
+        assert_eq!(result["filters"]["host_valid"], false);
+        assert_eq!(
+            result["filters"]["valid_hosts"],
+            serde_json::json!(["play", "script.run"])
+        );
     }
 }

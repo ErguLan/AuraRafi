@@ -75,19 +75,74 @@ mod tests {
     }
 }
 
+/// Resolve an explicit target without silently depending on hidden viewport
+/// selection. When no target is provided, the current selection is used only
+/// if it exists; otherwise the error lists concrete targets the model can use.
+fn resolve_volume_target(
+    label: &str,
+    target: Option<&str>,
+    ctx: &GameCommandContext<'_>,
+) -> Result<(String, raf_core::scene::SceneNodeId), String> {
+    let explicit = target.map(str::trim).filter(|value| !value.is_empty());
+    let wants_selection = explicit.is_none_or(|value| value.eq_ignore_ascii_case("selected"));
+    if wants_selection {
+        if let Some(id) = ctx
+            .selection
+            .selected_node
+            .filter(|id| ctx.scene.get(*id).is_some())
+        {
+            return Ok(("selected".to_string(), id));
+        }
+        return Err(format!(
+            "{} target is required when nothing is selected. Pass target=<name|uuid|path|stable_key>. Available targets: {}.",
+            label,
+            volume_target_candidates(ctx.scene)
+        ));
+    }
+    let target = explicit.unwrap_or_default();
+    let id = resolve_text_target(target, ctx.scene).ok_or_else(|| {
+        format!(
+            "{} target '{target}' not found. Available targets: {}.",
+            label,
+            volume_target_candidates(ctx.scene)
+        )
+    })?;
+    Ok((target.to_string(), id))
+}
+
+fn volume_target_candidates(scene: &SceneGraph) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for id in scene.all_live_ids() {
+        let Some(node) = scene.get(id) else {
+            continue;
+        };
+        if node.is_folder {
+            continue;
+        }
+        let name = raf_core::agent_context::display_name(&node.name);
+        if name.is_empty() || names.iter().any(|existing| existing == &name) {
+            continue;
+        }
+        names.push(name);
+        if names.len() >= 8 {
+            break;
+        }
+    }
+    if names.is_empty() {
+        "none (create an entity first)".to_string()
+    } else {
+        names.join(", ")
+    }
+}
+
 pub(super) fn spawn(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>) -> CommandOutput {
     let result = (|| -> Result<CommandOutput, String> {
         let action = text_argument(command, "action")
             .unwrap_or_else(|| "attach".into())
             .trim()
             .to_ascii_lowercase();
-        let target = text_argument(command, "target").unwrap_or_else(|| "selected".into());
-        let id = if target == "selected" {
-            ctx.selection.selected_node
-        } else {
-            resolve_text_target(&target, ctx.scene)
-        }
-        .ok_or_else(|| format!("Spawn target '{target}' not found."))?;
+        let target = text_argument(command, "target");
+        let (_target, id) = resolve_volume_target("Spawn", target.as_deref(), ctx)?;
         let node = ctx
             .scene
             .get(id)
@@ -171,13 +226,8 @@ pub(super) fn trigger(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>)
             .unwrap_or_else(|| "attach".into())
             .trim()
             .to_ascii_lowercase();
-        let target = text_argument(command, "target").unwrap_or_else(|| "selected".into());
-        let id = if target == "selected" {
-            ctx.selection.selected_node
-        } else {
-            resolve_text_target(&target, ctx.scene)
-        }
-        .ok_or_else(|| format!("Trigger target '{target}' not found."))?;
+        let target = text_argument(command, "target");
+        let (_target, id) = resolve_volume_target("Trigger", target.as_deref(), ctx)?;
         let node = ctx
             .scene
             .get(id)

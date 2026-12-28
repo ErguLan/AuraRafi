@@ -15,12 +15,12 @@ acceptance, or performance work pending.
 
 - **Hybrid Engine**: Game development (2D/3D) and electronic design in one tool
 - **Performance Focused**: shared graphics runtime for Scene, Schematic, and PCB surfaces, using GPU hardware first when available and CPU software fallback for potato PCs
-- **Visual Scripting**: No-code node editor with graph validation and basic executor
+- **Visual Scripting**: No-code node editor with graph validation; supported graphs compile to Rhai and run in the isolated local Play runtime
 - **Local Game Runtime**: manual Play/Pause/Step/Stop runs an isolated local game runtime with Rhai and supported Nodes flows; native-window acceptance and performance measurement remain separate gates. See [Local Runtime](docs/LOCAL_RUNTIME.md).
-- **Electronics Design**: Schematic editor, simulation, DRC, exports, and synchronized PCB 2D workspace, unified under the same shared graphics runtime
+- **Electronics Design**: Schematic editor, simulation, DRC, exports, synchronized PCB 2D workspace, and a PCB 3D viewport that reuses the Game scene renderer
 - **Modern Editor**: Dark/light themes, modular panels, intuitive layout
 - **AI Agent**: integrated contextual tool-calling with Inspect, Plan (sandboxed preview), and Active (apply) modes, plus structured verification
-- **Modular**: 16 workspace crates plus the main editor binary, with clean domain boundaries
+- **Modular**: 19 workspace crates plus the main editor binary, with clean domain boundaries
 - **Multilingual**: English and Spanish support
 - **Tested Modules**: Inline Rust tests are distributed across core, render, electronics, nodes, and AI crates
 
@@ -41,18 +41,17 @@ cargo build
 cargo run -p aura_rafi_editor
 ```
 
-If you are on Windows and use the GNU toolchain, see `SETUP.md` for the MinGW
-step before running the editor.
+If you are on Windows and use the GNU toolchain, see the Windows GNU/MinGW
+section in [Getting Started](docs/GETTING_STARTED.md) before running the editor.
 
 What works today after launch:
 
 - Game projects open with the scene editor, hierarchy, properties, asset browser, and a scene viewport routed through the shared graphics runtime (GPU when available, CPU fallback retained).
 - Game projects also expose a native RafUI Nodes tab backed by `raf_nodes`; the active graph is loaded from and saved to the current session.
 - Manual Game Play launches an isolated local runtime in a separate or shared window. Rhai and supported Nodes flows use the same Host API; cameras are optional entity components. See [Local Runtime](docs/LOCAL_RUNTIME.md) and [Camera Runtime](docs/CAMERA_RUNTIME.md) for verification status and limits.
-- Electronics projects enter the shared native CAD canvas. The electronics
-  domain, checks, simulation and exports remain available, while rich
-  schematic/PCB authoring is intentionally passive during the current Game
-  editor stabilization wave.
+- Electronics projects enter the shared native CAD canvas. Schematic and PCB
+  authoring, checks, DC simulation, footprints, manufacturing export and the
+  PCB 3D viewport are active in the editor.
 - Save/load, undo/redo, project persistence, DRC, DC simulation, SVG/BOM/netlist export, and localized UI are already integrated.
 - Some roadmap systems are intentionally present as prepared architecture and are documented as such in the changelog and architecture docs.
 
@@ -77,11 +76,14 @@ Current implementation profile:
 - The active editor surfaces use a shared graphics runtime: GPU hardware first when available, CPU software fallback retained for low-end compatibility.
 - The local game runtime is implemented and connected to manual Play. It runs from an isolated scene snapshot; native-window acceptance and measured performance are tracked separately in [Local Runtime](docs/LOCAL_RUNTIME.md).
 - Headless rendering and one-client streaming are available through `aurarafi-player --headless` and `--stream`; the transport is self-made and documented in [Cloud Streaming](docs/CLOUD_STREAMING.md).
-- Electronics is currently the most end-to-end vertical: schematic, checks, simulation, export, and PCB 2D sync already live in the editor, unified under the same shared graphics runtime.
+- Electronics is currently the most end-to-end vertical: schematic, checks, simulation, export, PCB 2D sync and the PCB 3D viewport already live in the editor, unified under the same shared graphics runtime.
 - The repository favors modular staging: some systems are usable now, others are intentionally prepared without being wired into final runtime flows yet.
 
 ## Documentation
 
+- [Documentation index](docs/README.md) - Map of all canonical docs, skills, and status
+- [Architecture](docs/ARCHITECTURE.md) - Current crates, ownership laws, and main flows
+- [Architecture map](docs/ARCHITECTURE_MAP.md) - Detailed file/module connections, diagrams, and evidence matrix
 - [RafUI internals](docs/RAF_UI.md) - Retained data model, rendering boundary,
   resource lifecycle, invalidation and current source map
 - [RafUI authoring](docs/RAF_UI_AUTHORING.md) - Rust panels, controls, events,
@@ -92,12 +94,14 @@ Current implementation profile:
   cameras, reactions and reusable subtrees; explicit verification limits
 - [Scripting internals](docs/SCRIPTING_INTERNALS.md) - Runtime lifecycle, Host API,
   source ownership and extension points for engine contributors
-
-- [Architecture](docs/ARCHITECTURE.md) - System design and crate overview
-- [Getting Started](docs/GETTING_STARTED.md) - Installation and first steps
+- [Electronics](docs/ELECTRONICS.md) - Schematic, PCB, DRC/simulation,
+  fabrication export, reliability and limits
+- [Modding](docs/MODDING.md) - Complements, Rust electronics hooks, and prepared
+  compiled-language boundaries
+- [Getting Started](docs/GETTING_STARTED.md) - Installation (including Windows
+  GNU/MinGW), first steps, editor overview and shortcuts
 - [Contributing](docs/CONTRIBUTING.md) - How to contribute
-- [Roadmap](docs/ROADMAP.md) - Planned features and milestones
-- [Setup](SETUP.md) - Windows GNU toolchain setup and editor run notes
+- [Roadmap](docs/ROADMAP.md) - Stabilization policy, 1.0 visual/performance/product gates, and post-1.0 work
 - [Changelog](CHANGELOG.md) - Actual feature progression by version
 - [Studio Grade UI](.ai/STUDIO_GRADE_UI.md) - Visual defaults, reference handling,
   and interface quality criteria
@@ -105,8 +109,9 @@ Current implementation profile:
 Documentation note:
 
 - `README.md` gives a quick project-facing overview.
+- `docs/README.md` is the full documentation index and reading map.
 - `CHANGELOG.md` is the best source for what changed version by version.
-- `docs/ARCHITECTURE.md` separates active systems from prepared infrastructure more precisely than the short README summary.
+- `docs/ARCHITECTURE.md` and `docs/ARCHITECTURE_MAP.md` separate active systems from prepared infrastructure and map file ownership more precisely than this short README summary.
 
 ## Technology
 
@@ -130,4 +135,4 @@ Games made with AuraRafi are separate works: their code, assets, story,
 characters, music, branding, and commercial terms remain with their authors
 unless those authors explicitly publish them under another license.
 
-For a fast technical entry point, read [AI Context Map](docs/AI_CONTEXT.md).
+For the documentation reading map, start at [docs/README.md](docs/README.md) and [docs/ARCHITECTURE_MAP.md](docs/ARCHITECTURE_MAP.md).

@@ -288,11 +288,14 @@ document revision returned by read; `ui.document.undo` uses the same revision
 guard. See [Game interfaces](GAME_UI.md#agent-cli-and-mcp-authoring) for the
 payload and the shared command-gateway contract.
 
-The catalog still contains older `ui.node.*`, `ui.document.describe`,
-`ui.document.set_space` and `ui.document.bind_camera` descriptions. They are not
-the supported operations of `commands/ui.rs`; catalog presence alone is not
-evidence of a connected native action. Use document edits and `UiMount` for
-the current authoring route.
+Older dead catalog entries (`ui.node.*`, `ui.document.describe`,
+`ui.document.set_space`, `ui.document.bind_camera`, `ui.document.clear_camera`)
+were removed: they were never implemented by `commands/ui.rs` and were
+advertised as callable while falling through to "not mounted". The active
+document command adapter supports exactly `ui.document.read`, `create`,
+`apply` and `undo`; any new UI catalog entry must be implemented there and
+covered by the capability mount parity test. Use document edits and `UiMount`
+for the current authoring route.
 
 ## Surface Hosts
 

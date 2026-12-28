@@ -178,8 +178,11 @@ fn material_inspector_exposes_attach_remove_and_json_commit() {
         None,
         None,
     );
-    assert!(find_node(&section, "inspector.metadata.app.material_metallic").is_some());
-    assert!(find_node(&section, "inspector.metadata.app.material_roughness").is_some());
+    let metallic = find_node(&section, "inspector.material.factor.metallic.value").unwrap();
+    assert_eq!(metallic.text_value.as_deref(), Some("0.75"));
+    assert!(find_node(&section, "inspector.material.factor.roughness").is_some());
+    assert!(find_node(&section, "inspector.material.factor.reflectance").is_some());
+    assert!(find_node(&section, "inspector.material.look.glass").is_some());
     assert!(find_node(&section, "inspector.metadata.app.material_alpha_mode").is_some());
     assert!(find_node(&section, "inspector.material.preview.swatch").is_some());
     assert!(find_node(&section, "inspector.material.document.text").is_some());

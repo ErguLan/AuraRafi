@@ -5,9 +5,10 @@ use [Scripting internals](SCRIPTING_INTERNALS.md). For exact function contracts,
 see [Camera](CAMERA_RUNTIME.md), [Physics](PHYSICS_RUNTIME.md) and
 [Behavior runtime](BEHAVIOR_RUNTIME.md).
 
-Status (2026-10-10): the new owner/typed-parameter/prefab workflow is connected
-in source, pending compilation and user testing. Rhai is the executable language
-in local Play. Nodes compile to Rhai. C++/WASM is not executable in this player.
+Status: the owner/typed-parameter/prefab workflow is connected in source. Rhai
+is the executable language in local Play. Supported Nodes compile to Rhai and
+use the same Host API. C++/WASM is prepared but not executable in this player
+(see [MODDING.md](MODDING.md) and [SCRIPTING_INTERNALS.md](SCRIPTING_INTERNALS.md)).
 Examples are ordinary files to copy into a project, never injected engine logic.
 
 ## 1. Create and attach a behavior
@@ -191,7 +192,7 @@ of this implementation. Instantiation participates in scene Undo; capturing an
 asset file does not. Existing files are never overwritten. Startup-camera project
 selection is not changed by creating a copy.
 
-## 8. Nodes and C++
+## 8. Nodes and compiled languages
 
 Global session Nodes have no implicit owner. Resolve an explicit entity with
 Get Entity. To read its shared Entity variable, connect it to Entity Reference,
@@ -208,6 +209,7 @@ are not executable attachments. Optional C++/Rust-to-WASM compiler/executor
 interfaces are prepared without installing any tools. A compiler alone cannot
 enable these languages: a concrete executor, guest ABI and Play loader
 integration are still required. Keep using Rhai and Nodes for authored behavior.
+See [MODDING.md](MODDING.md) for the extension and compiled-language boundaries.
 
 ## 9. Input, progress and saved worlds
 

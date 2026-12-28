@@ -404,8 +404,9 @@ fn graphics_hdr_temporal_and_grade() {
     device.draw(handle, &frame).unwrap();
     let graded = device.capture().unwrap();
     assert!(filtered != graded, "tone mapping left the image unchanged");
-    for effect in 0..3 {
+    for effect in 0..4 {
         frame.screen_lighting = crate::ScreenLighting {
+            floor_mm: (effect == 3).then_some(0),
             ssao: effect == 0,
             screen_gi: effect == 1,
             volumetric_fog: effect == 2,
@@ -416,7 +417,7 @@ fn graphics_hdr_temporal_and_grade() {
         let changed = device.capture().unwrap();
         assert!(graded != changed, "depth effect {effect} left the image unchanged");
     }
-    frame.screen_lighting = crate::ScreenLighting { ssao: true, screen_gi: true, volumetric_fog: true };
+    frame.screen_lighting = crate::ScreenLighting { floor_mm: Some(0), ssao: true, screen_gi: true, volumetric_fog: true };
     frame.temporal = true;
     frame.auto_exposure = true;
     for angle in [0.4, 0.4, 0.43] {
@@ -514,8 +515,9 @@ fn graphics_dx12_depth_resolve() {
     frame.color_grade = [0x909088 as f32, 0x801480 as f32];
     assert!(device.draw(handle,&frame).unwrap().hdr_output);
     let base = device.capture().unwrap();
-    for effect in 0..3 {
+    for effect in 0..4 {
         frame.screen_lighting = crate::ScreenLighting {
+            floor_mm: (effect == 3).then_some(0),
             ssao: effect == 0,
             screen_gi: effect == 1,
             volumetric_fog: effect == 2,
@@ -534,4 +536,35 @@ fn graphics_dx12_depth_resolve() {
     frame.screen_lighting = Default::default();
     device.draw(handle,&frame).unwrap();
     assert!(base == device.capture().unwrap());
+}
+
+#[cfg(feature = "vulkan")]
+#[test]
+#[ignore = "requires native Vulkan HDR"]
+fn graphics_instanced_material_effects() {
+    let gpu = crate::backends::vulkan::Vulkan::headless().unwrap();
+    let mut device = Device::new(gpu, crate::capabilities::GraphicsMemoryBudget::potato()).unwrap();
+    let extent = [320, 180];
+    device.configure(extent, Output::Capture).unwrap();
+    let handle = device.upload(&crate::fixtures::material_scene()).unwrap();
+    let mut frame = crate::fixtures::camera(extent, 0.4);
+    frame.lighting_style = [1., 1., 0., 0.];
+    frame.light = [0.48, 0.8, 0.36, 0.36];
+    frame.color_grade = [0x808080 as f32, 0x800080 as f32];
+    frame.screen_lighting.volumetric_fog = true;
+    let base = device.draw(handle, &frame).unwrap();
+    let original = device.capture().unwrap();
+    frame.color_grade[1] = 0x806080 as f32;
+    let bloom = device.draw(handle, &frame).unwrap();
+    let glowing = device.capture().unwrap();
+    assert!(original != glowing);
+    assert_eq!(bloom.draw_calls, base.draw_calls);
+    assert_eq!(bloom.tonemap_passes, 1);
+    frame.light_counts[0] = 1.;
+    frame.lights[0] = [0., 2., 0., 6.];
+    frame.lights[1] = [0., 0.9, 1., 4.];
+    let fog = device.draw(handle, &frame).unwrap();
+    assert!(device.capture().unwrap() != glowing);
+    assert_eq!(fog.draw_calls, base.draw_calls);
+    assert_eq!(fog.temporal_bytes, 0);
 }

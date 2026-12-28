@@ -80,6 +80,8 @@ pub fn build_pcb_parked_traces_surface(
 
 /// The same row reservation is shared by painting and CAD hit testing.
 pub const PCB_TOOL_OPTIONS_HEIGHT: f32 = 80.0;
+const VIA_OPTIONS_WIDTH: f32 = 920.0;
+
 pub fn pcb_tool_options_height(width: f32) -> f32 {
     if width >= 760.0 {
         44.0
@@ -118,9 +120,33 @@ pub fn build_pcb_tool_options_surface_with_zoom(
     language: raf_core::Language,
     open: Option<&str>,
 ) -> UiSurface {
+    pcb_tool_options(
+        palette,
+        layer,
+        width,
+        grid,
+        zoom,
+        available_width,
+        language,
+        open,
+        None,
+    )
+}
+
+pub(crate) fn pcb_tool_options(
+    palette: StudioUiPalette,
+    layer: PcbLayer,
+    width: f32,
+    grid: f32,
+    zoom: f32,
+    available_width: f32,
+    language: raf_core::Language,
+    open: Option<&str>,
+    via: Option<(f32, f32)>,
+) -> UiSurface {
     let t = crate::panels::electronics_surface::electronics_tokens(palette);
     let tr = |key| raf_core::i18n::t(key, language);
-    let choices = [
+    let mut choices = vec![
         (
             "layer",
             "electronics.desktop.active_layer",
@@ -138,7 +164,21 @@ pub fn build_pcb_tool_options_surface_with_zoom(
         ("grid", "electronics.desktop.grid", format!("{grid:.2} mm")),
         ("zoom", "electronics.desktop.zoom", format!("{zoom:.0}%")),
     ];
-    let columns = if available_width >= 760.0 { 4 } else { 2 };
+    if let Some((diameter, drill)) = via.filter(|_| available_width >= VIA_OPTIONS_WIDTH) {
+        choices.insert(
+            2,
+            (
+                "rules",
+                "electronics.pcb.via_label",
+                format!("{diameter:.2} / {drill:.2} mm"),
+            ),
+        );
+    }
+    let columns = if available_width >= 760.0 {
+        choices.len()
+    } else {
+        2
+    };
     let control_width =
         ((available_width - 16.0 - (columns - 1) as f32 * 6.0) / columns as f32).max(0.0);
     let mut root = UiNode::new("electronics.pcb.options", UiNodeKind::Toolbar)
@@ -173,7 +213,11 @@ pub fn build_pcb_tool_options_surface_with_zoom(
                     .with_accessibility_role(UiAccessibilityRole::Button)
                     .with_accessibility_label_key(*label)
                     .with_accessibility_expanded(open == Some(*id))
-                    .with_tooltip_key(*label)
+                    .with_tooltip_key(if *id == "rules" {
+                        "electronics.desktop.via_size"
+                    } else {
+                        *label
+                    })
                     .focusable()
                     .with_event(UiEventBinding::command(
                         UiEventKind::Click,
@@ -220,14 +264,25 @@ pub fn build_pcb_tool_options_surface_with_zoom(
                         format!("electronics.pcb.options.{id}.arrow"),
                         UiNodeKind::Label,
                     )
-                    .with_icon(raf_ui::UiIcon::new(raf_ui::UiIconId::ChevronDown))
+                    .with_icon(raf_ui::UiIcon::new(if *id == "rules" {
+                        raf_ui::UiIconId::Settings
+                    } else {
+                        raf_ui::UiIconId::ChevronDown
+                    }))
                     .with_layout(UiLayout::fixed(12.0, 18.0)),
                 );
             if available_width >= 760.0 {
                 let label_width = match *id {
-                    "layer" => 52.0,
-                    "width" => 48.0,
-                    "grid" => 80.0,
+                    "layer" => 42.0,
+                    "width" => 40.0,
+                    "rules" => 32.0,
+                    "grid" => {
+                        if available_width < 1020.0 {
+                            68.0
+                        } else {
+                            78.0
+                        }
+                    }
                     _ => 46.0,
                 };
                 button.layout.basis[0] = (control_width - label_width - 6.0).max(72.0);
@@ -249,12 +304,10 @@ pub fn build_pcb_tool_options_surface_with_zoom(
                         )
                         .with_text_key(*label)
                         .with_text_style(
-                            crate::panels::electronics_surface::electronics_body_style(
-                                t.text_muted,
-                            ),
+                            crate::panels::electronics_surface::electronics_body_style(t.text),
                         )
                         .with_text_overflow(UiTextOverflow::Ellipsis)
-                        .with_layout(UiLayout::fixed(label_width, 24.0)),
+                        .with_layout(UiLayout::fixed(label_width, 24.0).with_text_safe_area(false)),
                     )
                     .with_child(button),
                 );
@@ -280,11 +333,12 @@ pub fn pcb_menu_anchor(
     let x = canvas.x + crate::panels::electronics_desktop_surface::TOOL_RAIL_WIDTH;
     let width =
         (canvas.width - crate::panels::electronics_desktop_surface::TOOL_RAIL_WIDTH).max(0.0);
-    let columns = if width >= 760.0 { 4 } else { 2 };
+    let via = usize::from(width >= VIA_OPTIONS_WIDTH);
+    let columns = if width >= 760.0 { 4 + via } else { 2 };
     let slot = match menu {
         "width" => 1,
-        "grid" => 2,
-        "zoom" => 3,
+        "grid" => 2 + via,
+        "zoom" => 3 + via,
         _ => 0,
     };
     let step = (width - 16.0 - 6.0 * (columns - 1) as f32) / columns as f32 + 6.0;
@@ -414,15 +468,23 @@ mod tests {
     #[test]
     fn pcb_tool_options_open_explicit_menus_with_real_values() {
         for language in [raf_core::Language::Spanish, raf_core::Language::English] {
-            for width in [340, 432, 720, 1080] {
-                let s = build_pcb_tool_options_surface(
+            for width in [340, 432, 720, 760, 919, 920, 1080] {
+                let s = pcb_tool_options(
                     StudioUiPalette::IndustrialDark,
                     PcbLayer::TopCopper,
                     0.25,
                     0.25,
+                    150.0,
                     width as f32,
                     language,
+                    None,
+                    Some((0.75, 0.35)),
                 );
+                let via = s.root.find("electronics.pcb.options.rules.value");
+                assert_eq!(via.is_some(), width >= VIA_OPTIONS_WIDTH as u32);
+                if let Some(via) = via {
+                    assert_eq!(via.text_value.as_deref(), Some("0.75 / 0.35 mm"));
+                }
                 crate::panels::electronics_surface::assert_electronics_layout_gate(
                     &s,
                     width,

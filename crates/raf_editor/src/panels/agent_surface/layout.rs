@@ -37,6 +37,9 @@ pub(super) enum AgentSurfaceVariant {
 
 pub(super) const DOCK_TOOL_ROW_HEIGHT: f32 = 22.0;
 pub(super) const DOCK_TOOL_ROW_GAP: f32 = 2.0;
+/// Compact one-line notice under a collapsed tool row that failed or is
+/// missing verification. Keeps failures visible without expanding the log.
+pub(super) const DOCK_TOOL_NOTICE_HEIGHT: f32 = 18.0;
 pub(super) const ACTIVITY_GROUP_HEIGHT: f32 = 28.0;
 pub(super) const DOCK_MESSAGE_CHROME_HEIGHT: f32 = 50.0;
 pub(super) const DOCK_COMPOSER_HEIGHT: f32 = 120.0;
@@ -85,7 +88,8 @@ pub(super) fn build_header(
         .history
         .active_index
         .and_then(|index| panel.history.sessions.get(index))
-        .map(|session| short_text(&session.title, 54))
+        .map(|session| session.title.trim().to_string())
+        .filter(|title| !title.is_empty())
         .unwrap_or_else(|| t("app.agent_title", settings.language));
     let (model_width, mode_width) = selector_widths_with_variant(width, variant);
     let mut header = UiNode::new("agent.header", UiNodeKind::Toolbar)
@@ -123,7 +127,11 @@ pub(super) fn build_header(
             } else {
                 UiIconId::Menu
             },
-            "app.agent_sessions",
+            if panel.sidebar_open {
+                "agent_workspace.collapse_sessions"
+            } else {
+                "agent_workspace.expand_sessions"
+            },
             "agent.sidebar.toggle",
         ));
     }
@@ -134,15 +142,17 @@ pub(super) fn build_header(
         );
     }
     if width >= 360.0 {
+        let title_text = if compact {
+            t("agent.dock.quick_title", settings.language)
+        } else {
+            title.clone()
+        };
         header = header.with_child(
             UiNode::new("agent.header.title", UiNodeKind::Label)
-                .with_text_value(if compact {
-                    t("agent.dock.quick_title", settings.language)
-                } else {
-                    title
-                })
+                .with_text_value(title_text.clone())
                 .with_text_overflow(UiTextOverflow::Ellipsis)
-                .with_text_style(UiTextStyle::panel_title(tokens.text))
+                .with_tooltip_value(title_text)
+                .with_text_style(UiTextStyle::panel_title(tokens.text).with_size(13.5))
                 .with_layout(UiLayout {
                     grow: 1.0,
                     width_mode: UiSizeMode::Fill,
@@ -150,10 +160,18 @@ pub(super) fn build_header(
                 }),
         );
     }
+    let model_tooltip = match panel
+        .effective_provider(settings)
+        .map(|provider| provider.model.trim())
+        .filter(|model| !model.is_empty())
+    {
+        Some(model) => format!("{provider_label} · {model}"),
+        None => provider_label.clone(),
+    };
     header = header.with_child(model_selector_button(
         "agent.model.trigger",
         &model_label,
-        &provider_label,
+        &model_tooltip,
         panel.model_menu_open,
         model_width,
     ));
@@ -252,7 +270,7 @@ pub(super) fn status_label(
     UiNode::new(id, UiNodeKind::Label)
         .with_class("agent-status")
         .with_text_key(key)
-        .with_text_style(UiTextStyle::button(tokens.text_muted))
+        .with_text_style(UiTextStyle::button(tokens.text_muted).with_size(12.5))
         .with_text_overflow(UiTextOverflow::Ellipsis)
         .with_icon(UiIcon::new(icon).with_size(UiIconSize::Small))
         .with_tooltip_key(key)
@@ -270,11 +288,17 @@ pub(super) fn selector_widths_with_variant(
     width: f32,
     _variant: AgentSurfaceVariant,
 ) -> (f32, f32) {
-    // Fixed selectors keep the header rhythm stable while the title absorbs
-    // the remaining width. The trigger itself ellipsizes long model ids. When
-    // the mode selector is hidden, the popup math reserves no space for it, so
-    // the model menu stays anchored to its trigger.
-    (112.0, if width < 440.0 { 0.0 } else { 128.0 })
+    // The selectors grow with the surface so model ids stay readable; the
+    // title keeps a guaranteed share of the header at every width.
+    let model = (width * 0.21).clamp(132.0, 208.0).min((width * 0.34).max(96.0));
+    let mode = if width < 440.0 {
+        0.0
+    } else if width < 720.0 {
+        96.0
+    } else {
+        (width * 0.14).clamp(116.0, 148.0)
+    };
+    (model, mode)
 }
 
 pub(super) fn icon_button(id: &str, icon: UiIconId, tooltip_key: &str, command: &str) -> UiNode {
@@ -348,213 +372,189 @@ pub(super) fn short_text(value: &str, max_chars: usize) -> String {
 
 pub(super) fn agent_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
     let tokens = crate::agent_workspace_surface::workspace_tokens(palette);
+    let hover = crate::agent_workspace_surface::hover_fill(&tokens);
+    let clear = [0; 4];
+    let warning_tint = crate::agent_workspace_surface::tinted_surface(&tokens, tokens.warning, 34);
+    let danger_tint = crate::agent_workspace_surface::tinted_surface(&tokens, tokens.danger, 34);
+    let accent_tint = crate::agent_workspace_surface::tinted_surface(&tokens, tokens.accent, 44);
     UiStyleSheet {
         rules: vec![
-            style(
-                "agent-sidebar",
-                tokens.surface,
-                tokens.border,
-                tokens.text,
-                1.0,
-                0.0,
-            ),
-            style(
-                "agent-main",
-                tokens.background,
-                tokens.border,
-                tokens.text,
-                0.0,
-                0.0,
-            ),
-            style(
-                "agent-header",
-                tokens.surface_alt,
-                tokens.border,
-                tokens.text,
-                1.0,
-                0.0,
-            ),
+            // Containers separate with surface tone, never with a border grid.
+            style("agent-sidebar", tokens.surface, clear, tokens.text, 0.0, 0.0),
+            style("agent-main", tokens.background, clear, tokens.text, 0.0, 0.0),
+            style("agent-header", tokens.surface, clear, tokens.text, 0.0, 0.0),
             style(
                 "agent-sidebar-header",
-                tokens.surface_alt,
-                tokens.border,
+                tokens.surface,
+                clear,
                 tokens.text,
-                1.0,
+                0.0,
                 0.0,
             ),
             style(
                 "agent-composer",
-                tokens.surface,
-                tokens.border,
+                tokens.surface_alt,
+                clear,
                 tokens.text,
-                1.0,
-                10.0,
+                0.0,
+                12.0,
             ),
-            style("agent-input", [0; 4], [0; 4], tokens.text, 0.0, 8.0),
+            style("agent-input", clear, clear, tokens.text, 0.0, 8.0),
             style(
                 "agent-status",
                 tokens.surface_alt,
-                [0; 4],
-                tokens.text_muted,
+                clear,
+                tokens.text,
                 0.0,
                 6.0,
             ),
             style(
                 "agent-live-activity",
                 tokens.surface_alt,
-                [0; 4],
+                clear,
                 tokens.text,
                 0.0,
                 6.0,
             ),
             style(
                 "agent-tool-call-warning",
-                tokens.surface_raised,
-                tokens.warning,
-                tokens.text,
-                1.0,
-                5.0,
-            ),
-            style(
-                "agent-active-warning",
-                tokens.surface_alt,
-                tokens.warning,
-                tokens.warning,
-                1.0,
-                4.0,
-            ),
-            style(
-                "agent-approval",
-                tokens.surface_alt,
-                tokens.warning,
-                tokens.text,
-                1.0,
-                4.0,
-            ),
-            style(
-                "agent-error",
-                tokens.surface_alt,
-                tokens.danger,
-                tokens.danger,
-                1.0,
-                4.0,
-            ),
-            style(
-                "agent-empty",
-                tokens.surface,
-                tokens.border,
-                tokens.text,
-                1.0,
-                6.0,
-            ),
-            style(
-                "agent-message-assistant",
-                [0; 4],
-                tokens.border,
+                warning_tint,
+                clear,
                 tokens.text,
                 0.0,
                 6.0,
             ),
             style(
+                "agent-active-warning",
+                warning_tint,
+                clear,
+                tokens.text,
+                0.0,
+                6.0,
+            ),
+            style("agent-approval", warning_tint, clear, tokens.text, 0.0, 8.0),
+            style("agent-error", danger_tint, clear, tokens.text, 0.0, 8.0),
+            style("agent-empty", clear, clear, tokens.text, 0.0, 0.0),
+            style("agent-message-assistant", clear, clear, tokens.text, 0.0, 0.0),
+            style(
                 "agent-message-user",
                 tokens.surface_raised,
-                tokens.border,
+                clear,
                 tokens.text,
-                1.0,
-                8.0,
+                0.0,
+                10.0,
             ),
             style(
                 "agent-message-tool",
                 tokens.surface_alt,
-                tokens.positive,
+                clear,
                 tokens.text,
                 0.0,
-                4.0,
+                8.0,
             ),
             style(
                 "agent-message-system",
                 tokens.surface_alt,
-                tokens.border,
+                clear,
                 tokens.text_muted,
                 0.0,
-                4.0,
+                6.0,
             ),
+            // Popups and inputs keep a single hairline so they read above content.
             style(
                 "agent-menu",
                 tokens.surface_raised,
                 tokens.border,
                 tokens.text,
                 1.0,
-                6.0,
+                8.0,
             ),
+            // Model picker: a wider tonal surface with one-line rows, a search
+            // field and a segmented reasoning footer.
             style(
-                "agent-form-field",
-                tokens.surface_raised,
+                "agent-model-menu",
+                tokens.surface_alt,
                 tokens.border,
                 tokens.text,
                 1.0,
-                4.0,
+                10.0,
             ),
+            style(
+                "agent-model-search",
+                tokens.surface_raised,
+                clear,
+                tokens.text,
+                0.0,
+                8.0,
+            ),
+            style("agent-model-row", clear, clear, tokens.text, 0.0, 6.0),
+            style(
+                "agent-model-row-selected",
+                hover,
+                clear,
+                tokens.text,
+                0.0,
+                6.0,
+            ),
+            style("agent-model-pin", clear, clear, tokens.text_muted, 0.0, 5.0),
+            style(
+                "agent-model-notice",
+                warning_tint,
+                clear,
+                tokens.warning,
+                0.0,
+                6.0,
+            ),
+            style("agent-model-tier", clear, clear, tokens.text_muted, 0.0, 6.0),
+            style(
+                "agent-model-tier-selected",
+                hover,
+                clear,
+                tokens.text,
+                0.0,
+                6.0,
+            ),
+            style("agent-form-field", clear, clear, tokens.text, 0.0, 6.0),
             style(
                 "agent-form-input",
                 tokens.surface_alt,
                 tokens.border,
                 tokens.text,
                 1.0,
-                4.0,
+                6.0,
             ),
+            // Buttons rely on fill and hover lift instead of accent outlines.
             style(
                 "agent-button",
                 tokens.surface_raised,
-                tokens.border,
+                clear,
                 tokens.text,
-                1.0,
-                4.0,
+                0.0,
+                6.0,
             ),
             style(
                 "agent-button-primary",
                 tokens.accent,
-                tokens.accent_hot,
+                clear,
                 tokens.background,
-                1.0,
-                4.0,
-            ),
-            style(
-                "agent-icon-button",
-                tokens.surface_alt,
-                tokens.border,
-                tokens.text_muted,
-                1.0,
-                4.0,
-            ),
-            style(
-                "agent-copy-button",
-                [0; 4],
-                [0; 4],
-                tokens.text_muted,
                 0.0,
-                4.0,
+                6.0,
             ),
+            style("agent-icon-button", clear, clear, tokens.text_muted, 0.0, 6.0),
+            style("agent-copy-button", clear, clear, tokens.text_muted, 0.0, 4.0),
             style(
                 "agent-new-chat",
                 tokens.surface_raised,
-                tokens.border,
+                clear,
                 tokens.text,
-                1.0,
-                7.0,
-            ),
-            style(
-                "agent-session-delete",
-                [0; 4],
-                [0; 4],
-                tokens.text_muted,
                 0.0,
-                4.0,
+                8.0,
             ),
+            style("agent-session-delete", clear, clear, tokens.text_muted, 0.0, 4.0),
             style(
                 "agent-activity-group",
-                [0; 4],
-                [0; 4],
+                clear,
+                clear,
                 tokens.text_muted,
                 0.0,
                 0.0,
@@ -562,7 +562,7 @@ pub(super) fn agent_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
             style(
                 "agent-send-button",
                 tokens.accent,
-                tokens.accent_hot,
+                clear,
                 tokens.background,
                 0.0,
                 15.0,
@@ -570,149 +570,133 @@ pub(super) fn agent_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
             style(
                 "agent-selector",
                 tokens.surface_alt,
-                tokens.border,
-                tokens.text,
-                1.0,
-                4.0,
-            ),
-            style("agent-session", [0; 4], [0; 4], tokens.text_muted, 0.0, 6.0),
-            style(
-                "agent-session-active",
-                tokens.surface_raised,
-                [0; 4],
+                clear,
                 tokens.text,
                 0.0,
                 6.0,
             ),
+            style("agent-session", clear, clear, tokens.text_muted, 0.0, 6.0),
             style(
-                "agent-menu-item",
+                "agent-session-active",
                 tokens.surface_raised,
-                tokens.border,
+                clear,
                 tokens.text,
                 0.0,
-                4.0,
+                6.0,
             ),
+            style("agent-menu-item", clear, clear, tokens.text, 0.0, 6.0),
             style(
                 "agent-menu-item-accent",
-                tokens.surface_raised,
-                tokens.accent,
+                clear,
+                clear,
                 tokens.accent_hot,
-                1.0,
-                4.0,
+                0.0,
+                6.0,
             ),
             style(
                 "agent-suggestion",
                 tokens.surface_alt,
-                tokens.border,
-                tokens.text_muted,
-                1.0,
-                4.0,
-            ),
-            style(
-                "agent-metrics",
-                tokens.surface,
-                tokens.border,
+                clear,
                 tokens.text_muted,
                 0.0,
-                0.0,
+                6.0,
             ),
-            style("agent-tool-row", [0; 4], [0; 4], tokens.text, 0.0, 0.0),
+            style("agent-metrics", clear, clear, tokens.text_muted, 0.0, 0.0),
+            style("agent-tool-row", clear, clear, tokens.text, 0.0, 6.0),
             style(
                 "agent-tool-chip",
                 tokens.surface_raised,
-                [0; 4],
+                clear,
                 tokens.text_muted,
                 0.0,
                 4.0,
             ),
-            style(
-                "agent-review-on",
-                tokens.surface_raised,
-                tokens.positive,
-                tokens.text,
-                1.0,
-                4.0,
-            ),
-            style(
-                "agent-review-off",
-                tokens.surface_raised,
-                tokens.warning,
-                tokens.warning,
-                1.0,
-                4.0,
-            ),
+            style("agent-review-on", tokens.surface_alt, clear, tokens.positive, 0.0, 6.0),
+            style("agent-review-off", tokens.surface_alt, clear, tokens.warning, 0.0, 6.0),
             style(
                 "agent-mode-inspect",
                 tokens.surface_alt,
-                tokens.border,
+                clear,
                 tokens.text_muted,
-                1.0,
-                4.0,
+                0.0,
+                6.0,
             ),
             style(
                 "agent-mode-plan",
                 tokens.surface_alt,
+                clear,
                 tokens.warning,
-                tokens.warning,
-                1.0,
-                4.0,
+                0.0,
+                6.0,
             ),
+            // Active mode is the armed state: the only selector with an outline.
             style(
                 "agent-mode-active",
-                tokens.surface_alt,
+                accent_tint,
                 tokens.accent_hot,
                 tokens.accent_hot,
                 1.0,
-                4.0,
+                6.0,
             ),
-            state_patch(
-                "agent-button",
-                UiStyleRuleState::Hovered,
-                tokens.surface_raised,
-                tokens.accent_hot,
-            ),
+            // Hover feedback is a tonal lift, never an orange outline.
+            state_patch("agent-button", UiStyleRuleState::Hovered, hover, clear),
             state_patch(
                 "agent-button-primary",
                 UiStyleRuleState::Hovered,
                 tokens.accent_hot,
-                tokens.accent_hot,
+                clear,
             ),
-            state_patch(
-                "agent-icon-button",
-                UiStyleRuleState::Hovered,
-                tokens.surface_raised,
-                tokens.accent_hot,
-            ),
-            state_patch(
-                "agent-copy-button",
-                UiStyleRuleState::Hovered,
-                tokens.surface_raised,
-                tokens.accent_hot,
-            ),
-            state_patch(
-                "agent-selector",
-                UiStyleRuleState::Hovered,
-                tokens.surface_raised,
-                tokens.accent_hot,
-            ),
+            state_patch("agent-icon-button", UiStyleRuleState::Hovered, hover, clear),
+            state_patch("agent-copy-button", UiStyleRuleState::Hovered, hover, clear),
+            state_patch("agent-selector", UiStyleRuleState::Hovered, hover, clear),
             state_patch(
                 "agent-menu-item",
                 UiStyleRuleState::Hovered,
-                tokens.surface,
-                tokens.accent_hot,
+                tokens.surface_alt,
+                clear,
             ),
+            state_patch("agent-suggestion", UiStyleRuleState::Hovered, hover, clear),
+            state_patch("agent-new-chat", UiStyleRuleState::Hovered, hover, clear),
             state_patch(
-                "agent-suggestion",
+                "agent-session",
+                UiStyleRuleState::Hovered,
+                tokens.surface_alt,
+                clear,
+            ),
+            state_patch("agent-session-delete", UiStyleRuleState::Hovered, hover, clear),
+            state_patch(
+                "agent-model-row",
                 UiStyleRuleState::Hovered,
                 tokens.surface_raised,
-                tokens.accent_hot,
+                clear,
             ),
             state_patch(
-                "agent-button",
-                UiStyleRuleState::Focused,
-                tokens.surface_raised,
-                tokens.focus,
+                "agent-model-row-selected",
+                UiStyleRuleState::Hovered,
+                hover,
+                clear,
             ),
+            state_patch("agent-model-pin", UiStyleRuleState::Hovered, hover, clear),
+            state_patch(
+                "agent-model-notice",
+                UiStyleRuleState::Hovered,
+                warning_tint,
+                clear,
+            ),
+            state_patch(
+                "agent-model-tier",
+                UiStyleRuleState::Hovered,
+                tokens.surface_raised,
+                clear,
+            ),
+            state_patch(
+                "agent-model-tier-selected",
+                UiStyleRuleState::Hovered,
+                hover,
+                clear,
+            ),
+            // Focus stays visible for keyboard users.
+            state_patch("agent-button", UiStyleRuleState::Focused, hover, tokens.focus),
             state_patch(
                 "agent-button-primary",
                 UiStyleRuleState::Focused,
@@ -722,21 +706,16 @@ pub(super) fn agent_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
             state_patch(
                 "agent-icon-button",
                 UiStyleRuleState::Focused,
-                tokens.surface_raised,
+                hover,
                 tokens.focus,
             ),
             state_patch(
                 "agent-copy-button",
                 UiStyleRuleState::Focused,
-                tokens.surface_raised,
+                hover,
                 tokens.focus,
             ),
-            state_patch(
-                "agent-selector",
-                UiStyleRuleState::Focused,
-                tokens.surface_raised,
-                tokens.focus,
-            ),
+            state_patch("agent-selector", UiStyleRuleState::Focused, hover, tokens.focus),
             state_patch(
                 "agent-input",
                 UiStyleRuleState::Focused,
@@ -749,24 +728,7 @@ pub(super) fn agent_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
                 tokens.surface_alt,
                 tokens.focus,
             ),
-            state_patch(
-                "agent-new-chat",
-                UiStyleRuleState::Hovered,
-                tokens.surface_raised,
-                tokens.accent_hot,
-            ),
-            state_patch(
-                "agent-new-chat",
-                UiStyleRuleState::Focused,
-                tokens.surface_raised,
-                tokens.focus,
-            ),
-            state_patch(
-                "agent-send-button",
-                UiStyleRuleState::Hovered,
-                tokens.accent_hot,
-                tokens.accent_hot,
-            ),
+            state_patch("agent-new-chat", UiStyleRuleState::Focused, hover, tokens.focus),
             state_patch(
                 "agent-send-button",
                 UiStyleRuleState::Focused,
@@ -774,16 +736,70 @@ pub(super) fn agent_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
                 tokens.focus,
             ),
             state_patch(
-                "agent-session-delete",
-                UiStyleRuleState::Hovered,
-                tokens.surface_raised,
-                tokens.accent_hot,
+                "agent-session",
+                UiStyleRuleState::Focused,
+                tokens.surface_alt,
+                tokens.focus,
+            ),
+            state_patch(
+                "agent-mode-inspect",
+                UiStyleRuleState::Focused,
+                hover,
+                tokens.focus,
+            ),
+            state_patch(
+                "agent-mode-plan",
+                UiStyleRuleState::Focused,
+                hover,
+                tokens.focus,
+            ),
+            state_patch(
+                "agent-mode-active",
+                UiStyleRuleState::Focused,
+                accent_tint,
+                tokens.focus,
             ),
             state_patch(
                 "agent-menu-item",
                 UiStyleRuleState::Selected,
                 tokens.surface_alt,
-                tokens.accent_hot,
+                clear,
+            ),
+            state_patch(
+                "agent-model-search",
+                UiStyleRuleState::Focused,
+                tokens.surface_raised,
+                tokens.focus,
+            ),
+            state_patch(
+                "agent-model-row",
+                UiStyleRuleState::Focused,
+                tokens.surface_raised,
+                tokens.focus,
+            ),
+            state_patch(
+                "agent-model-row-selected",
+                UiStyleRuleState::Focused,
+                hover,
+                tokens.focus,
+            ),
+            state_patch(
+                "agent-model-pin",
+                UiStyleRuleState::Focused,
+                hover,
+                tokens.focus,
+            ),
+            state_patch(
+                "agent-model-tier",
+                UiStyleRuleState::Focused,
+                tokens.surface_raised,
+                tokens.focus,
+            ),
+            state_patch(
+                "agent-model-tier-selected",
+                UiStyleRuleState::Focused,
+                hover,
+                tokens.focus,
             ),
             UiStyleRule::new(
                 UiStyleSelector::Class("agent-button-primary".to_string()),

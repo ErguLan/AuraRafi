@@ -147,7 +147,7 @@ fn parse_stream<R: BufRead, F: FnMut(StreamDelta)>(mut reader: R, on_delta: &mut
         }
     }
     Ok(OpenAiMessage { role:"assistant".into(), content:Value::String(text), tool_calls:(!calls.is_empty()).then_some(calls),
-        tool_call_id:None, reasoning_content:(!reasoning.is_empty()).then_some(reasoning), reasoning:None, reasoning_details:reasoning_items })
+        tool_call_id:None, reasoning_content:(!reasoning.is_empty()).then_some(reasoning), reasoning:None, reasoning_details:reasoning_items, finish_reason:None })
 }
 
 #[cfg(test)]
@@ -157,7 +157,7 @@ mod tests {
     fn plan_request_uses_stateless_responses_and_namespace() {
         let config = OpenAiConfig { chatgpt_plan:true, ..OpenAiConfig::default() };
         let message = OpenAiMessage { role:"system".into(), content:json!("system"), tool_calls:None, tool_call_id:None,
-            reasoning_content:None, reasoning:None, reasoning_details:Vec::new() };
+            reasoning_content:None, reasoning:None, reasoning_details:Vec::new(), finish_reason:None };
         let body = request_body(&config, &[message], None);
         assert_eq!(body["store"], false); assert_eq!(body["stream"], true);
         assert_eq!(body["instructions"], "system"); assert!(body.get("max_output_tokens").is_none());

@@ -41,12 +41,24 @@ thread_local! {
     static TERRAIN_HOVER_VIEW: Cell<u64> = const { Cell::new(0) };
 }
 
+/// Resolved brush anchor: a resident terrain hit or an authored base-plane
+/// point, plus whether it falls inside an editable region.
+#[derive(Debug, Clone, Copy)]
+struct TerrainHoverAnchor {
+    /// World-space anchor point.
+    point: glam::Vec3,
+    /// World-space surface normal.
+    normal: glam::Vec3,
+    /// True when the anchor is inside an editable terrain region.
+    editable: bool,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct TerrainHoverCache {
     /// Identity of the raycast inputs (pointer, camera, terrain revision).
     probe: Option<u64>,
-    /// Terrain-world hit point and normal for the cached probe.
-    hit: Option<(glam::Vec3, glam::Vec3)>,
+    /// Terrain-world anchor for the cached probe.
+    hit: Option<TerrainHoverAnchor>,
     /// Identity of the cursor projection for the cached hit.
     projection: Option<u64>,
     cursor: Option<TerrainBrushCursor>,
@@ -472,7 +484,7 @@ impl NativeGameWorkbench {
         {
             consumed = true;
             let point = pointer.expect("checked pointer");
-            match self.pick_terrain_point(runtime, scene, point) {
+            match self.pick_terrain_point(runtime, scene, point, 0.0) {
                 Ok(hit) => {
                     runtime.terrain_mut().clear_error();
                     if capturing {
@@ -513,7 +525,8 @@ impl NativeGameWorkbench {
                     let stamp = self.terrain_workspace.stamp_armed()
                         && self.terrain_workspace.tool().is_sculpting_tool();
                     self.terrain_stroke_last = None;
-                    match self.pick_terrain_point(runtime, scene, point) {
+                    let brush_radius_m = self.terrain_workspace.brush().radius_m();
+                    match self.pick_terrain_point(runtime, scene, point, brush_radius_m) {
                         Ok(hit) => {
                             self.terrain_stroke_active = !stamp;
                             runtime.terrain_mut().clear_error();
@@ -530,7 +543,12 @@ impl NativeGameWorkbench {
                 } else if self.terrain_stroke_active
                     && input.button_down(raf_core::PointerButton::Primary)
                 {
-                    if let Ok(hit) = self.pick_terrain_point(runtime, scene, point) {
+                    if let Ok(hit) = self.pick_terrain_point(
+                        runtime,
+                        scene,
+                        point,
+                        self.terrain_workspace.brush().radius_m(),
+                    ) {
                         let last = self.terrain_stroke_last.unwrap_or([hit[0], hit[2]]);
                         let samples = crate::terrain_workspace::sample_stroke_path(
                             &[(last[0], last[1]), (hit[0], hit[2])],
@@ -601,6 +619,7 @@ impl NativeGameWorkbench {
         runtime: &mut crate::native_editor_runtime::NativeEditorRuntime,
         scene: &raf_core::scene::SceneGraph,
         pointer: [f32; 2],
+        clamp_radius_m: f32,
     ) -> Result<[f32; 3], String> {
         let reference = self.terrain_panel.reference().trim().to_string();
         if reference.is_empty() {
@@ -641,8 +660,15 @@ impl NativeGameWorkbench {
                 .unwrap_or_else(|| "terrain.raycast failed.".to_string()));
         }
         if output.json.get("hit").and_then(serde_json::Value::as_bool) != Some(true) {
-            if let Some(point) = terrain_base_plane_point(runtime, scene, &reference, pointer) {
-                return Ok(point);
+            if let Some(anchor) =
+                terrain_base_plane_anchor(runtime, scene, &reference, pointer, clamp_radius_m)
+            {
+                // The brush accepts the whole terrain asset (an anchor inside
+                // the world but outside every region reports the command
+                // error); point tools keep the previous region-only contract.
+                if anchor.editable || clamp_radius_m > 0.0 {
+                    return Ok(anchor.local);
+                }
             }
             return Err(output
                 .lines
@@ -730,19 +756,47 @@ impl NativeGameWorkbench {
     }
 }
 
-/// Intersects a pointer ray with the terrain base plane inside an authored
-/// region.
+/// Terrain-local anchor resolved on the authored base plane.
+#[derive(Debug, Clone, Copy)]
+struct TerrainBasePlaneAnchor {
+    local: [f32; 3],
+    editable: bool,
+}
+
+fn point_in_bounds([min_x, min_z, max_x, max_z]: [f32; 4], x: f32, z: f32) -> bool {
+    x >= min_x && x <= max_x && z >= min_z && z <= max_z
+}
+
+/// Distance from (x, z) to the nearest point inside bounds, plus that point.
+fn closest_point_in_bounds(
+    [min_x, min_z, max_x, max_z]: [f32; 4],
+    x: f32,
+    z: f32,
+) -> (f32, f32, f32) {
+    let cx = x.clamp(min_x, max_x);
+    let cz = z.clamp(min_z, max_z);
+    let dx = x - cx;
+    let dz = z - cz;
+    ((dx * dx + dz * dz).sqrt(), cx, cz)
+}
+
+/// Intersects a pointer ray with the terrain base plane and keeps the brush
+/// anchored to the editable canvas.
 ///
-/// Empty regions intentionally own no pages, so the live preview cannot
-/// return a surface hit yet. The authoring surface still needs a stable
-/// first-stroke target; the base plane is the same plane the first sculpt
-/// page will be created from.
-fn terrain_base_plane_point(
+/// Empty regions intentionally own no pages, so the live preview cannot return
+/// a surface hit yet; the base plane is the same plane the first sculpt page is
+/// created from. Inside an editable region it is the exact anchor. Within the
+/// brush radius of an editable edge the anchor clamps to that edge, so strokes
+/// keep working right up to the border instead of cutting out when the pointer
+/// crosses it. Elsewhere inside the terrain asset the plane is still reported
+/// as non-editable so the cursor can warn instead of hiding.
+fn terrain_base_plane_anchor(
     runtime: &crate::native_editor_runtime::NativeEditorRuntime,
     scene: &raf_core::scene::SceneGraph,
     reference: &str,
     pointer: [f32; 2],
-) -> Option<[f32; 3]> {
+    brush_radius_m: f32,
+) -> Option<TerrainBasePlaneAnchor> {
     let canvas = runtime.layout().canvas;
     let width = canvas.width.max(1.0);
     let height = canvas.height.max(1.0);
@@ -770,19 +824,56 @@ fn terrain_base_plane_point(
     if !point.is_finite() {
         return None;
     }
-    let inside = |[min_x, min_z, max_x, max_z]: [f32; 4]| {
-        point.x >= min_x && point.x <= max_x && point.z >= min_z && point.z <= max_z
+    let world_bounds = match summary {
+        Some(summary) => [0.0, 0.0, summary.size_m, summary.size_m],
+        // Use the template bounds while the worker loads the first summary.
+        None => [0.0, 0.0, 512.0, 512.0],
     };
-    let inside_region = match summary {
+    let region_bounds: Vec<[f32; 4]> = match summary {
         Some(summary) if summary.region_model => summary
             .regions
             .iter()
-            .any(|region| region.visible && !region.locked && inside(region.bounds)),
-        Some(summary) => inside([0.0, 0.0, summary.size_m, summary.size_m]),
-        // Use the template bounds while the worker loads the first summary.
-        None => inside([0.0, 0.0, 512.0, 512.0]),
+            .filter(|region| region.visible && !region.locked)
+            .map(|region| region.bounds)
+            .collect(),
+        _ => vec![world_bounds],
     };
-    inside_region.then_some([point.x, base_height, point.z])
+    if region_bounds
+        .iter()
+        .any(|bounds| point_in_bounds(*bounds, point.x, point.z))
+    {
+        return Some(TerrainBasePlaneAnchor {
+            local: [point.x, base_height, point.z],
+            editable: true,
+        });
+    }
+    let mut nearest: Option<(f32, f32, f32)> = None;
+    for bounds in &region_bounds {
+        let candidate = closest_point_in_bounds(*bounds, point.x, point.z);
+        if nearest.map_or(true, |(best, _, _)| candidate.0 < best) {
+            nearest = Some(candidate);
+        }
+    }
+    let radius = if brush_radius_m.is_finite() {
+        brush_radius_m.max(0.0)
+    } else {
+        0.0
+    };
+    if let Some((edge_distance, x, z)) = nearest {
+        if edge_distance <= radius {
+            return Some(TerrainBasePlaneAnchor {
+                local: [x, base_height, z],
+                editable: true,
+            });
+        }
+    }
+    if point_in_bounds(world_bounds, point.x, point.z) {
+        return Some(TerrainBasePlaneAnchor {
+            local: [point.x, base_height, point.z],
+            editable: false,
+        });
+    }
+    None
 }
 
 /// Projects the brush cursor from a real terrain hit, with a base-plane
@@ -830,20 +921,30 @@ pub(crate) fn project_brush_cursor(
         [width, height],
         view_projection,
         matrix,
+        brush.radius_m(),
     );
     let hit = TERRAIN_HOVER_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         if cache.probe == Some(probe) {
             return cache.hit;
         }
-        let hit = hover_hit(runtime, scene, reference, matrix, pointer, &ray);
+        let hit = hover_anchor(
+            runtime,
+            scene,
+            reference,
+            matrix,
+            pointer,
+            &ray,
+            brush.radius_m(),
+        );
         cache.probe = Some(probe);
         cache.hit = hit;
         hit
     });
-    let Some((point, normal)) = hit else {
+    let Some(anchor) = hit else {
         return Some(fallback());
     };
+    let (point, normal) = (anchor.point, anchor.normal);
     let right = camera_right(camera.position, camera.target, camera.up);
     let preset_id = stamp_preset
         .and_then(crate::terrain_workspace::preset_by_id)
@@ -879,7 +980,7 @@ pub(crate) fn project_brush_cursor(
             return cache.cursor;
         };
         cursor.stamp_preset = preset_id;
-        cursor.off_region = !terrain_point_editable(runtime, matrix, point);
+        cursor.off_region = !anchor.editable;
         sample_surface_footprint(
             runtime,
             view_projection,
@@ -981,19 +1082,21 @@ fn project_ring<const N: usize>(
     (points, N as u8)
 }
 
-/// Resolves the authoritative terrain hit under the cursor ray.
+/// Resolves the brush anchor under the cursor ray.
 ///
-/// Empty regions intentionally own no pages, so the live preview cannot return
-/// a surface hit before the first stroke. The base plane keeps the cursor on
-/// the authored region instead of hiding it.
-fn hover_hit(
+/// A resident terrain page hit is used first. When the preview cannot answer
+/// (cold streaming or a missing authored page), the authored base plane gives
+/// the anchor, clamping to the nearest editable region edge while the brush
+/// footprint still overlaps it.
+fn hover_anchor(
     runtime: &crate::native_editor_runtime::NativeEditorRuntime,
     scene: &raf_core::scene::SceneGraph,
     reference: &str,
     matrix: glam::Mat4,
     pointer: [f32; 2],
     ray: &PointerRay,
-) -> Option<(glam::Vec3, glam::Vec3)> {
+    brush_radius_m: f32,
+) -> Option<TerrainHoverAnchor> {
     let (origin, direction) =
         crate::terrain_panel::world_ray_to_terrain_local(matrix, ray.origin, ray.direction)?;
     let preview = runtime.game_viewport().terrain_raycast_asset(
@@ -1009,13 +1112,22 @@ fn hover_hit(
             .transpose()
             .transform_vector3(hit.normal)
             .normalize_or_zero();
-        return Some((point, normal));
+        let editable = terrain_point_editable(runtime, matrix, point);
+        return Some(TerrainHoverAnchor {
+            point,
+            normal,
+            editable,
+        });
     }
-    let local_point = terrain_base_plane_point(runtime, scene, reference, pointer)?;
+    let anchor = terrain_base_plane_anchor(runtime, scene, reference, pointer, brush_radius_m)?;
     let matrix = crate::terrain_panel::terrain_matrix_for(scene, reference)?;
-    let point = crate::terrain_panel::terrain_local_to_world(matrix, local_point);
+    let point = crate::terrain_panel::terrain_local_to_world(matrix, anchor.local);
     let normal = matrix.transform_vector3(glam::Vec3::Y).normalize_or_zero();
-    Some((point, normal))
+    Some(TerrainHoverAnchor {
+        point,
+        normal,
+        editable: anchor.editable,
+    })
 }
 
 /// Identity of the raycast inputs for the hover cache.
@@ -1026,11 +1138,13 @@ fn hover_probe_key(
     viewport: [f32; 2],
     view_projection: glam::Mat4,
     local_to_world: glam::Mat4,
+    brush_radius_m: f32,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
     for value in local_pointer {
         value.to_bits().hash(&mut hasher);
     }
+    brush_radius_m.to_bits().hash(&mut hasher);
     for value in viewport {
         value.to_bits().hash(&mut hasher);
     }
@@ -1109,6 +1223,15 @@ fn terrain_render_revision(runtime: &crate::native_editor_runtime::NativeEditorR
             summary.missing_layer_pages.hash(&mut hasher);
             summary.region_count.hash(&mut hasher);
             summary.page_records.hash(&mut hasher);
+            // Region bounds and flags decide editability and the brush edge
+            // anchor, so an edit that changes them refreshes the cached hover.
+            for region in &summary.regions {
+                region.visible.hash(&mut hasher);
+                region.locked.hash(&mut hasher);
+                for value in region.bounds {
+                    value.to_bits().hash(&mut hasher);
+                }
+            }
         }
         None => 0u8.hash(&mut hasher),
     }
@@ -1219,5 +1342,19 @@ mod hover_cache_tests {
         );
         assert_ne!(base, radius);
         assert_ne!(base, tool);
+    }
+
+    #[test]
+    fn base_plane_anchor_clamps_to_the_nearest_editable_edge() {
+        let bounds = [0.0, 0.0, 512.0, 512.0];
+        assert!(point_in_bounds(bounds, 10.0, 10.0));
+        assert!(!point_in_bounds(bounds, -0.5, 10.0));
+        let (distance, x, z) = closest_point_in_bounds(bounds, -2.0, 300.0);
+        assert!((distance - 2.0).abs() < 1.0e-6);
+        assert_eq!((x, z), (0.0, 300.0));
+        let (distance, x, z) = closest_point_in_bounds(bounds, 520.0, 530.0);
+        let expected = (8.0f32 * 8.0 + 18.0 * 18.0).sqrt();
+        assert!((distance - expected).abs() < 1.0e-4);
+        assert_eq!((x, z), (512.0, 512.0));
     }
 }

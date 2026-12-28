@@ -265,6 +265,7 @@ Do not invent entities that are not visible. Do not claim runtime behavior.";
             reasoning_content: None,
             reasoning: None,
             reasoning_details: Vec::new(),
+            finish_reason: None,
         },
         OpenAiMessage {
             role: "user".to_string(),
@@ -274,6 +275,7 @@ Do not invent entities that are not visible. Do not claim runtime behavior.";
             reasoning_content: None,
             reasoning: None,
             reasoning_details: Vec::new(),
+            finish_reason: None,
         },
     ];
     let client = OpenAiClient::new(OpenAiConfig {

@@ -5,9 +5,7 @@ mod schemas;
 #[path = "../../../raf_script/src/api_catalog.rs"]
 mod script_api_catalog;
 
-use self::schemas::{
-    mcp_collab_tools, mcp_semantic_tools, mcp_tool, raf_command_schema, schema,
-};
+use self::schemas::{mcp_collab_tools, mcp_semantic_tools, mcp_tool, raf_command_schema, schema};
 use crate::attached::{AttachedClient, CollabContext};
 use crate::cli::commands::engine::HeadlessEngine;
 use crate::cli::output::clean_path_string;
@@ -327,6 +325,22 @@ pub(crate) fn mcp_command_is_mutation(name: &str) -> bool {
                 | "terrain.raycast"
                 | "terrain.sample"
                 | "terrain.brush_preview"
+        );
+    }
+    if name.starts_with("electronics.") || name.starts_with("pcb.") {
+        return !matches!(
+            name,
+            "electronics.drc"
+                | "electronics.diagnose"
+                | "electronics.simulate"
+                | "electronics.netlist"
+                | "electronics.bom"
+                | "electronics.describe"
+                | "electronics.select"
+                | "pcb.describe"
+                | "pcb.view3d"
+                | "pcb.view2d"
+                | "pcb.view3d.describe"
         );
     }
     matches!(
@@ -743,8 +757,8 @@ fn handle_mcp_tool_call<H: McpCommandHost>(
             "{} Rhai API entries matched.",
             catalog["count"].as_u64().unwrap_or_default()
         );
-        let details = serde_json::to_string_pretty(&catalog)
-            .unwrap_or_else(|_| catalog.to_string());
+        let details =
+            serde_json::to_string_pretty(&catalog).unwrap_or_else(|_| catalog.to_string());
         return Some(jsonrpc_result(
             id,
             json!({
@@ -1364,11 +1378,7 @@ fn handle_mcp_collab_tool<H: McpCommandHost>(
                 Ok(value) => value.unwrap_or(false),
                 Err(error) => return Some(jsonrpc_error(id, -32602, error)),
             };
-            EngineCommandRequest::new(
-                "agent.status",
-                json!({"all": all}),
-                CommandSource::Mcp,
-            )
+            EngineCommandRequest::new("agent.status", json!({"all": all}), CommandSource::Mcp)
         }
         "raf_agent_heartbeat" => {
             EngineCommandRequest::new("agent.heartbeat", json!({}), CommandSource::Mcp)
@@ -1405,9 +1415,7 @@ fn handle_mcp_collab_tool<H: McpCommandHost>(
             }
             request
         }
-        "raf_agent_undo" => {
-            EngineCommandRequest::new("agent.undo", json!({}), CommandSource::Mcp)
-        }
+        "raf_agent_undo" => EngineCommandRequest::new("agent.undo", json!({}), CommandSource::Mcp),
         "raf_agent_cursors" => {
             let enabled = match mcp_optional_bool(arguments, "enabled") {
                 Ok(value) => value,
@@ -1439,7 +1447,9 @@ fn handle_mcp_collab_tool<H: McpCommandHost>(
                         return Some(jsonrpc_error(
                             id,
                             -32602,
-                            format!("raf_lease_acquire mode must be write or read (got '{other}')."),
+                            format!(
+                                "raf_lease_acquire mode must be write or read (got '{other}')."
+                            ),
                         ))
                     }
                 },
@@ -1472,11 +1482,7 @@ fn handle_mcp_collab_tool<H: McpCommandHost>(
             if let Some(lane) = lane {
                 params.insert("lane".to_string(), json!(lane));
             }
-            EngineCommandRequest::new(
-                "lease.acquire",
-                Value::Object(params),
-                CommandSource::Mcp,
-            )
+            EngineCommandRequest::new("lease.acquire", Value::Object(params), CommandSource::Mcp)
         }
         "raf_lease_renew" => {
             let token = match mcp_optional_string(arguments, "token") {
@@ -1508,11 +1514,7 @@ fn handle_mcp_collab_tool<H: McpCommandHost>(
             if let Some(ttl_ms) = ttl_ms {
                 params.insert("ttl_ms".to_string(), json!(ttl_ms));
             }
-            EngineCommandRequest::new(
-                "lease.renew",
-                Value::Object(params),
-                CommandSource::Mcp,
-            )
+            EngineCommandRequest::new("lease.renew", Value::Object(params), CommandSource::Mcp)
         }
         "raf_lease_release" => {
             let token = match mcp_optional_string(arguments, "token") {
@@ -1544,11 +1546,7 @@ fn handle_mcp_collab_tool<H: McpCommandHost>(
             if let Some(resource) = resource {
                 params.insert("resource".to_string(), json!(resource));
             }
-            EngineCommandRequest::new(
-                "lease.release",
-                Value::Object(params),
-                CommandSource::Mcp,
-            )
+            EngineCommandRequest::new("lease.release", Value::Object(params), CommandSource::Mcp)
         }
         "raf_lease_list" => {
             let agent_filter = match mcp_optional_string(arguments, "agent_id") {
@@ -1559,11 +1557,7 @@ fn handle_mcp_collab_tool<H: McpCommandHost>(
             if let Some(agent_filter) = agent_filter {
                 params.insert("agent_id".to_string(), json!(agent_filter));
             }
-            EngineCommandRequest::new(
-                "lease.list",
-                Value::Object(params),
-                CommandSource::Mcp,
-            )
+            EngineCommandRequest::new("lease.list", Value::Object(params), CommandSource::Mcp)
         }
         "raf_journal_tail" => {
             let since = match mcp_optional_u64(arguments, "since") {
@@ -1593,11 +1587,7 @@ fn handle_mcp_collab_tool<H: McpCommandHost>(
             if let Some(filter) = filter {
                 params.insert("agent".to_string(), json!(filter));
             }
-            EngineCommandRequest::new(
-                "journal.tail",
-                Value::Object(params),
-                CommandSource::Mcp,
-            )
+            EngineCommandRequest::new("journal.tail", Value::Object(params), CommandSource::Mcp)
         }
         _ => return None,
     };
@@ -1674,10 +1664,7 @@ fn handle_mcp_batch_tool<H: McpCommandHost>(
                 return jsonrpc_error(
                     id,
                     -32602,
-                    format!(
-                        "raf_batch operation {} has unknown key '{key}'.",
-                        index + 1
-                    ),
+                    format!("raf_batch operation {} has unknown key '{key}'.", index + 1),
                 );
             }
         }
@@ -1768,7 +1755,9 @@ pub(super) fn mcp_tool_command(name: &str) -> Option<&'static str> {
         "raf_scene_outline" => Some("scene.outline"),
         "raf_scene_digest" => Some("scene.digest"),
         "raf_mesh_generate" | "raf_mesh_select" | "raf_mesh_export" | "raf_mesh_bevel"
-        | "raf_mesh_material" | "raf_mesh_enter" | "raf_mesh_inspect" | "raf_mesh_revert" => Some("game.mesh"),
+        | "raf_mesh_material" | "raf_mesh_enter" | "raf_mesh_inspect" | "raf_mesh_revert" => {
+            Some("game.mesh")
+        }
         "raf_material_create" | "raf_material_assign" | "raf_sprite_create" => {
             Some("game.material")
         }
@@ -1811,6 +1800,17 @@ pub(super) fn mcp_tool_command(name: &str) -> Option<&'static str> {
         "raf_billboard_update" => Some("billboard.update"),
         "raf_billboard_add" | "raf_billboard_attach" => Some("billboard.attach"),
         "raf_billboard_detach" => Some("billboard.detach"),
+        "raf_electronics_generate_circuit" => Some("electronics.generate_circuit"),
+        "raf_terrain_create" => Some("terrain.create"),
+        "raf_terrain_info" => Some("terrain.info"),
+        "raf_terrain_sample" => Some("terrain.sample"),
+        "raf_terrain_raycast" => Some("terrain.raycast"),
+        "raf_terrain_sculpt" => Some("terrain.sculpt"),
+        "raf_terrain_paint" => Some("terrain.paint"),
+        "raf_terrain_clear" => Some("terrain.pages.clear"),
+        "raf_terrain_road" => Some("terrain.road"),
+        "raf_terrain_undo" => Some("terrain.undo"),
+        "raf_terrain_redo" => Some("terrain.redo"),
         "raf_lighting_inspect" => Some("lighting.inspect"),
         "raf_lighting_set" => Some("lighting.set"),
         "raf_lighting_reset" => Some("lighting.reset"),
@@ -2335,6 +2335,7 @@ fn headless_mcp_tool_supported(name: &str) -> bool {
             | "raf_diagnostics"
             | "raf_benchmark_list"
             | "raf_benchmark_compare"
+            | "raf_electronics_generate_circuit"
             | "raf_command"
     )
 }
@@ -2350,5 +2351,40 @@ mod tests {
             Some("script.api.catalog")
         );
         assert!(headless_mcp_tool_supported("raf_script_api_catalog"));
+    }
+
+    #[test]
+    fn electronics_and_terrain_typed_tools_map_to_catalog_commands() {
+        assert_eq!(
+            mcp_tool_command("raf_electronics_generate_circuit"),
+            Some("electronics.generate_circuit")
+        );
+        assert!(headless_mcp_tool_supported(
+            "raf_electronics_generate_circuit"
+        ));
+        for (tool, command) in [
+            ("raf_terrain_create", "terrain.create"),
+            ("raf_terrain_info", "terrain.info"),
+            ("raf_terrain_sample", "terrain.sample"),
+            ("raf_terrain_raycast", "terrain.raycast"),
+            ("raf_terrain_sculpt", "terrain.sculpt"),
+            ("raf_terrain_paint", "terrain.paint"),
+            ("raf_terrain_clear", "terrain.pages.clear"),
+            ("raf_terrain_road", "terrain.road"),
+            ("raf_terrain_undo", "terrain.undo"),
+            ("raf_terrain_redo", "terrain.redo"),
+        ] {
+            assert_eq!(mcp_tool_command(tool), Some(command), "{tool}");
+        }
+        assert!(super::mcp_command_is_mutation(
+            "electronics.generate_circuit"
+        ));
+        assert!(!super::mcp_command_is_mutation("electronics.describe"));
+        assert!(super::mcp_command_is_mutation("pcb.sync"));
+        assert!(!super::mcp_command_is_mutation("pcb.describe"));
+        assert!(!super::mcp_command_is_mutation("pcb.view3d.describe"));
+        assert!(super::mcp_command_is_mutation("terrain.sculpt"));
+        assert!(super::mcp_command_is_mutation("terrain.pages.clear"));
+        assert!(!super::mcp_command_is_mutation("terrain.sample"));
     }
 }

@@ -50,7 +50,7 @@ pub struct MaterialParameterSpec {
     pub default: f32,
 }
 
-static PARAMETER_SPECS: [MaterialParameterSpec; 21] = [
+static PARAMETER_SPECS: [MaterialParameterSpec; 23] = [
     MaterialParameterSpec {
         name: "albedo_r",
         min: 0.0,
@@ -86,6 +86,18 @@ static PARAMETER_SPECS: [MaterialParameterSpec; 21] = [
         min: 0.0,
         max: 1.0,
         default: 0.5,
+    },
+    MaterialParameterSpec {
+        name: "reflectance",
+        min: 0.0,
+        max: 1.0,
+        default: 0.04,
+    },
+    MaterialParameterSpec {
+        name: "emissive_strength",
+        min: 0.0,
+        max: 16.0,
+        default: 1.0,
     },
     MaterialParameterSpec {
         name: "normal_scale",
@@ -364,6 +376,10 @@ pub struct MaterialAsset {
     pub metallic: f32,
     /// Roughness factor in `0..=1`.
     pub roughness: f32,
+    /// Dielectric reflectance at normal incidence, in linear space.
+    pub reflectance: f32,
+    /// HDR multiplier independent of the emissive map and color.
+    pub emissive_strength: f32,
     /// Optional channel-packed metallic-roughness texture. glTF layout:
     /// G = roughness, B = metallic.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -409,6 +425,8 @@ impl Default for MaterialAsset {
             base_color_texture: None,
             metallic: 0.0,
             roughness: 0.5,
+            reflectance: 0.04,
+            emissive_strength: 1.0,
             metallic_roughness_texture: None,
             normal_texture: None,
             normal_scale: 1.0,
@@ -466,6 +484,9 @@ impl MaterialAsset {
         }
         if !self.roughness.is_finite() || !(0.0..=1.0).contains(&self.roughness) {
             return Err("Material roughness must be finite and within 0..1.".to_string());
+        }
+        if !(0.0..=1.0).contains(&self.reflectance) || !(0.0..=16.0).contains(&self.emissive_strength) {
+            return Err("Invalid material reflectance or emissive strength.".into());
         }
         if !self.emissive.iter().all(|value| value.is_finite())
             || self
@@ -536,6 +557,8 @@ impl MaterialAsset {
             "albedo_a" => self.albedo[3],
             "metallic" => self.metallic,
             "roughness" => self.roughness,
+            "reflectance" => self.reflectance,
+            "emissive_strength" => self.emissive_strength,
             "normal_scale" => self.normal_scale,
             "emissive_r" => self.emissive[0],
             "emissive_g" => self.emissive[1],
@@ -565,6 +588,28 @@ impl MaterialAsset {
             "highlight_pulse_speed" => self.highlight.pulse_speed,
             _ => return None,
         })
+    }
+
+    /// Apply a surface finish without replacing the base tint, maps or UV data.
+    pub fn apply_surface_look(&mut self, name: &str) -> bool {
+        let (metal, rough, f0, alpha, glow) = match name {
+            "glass" => (0., 0.08, 0.08, 0.24, 0.),
+            "metal" => (1., 0.22, 0.04, 1., 0.),
+            "matte" => (0., 0.86, 0.025, 1., 0.),
+            "glow" => (0., 0.42, 0.04, 1., 4.),
+            _ => return false,
+        };
+        self.metallic = metal;
+        self.roughness = rough;
+        self.reflectance = f0;
+        self.albedo[3] = alpha;
+        self.alpha_mode = if alpha < 1. { MaterialAlphaMode::Blend } else { MaterialAlphaMode::Opaque };
+        self.emissive_strength = glow;
+        if glow > 0. && self.emissive == [0.;3] {
+            self.emissive = if self.emissive_texture.is_some() { [1.;3] }
+                else { [self.albedo[0],self.albedo[1],self.albedo[2]] };
+        }
+        true
     }
 
     /// Set one scalar parameter after validating a copy of the whole asset.
@@ -633,6 +678,14 @@ impl MaterialAsset {
             }
             "metallic" => {
                 self.metallic = value;
+                true
+            }
+            "reflectance" => {
+                self.reflectance = value;
+                true
+            }
+            "emissive_strength" => {
+                self.emissive_strength = value;
                 true
             }
             "roughness" => {
@@ -831,13 +884,15 @@ mod tests;
 mod parameter_tests {
     use super::*;
 
-    const EXPECTED_PARAMETERS: [&str; 21] = [
+    const EXPECTED_PARAMETERS: [&str; 23] = [
         "albedo_r",
         "albedo_g",
         "albedo_b",
         "albedo_a",
         "metallic",
         "roughness",
+        "reflectance",
+        "emissive_strength",
         "normal_scale",
         "emissive_r",
         "emissive_g",

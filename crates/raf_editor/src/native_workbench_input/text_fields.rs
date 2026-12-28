@@ -155,6 +155,13 @@ impl NativeGameWorkbench {
                     );
                     self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
                 }
+                "agent.model.query" => {
+                    self.agent_panel.borrow_mut().apply_action(
+                        AgentAction::SetModelQuery(value.clone()),
+                        &mut self.agent_settings,
+                    );
+                    self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+                }
                 "inspector.name" => {
                     if let Some(id) = selected.first().copied() {
                         self.inspector_name_editing = Some((id, value.clone()));

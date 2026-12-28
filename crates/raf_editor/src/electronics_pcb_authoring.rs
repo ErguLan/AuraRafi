@@ -954,11 +954,23 @@ impl NativeElectronicsEditor {
         }
         if command == "electronics.pcb.preview.close" {
             self.pcb_preview_open = false;
+            self.pcb_projected = None;
             self.touch_ui();
             return true;
         }
         if command == "electronics.pcb.preview.toggle" {
+            if !self.pcb_3d_allowed {
+                self.pcb_preview_open = false;
+                self.push_surface_error_key("electronics.pcb.view3d_disabled");
+                self.touch_ui();
+                return true;
+            }
             self.pcb_preview_open = !self.pcb_preview_open;
+            if self.pcb_preview_open {
+                let _ = self.ensure_pcb_projection();
+            } else {
+                self.pcb_projected = None;
+            }
             self.touch_ui();
             return true;
         }

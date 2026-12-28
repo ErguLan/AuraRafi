@@ -397,4 +397,3 @@ pub(super) fn graphics_status(
         "texture_quality": project.map(|project| format!("{:?}", project.settings.texture_quality)),
     })
 }
-

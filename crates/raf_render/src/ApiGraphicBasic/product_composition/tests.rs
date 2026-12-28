@@ -1268,6 +1268,7 @@ fn material_v2_texture_slots_and_scalars_reach_the_product_packet() {
     let material = MeshMaterial {
         alpha_mode: raf_core::scene::MaterialAlphaMode::Blend,
         alpha_cutoff: 0.37,
+        reflectance: 0.04,
         metallic: 0.8,
         roughness: 0.25,
         normal_scale: -2.0,
@@ -1323,6 +1324,7 @@ fn authored_material_encodes_transparent_batches_groups_and_flags() {
     let material_id = commands.register_material(MeshMaterial {
         alpha_mode: raf_core::scene::MaterialAlphaMode::Blend,
         alpha_cutoff: 0.37,
+        reflectance: 0.04,
         metallic: 0.8,
         roughness: 0.25,
         normal_scale: -2.0,

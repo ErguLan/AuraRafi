@@ -21,6 +21,7 @@ mod skinning;
 mod face_materials;
 
 use glam::{Mat4, Vec3, Vec4};
+use raf_core::scene::instance_grid::InstanceGrid;
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -1023,7 +1024,10 @@ impl SceneRenderer {
                 .or(custom_bounds)
                 .or(billboard_bounds)
                 .unwrap_or_else(|| self.local_bounds_for_primitive(node.primitive));
-            let bounds = SceneObjectBounds::from_local_aabb(local_min, local_max, geometry_model);
+            let span = InstanceGrid::from_node(node).map_or(Vec3::ZERO,InstanceGrid::span);
+            let bounds = SceneObjectBounds::from_local_aabb(
+                local_min+span.min(Vec3::ZERO), local_max+span.max(Vec3::ZERO), geometry_model);
+
 
             let previously_in_stream =
                 options.world_streaming_enabled && self.stream_visible_ids.contains(&id);
@@ -1561,11 +1565,13 @@ impl SceneRenderer {
                     _ => Arc::clone(&self.cube_basic_mesh),
                 }
             };
-            triangles += mesh.indices.len() / 3;
+            let grid = InstanceGrid::from_node(node);
+            let copies = grid.map_or(1,InstanceGrid::count) as usize;
+            triangles += (mesh.indices.len() / 3)*copies;
             if unique_meshes.insert(Arc::as_ptr(&mesh) as usize) {
                 mesh_bytes += mesh.vertices.len() * 32 + mesh.indices.len() * 4;
             }
-            if casters.len() >= MAX_SHADOW_CASTERS
+            if casters.len()+copies > MAX_SHADOW_CASTERS
                 || triangles > MAX_SHADOW_TRIANGLES
                 || mesh_bytes > MAX_SHADOW_MESH_BYTES
             {
@@ -1574,7 +1580,7 @@ impl SceneRenderer {
                 self.shadow_budget_exceeded = true;
                 return None;
             }
-            casters.push(ShadowCaster {
+            let caster = ShadowCaster {
                 mesh,
                 model,
                 material: node
@@ -1586,7 +1592,12 @@ impl SceneRenderer {
                         alpha_cutoff: asset.alpha_cutoff,
                         base_color_texture: asset.base_color_texture.as_deref().map(Arc::from),
                     }),
-            });
+            };
+            if let Some(grid) = grid {
+                casters.extend(grid.transforms(model).map(|model| ShadowCaster { model, ..caster.clone() }));
+            } else {
+                casters.push(caster);
+            }
         }
         // Terrain chunks join the caster pass only when the owning terrain node
         // enables `casts_shadows`. Only LOD0 is admitted: the visible LOD0 set
@@ -1759,11 +1770,13 @@ impl SceneRenderer {
                     _ => Arc::clone(&self.cube_basic_mesh),
                 }
             };
-            triangles += mesh.indices.len() / 3;
+            let grid = InstanceGrid::from_node(node);
+            let copies = grid.map_or(1,InstanceGrid::count) as usize;
+            triangles += (mesh.indices.len() / 3)*copies;
             if unique_meshes.insert(Arc::as_ptr(&mesh) as usize) {
                 mesh_bytes += mesh.vertices.len() * 32 + mesh.indices.len() * 4;
             }
-            if casters.len() >= MAX_LOCAL_SHADOW_CASTERS
+            if casters.len()+copies > MAX_LOCAL_SHADOW_CASTERS
                 || triangles > MAX_LOCAL_SHADOW_TRIANGLES
                 || mesh_bytes > MAX_LOCAL_SHADOW_MESH_BYTES
             {
@@ -1771,7 +1784,7 @@ impl SceneRenderer {
                 self.local_shadow_budget_exceeded = true;
                 return None;
             }
-            casters.push(ShadowCaster {
+            let caster = ShadowCaster {
                 mesh,
                 model,
                 material: node
@@ -1783,7 +1796,12 @@ impl SceneRenderer {
                         alpha_cutoff: asset.alpha_cutoff,
                         base_color_texture: asset.base_color_texture.as_deref().map(Arc::from),
                     }),
-            });
+            };
+            if let Some(grid) = grid {
+                casters.extend(grid.transforms(model).map(|model| ShadowCaster { model, ..caster.clone() }));
+            } else {
+                casters.push(caster);
+            }
         }
         if let Some(terrain) = terrain {
             let terrain_nodes: HashMap<uuid::Uuid, SceneNodeId> = scene
@@ -2367,6 +2385,7 @@ impl SceneRenderer {
                     alpha_mode: job_material.alpha_mode,
                     alpha_cutoff: job_material.alpha_cutoff,
                     metallic: job_material.metallic,
+                    reflectance: job_material.reflectance,
                     roughness: job_material.roughness,
                     normal_scale: job_material.normal_scale,
                     emissive: job_material.emissive,
@@ -2424,6 +2443,15 @@ impl SceneRenderer {
                 let index = commands.next_command_index();
                 commands.draw_mesh_slot(mesh_id, job.model, color, material_id, slot_key);
                 commands.set_baked_slot(index, baked_slot);
+            } else if let Some(grid) = scene.get(job.id).and_then(InstanceGrid::from_node)
+                .filter(|_| !job.is_transparent && color[3] == u8::MAX)
+            {
+                let index = commands.next_command_index();
+                commands.draw_grid_instances(mesh_id,grid,job.model,color,texture_id,material_id);
+                // Never stretch the anchor's static lightmap over its copies.
+                commands.set_baked_slot(index, baked_frame.probe_slot());
+                stats.triangles_rendered = stats.triangles_rendered.saturating_add(
+                    triangle_count.saturating_mul(grid.count()-1));
             } else if baked_slot == 0 && !job.is_transparent && color[3] == u8::MAX {
                 commands.draw_opaque_instance(mesh_id, job.model, color, texture_id, material_id);
             } else {
@@ -2678,6 +2706,7 @@ fn material_sample<'a>(
     rasterizer::MaterialSample {
         textures: [texture(0), texture(1), texture(2), texture(3), texture(4)],
         metallic: material.metallic,
+        reflectance: material.reflectance,
         roughness: material.roughness,
         normal_scale: material.normal_scale,
         emissive: material.emissive,
@@ -2946,6 +2975,7 @@ struct TerrainLayerJob {
 #[derive(Debug, Clone)]
 struct JobMaterial {
     metallic: f32,
+    reflectance: f32,
     roughness: f32,
     normal_scale: f32,
     emissive: [f32; 3],
@@ -2971,12 +3001,12 @@ impl JobMaterial {
         };
         let tiling = sanitized_material_tiling(asset.texture_tiling);
         Self {
+            reflectance: finite(asset.reflectance, 0.04).clamp(0.0,1.0),
             metallic: finite(asset.metallic, 0.0).clamp(0.0, 1.0),
             roughness: finite(asset.roughness, 0.5).clamp(0.0, 1.0),
             normal_scale: finite(asset.normal_scale, 1.0).clamp(-100.0, 100.0),
-            emissive: asset
-                .emissive
-                .map(|value| finite(value, 0.0).clamp(0.0, 1.0)),
+            emissive: asset.emissive.map(|v| finite(v, 0.0).clamp(0., 1.)
+                * finite(asset.emissive_strength, 1.).clamp(0., 16.)),
             occlusion_strength: finite(asset.occlusion_strength, 1.0).clamp(0.0, 1.0),
             alpha_mode: asset.alpha_mode,
             alpha_cutoff: finite(asset.alpha_cutoff, 0.5).clamp(0.0, 1.0),
@@ -4373,6 +4403,33 @@ mod tests {
         assert!(expected_triangles > RenderConfig::editor_lightweight().max_triangles);
         assert_eq!(frame.stats.visible_entities, 4);
         assert_eq!(frame.stats.triangles_rendered, expected_triangles);
+    }
+
+    #[test]
+    fn visual_grid_submits_one_material_batch() {
+        let mut scene = SceneGraph::new();
+        let id = scene.add_root_with_primitive("Shelf", Primitive::Cube);
+        let node = scene.get_mut(id).unwrap();
+        let mut asset = raf_core::scene::MaterialAsset::default();
+        asset.apply_surface_look("glow");
+        asset.reflectance = 0.21;
+        node.material = Some(raf_core::scene::MaterialRef::inline(asset));
+        InstanceGrid::set(node, "instance_columns", 8.);
+        InstanceGrid::set(node, "instance_rows", 6.);
+        let frame = SceneRenderer::new(320, 240).build_frame(
+            &scene, &Camera::default(), 320., 240., &[], [20, 20, 20, 255],
+            Vec3::new(0.4, 1., 0.2), RenderOptions::default(), None,
+        );
+        let mut batches = frame.commands.commands().iter().filter_map(|command| match command {
+            GraphicCommand::DrawMeshBatch { instances, material: Some(m), .. } =>
+                Some((instances.len(), frame.commands.material(*m).unwrap())),
+            _ => None,
+        });
+        let (copies, material) = batches.next().unwrap();
+        assert_eq!(copies, 48);
+        assert_eq!(material.reflectance, 0.21);
+        assert!(material.emissive.iter().any(|&c| c > 1.));
+        assert!(batches.next().is_none());
     }
 
     #[test]

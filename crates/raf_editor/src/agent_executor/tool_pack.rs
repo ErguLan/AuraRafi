@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use raf_ai::agent_runtime::{AgentToolKind, AgentToolResult, ToolExecutionMode};
+use raf_ai::agent_runtime::AgentToolKind;
 use raf_ai::openai_client::OpenAiTool;
 use raf_ai::provider::AgentMode;
 use raf_core::project::ProjectType;
@@ -18,18 +18,15 @@ use super::schemas::{
     paginated_schema, sanitize_tool_name, semantic_tags_schema, string_schema,
 };
 use super::scripting::add_game_scripting_tools;
-use super::world_build::{
-    add_game_mutation_tools, add_game_program_tools, normalize_scene_arguments,
-};
-use super::AgentToolExecutor;
+use super::world_build::{add_game_mutation_tools, add_game_program_tools};
 #[derive(Debug, Clone)]
 pub struct AgentToolRoute {
     pub command_name: Option<String>,
     pub kind: AgentToolKind,
 }
 
-/// Hard bound for the contextual pack. Provider quality degrades sharply when
-/// every command is advertised, so the pack stays deterministic and bounded.
+/// Compatibility ceiling used only by the opt-in reduced tool pack. The
+/// default full pack advertises every tool for the project type.
 const MAX_CONTEXTUAL_TOOLS: usize = 76;
 
 #[derive(Debug, Clone, Default)]
@@ -54,7 +51,7 @@ impl AgentToolPack {
             return None;
         }
         Some(format!(
-            "Per-turn contextual budget note: {} tool(s) were withheld from this request because the pack is limited to {} tools: {}. They still exist in the engine; do not call them in this turn, do not guess their schemas, and do not report them as permanently unavailable. Use the advertised tools. If you need a specific command, call capabilities_search and then capabilities_call with its exact catalog name; withheld tools return when the turn's pack includes them.",
+            "Per-turn contextual budget note: {} tool(s) were withheld from this request because the pack is limited to {} tools: {}. Calls to withheld typed tools are rejected this turn. Use capabilities_search to find the exact catalog command, capabilities_describe for its schema, and capabilities_call with its params only when search reports execution=capabilities_call. Unavailable commands must not be guessed or invented; withheld typed tools return when a later turn's pack includes them.",
             self.dropped_tools.len(),
             MAX_CONTEXTUAL_TOOLS,
             self.dropped_tools.join(", "),
@@ -133,7 +130,47 @@ pub(super) fn build_tool_pack(
     mode: AgentMode,
     prompt: &str,
 ) -> AgentToolPack {
-    let intent = classify_prompt(prompt);
+    build_tool_pack_with_options(catalog, language, project_type, mode, prompt, false)
+}
+
+/// Builds the Agent tool pack. The default full pack advertises every tool for
+/// the active project type with no prompt-keyword filtering and no tool-count
+/// ceiling. The reduced pack is an opt-in compatibility escape hatch for
+/// endpoints that reject a large tool list.
+pub(super) fn build_tool_pack_with_options(
+    catalog: &CommandCatalog,
+    language: Language,
+    project_type: Option<ProjectType>,
+    mode: AgentMode,
+    prompt: &str,
+    reduced: bool,
+) -> AgentToolPack {
+    let intent = if reduced {
+        classify_prompt(prompt)
+    } else {
+        PromptIntent {
+            game_ui: true,
+            lighting: true,
+            authoring: true,
+            scripting: true,
+            gameplay: true,
+            pcb: true,
+            capabilities: true,
+            layout: true,
+            prefab: true,
+            assets: true,
+            runtime: true,
+            settings: true,
+            sessions: true,
+            asset_manage: true,
+        }
+    };
+    // Active Game turns always carry the construction core, even when the
+    // prompt is a bare noun without an authoring verb. Inspect turns and
+    // non-Game projects keep the keyword-gated intent.
+    let core_authoring = intent.authoring
+        || intent.gameplay
+        || (project_type == Some(ProjectType::Game) && mode != AgentMode::Inspect);
     let mut pack = AgentToolPack {
         language,
         ..AgentToolPack::default()
@@ -216,13 +253,14 @@ pub(super) fn build_tool_pack(
                 add_game_mutation_tools(
                     &mut pack,
                     PromptIntent {
-                        authoring: true,
+                        authoring: core_authoring,
                         ..intent
                     },
                 );
                 add_game_program_tools(&mut pack);
             }
             add_game_scripting_tools(&mut pack, catalog, language, mode);
+            add_terrain_tools(&mut pack, catalog, language, mode);
             // Runtime evidence is read-only and must never depend on the
             // prompt spelling "runtime". Every Game turn can inspect state,
             // capture deterministic frames and probe the last report; only
@@ -240,32 +278,64 @@ pub(super) fn build_tool_pack(
                     "Run cancellable DC analysis of the current schematic. Returns currents and pin voltages with convergence evidence.",
                     serde_json::json!({"type":"object","properties":{},"additionalProperties":false}), AgentToolKind::Read, None);
             pack.push_native("electronics_lab_probe",
-                    "Read a page of DC measurements. Optionally filter by component reference or UUID. Check stale before comparing.",
-                    serde_json::json!({"type":"object","properties":{"component":{"type":"string"},"offset":{"type":"integer","minimum":0}},"additionalProperties":false}), AgentToolKind::Read, None);
+                    "Read DC measurements. Optionally filter by component reference or UUID; omitting limit returns every measurement. Pass offset/limit only for explicit paging. Check stale before comparing.",
+                    serde_json::json!({"type":"object","properties":{"component":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1}},"additionalProperties":false}), AgentToolKind::Read, None);
             pack.push_native("electronics_lab_signals",
                     "Inspect serial status and latest measured channels for the active Electronics document.",
                     serde_json::json!({"type":"object","properties":{},"additionalProperties":false}), AgentToolKind::Read, None);
+            const PCB_TOOLS: &[&str] = &[
+                "pcb.describe",
+                "pcb.view3d",
+                "pcb.view2d",
+                "pcb.view3d.describe",
+                "pcb.sync",
+                "pcb.route_airwire",
+                "pcb.set_board",
+                "pcb.move",
+                "pcb.rotate",
+            ];
+            const ELECTRONICS_TOOLS: &[&str] = &[
+                "electronics.describe",
+                "electronics.add_part",
+                "electronics.wire",
+                "electronics.set_value",
+                "electronics.rotate",
+                "electronics.delete",
+                "electronics.generate_circuit",
+                "electronics.autolayout",
+            ];
+            const ALL_ELECTRONICS_TOOLS: &[&str] = &[
+                "pcb.describe",
+                "pcb.view3d",
+                "pcb.view2d",
+                "pcb.view3d.describe",
+                "pcb.sync",
+                "pcb.route_airwire",
+                "pcb.set_board",
+                "pcb.move",
+                "pcb.rotate",
+                "electronics.describe",
+                "electronics.add_part",
+                "electronics.wire",
+                "electronics.set_value",
+                "electronics.rotate",
+                "electronics.delete",
+                "electronics.select",
+                "electronics.generate_circuit",
+                "electronics.autolayout",
+                "electronics.drc",
+                "electronics.diagnose",
+                "electronics.simulate",
+                "electronics.netlist",
+                "electronics.bom",
+            ];
             let names: &[&str] = if mode != AgentMode::Inspect && intent.authoring {
-                if intent.pcb {
-                    &[
-                        "pcb.describe",
-                        "pcb.sync",
-                        "pcb.route_airwire",
-                        "pcb.set_board",
-                        "pcb.move",
-                        "pcb.rotate",
-                    ]
+                if !reduced {
+                    ALL_ELECTRONICS_TOOLS
+                } else if intent.pcb {
+                    PCB_TOOLS
                 } else {
-                    &[
-                        "electronics.describe",
-                        "electronics.add_part",
-                        "electronics.wire",
-                        "electronics.set_value",
-                        "electronics.rotate",
-                        "electronics.delete",
-                        "electronics.generate_circuit",
-                        "electronics.autolayout",
-                    ]
+                    ELECTRONICS_TOOLS
                 }
             } else {
                 &[
@@ -273,6 +343,7 @@ pub(super) fn build_tool_pack(
                     "electronics.netlist",
                     "electronics.bom",
                     "pcb.describe",
+                    "pcb.view3d.describe",
                 ]
             };
             for name in names {
@@ -292,90 +363,110 @@ pub(super) fn build_tool_pack(
         }
     }
 
-    // Provider quality degrades sharply when every command is advertised.
-    // Keep the contextual pack bounded and deterministic.
-    order_contextual_tools(&mut pack.tools);
-    // Intent-critical scripting must survive the contextual tool budget.
-    // Stable sorting retains the perception/scene order within each group.
-    if intent.scripting
-        || intent.gameplay
-        || intent.authoring
-        || pack.has_tool("script_api_catalog")
-    {
-        pack.tools.sort_by_key(|tool| {
-            !(matches!(
-                tool.function.name.as_str(),
-                "script_write"
-                    | "script_create"
-                    | "script_attach"
-                    | "script_detach"
-                    | "script_validate"
-                    | "script_run"
-                    | "script_api_catalog"
-                    | "behavior_attach"
-                    | "behavior_detach"
-                    | "behavior_parameter"
-                    | "prefab_capture"
-                    | "prefab_instantiate"
-                    | "assembly_revert"
-                    | "assembly_update"
-                    | "assembly_make_unique"
-                    | "game_completion_audit"
-                    | "external_studio_generate"
-                    | "external_studio_generate_model"
-                    | "external_studio_install"
-                    | "asset_generate_local_png"
-                    | "asset_generate_image"
-                    | "lighting_inspect"
-                    | "lighting_set"
-                    | "lighting_reset"
-                    | "mesh_edit"
-            ) || ((intent.authoring || intent.gameplay)
-                && matches!(
+    if reduced {
+        // Opt-in compatibility pack: keyword-gated and bounded for endpoints
+        // that reject a large tool list. Never used by default.
+        order_contextual_tools(&mut pack.tools);
+        if intent.scripting || core_authoring || pack.has_tool("script_api_catalog") {
+            pack.tools.sort_by_key(|tool| {
+                !(matches!(
                     tool.function.name.as_str(),
-                    "scene_build"
-                        | "scene_reconcile"
-                        | "scene_batch"
-                        | "scene_verify"
-                        | "scene_create"
-                        | "scene_create_group"
-                        | "scene_reparent"
-                        | "scene_repair"
-                        | "scene_inspect"
-                        | "project_health"
-                )))
-        });
-    }
-    // Perception, gameplay, lighting, and capture must coexist for a
-    // complete game request. The pack has to stay bounded, and scripting,
-    // the authoring core, World Program tools, runtime feedback and the
-    // closure tools (light_create/update, mesh, audio and camera_activate)
-    // now share the same 76-tool contract. Every priority tool is ordered
-    // ahead of optional helpers; anything still withheld is recorded in
-    // dropped_tools and reported to the model instead of disappearing
-    // silently.
-    // Mesh, Assembly and runtime tools share the same hard context safeguard.
-    // Runtime/asset/session helpers are intent-gated so they cannot displace
-    // the authoring core in unrelated turns.
-    if pack.tools.len() > MAX_CONTEXTUAL_TOOLS {
-        // Record exactly what the budget withheld before dropping it. Silent
-        // truncation left the model unable to tell a missing tool from a
-        // nonexistent one, which is how runtime evidence went unseen.
-        let dropped = pack.tools.split_off(MAX_CONTEXTUAL_TOOLS);
-        pack.dropped_tools = dropped
-            .iter()
-            .map(|tool| tool.function.name.clone())
-            .collect();
-        let visible = pack
-            .tools
-            .iter()
-            .map(|tool| tool.function.name.as_str())
-            .collect::<std::collections::HashSet<_>>();
-        pack.routes
-            .retain(|name, _| visible.contains(name.as_str()));
-        pack.annotate_dropped_tools();
+                    "script_write"
+                        | "script_create"
+                        | "script_attach"
+                        | "script_detach"
+                        | "script_validate"
+                        | "script_run"
+                        | "script_api_catalog"
+                        | "behavior_attach"
+                        | "behavior_detach"
+                        | "behavior_parameter"
+                        | "prefab_capture"
+                        | "prefab_instantiate"
+                        | "assembly_revert"
+                        | "assembly_update"
+                        | "assembly_make_unique"
+                        | "game_completion_audit"
+                        | "external_studio_generate"
+                        | "external_studio_generate_model"
+                        | "external_studio_install"
+                        | "asset_generate_local_png"
+                        | "asset_generate_image"
+                        | "lighting_inspect"
+                        | "lighting_set"
+                        | "lighting_reset"
+                        | "mesh_edit"
+                ) || (core_authoring
+                    && matches!(
+                        tool.function.name.as_str(),
+                        "scene_build"
+                            | "scene_reconcile"
+                            | "scene_batch"
+                            | "scene_verify"
+                            | "scene_create"
+                            | "scene_create_group"
+                            | "scene_reparent"
+                            | "scene_repair"
+                            | "scene_inspect"
+                            | "project_health"
+                    )))
+            });
+        }
+        if pack.tools.len() > MAX_CONTEXTUAL_TOOLS {
+            let dropped = pack.tools.split_off(MAX_CONTEXTUAL_TOOLS);
+            pack.dropped_tools = dropped
+                .iter()
+                .map(|tool| tool.function.name.clone())
+                .collect();
+            let visible = pack
+                .tools
+                .iter()
+                .map(|tool| tool.function.name.as_str())
+                .collect::<std::collections::HashSet<_>>();
+            pack.routes
+                .retain(|name, _| visible.contains(name.as_str()));
+            pack.annotate_dropped_tools();
+        }
+    } else {
+        order_contextual_tools(&mut pack.tools);
     }
     pack
+}
+fn add_terrain_tools(
+    pack: &mut AgentToolPack,
+    catalog: &CommandCatalog,
+    language: Language,
+    mode: AgentMode,
+) {
+    pack.push_native(
+        "terrain_summary",
+        "Read terrain context from the scene and project .rterrain manifests: Terrain Root and region nodes, extent, seed, generator, climate, layers and region/page summaries. Optional path and region filters narrow the result.",
+        object_schema(
+            Map::from_iter([
+                (
+                    "path".to_string(),
+                    string_schema("Optional project-relative .rterrain asset path filter."),
+                ),
+                (
+                    "region".to_string(),
+                    string_schema("Optional region name or UUID filter."),
+                ),
+            ]),
+            &[],
+        ),
+        AgentToolKind::Read,
+        None,
+    );
+    for command in catalog
+        .commands
+        .iter()
+        .filter(|command| command.name.starts_with("terrain."))
+    {
+        let kind = catalog_tool_kind(command);
+        if kind == AgentToolKind::Read || mode != AgentMode::Inspect {
+            pack.push_catalog(command, language, kind);
+        }
+    }
 }
 
 fn add_asset_generation_tools(pack: &mut AgentToolPack) {
@@ -442,32 +533,44 @@ fn add_project_read_tools(
         None,
     );
     if project_type == Some(ProjectType::Game) {
+        let detail_schema = || {
+            enum_schema(
+                "Detail level per item. compact (default) returns identity/navigation fields; full returns the complete scene item with children, components, transforms, colors and scripts.",
+                &["compact", "full"],
+            )
+        };
         pack.push_native(
             "scene_outline",
-            "Read the native scene hierarchy with stable IDs, UUIDs, names, paths, parent/child counts, local transforms, world positions, assets, and scripts. Paginated.",
+            "Read the scene hierarchy. By default every node in scope is returned as a compact identity/navigation item; pass detail=full to include every property of every node, or omit limit to return all nodes (limit/cursor are optional pagination). Use scene_inspect for exact targets.",
             paginated_schema(&[
                 ("root", string_schema("Optional root ID, UUID, name, or path.")),
-                ("depth", integer_schema("Maximum hierarchy depth.", 1, 16)),
+                ("depth", integer_schema("Optional maximum hierarchy depth; omit for all levels.", 0, i32::MAX as i64)),
+                ("detail", detail_schema()),
             ]),
             AgentToolKind::Read,
             None,
         );
         pack.push_native(
             "scene_digest",
-            "Read one compact but complete scene snapshot: counts, hierarchy roots, world bounds, cameras, component coverage, top semantic roles/tags, optional overlaps and a cursor for large scopes. Use this before planning a world instead of chaining many read calls.",
+            "Read one scene snapshot: counts, hierarchy roots, world bounds, cameras, component coverage, semantic roles/tags and optional overlaps. Per-entity items are omitted by default; pass include_items=true to include them (detail=full for complete properties). No pagination is applied unless limit/cursor is passed.",
             paginated_schema(&[
                 ("root", string_schema("Optional root ID, UUID, name, or path.")),
                 (
                     "check_collisions",
-                    boolean_schema("Include a bounded overlap summary; defaults to false."),
+                    boolean_schema("Include an overlap summary; defaults to false."),
                 ),
+                (
+                    "include_items",
+                    boolean_schema("Include per-entity items; defaults to false so a summary does not dump every object."),
+                ),
+                ("detail", detail_schema()),
             ]),
             AgentToolKind::Read,
             None,
         );
         pack.push_native(
             "scene_query",
-            "Find scene entities by name, path, kind, semantic role, exact tags, source asset, or current selection without scanning files.",
+            "Find scene entities by name, path, kind, semantic role, exact tags, source asset, or current selection without scanning files. Returns all matching entities by default as compact identity/navigation items; pass detail=full for every property or limit/cursor to paginate. Use scene_inspect for exact targets.",
             paginated_schema(&[
                 ("query", string_schema("Name, path, or asset query.")),
                 ("kind", string_schema("Optional primitive or folder kind.")),
@@ -475,13 +578,14 @@ fn add_project_read_tools(
                 ("tags", semantic_tags_schema()),
                 ("match_all_tags", boolean_schema("Require every tag; defaults to true.")),
                 ("selected", boolean_schema("Only search the current selection.")),
+                ("detail", detail_schema()),
             ]),
             AgentToolKind::Read,
             None,
         );
         pack.push_native(
             "scene_spatial_map",
-            "Read world-space bounds, overall extents, visible renderable entities, and conservative overlaps for a bounded scene scope. Use it before arranging real spaces.",
+            "Read world-space bounds, overall extents, visible renderable entities, and conservative overlaps for a scene scope. Use it before arranging real spaces. Returns all nodes in scope by default; detail=full adds complete scene item properties.",
             paginated_schema(&[
                 (
                     "root",
@@ -495,19 +599,20 @@ fn add_project_read_tools(
                     "check_collisions",
                     boolean_schema("Check conservative world-space AABB overlaps; defaults to true."),
                 ),
+                ("detail", detail_schema()),
             ]),
             AgentToolKind::Read,
             None,
         );
         pack.push_native(
             "scene_check_overlaps",
-            "Check a bounded scene scope for conservative world-space overlaps. Returns penetration depth and a suggested scene_snap repair for every pair.",
+            "Check a scene scope for conservative world-space overlaps. Returns penetration depth and a suggested scene_snap repair for every pair; omitting max_pairs returns every pair.",
             object_schema(
                 Map::from_iter([
                     ("root".to_string(), string_schema("Optional root ID, UUID, name, or path.")),
                     ("include_hidden".to_string(), boolean_schema("Include hidden renderable entities.")),
                     ("margin".to_string(), number_schema("Extra separation after repair.", 0.0, 100.0)),
-                    ("max_pairs".to_string(), integer_schema("Maximum overlap pairs returned.", 1, 256)),
+                    ("max_pairs".to_string(), integer_schema("Optional maximum overlap pairs returned; omit or pass 0 to return every pair.", 0, i32::MAX as i64)),
                 ]),
                 &[],
             ),
@@ -521,7 +626,7 @@ fn add_project_read_tools(
                 Map::from_iter([
                     ("root".to_string(), string_schema("Optional root ID, UUID, name, or path.")),
                     ("spawn".to_string(), string_schema("Spawn entity target; inferred from spawn-tagged nodes when omitted.")),
-                    ("goals".to_string(), serde_json::json!({"type":"array","items":{"type":"string"},"maxItems":32,"description":"Goal entities; inferred from goal/checkpoint/exit tags when omitted."})),
+                    ("goals".to_string(), serde_json::json!({"type":"array","items":{"type":"string"},"description":"Goal entities; inferred from goal/checkpoint/exit tags when omitted."})),
                     ("resolution".to_string(), number_schema("Grid resolution in metres.", 0.1, 8.0)),
                     ("agent_radius".to_string(), number_schema("Agent clearance radius in metres.", 0.0, 8.0)),
                 ]),
@@ -599,8 +704,7 @@ fn add_project_read_tools(
                         "targets".to_string(),
                         serde_json::json!({
                             "type": "array",
-                            "items": {"type": "string"},
-                            "maxItems": 32
+                            "items": {"type": "string"}
                         }),
                     ),
                 ]),
@@ -676,7 +780,6 @@ fn add_project_read_tools(
                         serde_json::json!({
                             "type": "array",
                             "items": {"type": "string"},
-                            "maxItems": 64,
                             "description": "Entities or groups to frame together. Omit to use the selection."
                         }),
                     ),
@@ -786,7 +889,7 @@ fn add_project_read_tools(
                     ("forward".into(), serde_json::json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}})),
                     ("surface_normal".into(), serde_json::json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}})),
                     ("with_previews".into(), boolean_schema("Attach available bounded PNG previews for visual comparison.")),
-                    ("limit".to_string(), integer_schema("Maximum recommendations.", 1, 24)),
+                    ("limit".to_string(), integer_schema("Optional maximum recommendations; defaults to 8.", 1, i32::MAX as i64)),
                 ]),
                 &["intent"],
             ),
@@ -831,8 +934,14 @@ fn add_project_read_tools(
         );
         pack.push_native(
             "game_completion_audit",
-            "Audit whether the Game foundation is actually playable rather than geometry alone. Reports renderable geometry, imported 3D mesh assets, entity point/spot lights, the active look-through camera and startup camera, authored world lighting, attached scripts, gameplay signals, enabled systems, missing pieces, and the next required actions. Call this after a gameplay build and before claiming completion.",
-            object_schema(Map::new(), &[]),
+            "Audit whether the Game foundation is actually playable rather than geometry alone. Reports renderable geometry, imported 3D mesh assets, entity point/spot lights, the active look-through camera and startup camera, authored world lighting, attached scripts, gameplay signals, enabled systems, missing pieces, and the next required actions. Per-script reports are omitted by default; pass include_scripts=true to list them.",
+            object_schema(
+                Map::from_iter([(
+                    "include_scripts".to_string(),
+                    boolean_schema("Include the per-script report list; defaults to false."),
+                )]),
+                &[],
+            ),
             AgentToolKind::Read,
             None,
         );
@@ -849,11 +958,11 @@ fn add_project_read_tools(
                     ),
                     (
                         "targets".to_string(),
-                        serde_json::json!({"type": "array", "items": {"type": "string"}, "maxItems": 64}),
+                        serde_json::json!({"type": "array", "items": {"type": "string"}}),
                     ),
                     (
                         "expected_count".to_string(),
-                        integer_schema("Expected number of matching targets.", 0, 10000),
+                        integer_schema("Expected number of matching targets.", 0, i32::MAX as i64),
                     ),
                     (
                         "expected".to_string(),
@@ -861,7 +970,7 @@ fn add_project_read_tools(
                     ),
                     (
                         "expected_names".to_string(),
-                        serde_json::json!({"type": "array", "items": {"type": "string"}, "maxItems": 128}),
+                        serde_json::json!({"type": "array", "items": {"type": "string"}}),
                     ),
                     (
                         "check_collisions".to_string(),
@@ -881,229 +990,52 @@ fn add_project_read_tools(
     if intent.capabilities || project_type.is_some() {
         pack.push_native(
             "capabilities_search",
-            "Search the Agent tools currently available for this project, intent, and permission mode.",
+            "Search the catalog of engine capabilities for this project, including which ones are already exposed as typed tools, which are callable through capabilities_call, and which are unavailable in this surface. Queries are tokenized across names, aliases, categories, descriptions, parameters and examples. By default every match is returned; cursor/limit are optional. Unavailable commands are listed honestly and never executed.",
             object_schema(
-                Map::from_iter([(
-                    "query".to_string(),
-                    string_schema("Capability or command query."),
-                )]),
+                Map::from_iter([
+                    (
+                        "query".to_string(),
+                        string_schema("Capability or command query. Multiple keywords are combined by relevance."),
+                    ),
+                    (
+                        "kind".to_string(),
+                        enum_schema("Optional kind filter.", &["read", "mutation"]),
+                    ),
+                    (
+                        "category".to_string(),
+                        string_schema("Optional exact category filter such as scene, script, agent_observation or lighting."),
+                    ),
+                    (
+                        "enabled_only".to_string(),
+                        boolean_schema("Only capabilities already exposed as typed tools in this turn's pack."),
+                    ),
+                    (
+                        "cursor".to_string(),
+                        integer_schema("Zero-based result offset.", 0, i32::MAX as i64),
+                    ),
+                    (
+                        "limit".to_string(),
+                        integer_schema("Optional maximum items returned; omit (or pass 0) to return every match.", 0, i32::MAX as i64),
+                    ),
+                ]),
                 &[],
             ),
             AgentToolKind::Read,
             None,
         );
-    }
-}
-impl AgentToolExecutor<'_> {
-    pub(super) fn execute_capabilities_call(
-        &mut self,
-        call_id: &str,
-        arguments: &Value,
-        mode: ToolExecutionMode,
-    ) -> Result<AgentToolResult, String> {
-        let command_name = arguments
-            .get("name")
-            .or_else(|| arguments.get("command"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .ok_or_else(|| "capabilities_call requires a catalog command name.".to_string())?
-            .trim_start_matches('/')
-            .to_ascii_lowercase();
-        let mut params = arguments
-            .get("params")
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({}));
-        if !params.is_object() {
-            return Err("capabilities_call.params must be a JSON object.".to_string());
-        }
-        match command_name.as_str() {
-            "project.settings.set" => {
-                return self.execute_project_settings_set(&params, mode);
-            }
-            "assets.delete" | "assets.refresh" => {
-                if let Some(object) = params.as_object_mut() {
-                    object.insert(
-                        "action".to_string(),
-                        serde_json::json!(if command_name == "assets.delete" {
-                            "delete"
-                        } else {
-                            "refresh"
-                        }),
-                    );
-                }
-                return self.execute_assets_manage(&params, mode);
-            }
-            "session.create" | "session.rename" | "session.duplicate" | "session.mount_ui" => {
-                let action = command_name.trim_start_matches("session.");
-                if let Some(object) = params.as_object_mut() {
-                    object.insert("action".to_string(), serde_json::json!(action));
-                }
-                return self.execute_session_manage(&params, mode);
-            }
-            "runtime.capture" => {
-                return self.execute_runtime_capture(call_id, params);
-            }
-            "runtime.state" => {
-                return Ok(self.execute_runtime_state());
-            }
-            "runtime.probe" => {
-                return Ok(self.execute_runtime_probe(&params));
-            }
-            "runtime.play" | "runtime.resume" | "runtime.pause" | "runtime.step"
-            | "runtime.stop" => {
-                // resume is the alias of play; execute_runtime_control only
-                // accepts play, pause, step and stop.
-                let action = if command_name == "runtime.resume" {
-                    "play"
-                } else {
-                    command_name.trim_start_matches("runtime.")
-                };
-                if let Some(object) = params.as_object_mut() {
-                    object.insert("action".to_string(), serde_json::json!(action));
-                }
-                return self.execute_runtime_control(call_id, &params, mode);
-            }
-            _ => {}
-        }
-        // One truth: only the runtime commands handled above are reachable
-        // through this escape hatch. Every other runtime.* name is rejected
-        // instead of falling through to the authoring gateway.
-        if command_name.starts_with("runtime.") {
-            return Err(
-                "Unsupported runtime capability. Use runtime.capture, runtime.state, runtime.probe, runtime.play, runtime.resume, runtime.pause, runtime.step or runtime.stop."
-                    .to_string(),
-            );
-        }
-        let command = self
-            .catalog
-            .find(&command_name)
-            .ok_or_else(|| {
-                format!(
-                    "Unknown capability '{command_name}'. Call capabilities_search first; no command was executed."
-                )
-            })?
-            .clone();
-        let kind = catalog_tool_kind(&command);
-        if kind == AgentToolKind::Mutation && mode == ToolExecutionMode::Inspect {
-            return Err(format!(
-                "Capability '{command_name}' is unavailable in Inspect mode."
-            ));
-        }
-        if matches!(command.name.as_str(), "game.add" | "game.update") {
-            normalize_scene_arguments(&mut params)?;
-        }
-        let routed_name = agent_routed_command_name(&command.name);
-        self.execute_gateway(call_id, routed_name, params, kind, mode)
-    }
-
-    pub(super) fn execute_capabilities_search(
-        &self,
-        arguments: &Value,
-        mode: ToolExecutionMode,
-    ) -> AgentToolResult {
-        let query = arguments
-            .get("query")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
-        let domain = self
-            .project
-            .as_ref()
-            .map(|project| match project.project_type {
-                ProjectType::Game => "game",
-                ProjectType::Electronics => "electronics",
-            });
-        let mut items = Vec::new();
-        let mut matches = self
-            .catalog
-            .commands
-            .iter()
-            .filter(|command| command.domain == "shared" || Some(command.domain.as_str()) == domain)
-            .filter(|command| {
-                query.is_empty()
-                    || command.name.to_ascii_lowercase().contains(&query)
-                    || command
-                        .aliases
-                        .iter()
-                        .any(|alias| alias.to_ascii_lowercase().contains(&query))
-                    || command.category.to_ascii_lowercase().contains(&query)
-                    || command.domain.to_ascii_lowercase().contains(&query)
-                    || command
-                        .description_key
-                        .to_ascii_lowercase()
-                        .contains(&query)
-                    || command
-                        .examples
-                        .iter()
-                        .any(|example| example.to_ascii_lowercase().contains(&query))
-            })
-            .collect::<Vec<_>>();
-        matches.sort_by(|left, right| left.name.cmp(&right.name));
-        for command in matches {
-            if command.name.starts_with("runtime.")
-                && !matches!(
-                    command.name.as_str(),
-                    "runtime.capture"
-                        | "runtime.state"
-                        | "runtime.probe"
-                        | "runtime.play"
-                        | "runtime.resume"
-                        | "runtime.pause"
-                        | "runtime.step"
-                        | "runtime.stop"
-                )
-            {
-                continue;
-            }
-            if command.domain != "shared" && Some(command.domain.as_str()) != domain {
-                continue;
-            }
-            let routed_name = agent_routed_command_name(&command.name);
-            let enabled = self.routes.iter().find_map(|(tool, route)| {
-                (route.command_name.as_deref() == Some(routed_name)).then_some(tool)
-            });
-            let kind = catalog_tool_kind(command);
-            items.push(serde_json::json!({
-                "tool": enabled,
-                "command": command.name,
-                "domain": command.domain,
-                "category": command.category,
-                "kind": match kind {
-                    AgentToolKind::Read => "read",
-                    AgentToolKind::Mutation => "mutation"
-                },
-                "enabled_in_pack": enabled.is_some(),
-                "execution": if enabled.is_some() {
-                    "direct_tool"
-                } else if kind == AgentToolKind::Read || mode != ToolExecutionMode::Inspect {
-                    "capabilities_call"
-                } else {
-                    "unavailable_in_inspect"
-                },
-            }));
-            if items.len() >= 96 {
-                break;
-            }
-        }
-        let enabled_count = items
-            .iter()
-            .filter(|item| item.get("enabled_in_pack").and_then(Value::as_bool) == Some(true))
-            .count();
-        AgentToolResult::success(
-            format!(
-                "Found {} capability(ies); {} are already exposed as typed tools and the rest can be called through capabilities_call.",
-                items.len(),
-                enabled_count
+        pack.push_native(
+            "capabilities_describe",
+            "Return the full description, parameter schema, examples, risk, mount status and exact execution route for one catalog command. Use after capabilities_search and before capabilities_call when a capability is not already a typed tool.",
+            object_schema(
+                Map::from_iter([(
+                    "name".to_string(),
+                    string_schema("Exact catalog command name, for example game.trigger."),
+                )]),
+                &["name"],
             ),
-            serde_json::json!({
-                "query": query,
-                "items": items,
-                "enabled_count": enabled_count,
-                "next": "Use capabilities_call with an exact command name and params for a capability not exposed as a typed tool.",
-            }),
-        )
+            AgentToolKind::Read,
+            None,
+        );
     }
 }
 
@@ -1147,7 +1079,7 @@ fn add_runtime_read_tools(pack: &mut AgentToolPack) {
                 ("fixed_hz", integer_schema("Fixed simulation frequency.", 15, 120)),
                 ("label", string_schema("Optional evidence label.")),
                 ("expect", serde_json::json!({
-                    "type": "array", "minItems": 1, "maxItems": 16,
+                    "type": "array", "minItems": 1,
                     "description": "Exact checks against the runtime report. Example: [{\"path\":\"/camera_ready\",\"equals\":true}]. Read assertions.passed; a missing field fails.",
                     "items": {
                         "type": "object", "required": ["path", "equals"], "additionalProperties": false,
@@ -1182,7 +1114,7 @@ fn add_runtime_read_tools(pack: &mut AgentToolPack) {
     );
     pack.push_native(
         "runtime_probe",
-        "Read the last bounded headless runtime report with filters. Returns fixed_ticks, entity_count, camera_ready, phase, diagnostics, script_errors, last_frame_hash, backend, report_path and gameplay (entities and variables); add gameplay to fields to force it. Reports available=false plus a reason when no report exists. Read-only; never starts a process. Use it after runtime_capture or runtime_control.",
+        "Read the last headless runtime report with filters. Returns fixed_ticks, entity_count, camera_ready, phase, diagnostics, script_errors, last_frame_hash, backend, report_path and gameplay (entities and variables); add gameplay to fields to force it. By default every diagnostic is returned; pass max_diagnostics to bound the list explicitly. Reports available=false plus a reason when no report exists. Read-only; never starts a process. Use it after runtime_capture or runtime_control.",
         object_schema(
             Map::from_iter([
                 (
@@ -1191,7 +1123,7 @@ fn add_runtime_read_tools(pack: &mut AgentToolPack) {
                 ),
                 (
                     "max_diagnostics",
-                    integer_schema("Maximum diagnostics to return.", 1, 64),
+                    integer_schema("Optional maximum diagnostics to return; omit to return every diagnostic.", 1, i32::MAX as i64),
                 ),
                 (
                     "fields",
@@ -1346,14 +1278,15 @@ fn add_build_contract_tools(
         "script.validate",
         "game.camera",
         "lighting.set",
+        "terrain.pages.clear",
     ] {
         if let Some(command) = catalog.find(name) {
             pack.push_catalog(command, language, catalog_tool_kind(command));
         }
     }
     pack.push_native(
-        "terrain_configure",
-        "Configure the project terrain/world-streaming settings even when no terrain mesh exists yet. Use world_streaming_enabled plus optional region size and LOD bias.",
+        "world_streaming_configure",
+        "Configure the project terrain/world-streaming settings even when no terrain mesh exists yet. Use enabled plus optional region_size and lod_bias.",
         object_schema(
             Map::from_iter([
                 ("enabled".to_string(), boolean_schema("Enable world-streaming terrain.")),
@@ -1369,7 +1302,17 @@ fn add_build_contract_tools(
             &[],
         ),
         AgentToolKind::Mutation,
-        None,
+        Some("project.settings.set"),
+    );
+    // Backwards-compatible hidden route for models or histories that still
+    // call the old native tool name. It is not advertised in pack.tools and
+    // AgentToolExecutor routes it to execute_terrain_configure.
+    pack.routes.insert(
+        "terrain_configure".to_string(),
+        AgentToolRoute {
+            command_name: None,
+            kind: AgentToolKind::Mutation,
+        },
     );
     pack.push_native(
         "particles_generate",
@@ -1542,12 +1485,6 @@ fn add_build_contract_tools(
 
 /// Agent command routing name for catalog commands whose canonical authoring
 /// name does not begin with "game."; the game executor accepts both aliases.
-fn agent_routed_command_name(name: &str) -> &str {
-    match name {
-        "material.create_block" | "block.create" => "game.material.create_block",
-        other => other,
-    }
-}
 
 fn add_agent_question_tool(pack: &mut AgentToolPack) {
     pack.push_native(

@@ -1,0 +1,81 @@
+{
+  "name": "valley",
+  "label": "River Valley",
+  "description": "Three parallel ridges and a central valley floor with distinct regional seeds.",
+  "generator": {
+    "kind": "fbm",
+    "frequency": 0.005,
+    "octaves": 4,
+    "lacunarity": 2,
+    "gain": 0.48,
+    "warp": {
+      "amplitude_m": 14,
+      "frequency": 0.005
+    }
+  },
+  "height_scale_m": 58,
+  "base_height_m": 8,
+  "climate": {
+    "enabled": true,
+    "temperature_c": 13,
+    "moisture": 0.68,
+    "wind_direction_deg": 180,
+    "wind_strength": 0.25,
+    "snow_line_m": 600,
+    "fog_density": 0.02
+  },
+  "starter_palette": true,
+  "regions": [
+    {
+      "name": "West Ridge",
+      "bounds_fraction": [
+        0,
+        0,
+        0.28,
+        1
+      ],
+      "seed": 61,
+      "generator": {
+        "kind": "ridged_fbm",
+        "frequency": 0.006,
+        "octaves": 5,
+        "lacunarity": 2,
+        "gain": 0.52
+      }
+    },
+    {
+      "name": "Valley Floor",
+      "bounds_fraction": [
+        0.28,
+        0,
+        0.72,
+        1
+      ],
+      "seed": 67,
+      "generator": {
+        "kind": "fbm",
+        "frequency": 0.003,
+        "octaves": 3,
+        "lacunarity": 2,
+        "gain": 0.4
+      }
+    },
+    {
+      "name": "East Ridge",
+      "bounds_fraction": [
+        0.72,
+        0,
+        1,
+        1
+      ],
+      "seed": 71,
+      "generator": {
+        "kind": "ridged_fbm",
+        "frequency": 0.0065,
+        "octaves": 5,
+        "lacunarity": 2,
+        "gain": 0.54
+      }
+    }
+  ]
+}

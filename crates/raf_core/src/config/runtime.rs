@@ -112,6 +112,7 @@ impl EngineSettings {
                 settings.normalize_agent_message_page_size();
                 settings.normalize_agent_response_settings();
                 settings.normalize_agent_max_tool_calls();
+                settings.normalize_agent_harness_settings();
                 settings.viewport_render_mode = settings.viewport_render_mode.normalized();
                 settings
             }

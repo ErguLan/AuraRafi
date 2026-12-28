@@ -1028,7 +1028,6 @@ pub(super) fn project_relative_uri(root: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
-
 pub(super) fn active_camera_value(project: &Project, scene: &SceneGraph) -> Value {
     let Some(uuid) = project.settings.runtime.active_camera else {
         return Value::Null;
@@ -1240,4 +1239,3 @@ pub(crate) struct RuntimeCaptureOutcome {
     pub last_frame_hash: String,
     pub label: Option<String>,
 }
-

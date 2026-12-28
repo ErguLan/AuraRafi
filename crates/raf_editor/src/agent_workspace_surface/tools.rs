@@ -38,6 +38,7 @@ pub(crate) struct EvidenceArtifact {
     pub label: String,
     pub summary: String,
     pub kind: EvidenceKind,
+    #[allow(dead_code)]
     pub revision: Option<u64>,
     pub compare_lines: Vec<String>,
 }

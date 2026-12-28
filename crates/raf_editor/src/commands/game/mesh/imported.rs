@@ -1,5 +1,4 @@
 //! Explicit editable override of the referenced static asset. Source stays available to revert.
-use super::*;
 pub(super) fn copy(
     node: &raf_core::scene::SceneNode,
 ) -> Result<raf_core::scene::EditableMeshData, String> {

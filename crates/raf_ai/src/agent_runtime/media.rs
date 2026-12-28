@@ -81,6 +81,7 @@ pub(super) fn prepare_media(
             reasoning_content: None,
             reasoning: None,
             reasoning_details: Vec::new(),
+            finish_reason: None,
         });
     }
     receipts

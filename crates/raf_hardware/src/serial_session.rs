@@ -53,14 +53,14 @@ pub struct Reading {
     pub unit: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Output {
     pub id: String,
     pub min: f64,
     pub max: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OtaCapability {
     pub target: String,
     pub max_image_bytes: u64,
@@ -107,7 +107,7 @@ pub struct Snapshot {
     pub diagnostics: VecDeque<String>,
 }
 
-struct State {
+pub(crate) struct State {
     snapshot: Snapshot,
     history: VecDeque<Reading>,
     output_pending: Option<(u64, Instant)>,
@@ -141,6 +141,99 @@ enum Frame {
     },
 }
 
+/// One telemetry channel in the latest runtime-friendly snapshot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TelemetryChannel {
+    pub channel: String,
+    pub value: f64,
+    pub unit: String,
+    pub ms: u64,
+}
+
+/// Latest structured telemetry for a connected board. This is the read-only
+/// view consumed by the Electronics laboratory and by runtime/tool callers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TelemetryFrame {
+    pub link: String,
+    pub board: Option<String>,
+    pub firmware: Option<String>,
+    pub outputs: Vec<Output>,
+    pub channels: Vec<TelemetryChannel>,
+    pub ota: Option<OtaCapability>,
+}
+
+impl Snapshot {
+    /// Builds a deterministic telemetry frame from the latest reading per
+    /// channel, sorted by channel name through the underlying BTreeMap.
+    pub fn telemetry_frame(&self) -> TelemetryFrame {
+        let link = match &self.state {
+            LinkState::Opening => "opening".to_string(),
+            LinkState::Open => "open".to_string(),
+            LinkState::Failed(error) => format!("failed: {error}"),
+        };
+        let (board, firmware, outputs, ota) = self
+            .device
+            .as_ref()
+            .map(|device| {
+                (
+                    Some(device.board.clone()),
+                    Some(device.firmware.clone()),
+                    device.outputs.clone(),
+                    device.ota.clone(),
+                )
+            })
+            .unwrap_or((None, None, Vec::new(), None));
+        TelemetryFrame {
+            link,
+            board,
+            firmware,
+            outputs,
+            channels: self
+                .latest
+                .values()
+                .map(|reading| TelemetryChannel {
+                    channel: reading.channel.clone(),
+                    value: reading.value,
+                    unit: reading.unit.clone(),
+                    ms: reading.ms,
+                })
+                .collect(),
+            ota,
+        }
+    }
+}
+
+/// Transport seam used by the serial worker. The production implementation
+/// wraps a serialport connection; tests and simulations provide an in-memory
+/// transport that exercises the exact same protocol, state and receipt code.
+pub trait SerialTransport: Send {
+    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), String>;
+    fn read_bytes(&mut self, bytes: &mut [u8]) -> Result<usize, String>;
+}
+
+struct NativeSerialTransport(Box<dyn serialport::SerialPort>);
+
+impl SerialTransport for NativeSerialTransport {
+    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.0.write_all(bytes).map_err(|error| error.to_string())
+    }
+
+    fn read_bytes(&mut self, bytes: &mut [u8]) -> Result<usize, String> {
+        match self.0.read(bytes) {
+            Ok(count) => Ok(count),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::TimedOut | ErrorKind::Interrupted | ErrorKind::WouldBlock
+                ) =>
+            {
+                Ok(0)
+            }
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
 pub struct SerialSession {
     shared: Arc<Mutex<State>>,
     commands: mpsc::SyncSender<Command>,
@@ -153,21 +246,22 @@ impl SerialSession {
         if port.is_empty() || baud == 0 {
             return Err("A port and positive baud rate are required.".into());
         }
-        let shared = Arc::new(Mutex::new(State {
-            snapshot: Snapshot {
-                version: 1,
-                state: LinkState::Opening,
-                device: None,
-                latest: BTreeMap::new(),
-                received: 0,
-                invalid: 0,
-                evicted: 0,
-                receipt: None,
-                diagnostics: VecDeque::new(),
-            },
-            history: VecDeque::new(),
-            output_pending: None,
-        }));
+        Self::spawn_with_factory(new_shared_state(), move || {
+            let serial = serialport::new(&port, baud)
+                .timeout(IO_TIMEOUT)
+                .open()
+                .map_err(|error| error.to_string())?;
+            Ok(Box::new(NativeSerialTransport(serial)))
+        })
+    }
+
+    pub(crate) fn spawn_with_factory<F>(
+        shared: Arc<Mutex<State>>,
+        factory: F,
+    ) -> Result<Self, String>
+    where
+        F: FnOnce() -> Result<Box<dyn SerialTransport>, String> + Send + 'static,
+    {
         let (commands, input) = mpsc::sync_channel(4);
         let state = Arc::clone(&shared);
         let stopped = Arc::new(AtomicBool::new(false));
@@ -175,7 +269,9 @@ impl SerialSession {
         std::thread::Builder::new()
             .name("raf-serial".into())
             .spawn(move || {
-                let result = run(&port, baud, &state, input, &stop);
+                let result = factory().and_then(|mut transport| {
+                    run_transport(transport.as_mut(), &state, input, &stop)
+                });
                 if let Err(error) = result {
                     let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
                     mark_link_failed(&mut state, error);
@@ -188,6 +284,12 @@ impl SerialSession {
             next_receipt: 1,
             stopped,
         })
+    }
+
+    /// Read the latest structured telemetry without blocking the caller.
+    pub fn telemetry_frame(&self) -> Option<TelemetryFrame> {
+        let state = self.shared.try_lock().ok()?;
+        Some(state.snapshot.telemetry_frame())
     }
 
     pub fn snapshot_after(&self, version: u64) -> Option<Snapshot> {
@@ -270,17 +372,30 @@ impl Drop for SerialSession {
     }
 }
 
-fn run(
-    port: &str,
-    baud: u32,
+pub(crate) fn new_shared_state() -> Arc<Mutex<State>> {
+    Arc::new(Mutex::new(State {
+        snapshot: Snapshot {
+            version: 1,
+            state: LinkState::Opening,
+            device: None,
+            latest: BTreeMap::new(),
+            received: 0,
+            invalid: 0,
+            evicted: 0,
+            receipt: None,
+            diagnostics: VecDeque::new(),
+        },
+        history: VecDeque::new(),
+        output_pending: None,
+    }))
+}
+
+fn run_transport(
+    port: &mut dyn SerialTransport,
     shared: &Mutex<State>,
     commands: mpsc::Receiver<Command>,
     stopped: &AtomicBool,
 ) -> Result<(), String> {
-    let mut port = serialport::new(port, baud)
-        .timeout(IO_TIMEOUT)
-        .open()
-        .map_err(|error| error.to_string())?;
     {
         let mut state = shared.lock().unwrap_or_else(|error| error.into_inner());
         state.snapshot.state = LinkState::Open;
@@ -294,7 +409,7 @@ fn run(
     while !stopped.load(Ordering::Acquire) {
         match commands.try_recv() {
             Ok(Command::Identify) => {
-                send_identify(&mut *port)?;
+                send_identify(port)?;
                 identify_retry = Some(Instant::now() + Duration::from_millis(1200));
             }
             Ok(Command::Set { id, value, receipt }) => {
@@ -306,8 +421,7 @@ fn run(
                 )
                 .map_err(|error| error.to_string())?;
                 payload.push(b'\n');
-                port.write_all(&payload)
-                    .map_err(|error| error.to_string())?;
+                port.write_bytes(&payload)?;
             }
             Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
             Err(mpsc::TryRecvError::Empty) => {}
@@ -321,22 +435,11 @@ fn run(
                 .device
                 .is_none()
             {
-                send_identify(&mut *port)?;
+                send_identify(port)?;
             }
         }
         let read_started = Instant::now();
-        let count = match port.read(&mut bytes) {
-            Ok(count) => count,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::TimedOut | ErrorKind::Interrupted | ErrorKind::WouldBlock
-                ) =>
-            {
-                0
-            }
-            Err(error) => return Err(error.to_string()),
-        };
+        let count = port.read_bytes(&mut bytes)?;
         if count == 0 {
             expire_receipt(&mut shared.lock().unwrap_or_else(|error| error.into_inner()));
             if read_started.elapsed() < Duration::from_millis(2) {
@@ -366,9 +469,8 @@ fn run(
     Ok(())
 }
 
-fn send_identify(port: &mut dyn serialport::SerialPort) -> Result<(), String> {
-    port.write_all(b"{\"type\":\"identify\",\"protocol\":1}\n")
-        .map_err(|error| error.to_string())
+fn send_identify(port: &mut dyn SerialTransport) -> Result<(), String> {
+    port.write_bytes(b"{\"type\":\"identify\",\"protocol\":1}\n")
 }
 
 /// Terminates the active receipt when the worker exits. Without this, a write

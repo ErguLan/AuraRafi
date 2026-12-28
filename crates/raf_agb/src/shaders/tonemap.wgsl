@@ -47,13 +47,16 @@ fn filmic(scene: vec3<f32>, pixel: vec2<i32>, upper: vec2<i32>) -> vec3<f32> {
     var rgb = max(scene, vec3<f32>(0.0));
     if extra.y > 0.0 {
         var glow = vec3<f32>(0.0);
-        for (var y = -1; y <= 1; y++) {
-            for (var x = -1; x <= 1; x++) {
-                if x == 0 && y == 0 { continue; }
-                let p = clamp(pixel + vec2<i32>(x, y), vec2<i32>(0), upper);
-                let c = textureLoad(source_texture, p, 0).rgb * tonemap.params.x;
-                glow += c * smoothstep(1.0, 2.5, max(max(c.r, c.g), c.b));
-            }
+        // Two radii. The outer ring spreads bright emissive surfaces across
+        // a wider footprint without intermediate full-size bloom images.
+        let d = array<vec2<i32>, 8>(
+            vec2<i32>(1,0), vec2<i32>(-1,0), vec2<i32>(0,1), vec2<i32>(0,-1),
+            vec2<i32>(2,2), vec2<i32>(-2,2), vec2<i32>(2,-2), vec2<i32>(-2,-2));
+        for (var i=0; i<8; i++) {
+            let p = clamp(pixel + d[i], vec2<i32>(0), upper);
+            let tap = textureLoad(source_texture, p, 0).rgb * tonemap.params.x;
+            let weight = select(0.5, 1.5, i < 4);
+            glow += tap * (weight * smoothstep(1.0, 2.5, max(max(tap.r, tap.g), tap.b)));
         }
         rgb += glow * (extra.y / 2040.0);
     }
@@ -66,7 +69,12 @@ fn filmic(scene: vec3<f32>, pixel: vec2<i32>, upper: vec2<i32>) -> vec3<f32> {
     let saturation = (1.0 + controls.y) * (1.0 + controls.z * (1.0 - chroma));
     let value = lum + controls.x * (lum - 0.18) * (1.0 - lum) * min(1.0, lum * 5.0)
         + lift * 0.055 * (1.0 - lum) * (1.0 - lum);
-    let graded = vec3<f32>(value) + (rgb - vec3<f32>(lum)) * saturation;
+    // Contract chroma around equal luminance instead of clipping channels.
+    let center = clamp(value, 0.0, 1.0);
+    let delta = (rgb - vec3<f32>(lum)) * saturation;
+    let headroom = (1.0 - center) / max(0.000001, max(delta.r, max(delta.g, delta.b)));
+    let footroom = center / max(0.000001, -min(delta.r, min(delta.g, delta.b)));
+    let graded = vec3<f32>(center) + delta * min(1.0, min(headroom, footroom));
     // Screen-locked sub-LSB dither avoids shimmer while the editor is idle.
     let noise = fract(52.982 * fract(dot(vec2<f32>(pixel), vec2<f32>(0.06711, 0.00584))));
     return clamp(linear_to_srgb(max(graded, vec3<f32>(0.0))) + vec3<f32>((noise - 0.5) / 255.0),

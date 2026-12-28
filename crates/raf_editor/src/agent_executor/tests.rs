@@ -55,13 +55,16 @@ fn simple_noun_prompts_still_expose_the_authoring_core_and_program_tools() {
                 "prompt '{prompt}' is missing {name}"
             );
         }
-        // Perception, the authoring core, World Program tools and scripting
-        // share one turn. This is the same 68-tool hard cap used by the
-        // contextual pack builder.
+        // The default pack is complete: no tool-count ceiling and nothing
+        // withheld by prompt keywords.
         assert!(
-            pack.tools.len() <= 76,
-            "prompt '{prompt}' exceeded the pack budget with {} tools",
-            pack.tools.len()
+            pack.dropped_tools.is_empty(),
+            "prompt '{prompt}' withheld tools: {:?}",
+            pack.dropped_tools
+        );
+        assert!(
+            pack.routes.len() == pack.tools.len(),
+            "prompt '{prompt}' routes must cover every advertised tool"
         );
     }
 }
@@ -77,9 +80,9 @@ fn agent_harness_runtime_prompt_exposes_capture_state_and_control_within_budget(
         "Itera el runtime con headless capture y fixed_hz para verificar el gameplay",
     );
     assert!(
-        pack.tools.len() <= 76,
-        "runtime pack exceeded the budget with {} tools",
-        pack.tools.len()
+        pack.dropped_tools.is_empty(),
+        "default runtime pack must not withhold tools: {:?}",
+        pack.dropped_tools
     );
     for name in ["runtime_capture", "runtime_state", "runtime_control"] {
         assert!(
@@ -319,7 +322,7 @@ fn image_intent_exposes_real_generation_choices_without_separate_model_roles() {
             "missing {name}"
         );
     }
-    assert!(active.tools.len() <= 78);
+    assert!(active.dropped_tools.is_empty());
     let inspect = AgentToolExecutor::build_tool_pack(
         &catalog,
         Language::English,
@@ -335,7 +338,7 @@ fn image_intent_exposes_real_generation_choices_without_separate_model_roles() {
 }
 
 #[test]
-fn game_tool_pack_is_contextual_and_never_exposes_electronics() {
+fn game_tool_pack_is_complete_and_never_exposes_electronics() {
     let catalog = CommandCatalog::builtin();
     let pack = AgentToolExecutor::build_tool_pack(
         &catalog,
@@ -345,7 +348,8 @@ fn game_tool_pack_is_contextual_and_never_exposes_electronics() {
         "Create a detailed store shelf",
     );
 
-    assert!(pack.tools.len() <= 76);
+    assert!(pack.dropped_tools.is_empty());
+    assert!(pack.tools.len() > 76);
     assert!(pack
         .tools
         .iter()
@@ -382,6 +386,31 @@ fn game_tool_pack_is_contextual_and_never_exposes_electronics() {
         .tools
         .iter()
         .any(|tool| tool.function.name.starts_with("electronics_")));
+}
+
+#[test]
+fn reduced_compatibility_pack_is_opt_in_and_bounded() {
+    let catalog = CommandCatalog::builtin();
+    let full = AgentToolExecutor::build_tool_pack_with_options(
+        &catalog,
+        Language::English,
+        Some(ProjectType::Game),
+        AgentMode::Active,
+        "Create a detailed store shelf with scripts, lighting, assets and prefabs",
+        false,
+    );
+    assert!(full.dropped_tools.is_empty());
+    let reduced = AgentToolExecutor::build_tool_pack_with_options(
+        &catalog,
+        Language::English,
+        Some(ProjectType::Game),
+        AgentMode::Active,
+        "Create a detailed store shelf with scripts, lighting, assets and prefabs",
+        true,
+    );
+    assert!(reduced.tools.len() <= 76);
+    assert!(reduced.routes.len() == reduced.tools.len());
+    assert!(full.tools.len() > reduced.tools.len());
 }
 
 #[test]
@@ -619,7 +648,7 @@ fn harness_scripting_survives_a_mixed_world_build_request() {
         AgentMode::Active,
         "Create a world with scripts, lighting, image assets, prefabs and grid layout",
     );
-    assert!(pack.tools.len() <= 76);
+    assert!(pack.dropped_tools.is_empty());
     for name in [
         "script_create",
         "script_attach",
@@ -657,11 +686,19 @@ fn harness_large_batch_is_verified_before_model_compaction() {
     let mut gateway = CommandGateway::new(executor);
     let mut request = EngineCommandRequest::new("game.batch", params.clone(), CommandSource::Agent);
     request.confirm = true;
-    request.budget = Some(native_agent_budget());
+    let default_settings = EngineSettings::default();
+    let budget = native_agent_budget(&default_settings);
+    assert!(budget.max_scene_operations.is_none());
+    assert!(budget.max_scene_entities.is_none());
+    assert!(budget.max_result_bytes.is_none());
+    let mut limited_settings = EngineSettings::default();
+    limited_settings.agent_scene_budget_enabled = true;
+    limited_settings.agent_max_scene_operations = 7;
+    assert_eq!(native_agent_budget(&limited_settings).max_scene_operations, Some(7));
+    request.budget = Some(budget);
     let response = gateway.execute(request);
     assert!(response.ok, "{:?}", response);
     assert!(response.data.get("truncated").is_none());
-    assert!(native_agent_budget().max_result_bytes.is_none());
     let data = response.data;
     drop(gateway);
     assert!(verify_postconditions("game.batch", &params, &data, &scene).is_empty());
@@ -676,7 +713,7 @@ fn modeling_tools_keep_typed_schemas_and_mode_boundaries() {
             &catalog, language, Some(ProjectType::Game), AgentMode::Active,
             "Crea un modelo 3D detallado con assets y materiales",
         );
-        assert!(pack.tools.len() <= 76);
+        assert!(pack.dropped_tools.is_empty());
         for action in ["generate", "select", "export"] {
             let name = format!("mesh_{action}");
             let tool = pack.tools.iter().find(|t| t.function.name == name).unwrap();
@@ -767,8 +804,8 @@ fn mesh_edit_is_a_game_authoring_tool_routed_to_game_mesh() {
 }
 
 #[test]
-fn mesh_topology_survives_agent_result_compaction() {
-    let compact = compact_command_data(serde_json::json!({
+fn structured_command_data_is_preserved_without_silent_truncation() {
+    let data = serde_json::json!({
         "has_editable_mesh": true,
         "editable_mesh": {
             "revision": 2,
@@ -779,34 +816,27 @@ fn mesh_topology_survives_agent_result_compaction() {
             "positions": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
             "indices": [0, 1, 2]
         }
-    }));
+    });
+    let preserved = compact_command_data(data.clone());
+    assert_eq!(preserved, data);
 
-    assert_eq!(compact["editable_mesh"]["vertex_count"], 3);
-    assert_eq!(
-        compact["editable_mesh"]["positions"][1],
-        serde_json::json!([1.0, 0.0, 0.0])
-    );
-    assert_eq!(
-        compact["editable_mesh"]["indices"],
-        serde_json::json!([0, 1, 2])
-    );
-
-    let entity = compact_command_data(serde_json::json!({
+    let entity_data = serde_json::json!({
         "ok": true,
         "entity": {
             "id": 1,
             "name": "Cube",
             "has_editable_mesh": false,
             "editable_mesh": {"revision": 1},
-            "uncompacted_debug_field": "drop me"
+            "extra_component": {"surface": "kept"}
         }
-    }));
-    assert!(entity["entity"].get("uncompacted_debug_field").is_none());
+    });
+    let entity = compact_command_data(entity_data.clone());
+    assert_eq!(entity, entity_data);
 }
 
 #[test]
-fn batch_result_compaction_keeps_effective_scene_values_without_mesh_noise() {
-    let compact = compact_command_data(serde_json::json!({
+fn batch_result_keeps_effective_scene_values_and_full_mesh_data() {
+    let data = serde_json::json!({
         "ok": true,
         "entity_count": 1,
         "operations": [{
@@ -828,19 +858,296 @@ fn batch_result_compaction_keeps_effective_scene_values_without_mesh_noise() {
                 }
             }
         }]
-    }));
-
+    });
+    let preserved = compact_command_data(data.clone());
+    assert_eq!(preserved, data);
     assert_eq!(
-        compact["operations"][0]["entity"]["position"],
+        preserved["operations"][0]["entity"]["position"],
         serde_json::json!([1, 2, 3])
     );
     assert_eq!(
-        compact["operations"][0]["entity"]["color_rgba"],
+        preserved["operations"][0]["entity"]["color_rgba"],
         serde_json::json!([20, 30, 40, 255])
     );
     assert_eq!(
-        compact["operations"][0]["entity"]["mesh"],
-        serde_json::json!({"vertex_count": 24, "index_count": 36})
+        preserved["operations"][0]["entity"]["mesh"]["bounds_min"],
+        serde_json::json!([-1, -1, -1])
     );
-    assert!(compact["operations"][0]["entity"]["mesh"]["bounds_min"].is_null());
+}
+
+#[test]
+fn capability_mount_table_matches_the_in_editor_executor_routes() {
+    let catalog = CommandCatalog::builtin();
+    let allowed_native = [
+        "project_summary",
+        "assets_catalog",
+        "assets_recommend",
+        "asset_inspect",
+        "project_health",
+        "scene_outline",
+        "scene_digest",
+        "scene_query",
+        "scene_inspect",
+        "scene_spatial_map",
+        "scene_check_overlaps",
+        "scene_design_audit",
+        "scene_navigation_audit",
+        "scene_diff",
+        "scene_verify",
+        "scene_visual_review",
+        "scripts_catalog",
+        "selection_get",
+        "viewport_capture",
+        "asset_generate_image",
+        "asset_generate_local_png",
+        "external_studio_generate",
+        "external_studio_install",
+        "external_studio_import_source",
+        "particles_generate",
+        "performance_stats",
+        "performance_benchmark_start",
+        "performance_benchmark_status",
+        "performance_benchmark_stop",
+        "performance_benchmark_cancel",
+        "performance_benchmark_list",
+        "performance_benchmark_compare",
+        "project_settings_set",
+    ];
+    let allowed_special = [
+        "project.settings.set",
+        "assets.delete",
+        "assets.refresh",
+        "session.create",
+        "session.rename",
+        "session.duplicate",
+        "session.mount_ui",
+        "runtime.capture",
+        "runtime.state",
+        "runtime.probe",
+        "runtime.play",
+        "runtime.resume",
+        "runtime.pause",
+        "runtime.step",
+        "runtime.stop",
+        "help",
+        "commands",
+        "describe",
+    ];
+    for command in catalog.commands.iter().filter(|command| {
+        command.domain == "game" || command.domain == "shared"
+    }) {
+        let name = command.name.as_str();
+        match raf_core::capabilities::agent_mount(name) {
+            raf_core::capabilities::AgentMount::Gateway => {
+                let routed = crate::commands::game::supports(name)
+                    || crate::commands::ui::supports(name)
+                    || super::scripting::supports(name)
+                    || name.starts_with("terrain.")
+                    || name.starts_with("lighting.")
+                    || name.starts_with("electronics.")
+                    || name.starts_with("pcb.")
+                    || matches!(name, "undo" | "redo");
+                assert!(routed, "Gateway-mounted catalog command has no executor branch: {name}");
+            }
+            raf_core::capabilities::AgentMount::NativeTool(tool) => {
+                assert!(
+                    allowed_native.contains(&tool),
+                    "unknown native tool mapping {tool} for {name}"
+                );
+            }
+            raf_core::capabilities::AgentMount::Special => {
+                assert!(allowed_special.contains(&name), "unknown special capability: {name}");
+            }
+            raf_core::capabilities::AgentMount::Unavailable(reason) => {
+                assert!(!reason.is_empty(), "unavailable command {name} needs a reason");
+            }
+        }
+    }
+    assert!(catalog.find("ui.node.add").is_none(), "dead UI catalog entries were removed");
+    assert!(catalog.find("ui.document.describe").is_none());
+}
+
+#[test]
+fn capabilities_search_describe_and_call_are_honest_about_mounts() {
+    let root = std::env::temp_dir().join(format!(
+        "raf-capability-demo-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let project = raf_core::project::Project::create(
+        "CapabilityDemo",
+        raf_core::project::ProjectType::Game,
+        &root,
+    )
+    .unwrap();
+    let catalog = CommandCatalog::builtin();
+    let pack = AgentToolExecutor::build_tool_pack(
+        &catalog,
+        Language::English,
+        Some(ProjectType::Game),
+        AgentMode::Active,
+        "trigger volume capabilities",
+    );
+    assert!(pack.routes.contains_key("capabilities_describe"));
+    let mut scene = SceneGraph::new();
+    let zone = scene.add_root_with_primitive("Zone", raf_core::scene::Primitive::Cube);
+    let _ = zone;
+    let mut selection = SceneSelectionState::default();
+    let mut viewport = HeadlessGameViewportPort::default();
+    let mut asset_tools = crate::agent_asset_tools::AgentAssetTools::default();
+    let mut runtime_captures = super::AgentRuntimeCaptures::default();
+    let studio = raf_core::ai::ExternalAssetStudio::default();
+    let mut ledger = TransactionLedger::default();
+    let mut editor_actions = Vec::new();
+    let mut canvas_changed = false;
+    let agent_project = AgentProjectContext {
+        root: project.path.clone(),
+        project_type: raf_core::project::ProjectType::Game,
+    };
+    let engine_settings = EngineSettings::default();
+    let mut executor = AgentToolExecutor {
+        asset_tools: &mut asset_tools,
+        runtime_captures: &mut runtime_captures,
+        runtime_document: None,
+        asset_studio: &studio,
+        image_provider: None,
+        image_model: String::new(),
+        vision_reviewer: None,
+        scene: &mut scene,
+        selection: &mut selection,
+        viewport: &mut viewport,
+        graphics: None,
+        electronics: None,
+        project: Some(agent_project),
+        project_info: Some(&project),
+        engine_settings: &engine_settings,
+        project_assets: &[],
+        active_session: "test",
+        catalog_pending: false,
+        catalog_error: None,
+        catalog: &catalog,
+        language: Language::English,
+        routes: pack.routes,
+        ledger: &mut ledger,
+        editor_actions: &mut editor_actions,
+        canvas_changed: &mut canvas_changed,
+    };
+
+    let search = executor
+        .execute(
+            "search-1",
+            "capabilities_search",
+            serde_json::json!({"query": "trigger volume schema"}),
+            ToolExecutionMode::Apply,
+        )
+        .expect("search result");
+    assert!(search.ok, "{}", search.summary);
+    let trigger = search.data["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["command"] == "game.trigger")
+        .expect("game.trigger must be discoverable by natural-language keywords");
+    assert_eq!(trigger["mounted_in_agent"], true);
+    assert_eq!(trigger["execution"], "capabilities_call");
+    assert_eq!(trigger["irreversible"], false);
+    assert!(trigger["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|param| param["name"] == "target"));
+
+    let page = executor
+        .execute(
+            "search-2",
+            "capabilities_search",
+            serde_json::json!({"limit": 10}),
+            ToolExecutionMode::Apply,
+        )
+        .expect("paged search");
+    assert_eq!(page.data["returned"], 10);
+    assert_eq!(page.data["next_cursor"], 10);
+    assert!(page.data["total"].as_u64().unwrap() > 10);
+
+    let unavailable = executor
+        .execute(
+            "search-3",
+            "capabilities_search",
+            serde_json::json!({"query": "session list"}),
+            ToolExecutionMode::Apply,
+        )
+        .expect("unavailable search");
+    let session_list = unavailable.data["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["command"] == "session.list")
+        .expect("session.list listed");
+    assert_eq!(session_list["execution"], "unavailable");
+    assert!(session_list["unavailable_reason"].is_string());
+
+    let described = executor
+        .execute(
+            "describe-1",
+            "capabilities_describe",
+            serde_json::json!({"name": "game.trigger"}),
+            ToolExecutionMode::Apply,
+        )
+        .expect("describe result");
+    assert!(described.ok, "{}", described.summary);
+    assert_eq!(described.data["execution"], "capabilities_call");
+    assert!(described.data["parameter_schema"]["properties"]["action"].is_object());
+    assert!(described.data["parameter_schema"]["properties"]["target"].is_object());
+
+    let assets = executor
+        .execute(
+            "call-assets",
+            "capabilities_call",
+            serde_json::json!({"name": "assets.catalog", "params": {}}),
+            ToolExecutionMode::Apply,
+        )
+        .expect("native observation capability");
+    assert!(assets.ok, "assets.catalog must not report a not-mounted error: {}", assets.summary);
+    assert!(!assets.summary.contains("is not mounted"), "{}", assets.summary);
+
+    let help = executor
+        .execute(
+            "call-help",
+            "capabilities_call",
+            serde_json::json!({"name": "help", "params": {"query": "trigger"}}),
+            ToolExecutionMode::Apply,
+        )
+        .expect("help capability");
+    assert!(help.ok);
+    assert!(help.data["items"].as_array().is_some());
+
+    let blocked = executor
+        .execute(
+            "call-session",
+            "capabilities_call",
+            serde_json::json!({"name": "session.list", "params": {}}),
+            ToolExecutionMode::Apply,
+        )
+        .expect("unavailable capability result");
+    assert!(!blocked.ok);
+    assert_eq!(blocked.data["error"]["code"], "capability_unavailable");
+
+    let trigger_without_target = executor
+        .execute(
+            "call-trigger",
+            "capabilities_call",
+            serde_json::json!({"name": "game.trigger", "params": {"action": "attach"}}),
+            ToolExecutionMode::Apply,
+        )
+        .expect("trigger result");
+    assert!(!trigger_without_target.ok);
+    assert!(
+        trigger_without_target.summary.contains("Available targets")
+            || trigger_without_target.summary.contains("nothing is selected"),
+        "unexpected trigger error: {}",
+        trigger_without_target.summary
+    );
+    assert!(!trigger_without_target.summary.contains("Trigger target 'selected' not found"));
+
+    let _ = std::fs::remove_dir_all(root);
 }

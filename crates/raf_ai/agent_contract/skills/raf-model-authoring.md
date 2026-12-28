@@ -1,5 +1,7 @@
 # Detailed model authoring
 
+Build the complete requested detail; the harness has no artificial authoring or result-size ceiling by default. Use parameterized observation (`detail="full"`, `scene_inspect`) when exact properties matter. Engine geometry limits (vertices, faces, slots) remain real domain limits and must be reported if reached.
+
 Build a recognizable, reusable object, not an entity-count demonstration.
 
 1. Observe assets, selection, units and dimensions. Establish silhouette,

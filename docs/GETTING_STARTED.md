@@ -23,7 +23,21 @@ This guide walks you through setting up and using AuraRafi for the first time.
    cargo run -p aura_rafi_editor --release
    ```
 
-4. On Windows with the GNU toolchain, complete the MinGW step described in `../SETUP.md` if you have not done it yet.
+4. On Windows with the GNU toolchain, follow [Windows GNU/MinGW](#windows-gnumingw) below.
+
+### Windows GNU/MinGW
+
+The repository's Windows default target is the GNU toolchain. Select the GNU
+Rust toolchain and install MinGW before building:
+
+```powershell
+rustup default stable-x86_64-pc-windows-gnu
+winget install BrechtSanders.WinLibs.POSIX.UCRT
+```
+
+Close and reopen the terminal after installing MinGW so PATH is refreshed.
+Linux and macOS use the system GCC/clang toolchain; see
+[LINUX_BUILD.md](LINUX_BUILD.md). No Visual Studio installation is required.
 
 ## First Launch
 
@@ -74,7 +88,7 @@ The central viewport shows your game scene in 2D or 3D:
 - **Zoom**: Scroll wheel
 - **Reset View**: Use the Reset View control in the viewport toolbar
 - **Tools**: Move (G), Rotate (R), Scale (T), Select mode (C)
-- **Render Style**: Use the Solid/Wireframe/Preview dropdown and polygon-edge toggle
+- **Render Style**: Use the available shading dropdown and polygon-edge toggle in the viewport toolbar
 - **2D/3D Toggle**: Click buttons at top-center
 - **Change Color**: Use the color picker in the Properties panel (right side)
 - **Change Shape**: Use the primitive dropdown in Properties > Shape
@@ -161,8 +175,8 @@ In electronics workspaces, the same area becomes a domain-specific inspector:
 - **Node Editor**: Visual scripting authoring with typed connections and an
   Inspector
 - **AI Chat**: Native RafUI Agent surface with sessions, approvals and the
-  shared command boundary. Configure a verified OpenAI or OpenRouter transport
-  before sending requests.
+  shared command boundary. Configure a supported provider in Settings > AI
+  Providers before sending requests.
 
 ## Node Editor
 
@@ -187,7 +201,8 @@ The visual scripting system allows logic creation without code:
 The native Nodes surface authors, validates, saves, and restores `nodes.ron`.
 Supported graphs compile to Rhai and run in the isolated local Play runtime;
 unsupported nodes are reported during preparation. See
-[Scripting System](SCRIPTING_SYSTEM.md) for the execution boundary.
+[Scripting internals](SCRIPTING_INTERNALS.md) for the execution boundary and
+[Programming guide](SCRIPTING_GUIDE.md) for authoring.
 
 ## Script Behaviors
 
@@ -235,9 +250,30 @@ Additional persisted documents depend on project type:
 - Electronics projects save `schematic.ron` and `pcb_layout.ron`
 
 New Game projects start with a protected `Terrain` root and one empty
-`Terrain Region`. The region owns no pages until the first sculpt, paint or
-bake, so opening a fresh project stays cheap. Press `Ctrl+T` to enter Terrain
-Sculpt; the first brush stroke creates the pages it touches.
+`Terrain Region`. The empty region owns no pages and renders and collides as
+nothing, so a fresh project stays empty and cheap instead of showing an
+unrequested flat plane. Press `Ctrl+T` to enter Terrain Sculpt; the first
+brush stroke turns the authored region into one continuous flat canvas at the
+asset base height and writes page records only for the chunks it touches.
+Later strokes deform the ground under the brush instead of materializing
+isolated square slabs. Near a region edge the brush anchors to the nearest
+editable edge while its footprint still overlaps the canvas; beyond the terrain
+asset the cursor reports `Outside terrain`. To remove authored physical
+terrain without deleting the Terrain Root, run
+`/terrain.pages.clear path=terrain/terrain.rterrain confirm=true` or call the
+`raf_terrain_clear` MCP tool / `terrain_pages_clear` Agent tool; the command
+can be undone with `terrain.undo`.
+
+The Game Quick Start panel includes a **World** row to choose `512 m`
+(default), `1024 m`, `2048 m` or **Endless** before applying the starter.
+Applying resizes the untouched project terrain; Endless switches the world to
+procedural streaming over signed chunk coordinates with optional authored
+regions. Recipes (`flat`, `hills`, `mountains`, `islands`, `valley`,
+`endless`) can be applied with `/terrain.recipe action=apply recipe=<id>` or
+`raf_terrain_recipe`; terrain tools also include `terrain.stats`,
+`terrain.cross_section`, `terrain.sites`, `terrain.map`,
+`terrain.region.grid`, `terrain.region.generate` and `terrain.apply_plan`.
+See [TERRAIN.md](TERRAIN.md) for the complete contract.
 
 ## Keyboard Shortcuts
 
@@ -247,7 +283,7 @@ Sculpt; the first brush stroke creates the pages it touches.
 | W | Move tool |
 | E | Rotate tool |
 | R | Scale tool / Rotate component (schematic) |
-| Z | Cycle render style (Solid / Wire / Fill) |
+| Z | Cycle available viewport render style |
 | Tab | Enter/apply the focused Tab Mesh Editor for the selected block |
 | 1 / 2 / 3 | Vertex / edge / face selection inside Tab Mode |
 | A / Backspace | Select all / clear mesh selection inside Tab Mode |
@@ -269,7 +305,8 @@ Sculpt; the first brush stroke creates the pages it touches.
 
 ## Next Steps
 
-- Explore the [Architecture](ARCHITECTURE.md) document to understand the codebase
+- Explore the [Architecture](ARCHITECTURE.md) and [Architecture Map](ARCHITECTURE_MAP.md) documents to understand the codebase
+- Use the [Documentation index](README.md) to find canonical contracts
 - Check [Contributing](CONTRIBUTING.md) to help improve AuraRafi
 - See the [Roadmap](ROADMAP.md) for planned features
 - Read `../CHANGELOG.md` to compare roadmap intent against implemented milestones

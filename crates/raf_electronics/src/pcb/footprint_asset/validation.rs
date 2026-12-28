@@ -4,7 +4,9 @@ use super::types::{
     FootprintGraphicGeometry, FootprintLayer, FootprintPad, FootprintPadShape,
     FootprintPadTechnology, FootprintStrokeStyle, FootprintValidationIssue, PointMm, SizeMm,
 };
-use super::{ASSET_SCHEMA_VERSION, MAX_FOOTPRINT_SOURCE_BYTES, MAX_GRAPHICS_PER_ASSET, MAX_PADS_PER_ASSET};
+use super::{
+    ASSET_SCHEMA_VERSION, MAX_FOOTPRINT_SOURCE_BYTES, MAX_GRAPHICS_PER_ASSET, MAX_PADS_PER_ASSET,
+};
 
 impl FootprintAsset {
     /// Checks the numeric and structural invariants required by this model.
@@ -270,7 +272,10 @@ pub(super) fn validate_pad(
                 .map(|p| glam::Vec2::new(p.x as f32, p.y as f32))
                 .collect::<Vec<_>>();
             if drill.iter().any(|p| {
-                !super::super::geometry::point_in_polygon(glam::Vec2::new(p.x as f32, p.y as f32), &copper)
+                !super::super::geometry::point_in_polygon(
+                    glam::Vec2::new(p.x as f32, p.y as f32),
+                    &copper,
+                )
             }) {
                 issue(
                     issues,

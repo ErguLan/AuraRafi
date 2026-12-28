@@ -1,9 +1,8 @@
 //! Schematic export functionality.
 //!
 //! Exports schematics to various formats: text netlist, BOM (CSV),
-//! and SVG vector image. PCB/Gerber export is now staged around the
-//! 2D PCB layout document, although final manufacturing output still
-//! needs a dedicated writer pass.
+//! and SVG vector image. Gerber helpers reuse the physical PCB
+//! manufacturing writer instead of a placeholder report.
 //!
 //! Technology based on Yoll AU - yoll.site
 
@@ -313,7 +312,7 @@ fn pin_direction_svg_color(dir: crate::component::PinDirection) -> &'static str 
 }
 
 // ---------------------------------------------------------------------------
-// Gerber export (structural placeholder - staged around PCB 2D layout)
+// Gerber export through the physical PCB manufacturing writer
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -353,48 +352,49 @@ pub fn export_gerber_layout_stub(
     layout: &PcbLayout,
     target: GerberTarget,
 ) -> ExportResult {
+    export_gerber_layout(schematic, layout, target)
+}
+
+/// Writes the same manufacturing files as the PCB export job and returns a
+/// textual inventory. Callers that need the files on disk should use
+/// `pcb::export_manufacturing_files`.
+pub fn export_gerber_layout(
+    schematic: &Schematic,
+    layout: &PcbLayout,
+    target: GerberTarget,
+) -> ExportResult {
     let format = match target {
         GerberTarget::Jlcpcb => ExportFormat::GerberJlcpcb,
         GerberTarget::PcbWay => ExportFormat::GerberPcbWay,
     };
-
-    let mut content = String::new();
-    content.push_str(&format!(
-        "* Gerber export for {} - AuraRafi\n",
-        target.display_name()
-    ));
-    content.push_str(&format!("* Schematic: {}\n", schematic.name));
-    content.push_str(&format!("* Components: {}\n", schematic.components.len()));
-    content.push_str(&format!("* PCB Components: {}\n", layout.components.len()));
-    content.push_str(&format!("* PCB Traces: {}\n", layout.traces.len()));
-    content.push_str(&format!("* Open Airwires: {}\n", layout.airwires.len()));
-    content.push_str(&format!(
-        "* Outline Closed: {}\n",
-        if layout.outline_is_closed() {
-            "yes"
-        } else {
-            "no"
+    match crate::pcb::export_manufacturing_files(layout) {
+        Ok(files) => {
+            let mut content = String::new();
+            content.push_str(&format!(
+                "Gerber export for {} - AuraRafi\n",
+                target.display_name()
+            ));
+            content.push_str(&format!("Schematic: {}\n", schematic.name));
+            content.push_str(&format!("PCB components: {}\n", layout.components.len()));
+            content.push_str(&format!("PCB traces: {}\n", layout.traces.len()));
+            content.push_str(&format!("Open airwires: {}\n", layout.airwires.len()));
+            content.push_str("Manufacturing files:\n");
+            for name in files.files.keys() {
+                content.push_str("  ");
+                content.push_str(name);
+                content.push('\n');
+            }
+            ExportResult {
+                format,
+                content,
+                extension: "txt".to_string(),
+            }
         }
-    ));
-    content.push_str("*\n");
-    content.push_str("* STATUS: PLACEHOLDER - final Gerber writer pending\n");
-    content.push_str("*\n");
-    content.push_str("* Files that will be generated:\n");
-    for layer in target.required_layers() {
-        content.push_str(&format!("*   {}{} - pending\n", schematic.name, layer));
-    }
-    content.push_str("*\n");
-    content.push_str("* To complete Gerber export:\n");
-    content.push_str("*   1. Sync PCB layout from schematic\n");
-    content.push_str("*   2. Ensure board outline is closed\n");
-    content.push_str("*   3. Place components on board\n");
-    content.push_str("*   4. Route traces until airwires are closed\n");
-    content.push_str("*   5. Emit real Gerber layer content\n");
-
-    ExportResult {
-        format,
-        content,
-        extension: "txt".to_string(),
+        Err(error) => ExportResult {
+            format,
+            content: format!("Manufacturing export blocked: {error}"),
+            extension: "txt".to_string(),
+        },
     }
 }
 

@@ -6,8 +6,6 @@ license.workspace = true
 description = "Hardware integration layer: serial ports, sensors, actuators, and ML/robot interfaces for AuraRafi"
 
 [dependencies]
-raf_core = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serialport = { version = "4", default-features = false }
-tracing = { workspace = true }

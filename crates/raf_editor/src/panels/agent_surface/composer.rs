@@ -10,8 +10,8 @@ use raf_core::config::{EngineSettings, Language};
 use raf_core::i18n::t;
 use raf_render::api_graphic_basic::ui_surface::{
     StudioUiPalette, UiAccessibilityRole, UiAlign, UiEventBinding, UiEventKind, UiFlow, UiIcon,
-    UiIconId, UiIconSize, UiLayout, UiNode, UiNodeKind, UiOverflow, UiSizeMode, UiSpacing, UiStyle,
-    UiTextOverflow, UiTextStyle,
+    UiIconId, UiIconSize, UiJustify, UiLayout, UiNode, UiNodeKind, UiOverflow, UiSizeMode,
+    UiSpacing, UiStyle, UiTextOverflow, UiTextStyle,
 };
 
 use crate::panels::ai_chat::{AgentPanel, AgentReadiness};
@@ -150,7 +150,7 @@ pub(super) fn build_composer(
             ..UiLayout::default()
         });
     if !meta.is_empty() {
-        let meta_style = UiTextStyle::body(tokens.text_muted).with_size(11.0);
+        let meta_style = UiTextStyle::body(tokens.text_muted).with_size(12.0);
         footer = footer.with_child(
             UiNode::new("agent.context.document", UiNodeKind::Label)
                 .with_text_value(meta.clone())
@@ -201,7 +201,7 @@ pub(super) fn build_composer(
                     .with_tooltip_key("settings.account.usage")
                     .with_accessibility_role(UiAccessibilityRole::Button)
                     .with_text_overflow(UiTextOverflow::Ellipsis)
-                    .with_text_style(UiTextStyle::button(tokens.text_muted).with_size(11.0))
+                    .with_text_style(UiTextStyle::button(tokens.text_muted).with_size(12.0))
                     .with_layout(UiLayout::fixed(108.0, 24.0))
                     .focusable()
                     .with_event(UiEventBinding::command(
@@ -234,7 +234,7 @@ pub(super) fn build_composer(
                 ))
                 .with_tooltip_key("agent.reasoning.cycle")
                 .with_text_overflow(UiTextOverflow::Ellipsis)
-                .with_text_style(UiTextStyle::button(tokens.text_muted).with_size(11.0))
+                .with_text_style(UiTextStyle::button(tokens.text_muted).with_size(12.0))
                 .with_accessibility_label_key("agent.reasoning.cycle")
                 .with_accessibility_role(UiAccessibilityRole::Button)
                 .focusable()
@@ -261,7 +261,7 @@ pub(super) fn build_composer(
                 .with_class("agent-metrics")
                 .with_text_value(metrics.clone())
                 .with_tooltip_value(metrics)
-                .with_text_style(UiTextStyle::body(tokens.text_muted).with_size(11.0))
+                .with_text_style(UiTextStyle::body(tokens.text_muted).with_size(12.0))
                 .with_text_overflow(UiTextOverflow::Ellipsis)
                 .with_layout(UiLayout {
                     width_mode: UiSizeMode::Fixed,
@@ -287,7 +287,7 @@ pub(super) fn build_composer(
                 } else {
                     "agent_workspace.review_disabled"
                 })
-                .with_text_style(UiTextStyle::button(tokens.text_muted).with_size(11.0))
+                .with_text_style(UiTextStyle::button(tokens.text_muted).with_size(12.0))
                 .with_text_overflow(UiTextOverflow::Ellipsis)
                 .with_accessibility_role(UiAccessibilityRole::Button)
                 .with_layout(UiLayout {
@@ -355,22 +355,58 @@ pub(super) fn build_composer(
     if followup_height > 0.0 {
         let mut followup = UiNode::scroll_view("agent.prompt.followup", raf_ui::UiScrollAxis::Horizontal)
             .with_layout(UiLayout {
-                flow: UiFlow::Row, gap: 4.0,
-                ..UiLayout::fixed(0.0, 30.0).with_width_mode(UiSizeMode::Fill)
+                flow: UiFlow::Row,
+                align_items: UiAlign::Center,
+                gap: 6.0,
+                padding: UiSpacing::xy(12.0, 0.0),
+                ..UiLayout::fixed(0.0, 32.0).with_width_mode(UiSizeMode::Fill)
             });
+        if running && width >= 560.0 {
+            followup = followup.with_child(
+                UiNode::new("agent.prompt.followup.hint", UiNodeKind::Label)
+                    .with_text_key("agent.prompt.followup_hint")
+                    .with_text_style(UiTextStyle::body(tokens.text_muted))
+                    .with_text_overflow(UiTextOverflow::Ellipsis)
+                    .with_tooltip_key("agent.prompt.followup_hint")
+                    .with_layout(UiLayout {
+                        max_size: [330.0, 18.0],
+                        ..UiLayout::fit_content()
+                    }),
+            );
+        }
         if running {
             followup = followup
-                .with_child(action_button("agent.prompt.steer", "agent.prompt.steer", "agent.prompt.steer", true))
-                .with_child(action_button("agent.prompt.queue", "agent.prompt.queue", "agent.prompt.queue", false));
+                .with_child(
+                    action_button(
+                        "agent.prompt.steer",
+                        "agent.prompt.steer",
+                        "agent.prompt.steer",
+                        true,
+                    )
+                    .with_tooltip_key("agent.prompt.steer_hint")
+                    .with_accessibility_label_key("agent.prompt.steer"),
+                )
+                .with_child(
+                    action_button(
+                        "agent.prompt.queue",
+                        "agent.prompt.queue",
+                        "agent.prompt.queue",
+                        false,
+                    )
+                    .with_tooltip_key("agent.prompt.queue_hint")
+                    .with_accessibility_label_key("agent.prompt.queue"),
+                );
         }
         if queued > 0 {
             followup = followup.with_child(
                 action_button("agent.prompt.take_queued", "agent.prompt.take_queued", "agent.prompt.take_queued", false)
                     .with_text_value(format!("{} · {queued}", t("agent.prompt.take_queued", settings.language)))
+                    .with_tooltip_key("agent.prompt.take_queued_hint")
             );
             if draft.is_some_and(|session| session.queue_paused) {
                 followup = followup.with_child(
                     action_button("agent.prompt.resume_queue", "agent.prompt.resume_queue", "agent.prompt.resume_queue", true)
+                        .with_tooltip_key("agent.prompt.queue_hint")
                 );
             }
         }
@@ -393,7 +429,14 @@ fn composer_primary_button(
     if running {
         return UiNode::new("agent.stop", UiNodeKind::Button)
             .with_class("agent-send-stop")
-            .with_layout(UiLayout::fixed(30.0, 30.0))
+            .with_layout(UiLayout {
+                flow: UiFlow::Row,
+                align_items: UiAlign::Center,
+                justify_content: UiJustify::Center,
+                gap: 4.0,
+                padding: UiSpacing::xy(8.0, 0.0),
+                ..UiLayout::fixed(68.0, 30.0)
+            })
             .with_style(UiStyle {
                 fill: tokens.surface_raised,
                 border: tokens.border,
@@ -401,13 +444,24 @@ fn composer_primary_button(
                 radius: 15.0,
                 ..UiStyle::transparent()
             })
-            .with_icon(
-                UiIcon::new(UiIconId::Stop)
-                    .with_size(UiIconSize::Small)
-                    .with_tint(tokens.text),
+            .with_child(
+                UiNode::new("agent.stop.icon", UiNodeKind::Label)
+                    .with_icon(
+                        UiIcon::new(UiIconId::Stop)
+                            .with_size(UiIconSize::Small)
+                            .with_tint(tokens.text),
+                    )
+                    .with_text_value("")
+                    .with_layout(UiLayout::fixed(12.0, 12.0)),
             )
-            .with_tooltip_key("app.agent_stop")
-            .with_accessibility_label_key("app.agent_stop")
+            .with_child(
+                UiNode::new("agent.stop.label", UiNodeKind::Label)
+                    .with_text_key("app.agent_stop")
+                    .with_text_style(UiTextStyle::button(tokens.text))
+                    .with_layout(UiLayout::fit_content()),
+            )
+            .with_tooltip_key("app.agent_stop_hint")
+            .with_accessibility_label_key("app.agent_stop_hint")
             .with_accessibility_role(UiAccessibilityRole::Button)
             .focusable()
             .with_event(UiEventBinding::command(UiEventKind::Click, "agent.stop"));

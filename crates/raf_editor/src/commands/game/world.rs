@@ -15,8 +15,8 @@ mod tests;
 
 pub(crate) use brief::{execute_world_brief, execute_world_recipe};
 pub(crate) use cancel::execute_cancel;
-pub(crate) use commit::{apply_plan_to_scene, execute_commit};
-pub(crate) use plan::{execute_plan, PlannedWorld};
+pub(crate) use commit::execute_commit;
+pub(crate) use plan::execute_plan;
 pub(crate) use script::execute_world_script;
 
 use super::*;

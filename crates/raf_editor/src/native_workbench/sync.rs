@@ -389,6 +389,7 @@ impl NativeGameWorkbench {
         // camera and terrain changes must stay responsive even when the
         // retained workbench surface is cached and nothing structural changed.
         self.sync_terrain_cursor_overlay(layout);
+        self.sync_pilot_presence_overlay(layout, scene);
         // A sculpt stroke owns the pointer. Keep the retained shell frozen for
         // the duration so pointer-rate tooltip, control and atlas updates
         // cannot recompile its whole UI packet; the cursor layer above already
@@ -442,8 +443,12 @@ impl NativeGameWorkbench {
         ) {
             self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
         }
-        if self.agent_panel.borrow().opening && !self.agent_settings.prefers_reduced_motion {
-            self.agent_panel.borrow_mut().spinner_step = ((now_seconds / 0.08) as u64 % 12) as u8;
+        {
+            let mut panel = self.agent_panel.borrow_mut();
+            let animating = panel.opening || panel.has_live_output() || panel.any_session_running();
+            if animating && !self.agent_settings.prefers_reduced_motion {
+                panel.spinner_step = ((now_seconds / 0.08) as u64 % 12) as u8;
+            }
         }
         self.viewport_compass.sync(
             self.palette,
@@ -451,6 +456,7 @@ impl NativeGameWorkbench {
             compass,
             self.project_type == ProjectType::Game
                 && !self.interface.workspace.active()
+                && self.studio_environment().is_none()
                 && !self.inspector_add_component_open,
         );
         self.agent_readiness = self.agent_panel.borrow_mut().prepare(
@@ -515,6 +521,7 @@ impl NativeGameWorkbench {
                 .and_then(NativeElectronicsEditor::context_menu_position)
                 .is_some()
                 || electronics.is_some_and(|editor| editor.delete_confirm_pending()));
+        self.electronics_creator_open = electronics.is_some_and(|editor| editor.component_creator().is_open());
         self.electronics_analysis_running =
             electronics.is_some_and(NativeElectronicsEditor::analysis_running);
         self.tick_electronics_motion(delta, hierarchy_motion_disabled);
@@ -597,6 +604,10 @@ impl NativeGameWorkbench {
         if self.sync_agent_transition(layout, delta as f32) {
             self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
         }
+        if self.agent_dock_active {
+            // The docked Agent is on screen: its active chat read the result.
+            self.agent_panel.borrow_mut().mark_active_session_viewed();
+        }
         self.sync_search_surface(layout, scene, project);
         let environment_fingerprint = scene.environment().render_fingerprint();
         let selected_fingerprint = selected_render_fingerprint(scene, selected);
@@ -631,6 +642,7 @@ impl NativeGameWorkbench {
         let electronics_revision = electronics.map_or(0, NativeElectronicsEditor::ui_revision);
         let agent_panel = self.agent_panel.borrow();
         let agent_revision = agent_panel.visual_revision();
+        let agent_spinner_step = agent_panel.spinner_step;
         let media_context = project.filter(|_| self.agent_dock_active)
             .map(|project| (project.path.as_path(), &*agent_panel));
         let media_changed = self.agent_thumbnails.sync(&mut self.host, media_context);
@@ -647,6 +659,7 @@ impl NativeGameWorkbench {
             || self.last_console_revision != self.console.revision()
             || self.last_electronics_revision != electronics_revision
             || self.last_agent_revision != agent_revision
+            || self.last_agent_spinner_step != agent_spinner_step
             || catalog_changed
             || self.last_catalog_revision != self.project_catalog.revision()
             || !self.menu_motion.is_settled()
@@ -995,6 +1008,12 @@ impl NativeGameWorkbench {
             &self.agent_panel.borrow_mut().input_text,
             16_384,
         );
+        let pilot_input = self.pilot.input_text.clone();
+        self.host
+            .session_mut()
+            .interaction
+            .controls
+            .set_text("pilot.input", &pilot_input, raf_ai::pilot::PILOT_MAX_INTENT_CHARS);
         self.host.session_mut().interaction.controls.set_text(
             "agent.image.crop",
             &self.agent_panel.borrow().crop_spec,
@@ -1004,6 +1023,11 @@ impl NativeGameWorkbench {
             "agent.new-model.id",
             &self.agent_panel.borrow_mut().new_model_id,
             256,
+        );
+        self.host.session_mut().interaction.controls.set_text(
+            "agent.model.query",
+            &self.agent_panel.borrow().model_query,
+            128,
         );
         if let Some(project) = project {
             self.seed_project_settings_values(project);
@@ -1033,6 +1057,7 @@ impl NativeGameWorkbench {
         self.last_console_revision = self.console.revision();
         self.last_electronics_revision = electronics_revision;
         self.last_agent_revision = agent_revision;
+        self.last_agent_spinner_step = agent_spinner_step;
         self.last_catalog_revision = self.project_catalog.revision();
         if let Some(status_text) = status_text {
             self.last_status_text = status_text;

@@ -60,9 +60,6 @@ const MINIMAP_HEADER_PAD: f32 = 8.0;
 /// Horizontal gap between the minimap title and the surface badge.
 const MINIMAP_TITLE_GAP: f32 = 6.0;
 const BADGE_HEIGHT: f32 = 16.0;
-const BADGE_MIN_WIDTH: f32 = 34.0;
-/// Maximum share of the header the surface badge may take.
-const BADGE_MAX_WIDTH_RATIO: f32 = 0.42;
 /// Height of the canvas tool hint, in logical points.
 const HINT_HEIGHT: f32 = 28.0;
 /// Body font size of the canvas tool hint, in logical points.
@@ -481,7 +478,9 @@ pub fn build_electronics_canvas_overlay_surface(
         root = root.with_child(minimap);
     }
 
-    root = root.with_child(build_tool_hint(tokens, editor, canvas, params.hint_fade));
+    if editor.pcb_routing_hint().is_some() {
+        root = root.with_child(build_tool_hint(tokens, editor, canvas, params.hint_fade));
+    }
 
     UiSurface::new("electronics.canvas.labels", palette, root)
 }
@@ -749,14 +748,14 @@ fn build_minimap_chrome(
         UiRect::new(
             0.0,
             0.0,
-            (local_panel.width - 28.0).max(1.0),
+            (local_panel.width - 32.0).max(1.0),
             local_panel.height,
         ),
     );
     let header = header
         .with_child(
             UiNode::new("electronics.canvas.minimap.title", UiNodeKind::Label)
-                .with_layout(UiLayout::absolute(title_rect))
+                .with_layout(UiLayout::absolute(title_rect).with_text_safe_area(false))
                 .with_text_key("app.electronics_minimap")
                 .with_text_overflow(UiTextOverflow::Ellipsis)
                 .with_text_style(UiTextStyle {
@@ -772,9 +771,9 @@ fn build_minimap_chrome(
         .with_child(
             UiNode::new("electronics.canvas.minimap.toggle", UiNodeKind::Button)
                 .with_layout(UiLayout::absolute(UiRect::new(
-                    (local_panel.width - 28.0).max(0.0),
+                    (local_panel.width - 32.0).max(0.0),
                     0.0,
-                    28.0,
+                    32.0,
                     HEADER_HEIGHT,
                 )))
                 .with_icon(UiIcon::new(if editor.minimap_collapsed() {
@@ -875,7 +874,7 @@ fn minimap_header_split(
     let badge_width = if editor.active_surface() == CadSurfaceKind::Pcb {
         48.0_f32
     } else {
-        78.0
+        68.0
     }
     .min(panel.width - 16.0)
     .max(1.0);
@@ -897,8 +896,7 @@ fn build_surface_badge(
     panel: UiRect,
 ) -> UiNode {
     let label_key = surface_label_key(editor.active_surface());
-    // The badge is the one accent-filled element of the minimap, so it reuses
-    // the shared accent recipe instead of repeating its colors.
+    // Leave the accent for tools and selected geometry.
     let tokens = crate::panels::electronics_surface::electronics_tokens(palette);
     let accent = raf_ui::UiStyle {
         fill: tokens.surface,
@@ -1340,58 +1338,33 @@ mod tests {
     }
 
     #[test]
-    fn the_tool_hint_stays_inside_the_canvas_at_every_width() {
+    fn the_idle_tool_hint_stays_off_the_canvas() {
         for width in [240.0_f32, 360.0, 640.0, 1920.0] {
             let (_, surface) = overlay(width, 400.0);
-            let dock = surface
-                .root
-                .find("electronics.canvas.hint-dock")
-                .expect("hint dock");
-            let dock_rect = dock.layout.rect.expect("dock rect");
-            assert_eq!(dock_rect.width, width);
-            let hint = surface
-                .root
-                .find("electronics.canvas.tool-hint")
-                .expect("tool hint");
-            let frame = surface.build_frame(width as u32, 400, [0, 0, 0, 255]);
-            let resolved = frame
-                .layout_boxes
-                .iter()
-                .find(|layout| layout.id == "electronics.canvas.tool-hint")
-                .expect("resolved hint");
-            assert!(resolved.rect.x >= HINT_INSET - f32::EPSILON);
             assert!(
-                resolved.rect.x + resolved.rect.width <= width - HINT_INSET + f32::EPSILON,
-                "hint {:?} escapes the inset canvas {width}",
-                resolved.rect
+                surface.root.find("electronics.canvas.hint-dock").is_none(),
+                "the idle select hint must not cover the canvas at {width}px"
             );
+        }
+    }
+
+    #[test]
+    fn the_tool_hint_track_stays_inside_the_canvas_at_every_width() {
+        for width in [240.0_f32, 360.0, 640.0, 1920.0] {
+            let canvas = EditorRect::new(0.0, 0.0, width, 400.0);
+            let max = hint_max_width(canvas);
+            assert!(max > 0.0, "hint collapsed at {width}px");
             assert!(
-                resolved.rect.y + resolved.rect.height <= 400.0 - HINT_INSET + f32::EPSILON,
-                "hint {:?} is not anchored to the bottom inset",
-                resolved.rect
+                max <= width - HINT_INSET * 2.0,
+                "hint track {max} overflows a {width}px canvas"
             );
-            assert_eq!(hint.layout.height_mode, UiSizeMode::Fixed);
-            assert_eq!(hint.layout.basis[1], HINT_HEIGHT);
-            assert!(hint.text_overflow == UiTextOverflow::Ellipsis);
         }
     }
 
     #[test]
     fn the_tool_hint_is_content_sized_and_only_bounded_by_the_canvas() {
         let (_, surface) = overlay(1920.0, 400.0);
-        let hint = surface
-            .root
-            .find("electronics.canvas.tool-hint")
-            .expect("tool hint");
-        assert_eq!(
-            hint.layout.width_mode,
-            UiSizeMode::FitContent,
-            "the pill must hug its measured copy instead of a guessed width"
-        );
-        let wide = hint_max_width(EditorRect::new(0.0, 0.0, 1920.0, 400.0));
-        assert_eq!(hint.layout.max_size[0], wide);
-        // The invariant is that the pill never outgrows the canvas it sits on,
-        // whatever the ratio happens to bind to.
+        assert!(surface.root.find("electronics.canvas.tool-hint").is_none());
         for width in [360.0_f32, 720.0, 1024.0, 1920.0] {
             let canvas = EditorRect::new(0.0, 0.0, width, 400.0);
             let max = hint_max_width(canvas);
@@ -1439,11 +1412,7 @@ mod tests {
             rect,
             ElectronicsCanvasOverlayParams::new(0.0, Language::English),
         );
-        let hint = faded
-            .root
-            .find("electronics.canvas.tool-hint")
-            .expect("tool hint");
-        assert_eq!(hint.style.opacity, 0.0);
+        assert!(faded.root.find("electronics.canvas.tool-hint").is_none());
     }
 
     #[test]

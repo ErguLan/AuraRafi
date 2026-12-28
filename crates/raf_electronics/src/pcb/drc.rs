@@ -758,8 +758,14 @@ impl PcbLayout {
         if !outline_is_valid(&self.board_outline.points, &AtomicBool::new(false)).unwrap_or(false) {
             return Err("Fix the PCB outline before routing.".into());
         }
-        // Try both orthogonal elbows. Neither attempt is committed until it
-        // passes copper and outline checks; existing unrelated errors remain.
+        // Try a straight run first, then both orthogonal elbows. Neither
+        // attempt is committed until it passes copper and outline checks.
+        let mut attempts = Vec::new();
+        if (wire.from.x - wire.to.x).abs() <= CONTACT_EPSILON
+            || (wire.from.y - wire.to.y).abs() <= CONTACT_EPSILON
+        {
+            attempts.push(vec![wire.from, wire.to]);
+        }
         for corner in [
             Vec2::new(wire.to.x, wire.from.y),
             Vec2::new(wire.from.x, wire.to.y),
@@ -771,12 +777,36 @@ impl PcbLayout {
                 points.push(corner);
             }
             points.push(wire.to);
+            attempts.push(points);
+        }
+        let mut last_error = None;
+        for points in attempts {
             match self.try_add_trace(&wire.net, layer, width, points) {
                 Ok(id) => return Ok(id),
-                Err(_) => {}
+                Err(error) => last_error = Some(error),
             }
         }
-        Err("Route blocked by copper clearance or the PCB outline. Move the obstructing geometry and try again.".into())
+        let from_name = self
+            .components
+            .iter()
+            .find(|component| component.component_id == wire.from_component_id)
+            .map(|component| component.designator.as_str())
+            .unwrap_or("source");
+        let to_name = self
+            .components
+            .iter()
+            .find(|component| component.component_id == wire.to_component_id)
+            .map(|component| component.designator.as_str())
+            .unwrap_or("destination");
+        Err(format!(
+            "Route blocked on net '{}' ({} to {}). {}. Move the obstructing copper or enlarge the board, then try again.",
+            wire.net,
+            from_name,
+            to_name,
+            last_error.unwrap_or_else(|| {
+                "No orthogonal path cleared copper or the PCB outline.".into()
+            })
+        ))
     }
 
     /// Adds a physical trace only after validating its geometry, board-edge

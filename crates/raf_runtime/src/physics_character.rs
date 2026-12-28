@@ -167,6 +167,10 @@ pub(crate) fn step_character(
         state.terrain_support_height_m = None;
         state.terrain_support_normal = Vec3::ZERO;
     }
+    if !movement.grounded && movement.support_normal != Vec3::ZERO {
+        // Bound stored gravity while sliding, including concave seams.
+        state.vertical_velocity = state.vertical_velocity.max(-8.);
+    }
     if movement.grounded && state.vertical_velocity < 0.0 {
         state.vertical_velocity = 0.0;
     }
@@ -272,14 +276,168 @@ pub(crate) fn move_character_with_terrain(
     candidates: &mut Vec<SceneNodeId>,
     terrain: Option<&dyn TerrainQuery>,
 ) -> Result<CharacterMovement, &'static str> {
-    let mut movement =
-        move_character_boxes(scene, spatial, owner, center, desired, settings, candidates)?;
-    if let Some(terrain) = terrain {
-        apply_terrain_support(&mut movement, center, desired, settings, terrain);
+    let Some(terrain) = terrain.filter(|_| {
+        settings.up.y >= 0.9
+            && center.is_finite()
+            && desired.is_finite()
+            && settings.height.is_finite()
+    }) else {
+        return move_character_boxes(
+            scene, spatial, owner, center, desired, settings, candidates, false,
+        );
+    };
+    let bottom = center - settings.up * (settings.height * 0.5);
+    let start = terrain.sample_at(bottom.x, bottom.z);
+    let min_up = settings.max_slope_degrees.to_radians().cos();
+    let walking = start
+        .as_ref()
+        .is_some_and(|sample| bottom.y - sample.height_m <= settings.support_distance + EPSILON);
+    let supported = walking
+        && start
+            .as_ref()
+            .is_some_and(|sample| sample.normal.y >= min_up);
+    let mut drive = desired;
+    if let Some(sample) = start.as_ref().filter(|s| walking && s.normal.y < min_up) {
+        // Remove only the uphill input. Gravity still accelerates the slide,
+        // even when the player keeps pressing into the slope.
+        let downhill = Vec3::new(sample.normal.x, 0., sample.normal.z).normalize_or_zero();
+        let into = drive.dot(downhill).min(0.);
+        drive -= downhill * into;
+        let fall = (-desired.y).max(0.);
+        drive += downhill * (fall * sample.normal.y * sample.normal.cross(Vec3::Y).length());
+    }
+    let mut movement = move_character_boxes(
+        scene, spatial, owner, center, drive, settings, candidates, supported,
+    )?;
+    let mut foot = bottom + movement.translation;
+    let Some(mut surface) = terrain.sample_at(foot.x, foot.z) else {
+        return Ok(movement);
+    };
+    let base = bottom
+        .y
+        .max(start.as_ref().map_or(bottom.y, |s| s.height_m));
+    if walking
+        && surface.height_m > foot.y + EPSILON
+        && surface.height_m > base + EPSILON
+        && (surface.normal.y < min_up
+            || surface.height_m - base > settings.max_step_height + EPSILON)
+    {
+        // Sweep again instead of erasing both horizontal axes. At a discrete
+        // ledge the top face has no lateral normal, so test axis separation.
+        let mut lateral = drive;
+        let normal = Vec3::new(surface.normal.x, 0., surface.normal.z).normalize_or_zero();
+        if normal.dot(lateral) < -EPSILON {
+            lateral -= normal * lateral.dot(normal);
+        } else {
+            let legal = |x, z| {
+                terrain
+                    .height_at(x, z)
+                    .is_some_and(|y| y <= base + settings.max_step_height + EPSILON)
+            };
+            if !legal(bottom.x + drive.x, bottom.z) {
+                lateral.x = 0.;
+            }
+            if !legal(bottom.x, bottom.z + drive.z) {
+                lateral.z = 0.;
+            }
+            if lateral == drive {
+                lateral.x = 0.;
+                lateral.z = 0.;
+            }
+        }
+        movement = move_character_boxes(
+            scene, spatial, owner, center, lateral, settings, candidates, supported,
+        )?;
+        foot = bottom + movement.translation;
+        let Some(hit) = terrain.sample_at(foot.x, foot.z) else {
+            return Ok(movement);
+        };
+        surface = hit;
+        if surface.height_m > base + settings.max_step_height + EPSILON {
+            movement = move_character_boxes(
+                scene,
+                spatial,
+                owner,
+                center,
+                Vec3::Y * desired.y,
+                settings,
+                candidates,
+                supported,
+            )?;
+            foot = bottom + movement.translation;
+            let Some(hit) = terrain.sample_at(foot.x, foot.z) else {
+                return Ok(movement);
+            };
+            surface = hit;
+        }
+    }
+    let gap = foot.y - surface.height_m;
+    let descending = desired.dot(settings.up) <= EPSILON;
+    let walkable = surface.normal.y >= min_up;
+    let snap = descending
+        && supported
+        && walkable
+        && !movement.grounded
+        && gap > EPSILON
+        && gap <= settings.support_distance;
+    if gap < -EPSILON || snap {
+        let adjust = Vec3::Y * (-gap);
+        let capsule = Capsule {
+            center: center + movement.translation,
+            up: settings.up,
+            radius: settings.radius,
+            segment_half: settings.height * 0.5 - settings.radius,
+        };
+        if let Some(hit) = cast(
+            scene,
+            spatial,
+            owner,
+            scene.get(owner).ok_or("Character is missing")?,
+            capsule,
+            adjust,
+            candidates,
+        )? {
+            if adjust.y > 0. && walking {
+                // No headroom. Keep the previous safe support instead of inserting
+                // the capsule into a ceiling on the next tick.
+                movement.translation = Vec3::ZERO;
+                if let Some(old) = start {
+                    set_terrain_contact(&mut movement, old, supported && descending);
+                }
+                return Ok(movement);
+            }
+            movement.translation += adjust * hit.time;
+            if hit.normal.dot(settings.up) >= min_up {
+                movement.support = Some(hit.entity);
+                movement.grounded = true;
+                movement.support_normal = hit.normal;
+            }
+            return Ok(movement);
+        }
+        movement.translation += adjust;
+    }
+    if descending
+        && gap <= settings.support_distance + EPSILON
+        && (!movement.grounded || gap < -EPSILON)
+    {
+        set_terrain_contact(&mut movement, surface, walkable);
     }
     Ok(movement)
 }
+fn set_terrain_contact(
+    movement: &mut CharacterMovement,
+    sample: crate::terrain::TerrainSample,
+    walkable: bool,
+) {
+    movement.support = None;
+    movement.support_normal = sample.normal;
+    movement.grounded = walkable;
+    movement.support_terrain = walkable;
+    movement.terrain_node = walkable.then_some(sample.node);
+    movement.terrain_height_m = walkable.then_some(sample.height_m);
+}
 
+#[allow(clippy::too_many_arguments)]
 fn move_character_boxes(
     scene: &SceneGraph,
     spatial: &SpatialIndex,
@@ -288,6 +446,7 @@ fn move_character_boxes(
     desired: Vec3,
     settings: CharacterSettings,
     candidates: &mut Vec<SceneNodeId>,
+    on_terrain: bool,
 ) -> Result<CharacterMovement, &'static str> {
     if !center.is_finite()
         || !desired.is_finite()
@@ -366,20 +525,21 @@ fn move_character_boxes(
         }
     }
     let min_up = settings.max_slope_degrees.to_radians().cos();
-    let was_grounded = if settings.support_distance > 0.0 {
-        cast(
-            scene,
-            spatial,
-            owner,
-            owner_node,
-            position,
-            -settings.up * settings.support_distance,
-            candidates,
-        )?
-        .is_some_and(|hit| hit.normal.dot(settings.up) >= min_up)
-    } else {
-        false
-    };
+    let was_grounded = on_terrain
+        || if settings.support_distance > 0.0 {
+            cast(
+                scene,
+                spatial,
+                owner,
+                owner_node,
+                position,
+                -settings.up * settings.support_distance,
+                candidates,
+            )?
+            .is_some_and(|hit| hit.normal.dot(settings.up) >= min_up)
+        } else {
+            false
+        };
     for _ in 0..MAX_SLIDES {
         if remaining.length_squared() <= EPSILON * EPSILON {
             break;
@@ -450,13 +610,14 @@ fn move_character_boxes(
         translation += traveled;
         position = position.translated(traveled);
         remaining *= 1.0 - safe_time;
-        let into = remaining.dot(hit.normal).min(0.0);
-        remaining -= hit.normal * into;
-        // Steep surfaces must not accelerate the character upwards by sliding.
         let normal_up = hit.normal.dot(settings.up);
-        if normal_up > 0.0 && normal_up < min_up && remaining.dot(settings.up) > 0.0 {
-            remaining -= settings.up * remaining.dot(settings.up);
+        if normal_up >= 0. && normal_up < min_up {
+            // Project player input first. Clipping Y after projection used to
+            // push back into the same face at t=0 on every slide iteration.
+            let side = (hit.normal - settings.up * normal_up).normalize_or_zero();
+            remaining -= side * remaining.dot(side).min(0.);
         }
+        remaining -= hit.normal * remaining.dot(hit.normal).min(0.);
     }
     let support = if desired.dot(settings.up) <= 0.0 && settings.support_distance > 0.0 {
         cast(
@@ -482,99 +643,6 @@ fn move_character_boxes(
         terrain_height_m: None,
         push,
     })
-}
-
-const TERRAIN_EPSILON: f32 = 1.0e-4;
-
-/// Terrain post-pass for capsule movement.
-///
-/// Terrain is treated as the ground plane under the capsule bottom. Landing and
-/// step-up lift the capsule out of the surface; a step taller than the configured
-/// height, or a steep surface entered while walking, blocks horizontal motion.
-fn apply_terrain_support(
-    movement: &mut CharacterMovement,
-    center: Vec3,
-    desired: Vec3,
-    settings: CharacterSettings,
-    terrain: &dyn TerrainQuery,
-) {
-    if settings.up.y < 0.9 {
-        // Terrain collision is defined with +Y up. Sideways-gravity characters
-        // keep their box-only behavior.
-        return;
-    }
-    let half_height = settings.height * 0.5;
-    let start_bottom = center - settings.up * half_height;
-    let Some(start_sample) = terrain.sample_at(start_bottom.x, start_bottom.z) else {
-        return;
-    };
-    let start_gap = start_bottom.y - start_sample.height_m;
-    let walking = start_gap <= settings.support_distance + 0.05;
-    let end_bottom = center + movement.translation - settings.up * half_height;
-    let Some(end_sample) = terrain.sample_at(end_bottom.x, end_bottom.z) else {
-        return;
-    };
-    let min_up = settings.max_slope_degrees.to_radians().cos();
-    let mut translation = movement.translation;
-    let gap = end_bottom.y - end_sample.height_m;
-    if gap < -TERRAIN_EPSILON {
-        let depth = -gap;
-        let steep = end_sample.normal.y < min_up;
-        if steep && walking {
-            // Do not climb a surface above the configured slope. Keep only a
-            // vertical correction so gravity does not push the capsule into it.
-            translation.x = 0.0;
-            translation.z = 0.0;
-            translation += vertical_surface_correction(terrain, center, translation, settings);
-        } else if !walking || depth <= settings.max_step_height + TERRAIN_EPSILON {
-            // Landing from the air, or a step inside the configured height.
-            translation += settings.up * depth;
-        } else {
-            // A wall-like rise taller than the step height stops the character.
-            translation.x = 0.0;
-            translation.z = 0.0;
-            translation += vertical_surface_correction(terrain, center, translation, settings);
-        }
-    }
-    movement.translation = translation;
-    let bottom = center + translation - settings.up * half_height;
-    let Some(sample) = terrain.sample_at(bottom.x, bottom.z) else {
-        return;
-    };
-    let gap = bottom.y - sample.height_m;
-    let rising = desired.dot(settings.up) > TERRAIN_EPSILON;
-    let supported =
-        !rising && sample.normal.y >= min_up && gap <= settings.support_distance + TERRAIN_EPSILON;
-    if supported {
-        movement.grounded = true;
-        movement.support_normal = sample.normal;
-        movement.support = None;
-        movement.support_terrain = true;
-        movement.terrain_node = Some(sample.node);
-        movement.terrain_height_m = Some(sample.height_m);
-    } else {
-        movement.support_terrain = false;
-        movement.terrain_node = None;
-        movement.terrain_height_m = None;
-    }
-}
-
-fn vertical_surface_correction(
-    terrain: &dyn TerrainQuery,
-    center: Vec3,
-    translation: Vec3,
-    settings: CharacterSettings,
-) -> Vec3 {
-    let bottom = center + translation - settings.up * (settings.height * 0.5);
-    let Some(sample) = terrain.sample_at(bottom.x, bottom.z) else {
-        return Vec3::ZERO;
-    };
-    let gap = bottom.y - sample.height_m;
-    if gap < -TERRAIN_EPSILON {
-        settings.up * (-gap)
-    } else {
-        Vec3::ZERO
-    }
 }
 
 fn cast(
@@ -711,7 +779,11 @@ fn capsule_box_distance(capsule: Capsule, shape: BoxShape) -> Result<(f32, Vec3)
     if distance <= 1e-8 {
         // The segment is inside the box. Return a separating normal and a
         // negative distance, allowing overlap queries to report the contact.
-        let clearance = extents - point.abs();
+        // Separate the entire capsule segment, including the far endpoint.
+        let end = start + segment;
+        let positive = extents - start.min(end);
+        let negative = extents + start.max(end);
+        let clearance = positive.min(negative);
         let axis = if clearance.x <= clearance.y && clearance.x <= clearance.z {
             0
         } else if clearance.y <= clearance.z {
@@ -719,7 +791,11 @@ fn capsule_box_distance(capsule: Capsule, shape: BoxShape) -> Result<(f32, Vec3)
         } else {
             2
         };
-        let sign = if point[axis] < 0.0 { -1.0 } else { 1.0 };
+        let sign = if negative[axis] < positive[axis] {
+            -1.0
+        } else {
+            1.0
+        };
         return Ok((-capsule.radius - clearance[axis], basis[axis] * sign));
     }
     let local_normal = local_delta / distance;
@@ -1311,6 +1387,98 @@ mod tests {
         .unwrap();
         assert!(movement.translation.x.abs() < 1.0e-3);
         assert!(movement.translation.y.abs() < 1.0e-3);
+    }
+
+    #[test]
+    fn terrain_character_slides_across_steep_faces_and_can_exit() {
+        let mut scene = SceneGraph::new();
+        let origin = Vec3::Y;
+        let actor = make_box(&mut scene, origin, Vec3::ONE);
+        scene.get_mut(actor).unwrap().character_controller = Some(Default::default());
+        let mut spatial = SpatialIndex::default();
+        spatial.rebuild(&scene, &[actor]);
+        let steep = TestPlane {
+            base: 0.,
+            slope_x: 1.8,
+            slope_z: 0.,
+            friction: 0.8,
+        };
+        let mut scratch = Vec::new();
+        for tick in 0..45 {
+            let state = &mut scene
+                .get_mut(actor)
+                .unwrap()
+                .character_controller
+                .as_mut()
+                .unwrap()
+                .state;
+            state.desired_velocity = if tick < 20 {
+                Vec3::X + Vec3::Z
+            } else {
+                Vec3::NEG_X
+            };
+            step_character(
+                &mut scene,
+                &spatial,
+                actor,
+                Vec3::NEG_Y * 9.81,
+                1. / 60.,
+                true,
+                Some(&steep),
+                &mut scratch,
+            )
+            .unwrap();
+            let pos = scene.get(actor).unwrap().position;
+            assert!(pos.y >= 1. + pos.x * 1.8 - 0.001, "{pos:?}");
+            if tick == 19 {
+                assert!(pos.x < -0.1 && pos.z > 0.29, "{pos:?}");
+            }
+        }
+        let end = scene.get(actor).unwrap().position;
+        assert!(end.x < -0.5 && end.y < 0.3, "{end:?}");
+    }
+
+    #[test]
+    fn terrain_character_wall_allows_falling_and_lateral_escape() {
+        let mut scene = SceneGraph::new();
+        let origin = Vec3::new(0., 3., 0.);
+        let actor = make_box(&mut scene, origin, Vec3::ONE);
+        let wall = make_box(&mut scene, Vec3::new(1., 2., 0.), Vec3::new(1., 14., 12.));
+        let mut spatial = SpatialIndex::default();
+        spatial.rebuild(&scene, &[actor, wall]);
+        let motion = move_character(
+            &scene,
+            &spatial,
+            actor,
+            origin,
+            Vec3::new(0.13, -0.2, 0.14),
+            settings(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert!(
+            motion.translation.x.abs() < 0.001
+                && motion.translation.y < -0.19
+                && motion.translation.z > 0.13
+        );
+        let step = TestStep {
+            step_x: 0.5,
+            height: 2.,
+        };
+        let origin = Vec3::Y;
+        spatial.rebuild(&scene, &[actor]);
+        let along = move_character_with_terrain(
+            &scene,
+            &spatial,
+            actor,
+            origin,
+            Vec3::new(0.6, -0.01, 0.21),
+            settings(),
+            &mut Vec::new(),
+            Some(&step),
+        )
+        .unwrap();
+        assert!(along.translation.x.abs() < 0.001 && along.translation.z > 0.2 && along.grounded);
     }
 
     #[test]

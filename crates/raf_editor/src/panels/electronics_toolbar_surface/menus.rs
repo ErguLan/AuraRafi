@@ -36,12 +36,25 @@ pub(super) fn build_desktop_ribbon(
     width: f32,
 ) -> UiSurface {
     let t = crate::panels::electronics_surface::electronics_tokens(palette);
+    // The labelled footprint preview shares the right group with fabrication.
+    let compact = width
+        < if state.surface == CadSurfaceKind::Pcb {
+            1480.0
+        } else {
+            1440.0
+        };
+    let icon_width = if compact { 28.0 } else { 34.0 };
+    let divider = |id: &str| {
+        let mut line = separator(id);
+        line.layout.basis[1] = 38.0;
+        line
+    };
     let mut root = UiNode::new("electronics.toolbar", UiNodeKind::Toolbar)
         .with_class("electronics-toolbar")
         .with_layout(UiLayout {
             flow: UiFlow::Row,
             align_items: UiAlign::Center,
-            gap: 4.0,
+            gap: if compact { 2.0 } else { 4.0 },
             padding: UiSpacing::xy(8.0, 6.0),
             overflow: UiOverflow::Clip,
             ..UiLayout::fixed(width, crate::editor_layout::ELECTRONICS_TOOLBAR_HEIGHT)
@@ -103,27 +116,23 @@ pub(super) fn build_desktop_ribbon(
             );
         root = root.with_child(node);
     }
-    root = root.with_child(separator("electronics.toolbar.surface-separator"));
+    root = root.with_child(divider("electronics.toolbar.surface-separator"));
     for mut c in document_controls(state) {
+        if c.command == "electronics.pcb.sync" {
+            root = root.with_child(divider("electronics.toolbar.operations-separator"));
+        }
         if c.command == "electronics.pan" {
             c.label = Some("electronics.toolbar.pan");
         }
         let active = c.kind == ControlKind::Tool && tool_is_engaged(c.command, state.tool);
         let mut node = control_button(palette, &c, ToolbarDensity::Icon, 44.0, active);
         if let Some(key) = c.label {
-            let w = if width < 1320.0 {
-                match c.command {
-                    "electronics.select" => 78.0,
-                    "electronics.board-outline" => 72.0,
-                    _ => 64.0,
-                }
-            } else {
-                match c.command {
-                    "electronics.select" => 82.0,
-                    "electronics.board-outline" => 80.0,
-                    _ => 68.0,
-                }
-            };
+            let w = match c.command {
+                "electronics.select" => 82.0,
+                "electronics.board-outline" | "electronics.pan" => 72.0,
+                "electronics.pcb.via" => 46.0,
+                _ => 60.0,
+            } + if compact { 0.0 } else { 6.0 };
             node.text_key = None;
             node.icon = None;
             node.layout = UiLayout {
@@ -140,17 +149,18 @@ pub(super) fn build_desktop_ribbon(
                     UiNode::new(format!("{}.glyph", c.id()), UiNodeKind::Label)
                         .with_icon(
                             UiIcon::new(c.icon)
-                                .with_size(UiIconSize::Custom(28))
+                                .with_size(UiIconSize::Custom(24))
                                 .with_tint(color),
                         )
-                        .with_layout(UiLayout::fixed(28.0, 28.0)),
+                        .with_layout(UiLayout::fixed(26.0, 25.0)),
                 )
                 .with_child(
                     UiNode::new(format!("{}.label", c.id()), UiNodeKind::Label)
                         .with_text_key(key)
                         .with_text_style(UiTextStyle {
                             role: UiTextRole::Label,
-                            size_px: 13.0,
+                            size_px: if compact { 12.0 } else { 13.0 },
+                            weight: UiFontWeight::Medium,
                             line_height_px: 18.0,
                             ..UiTextStyle::button(color)
                         })
@@ -162,7 +172,7 @@ pub(super) fn build_desktop_ribbon(
                         ),
                 );
         } else {
-            node.layout = UiLayout::fixed(32.0, 34.0);
+            node.layout = UiLayout::fixed(icon_width, 34.0);
             node.icon = Some(UiIcon::new(c.icon).with_size(UiIconSize::Custom(22)));
         }
         if c.kind == ControlKind::Tool && !active {
@@ -170,10 +180,10 @@ pub(super) fn build_desktop_ribbon(
         }
         root = root.with_child(node);
     }
-    root = root.with_child(separator("electronics.toolbar.history-separator"));
+    root = root.with_child(divider("electronics.toolbar.history-separator"));
     for c in history_controls(state) {
         let mut node = control_button(palette, &c, ToolbarDensity::Icon, 34.0, false);
-        node.layout = UiLayout::fixed(32.0, 34.0);
+        node.layout = UiLayout::fixed(icon_width, 34.0);
         node.icon = Some(UiIcon::new(c.icon).with_size(UiIconSize::Custom(22)));
         root = root.with_child(node);
     }
@@ -181,20 +191,28 @@ pub(super) fn build_desktop_ribbon(
         UiNode::new("electronics.toolbar.flex", UiNodeKind::Panel)
             .with_layout(UiLayout::fixed(0.0, 30.0).fill_width().grow(1.0)),
     );
-    root = root.with_child(separator("electronics.toolbar.navigation-separator"));
+    root = root.with_child(divider("electronics.toolbar.navigation-separator"));
     for (c, latched) in view_controls(state) {
+        if c.command == "electronics.fit" {
+            root = root.with_child(divider("electronics.toolbar.zoom-separator"));
+        }
         let mut node = control_button(palette, &c, ToolbarDensity::Icon, 32.0, latched);
-        node.layout = UiLayout::fixed(if width < 1320.0 { 28.0 } else { 32.0 }, 34.0);
+        node.layout = UiLayout::fixed(icon_width, 34.0);
         node.icon = Some(
             UiIcon::new(c.icon)
                 .with_size(UiIconSize::Custom(22))
-                .with_tint(if latched { t.accent } else { t.text_muted }),
+                .with_tint(if latched { t.accent } else { t.text }),
         );
         root = root.with_child(node);
     }
-    root = pcb::append_desktop_view_controls(root, &t, state.surface, width);
+    root = pcb::append_desktop_view_controls(root, &t, state.surface, width, state.view_3d);
     let mut surface = UiSurface::new("electronics.toolbar", palette, root);
     surface.style_sheet = style_sheet(&t);
+    surface.style_sheet.rules.extend([
+        electronics_class_rule("electronics-desktop-view", t.surface_alt, t.border, t.text),
+        electronics_hover_rule("electronics-desktop-view", t),
+        electronics_focus_rule("electronics-desktop-view", t),
+    ]);
     surface.style_sheet.rules.push(electronics_class_rule(
         "electronics-desktop-resting-tool",
         [0, 0, 0, 0],

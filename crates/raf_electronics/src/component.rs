@@ -162,12 +162,25 @@ pub fn parse_resistance(value: &str) -> f64 {
     parse_si_value(value).unwrap_or(1000.0)
 }
 
+/// Strict resistance parser used by authoring templates. Unlike the lenient
+/// convenience parser below it rejects malformed, non-finite and non-positive
+/// values instead of silently substituting a default.
+pub fn try_parse_resistance(value: &str) -> Option<f64> {
+    parse_si_value(value).filter(|ohms| ohms.is_finite() && *ohms > 0.0)
+}
+
 /// Parse a human-readable capacitance string into farads.
 ///
 /// Supports suffixes: u (micro), n (nano), p (pico), F (ignored).
 /// Examples: "100nF" -> 100e-9, "10u" -> 10e-6, "22p" -> 22e-12
 pub fn parse_capacitance(value: &str) -> f64 {
     parse_si_value(value).unwrap_or(100.0e-9)
+}
+
+/// Strict capacitance parser used by authoring templates. Rejects malformed,
+/// non-finite and non-positive values instead of substituting a default.
+pub fn try_parse_capacitance(value: &str) -> Option<f64> {
+    parse_si_value(value).filter(|farads| farads.is_finite() && *farads > 0.0)
 }
 
 /// Parse a human-readable voltage string into volts.

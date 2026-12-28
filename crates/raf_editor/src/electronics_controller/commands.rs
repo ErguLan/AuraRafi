@@ -53,7 +53,13 @@ impl NativeElectronicsEditor {
         self.pcb_grid_step = grid_step;
         self.grid_opacity = grid_opacity;
         self.labels_visible = settings.show_viewport_labels;
-        if changed || labels_changed || language_changed {
+        let pcb_3d_changed = self.pcb_3d_allowed != settings.electronics_pcb_3d_enabled;
+        self.pcb_3d_allowed = settings.electronics_pcb_3d_enabled;
+        if !self.pcb_3d_allowed {
+            self.pcb_preview_open = false;
+            self.pcb_projected = None;
+        }
+        if changed || labels_changed || language_changed || pcb_3d_changed {
             self.touch_ui();
             self.touch();
         }
@@ -459,6 +465,10 @@ impl NativeElectronicsEditor {
         self.camera = next_camera.unwrap_or_default();
         self.camera_initialized = next_camera.is_some();
         self.active_surface = surface;
+        if surface != CadSurfaceKind::Pcb {
+            self.pcb_preview_open = false;
+            self.pcb_projected = None;
+        }
         // A PCB view is a derived document. Keep the established workflow in
         // which entering it materializes missing footprints/links from the
         // schematic, but through the quiet projection: pressing the PCB tab is

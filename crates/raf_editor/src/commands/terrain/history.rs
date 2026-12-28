@@ -5,6 +5,7 @@
 //! command had a live scene, the scene so the dedicated terrain undo command can
 //! restore both halves atomically.
 
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -65,6 +66,7 @@ pub struct TerrainHistoryOutcome {
     pub restored_pages: usize,
     pub removed_pages: usize,
     pub restored_manifest: bool,
+    #[allow(dead_code)]
     pub restored_scene: bool,
     /// Scene snapshot captured with the record, returned atomically with the
     /// undo/redo result so concurrent recordings cannot clear it first.
@@ -78,6 +80,32 @@ struct TerrainHistoryState {
 }
 
 static HISTORY: OnceLock<Mutex<TerrainHistoryState>> = OnceLock::new();
+
+thread_local! {
+    static HISTORY_SUPPRESSED: Cell<u32> = const { Cell::new(0) };
+}
+
+/// RAII guard that suppresses terrain history recording on the current thread.
+/// Used while executing shadow project operations for `terrain.apply_plan`.
+pub struct HistorySuppressionGuard;
+
+impl Drop for HistorySuppressionGuard {
+    fn drop(&mut self) {
+        HISTORY_SUPPRESSED.with(|depth| {
+            let current = depth.get();
+            depth.set(current.saturating_sub(1));
+        });
+    }
+}
+
+pub fn suppress_history() -> HistorySuppressionGuard {
+    HISTORY_SUPPRESSED.with(|depth| depth.set(depth.get().saturating_add(1)));
+    HistorySuppressionGuard
+}
+
+fn history_suppressed() -> bool {
+    HISTORY_SUPPRESSED.with(|depth| depth.get() > 0)
+}
 
 fn history() -> &'static Mutex<TerrainHistoryState> {
     HISTORY.get_or_init(|| Mutex::new(TerrainHistoryState::default()))
@@ -95,6 +123,9 @@ pub fn record_stroke(
     page_deltas: Vec<TerrainPageDelta>,
     label: impl Into<String>,
 ) -> Result<Uuid, String> {
+    if history_suppressed() {
+        return Err("Terrain history recording is suppressed.".to_string());
+    }
     if page_deltas.is_empty() && before_manifest == after_manifest {
         return Err("Terrain history received an empty stroke.".to_string());
     }
@@ -155,6 +186,9 @@ pub fn record_operation(
     page_deltas: Vec<TerrainPageDelta>,
     label: impl Into<String>,
 ) -> Result<Uuid, String> {
+    if history_suppressed() {
+        return Err("Terrain history recording is suppressed.".to_string());
+    }
     if before_manifest == after_manifest
         && page_deltas.is_empty()
         && scene_before.is_none()
@@ -239,6 +273,7 @@ pub fn can_redo(asset_path: Option<&Path>) -> bool {
         .unwrap_or(false)
 }
 
+#[allow(dead_code)]
 pub fn clear() {
     if let Ok(mut state) = history().lock() {
         state.undo.clear();
@@ -267,10 +302,21 @@ fn apply_record(
         record.before_manifest.as_ref()
     };
     if let Some(manifest) = manifest {
-        raf_assets::asset_paths::write_atomic(&record.manifest_path, manifest.as_bytes())
-            .map_err(|error| format!("Cannot restore terrain manifest: {error}"))?;
-        // A queued stroke manifest write must not shadow the restored document.
-        super::stroke::note_manifest_saved(&record.manifest_path, manifest.clone());
+        if manifest.is_empty() {
+            // An empty before_manifest encodes "the asset did not exist yet"
+            // (used by world/region creation undo).
+            if record.manifest_path.is_file() {
+                std::fs::remove_file(&record.manifest_path).map_err(|error| {
+                    format!("Cannot remove created terrain manifest: {error}")
+                })?;
+            }
+            super::stroke::forget_pages(&record.manifest_path);
+        } else {
+            raf_assets::asset_paths::write_atomic(&record.manifest_path, manifest.as_bytes())
+                .map_err(|error| format!("Cannot restore terrain manifest: {error}"))?;
+            // A queued stroke manifest write must not shadow the restored document.
+            super::stroke::note_manifest_saved(&record.manifest_path, manifest.clone());
+        }
     }
     let mut restored_pages = 0usize;
     let mut removed_pages = 0usize;
@@ -359,6 +405,7 @@ pub fn history_stats() -> (usize, usize, usize) {
 
 /// Scene snapshot for a token after it has moved between undo and redo
 /// stacks. Call immediately after [`undo`] or [`redo`].
+#[allow(dead_code)]
 pub fn last_scene_outcome(token: Uuid, forward: bool) -> Option<SceneGraph> {
     history().lock().ok().and_then(|state| {
         state
@@ -378,6 +425,7 @@ pub fn last_scene_outcome(token: Uuid, forward: bool) -> Option<SceneGraph> {
 
 /// Restore a scene snapshot returned by an undo/redo outcome when the command
 /// executor owns the live scene.
+#[allow(dead_code)]
 pub fn scene_snapshot_for(token: Uuid, forward: bool) -> Option<SceneGraph> {
     history().lock().ok().and_then(|state| {
         let records = if forward { &state.redo } else { &state.undo };
@@ -396,6 +444,7 @@ pub fn scene_snapshot_for(token: Uuid, forward: bool) -> Option<SceneGraph> {
 
 /// Remove records for an asset whose root was permanently removed (the
 /// dedicated root removal command keeps its own undo record instead).
+#[allow(dead_code)]
 pub fn drop_asset(asset_path: &Path) {
     if let Ok(mut state) = history().lock() {
         state.undo.retain(|record| record.asset_path != asset_path);
@@ -404,6 +453,7 @@ pub fn drop_asset(asset_path: &Path) {
 }
 
 /// Convenience for tests and hosts that need per-asset record counts.
+#[allow(dead_code)]
 pub fn record_count() -> HashMap<String, usize> {
     let mut counts = HashMap::new();
     if let Ok(state) = history().lock() {

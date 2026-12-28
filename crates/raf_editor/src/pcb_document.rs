@@ -1,34 +1,11 @@
-//! PCB document persistence.
-//!
-//! Shares the RON primitives owned by `schematic_document` so both documents
-//! fail the same way: an unreadable file is backed up, reported and never
-//! silently replaced by an empty document.
+//! PCB document persistence. Shares the RON load/save primitives owned by
+//! `raf_electronics::storage` so every transport reports and preserves
+//! unreadable documents the same way.
 
-use std::path::Path;
+pub use raf_electronics::storage::{load_pcb_document, save_pcb_document, DocumentLoad};
 
+#[cfg(test)]
 use raf_electronics::PcbLayout;
-
-use crate::schematic_document::{
-    load_ron_document, refuse_overwrite_of_unreadable_document, write_ron_document, DocumentLoad,
-};
-
-pub fn load_pcb_document(path: &Path) -> DocumentLoad<PcbLayout> {
-    load_ron_document(path, |raw| {
-        ron::from_str::<PcbLayout>(raw).map_err(|error| error.to_string())
-    })
-}
-
-pub fn save_pcb_document(
-    path: &Path,
-    layout: &PcbLayout,
-) -> Result<(), Box<dyn std::error::Error>> {
-    refuse_overwrite_of_unreadable_document::<PcbLayout, _>(path, |raw| {
-        ron::from_str::<PcbLayout>(raw).map_err(|error| error.to_string())
-    })?;
-    write_ron_document(path, layout, |value| {
-        ron::ser::to_string_pretty(value, ron::ser::PrettyConfig::default()).map_err(Into::into)
-    })
-}
 
 #[cfg(test)]
 mod tests {

@@ -10,6 +10,7 @@ pub mod geometry;
 pub mod graph;
 pub mod ik;
 pub mod inventory;
+pub mod instance_grid;
 pub mod light;
 pub mod material;
 pub mod merge;

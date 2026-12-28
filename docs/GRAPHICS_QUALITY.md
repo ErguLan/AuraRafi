@@ -2,17 +2,32 @@
 
 ## Inicio rápido
 
-Al abrir por primera vez un Game nuevo, el panel del viewport ofrece **Gráficos**.
-La opción inicial **Sin cambios** conserva los ajustes de la escena. Las tres
-muestras representan el cenit, el horizonte y el sol de cada estilo. Son colores
-de autoría, previos a iluminación y exposición.
+En un Game nuevo, abre **Inicio rápido → Gráficos**. En una escena existente,
+usa **Iluminación → Tecnologías → Estudio gráfico**. Al entrar se conserva el
+entorno actual. Seleccionar una miniatura actualiza el viewport y mantiene
+abierta la galería. La barra de desplazamiento permite recorrer los 22 estilos.
+Las miniaturas ilustran cielo, luz y color en una composición común de 112 × 56.
+Se crean bajo demanda en la caché de RafUI. La escena se evalúa en el viewport.
 
-Elige el estilo y luego **Calidad**. Al aplicar, el editor prepara el entorno y
-los objetos del asistente en la misma copia del documento. Una sola entrada
-de historial permite deshacer el cambio de escena. Si desmarcas todos los
-objetos, puedes aplicar solo gráficos. Esa ruta no crea prefabs ni escribe
-los ajustes de interacción. Cancelar el asistente conserva la escena original.
-Guarda la escena para que el player reciba el mismo entorno.
+- **Estilos** combina cada estilo con la calidad elegida. Cambiar de estilo
+  reemplaza los ajustes manuales del entorno. Cambiar de calidad restablece
+  los efectos ligados al perfil. Los controles de calidad afectan a la escena.
+- **Luz** permite conservar la hora y dirección originales, ajustar el sol y
+  sus sombras o añadir luces alrededor de la selección o el origen. La primera
+  luz añadida puede pedir sombra propia.
+- **Efectos** ajusta exposición, color, suavizado, oclusión, rebote, niebla y
+  reflejos. El panel indica si el compositor informa de un límite y muestra
+  el tiempo de GPU cuando hay datos.
+- **Material** edita la primera malla o primitiva seleccionada al abrir si
+  tiene material local o usa color de nodo. Los documentos vinculados se
+  conservan. Para previsualizar luces añadidas o materiales se usa una copia
+  temporal de la escena. Cambiar solo el entorno usa el viewport directamente.
+
+Mantén **Comparar** para ver el original. **Restaurar** descarta los cambios
+de la sesión sin cerrar. **Esc** o la cruz descartan y salen. **Listo** registra
+los cambios juntos en el historial. Aplicar después la configuración de juego
+de Inicio rápido es una operación independiente. Guarda la escena para que el
+player reciba los cambios.
 
 | Calidad inicial | Sombra solar | Trabajo adicional solicitado |
 | --- | --- | --- |
@@ -23,8 +38,9 @@ Guarda la escena para que el player reciba el mismo entorno.
 
 Ultra pide exposición adaptativa para Realista, Arquitectura, Interior comercial
 y Cine. En Ultra, Realista, Urbano, Interior comercial, Arquitectura, Natural
-y Cine piden oclusión y rebote en pantalla. Hora dorada y Terror piden oclusión
-y niebla. Cine y Natural también piden niebla. Las tres casillas se pueden
+y Cine, entre otros, piden oclusión y rebote en pantalla. Hora dorada y Terror piden oclusión
+y niebla. Cine y Natural también piden niebla. En Ultra, Interior comercial,
+Arquitectura, Noche neón y Noche lluviosa activan el reflejo del suelo. Los efectos se pueden
 cambiar de forma independiente en Iluminación → Tecnologías. Los perfiles son
 ajustes iniciales editables. No modifican el límite de FPS, el presupuesto de
 la aplicación, la resolución del viewport ni el estilo de RafUI.
@@ -32,7 +48,7 @@ la aplicación, la resolución del viewport ni el estilo de RafUI.
 ## Escenas existentes y agentes
 
 La sección Tecnologías del panel de iluminación usa el catálogo de
-`crates/raf_core/src/environment/presets.json`. Los 13 estilos del asistente
+`crates/raf_core/src/environment/presets.json`. Los 22 estilos del asistente
 se suman a los seis ambientes previos. Los comandos de lectura devuelven las
 claves disponibles, el parche y los valores resultantes sin cambiar el documento.
 
@@ -43,7 +59,7 @@ claves disponibles, el parche y los valores resultantes sin cambiar el documento
 /lighting.set patch='{"technology":"optimized_improved","sky_reflections":true,"thin_glass":true,"ssao":true,"screen_gi":true,"volumetric_fog":false}'
 /game.light action=create name=Lamp kind=point casts_shadows=true range=8
 /game.light action=update target=Lamp casts_shadows=false
-/lighting.set patch='{"ssao":false,"screen_gi":false,"volumetric_fog":false,"shadows.resolution":256,"near_cascade":false,"temporal":false,"auto_exposure":false,"sky.cloud_cover":0,"edge_filter":false,"bloom":0}'
+/lighting.set patch='{"ssao":false,"screen_gi":false,"volumetric_fog":false,"planar_reflections":false,"shadows.resolution":256,"near_cascade":false,"temporal":false,"auto_exposure":false,"sky.cloud_cover":0,"edge_filter":false,"bloom":0}'
 ```
 
 Los estilos de Inicio rápido eligen un sol manual y suspenden el ciclo horario.
@@ -51,17 +67,62 @@ Para preservar un ciclo propio, inspecciona el parche y aplica únicamente los
 campos deseados. Un agente adjunto debe usar la revisión actual y la vista
 previa del gateway antes de mutar una escena.
 
+## Controles de escena
+
+- **Inspector → Superficie → Repetir geometría**. En una primitiva o malla
+  estática opaca, define las filas, columnas y su separación en X y Z locales.
+  Las copias comparten malla, material y una orden de instancias. El recorte por
+  cámara considera el conjunto. Divide pasillos grandes por zonas. El nodo
+  original conserva selección, lógica y colisión. Para productos que se recogen
+  por separado, usa entidades individuales.
+- Las variables numéricas de escena son `instance_columns`, `instance_rows`,
+  `instance_step_x` e `instance_step_z`. Valores iniciales 1, 1, 2 y 2.
+  Máximo 128 por eje y 1024 en total. Se admite separación negativa. Un
+  arreglo inválido deja visible solo el original. Las copias consumen
+  presupuesto de sombras y reciben luz horneada mediante probes. Al hornear,
+  cada copia dentro de la región participa en la oclusión, los rebotes y los
+  reflejos. Se conserva un único conjunto de coordenadas de lightmap por nodo.
+  El presupuesto de triángulos cuenta todas las copias incluidas. Vuelve a
+  hornear al modificar la separación o el número de instancias.
+- **Inspector → Material**. Con un material local, prueba Vidrio, Metal, Mate
+  o Emisión. Los deslizadores ajustan rugosidad, metalicidad, reflectancia
+  dieléctrica en incidencia normal (0.04 por defecto) e intensidad de emisión
+  (0 a 16). Un material vinculado muestra valores de su documento sin
+  sobrescribirlo. Para ver el halo usa el ajuste cinematográfico y bloom
+  mayor que cero. La emisión no crea automáticamente una luz de escena.
+- **Iluminación → Tecnologías**. Usa iluminación mejorada y activa reflejos
+  ambientales y vidrio fino para vidrio transparente. Ajusta la altura del
+  reflejo a la Y mundial de la cara superior del piso. Afecta la franja del
+  plano horizontal dentro de 2.5 cm. El shader busca hasta 12 puntos por
+  fragmento de piso en la profundidad visible. Fuera del encuadre se mantiene
+  el sombreado base. No se renderiza una segunda cámara.
+
+```text
+/lighting.set patch='{"technology":"optimized_improved","filmic":true,"bloom":0.22,"planar_reflections":true,"reflection_height":0,"sky_reflections":true,"thin_glass":true}'
+```
+
+## Rutas nativas
+
+El proceso puede pedir una API exacta con `RAF_GRAPHICS_BACKEND`, por ejemplo
+`vulkan` o `dx12` en una compilación Windows que incluya ambas. La selección
+automática sigue disponible. La petición exacta no cambia de API en silencio.
+Vulkan y DX12 comparten las fórmulas de profundidad y posprocesado HDR. Metal y
+WebGPU comparten shaders de materiales y color, pero carecen de la misma ruta
+de profundidad, historial y sombras locales. Las pruebas de Vulkan y DX12 no
+certifican la presentación de Metal ni la web.
+
 ## Alcance y costos
 
 - La escena HDR lineal recibe el ajuste de color antes de la interfaz. La
   salida de pantalla sigue siendo SDR. El filtro de bordes se integra en la
-  resolución HDR de Vulkan y DX12. El bloom local añade ocho muestras solo
+  resolución HDR de Vulkan y DX12. El bloom local añade ocho muestras en dos radios solo
   cuando se solicita. La ruta CPU aplica el ajuste de color por píxel y omite
   los efectos de vecindad de GPU.
 - El material iluminado mejorado usa GGX, Smith y Fresnel para el sol y
   para luces puntuales y focos, incluidas las luces agrupadas. La geometría
   simple sin material conserva la ruta rápida por vértice. Las texturas de
   material aprovechan las derivadas para elegir mip cuando hay cadena de mip.
+  El filtrado de normales modera destellos especulares con la varianza de la misma muestra.
   La vista de estudio del inspector muestra factores sobre esfera y cubo.
 - Los reflejos ambientales combinan cielo, suelo y la banda baja de probes
   locales. El modo de vidrio fino usa refracción del entorno para materiales
@@ -74,11 +135,11 @@ previa del gateway antes de mutar una escena.
   Una puntual necesita el primer lugar por influencia para recibir el atlas.
   Las demás luces siguen iluminando. El límite de alcance para participar es
   256 metros. La propiedad de luz es `casts_shadows`, apagada por defecto.
-- La resolución HDR de Vulkan usa la profundidad de la escena antes de
+- La resolución HDR de Vulkan y DX12 usa la profundidad de la escena antes de
   superponer RafUI. `ssao` y `screen_gi` comparten la reconstrucción de normal
   y ocho muestras vecinas. El rebote solo conoce las superficies visibles.
   `volumetric_fog` integra seis segmentos por rayo hasta la primera superficie
-  opaca y estima visibilidad solar con la profundidad visible. Puede perder
+  opaca, considera hasta dos luces locales y estima visibilidad solar con la profundidad visible. Puede perder
   oclusores fuera de cámara. Estos efectos permiten desactivar el historial.
   En ese caso se enlaza un buffer mínimo de 16 bytes sin escribir imágenes.
   `FrameMetrics.screen_lighting` identifica el modo y `screen_lighting_denied`
@@ -87,7 +148,7 @@ previa del gateway antes de mutar una escena.
   Se reutiliza mientras no cambien proyección, región cercana y casters. El
   historial temporal usa dos bancos de color RGBM y profundidad con un tope
   de 64 MiB. El costo de los bancos es `16 * ancho * alto + 16` bytes, más
-  288 bytes de parámetros. La medición usa 48 puntos del viewport sin lectura
+  416 bytes de parámetros. La medición usa 48 puntos del viewport sin lectura
   de vuelta a CPU. Se invalidan muestras por profundidad y cambio de viewport.
   La reproyección usa la cámara. Los objetos en movimiento aún pueden dejar
   rastros. Consultar `FrameMetrics.temporal_denied` y `cascade_denied` para
@@ -159,6 +220,18 @@ Para repetir el recorrido usa `cargo run -p raf_agb --features vulkan --example 
 El ejemplo conserva la misma geometría y el mismo movimiento de cámara, descarta
 16 frames de calentamiento por variante y ordena 64 muestras de timestamp GPU.
 Usa el presupuesto de memoria Potato y el destino de captura de Vulkan.
+
+Para comparar materiales, usa una carpeta vacía existente en `--out`. El
+ejemplo guarda una captura PNG por variante sin reemplazar archivos previos.
+Omite `--out` para medir sin exportar.
+
+```text
+cargo run -p raf_agb --features vulkan,desktop --example quality_cost -- --showcase --out=target_gnu/debug
+```
+
+La escena `--showcase` contiene 16 cubos en un lote, un piso, cuatro materiales
+y una luz local. Cambiar la escena cambia el coste de la base. La siguiente
+tabla corresponde a la escena sencilla **sin** `--showcase`.
 
 | Variante acumulada, 1280 × 720 | p50 GPU | p95 GPU | p99 GPU | Historial |
 | --- | ---: | ---: | ---: | ---: |

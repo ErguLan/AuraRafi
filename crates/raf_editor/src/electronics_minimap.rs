@@ -166,6 +166,7 @@ impl MinimapColors {
 
 /// CPU convenience capture, including the camera frame. The live editor uses
 /// cached `build_scene_rgba` ink and a cheap retained viewport rectangle.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn build_rgba(
     colors: MinimapColors,
     scene: &CadScene,
@@ -474,6 +475,7 @@ impl Map {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn border_rect(self, pixels: &mut [u8], min: Vec2, max: Vec2, color: [u8; 4], radius: i32) {
         self.line(pixels, min, Vec2::new(max.x, min.y), color, radius);
         self.line(pixels, Vec2::new(max.x, min.y), max, color, radius);
@@ -481,6 +483,7 @@ impl Map {
         self.line(pixels, Vec2::new(min.x, max.y), min, color, radius);
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn fill_rect(&self, pixels: &mut [u8], min: Vec2, max: Vec2, color: [u8; 4]) {
         let a = self.point(min);
         let b = self.point(max);
@@ -495,6 +498,7 @@ impl Map {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn stroke_rect(self, pixels: &mut [u8], min: Vec2, max: Vec2, color: [u8; 4], radius: i32) {
         self.border_rect(pixels, min, max, color, radius);
     }
@@ -950,6 +954,7 @@ pub fn minimap_tooltip_key(surface: CadSurfaceKind) -> &'static str {
 }
 
 /// Empty-state key of the minimap panel for one surface.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn minimap_empty_key(surface: CadSurfaceKind) -> &'static str {
     match surface {
         CadSurfaceKind::Schematic => "electronics.minimap.empty_schematic",

@@ -1,149 +1,17 @@
-//! Schematic document persistence and the shared RON document primitives used
-//! by the PCB document.
-//!
-//! A failed load is never allowed to look like an empty document. The previous
-//! implementation returned `Option<Schematic>`, so a truncated file produced
-//! `None`, the editor kept an empty schematic and the next save overwrote the
-//! user's work. Loading now reports the three states the editor actually has to
-//! handle, and writing never destroys a file the editor could not read.
+//! Schematic document persistence. The shared RON load/save primitives live in
+//! `raf_electronics::storage` so CLI, MCP, agents and the native editor agree on
+//! corrupt-file preservation, backups and atomic replacement.
 
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+pub use raf_electronics::storage::{
+    load_schematic_document, save_schematic_document, DocumentLoad,
+};
 
+#[cfg(test)]
 use raf_electronics::schematic::Schematic;
-
-/// Result of reading a persisted RON document from disk.
-///
-/// `Missing` is an ordinary first run. `Corrupt` means the bytes exist but the
-/// editor could not turn them back into a document, so the original file must be
-/// preserved and the failure must reach the user.
-pub enum DocumentLoad<T> {
-    Missing,
-    Loaded(T),
-    Corrupt {
-        /// Suffix copy written next to the original before anything else ran.
-        backup: Option<PathBuf>,
-        /// Human readable cause. Never shown raw to the user; it travels to the
-        /// log and to the localized surface error as context.
-        detail: String,
-    },
-}
-
-/// Reads and parses a RON document, keeping an unreadable file untouched.
-pub(crate) fn load_ron_document<T, P>(path: &Path, parse: P) -> DocumentLoad<T>
-where
-    T: serde::de::DeserializeOwned,
-    P: Fn(&str) -> Result<T, String>,
-{
-    let raw = match std::fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return DocumentLoad::Missing;
-        }
-        Err(error) => {
-            return DocumentLoad::Corrupt {
-                backup: None,
-                detail: format!("read failed: {error}"),
-            };
-        }
-    };
-    match parse(&raw) {
-        Ok(value) => DocumentLoad::Loaded(value),
-        Err(detail) => DocumentLoad::Corrupt {
-            backup: backup_unreadable_document(path, &raw),
-            detail: format!("parse failed: {detail}"),
-        },
-    }
-}
-
-/// Copies an unreadable document next to itself so the original bytes survive
-/// whatever the editor does next. A failing backup is reported as `None` and the
-/// caller refuses to overwrite the original anyway.
-pub(crate) fn backup_unreadable_document(path: &Path, raw: &str) -> Option<PathBuf> {
-    let stem = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("document");
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or_default();
-    let backup = path.with_file_name(format!("{stem}.corrupt-{stamp}.bak"));
-    std::fs::write(&backup, raw).ok().map(|()| backup)
-}
-
-/// Serializes `value` and replaces `path` in one step.
-///
-/// The document is written to a sibling temporary file first, so a failure
-/// midway never leaves a half-written schematic on disk.
-pub(crate) fn write_ron_document<T, S>(
-    path: &Path,
-    value: &T,
-    serialize: S,
-) -> Result<(), Box<dyn std::error::Error>>
-where
-    T: serde::Serialize,
-    S: Fn(&T) -> Result<String, Box<dyn std::error::Error>>,
-{
-    let serialized = serialize(value)?;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-    write_atomically(path, &serialized)?;
-    Ok(())
-}
-
-/// Replaces the target file through a sibling temporary file.
-pub(crate) fn write_atomically(path: &Path, contents: &str) -> std::io::Result<()> {
-    raf_electronics::storage::write_atomic(path, contents)
-}
-
-/// Refuses to write over a document that exists but cannot be parsed.
-///
-/// Losing the user's file is always worse than failing a save, and the failure
-/// is reported through the surface error channel so it is never silent.
-pub(crate) fn refuse_overwrite_of_unreadable_document<T, P>(
-    path: &Path,
-    parse: P,
-) -> Result<(), Box<dyn std::error::Error>>
-where
-    T: serde::de::DeserializeOwned,
-    P: Fn(&str) -> Result<T, String>,
-{
-    if !path.exists() {
-        return Ok(());
-    }
-    let raw = std::fs::read_to_string(path)?;
-    if parse(&raw).is_ok() {
-        return Ok(());
-    }
-    Err(format!(
-        "{} exists but could not be read as a document; it was left untouched",
-        path.display()
-    )
-    .into())
-}
-
-pub fn load_schematic_document(path: &Path) -> DocumentLoad<Schematic> {
-    load_ron_document(path, |raw| {
-        ron::from_str::<Schematic>(raw).map_err(|error| error.to_string())
-    })
-}
-
-pub fn save_schematic_document(
-    path: &Path,
-    schematic: &Schematic,
-) -> Result<(), Box<dyn std::error::Error>> {
-    refuse_overwrite_of_unreadable_document::<Schematic, _>(path, |raw| {
-        ron::from_str::<Schematic>(raw).map_err(|error| error.to_string())
-    })?;
-    write_ron_document(path, schematic, |value| {
-        ron::ser::to_string_pretty(value, ron::ser::PrettyConfig::default()).map_err(Into::into)
-    })
-}
+#[cfg(test)]
+use std::path::PathBuf;
+#[cfg(test)]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(test)]
 mod tests {

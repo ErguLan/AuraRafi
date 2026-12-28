@@ -3,58 +3,31 @@
 //! This module is the native editor entry point. Winit owns the window loop,
 //! RafUI owns retained document surfaces, and ApiGraphicBasic owns composition.
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use raf_core::config::{
-    EngineSettings, RenderExecutionPolicy, ScriptExecutionMode, ScriptLanguage,
-    Theme,
-};
-use raf_core::project::{
-    BuildingStyle, GeometryDetailMode, Project, ProjectSettings, ProjectType, TextureQualityMode,
-    ViewportResolutionMode,
-};
+use raf_core::config::{EngineSettings, Theme};
+use raf_core::project::{Project, ProjectType};
 use raf_core::scene::SceneGraph;
 use raf_core::session::{ProjectSessionRegistry, SessionId};
 use raf_core::TransactionLedger;
-use raf_render::api_graphic_basic::ui_surface::{
-    NativeUiInputBridge, NativeUiWindowConfig, NativeUiWindowHost, PresentationHealth,
-    StudioUiPalette, UiAction, UiDispatchedAction,
-};
-use raf_render::api_graphic_basic::{GraphicsAdapterPreference, NativeEditorCompositor};
-use raf_ui::{UiColorMode, UiEnvironment, UiResizeEdge, UiWindowCommand};
-use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::window::{Window, WindowId};
+use raf_render::api_graphic_basic::ui_surface::{NativeUiInputBridge, StudioUiPalette};
+use raf_render::api_graphic_basic::NativeEditorCompositor;
+use raf_ui::{UiColorMode, UiEnvironment, UiWindowCommand};
+use winit::event_loop::EventLoopProxy;
+use winit::window::Window;
 
 use crate::attached::AttachedCommandHost;
 use crate::commands::game::GameViewportPort;
-use crate::editor_layout::EditorLayoutRequest;
 use crate::electronics_controller::NativeElectronicsEditor;
-use crate::native_attached_executor::poll_attached_commands;
-use crate::native_editor_commands::apply_workbench_intents;
 use crate::native_editor_runtime::NativeEditorRuntime;
 use crate::native_electronics::NativeElectronicsCanvas;
-use crate::native_project_controller::{
-    initial_node_graph, initial_node_graph_for_session, initial_project, initial_scene_for_session,
-    project_capabilities, save_project_document, save_project_document_for_session,
-};
-use crate::native_studio::{
-    forget_project, remember_project, NativeStudioIntent, NativeStudioSurface,
-};
+use crate::native_studio::NativeStudioSurface;
 use crate::native_workbench::NativeGameWorkbench;
-use crate::panels::exit_confirmation_surface_host::{
-    ExitConfirmationAction, ExitConfirmationSurfaceHost,
-};
+use crate::panels::exit_confirmation_surface_host::ExitConfirmationSurfaceHost;
 use crate::panels::loading_surface::LoadingSurfaceHost;
 use crate::panels::settings_surface_host::SettingsSurfaceHost;
-use crate::panels::viewport_compass::ViewportCompassState;
-use crate::panels::viewport_controller::NativeViewportMode;
 use crate::settings_surface::SettingsSection;
 
 mod document;
@@ -168,6 +141,8 @@ pub struct NativeEditorApplication {
     pending_agents_open: bool,
     pending_lab_open: Option<&'static str>,
     last_live_agent_poll: Instant,
+    last_pilot_collab_sync: Instant,
+    pilot_collab_active: bool,
     /// Next poll while a visible texture decode is in flight. The editor is
     /// event-driven, so the loop wakes the scene renderer at a display-friendly
     /// cadence until the ingress admits or rejects the texture.
@@ -257,6 +232,8 @@ impl Default for NativeEditorApplication {
             pending_agents_open: false,
             pending_lab_open: None,
             last_live_agent_poll: Instant::now(),
+            last_pilot_collab_sync: Instant::now() - Duration::from_secs(10),
+            pilot_collab_active: false,
             next_texture_admission_poll: Instant::now(),
             studio: None,
             settings_surface: None,

@@ -88,10 +88,30 @@ fn actionable_diagnostic(message: &str) -> Value {
             "invalid_vector_shape",
             "Use one flat vector such as [0, 1.5, -2]. Do not wrap it in another array.",
         )
-    } else if lower.contains("is required") || lower.starts_with("missing ") {
+    } else if lower.contains("is required")
+        || lower.contains("_required")
+        || lower.contains("requires ")
+        || lower.starts_with("missing ")
+        || lower.starts_with("specify")
+        || lower.starts_with("provide")
+    {
         (
             "missing_required_field",
             "Add the named field using the tool schema, then retry the same operation.",
+        )
+    } else if lower.contains("extension") || lower.contains("file format") {
+        (
+            "invalid_value",
+            "Use the documented file extension and format, then retry the same operation.",
+        )
+    } else if lower.contains("out of range")
+        || lower.contains("must be")
+        || lower.contains("invalid")
+        || lower.contains("finite")
+    {
+        (
+            "invalid_value",
+            "Use a finite value within the documented range, units and allowed values.",
         )
     } else if lower.contains("not found") {
         (
@@ -119,11 +139,39 @@ fn actionable_diagnostic(message: &str) -> Value {
         .or_else(|| message.split_once(" is required"))
         .or_else(|| message.split_once(" contains "))
         .map(|(path, _)| path.trim().trim_matches('`'))
-        .filter(|path| !path.is_empty() && !path.contains(' '));
+        .filter(|path| !path.is_empty() && !path.contains(' '))
+        .map(str::to_string)
+        .or_else(|| {
+            message
+                .strip_suffix("_required")
+                .and_then(|prefix| prefix.rsplit(['.', ':']).next())
+                .filter(|path| !path.is_empty() && !path.contains(' '))
+                .map(str::to_string)
+        });
     serde_json::json!({
         "code": code,
         "message": message,
         "path": path,
         "suggestion": suggestion
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_errors_carry_actionable_machine_readable_details() {
+        let output = CommandOutput::error(
+            "Generate circuit",
+            "resistance must be a finite resistance greater than zero",
+        );
+        assert!(matches!(output.level, CommandLevel::Error));
+        let diagnostic = &output.json["error"];
+        assert_eq!(diagnostic["code"], "invalid_value");
+        assert_eq!(diagnostic["path"], "resistance");
+        assert!(diagnostic["suggestion"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty()));
+    }
 }

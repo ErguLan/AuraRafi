@@ -49,8 +49,21 @@ fn provider_redesign_plan_keeps_api_fields_and_picker_scrolls() {
 }
 
 #[test]
-fn harness_ai_settings_render_every_provider_and_hide_inactive_limits() {
+fn harness_ai_settings_render_every_provider_and_hide_advanced_limits_by_default() {
     let mut settings = EngineSettings::default();
+    assert_eq!(settings.agent_mode, raf_ai::provider::AgentMode::Active);
+    assert!(!settings.agent_harness_advanced_open);
+    assert!(!settings.agent_turn_limit_enabled);
+    assert!(!settings.agent_result_budget_enabled);
+    assert!(!settings.agent_history_compaction_enabled);
+    assert!(!settings.agent_scene_budget_enabled);
+    assert!(!settings.agent_contract_char_limit_enabled);
+    assert!(!settings.agent_strict_evidence_gate);
+    assert!(!settings.agent_strict_visual_gate);
+    assert!(!settings.agent_strict_build_contract);
+    assert!(!settings.agent_repeated_call_guard);
+    assert!(!settings.agent_reduced_tool_pack);
+    assert_eq!(settings.agent_provider_retry_limit, 0);
     let palette = StudioUiPalette::IndustrialDark;
     let root = ai(palette, &settings, None, &[], "");
     assert!(find_node(&root, "settings.ai-provider-default.row").is_none());
@@ -61,21 +74,62 @@ fn harness_ai_settings_render_every_provider_and_hide_inactive_limits() {
         assert!(find_node(&root, &format!("settings.ai-provider.{id}.model.trigger")).is_some());
         assert!(find_node(&root, &format!("settings.ai-provider.{id}.api-fields")).is_some());
     }
-    for id in [
-        "settings.agent-max-tool-calls.slider",
-        "settings.agent-max-response-tokens.slider",
-    ] {
-        assert!(find_node(&root, id).is_none());
+    let advanced_ids = [
+        "settings.agent-image-count.slider",
+        "settings.agent-image-edge.slider",
+        "settings.agent-tool-call-limit.row",
+        "settings.agent-response-limit.row",
+        "settings.agent-turn-limit.row",
+        "settings.agent-result-budget.row",
+        "settings.agent-history-compaction.row",
+        "settings.agent-scene-budget.row",
+        "settings.agent-contract-char-limit.row",
+        "settings.agent-strict-evidence-gate.row",
+        "settings.agent-strict-visual-gate.row",
+        "settings.agent-strict-build-contract.row",
+        "settings.agent-repeated-call-guard.row",
+        "settings.agent-reduced-tool-pack.row",
+    ];
+    for id in advanced_ids {
+        assert!(find_node(&root, id).is_none(), "advanced row {id} must start hidden");
     }
     settings.agent_tool_call_limit_enabled = true;
     settings.agent_response_limit_enabled = true;
+    let still_collapsed = ai(palette, &settings, None, &[], "");
+    assert!(find_node(&still_collapsed, "settings.agent-max-tool-calls.slider").is_none());
+    assert!(find_node(&still_collapsed, "settings.agent-max-response-tokens.slider").is_none());
+    settings.agent_harness_advanced_open = true;
     let root = ai(palette, &settings, None, &[], "");
+    for id in advanced_ids {
+        assert!(find_node(&root, id).is_some(), "advanced row {id} must appear when expanded");
+    }
     for id in [
         "settings.agent-max-tool-calls.slider",
         "settings.agent-max-response-tokens.slider",
     ] {
         let slider = find_node(&root, id).expect("enabled manual limit control");
         assert!(!slider.disabled);
+    }
+    for id in [
+        "settings.agent-max-turns.slider",
+        "settings.agent-max-result-chars.slider",
+        "settings.agent-max-scene-operations.slider",
+        "settings.agent-history-max-bytes.slider",
+        "settings.agent-max-contract-chars.slider",
+    ] {
+        assert!(
+            find_node(&root, id).is_none(),
+            "disabled option {id} must stay hidden until enabled"
+        );
+    }
+    for id in [
+        "settings.agent-provider-retry-limit.slider",
+        "settings.agent-request-timeout.slider",
+    ] {
+        assert!(
+            find_node(&root, id).is_some(),
+            "always-visible advanced control {id} must appear when expanded"
+        );
     }
 }
 use raf_render::api_graphic_basic::ui_surface::{UiInputState, UiSurfaceSession};

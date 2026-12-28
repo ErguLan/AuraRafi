@@ -1,0 +1,36 @@
+{
+  "name": "flat",
+  "label": "Flat",
+  "description": "Low-relief plains for building, roads and gameplay prototyping.",
+  "generator": {
+    "kind": "fbm",
+    "frequency": 0.0025,
+    "octaves": 2,
+    "lacunarity": 2,
+    "gain": 0.35
+  },
+  "height_scale_m": 5,
+  "base_height_m": 2,
+  "climate": {
+    "enabled": true,
+    "temperature_c": 18,
+    "moisture": 0.45,
+    "wind_direction_deg": 225,
+    "wind_strength": 0.2,
+    "snow_line_m": 900,
+    "fog_density": 0
+  },
+  "starter_palette": true,
+  "regions": [
+    {
+      "name": "Plains",
+      "bounds_fraction": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "seed": 0
+    }
+  ]
+}

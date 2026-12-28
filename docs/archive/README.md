@@ -1,8 +1,10 @@
 # Archived documentation
 
-These files are preserved for historical context, migration evidence, and
-recovery of behavior. They are not implementation authority.
+Historical migration notes and retired design documents were removed from the
+working tree during the documentation cleanup. Recover them from git history if
+historical comparison is required; nothing under this folder is implementation
+authority.
 
-Use `Agent.md`, `.ai/SYSTEM_TRUTH.md`, `.ai/STUDIO_GRADE_UI.md`,
-`docs/RAF_UI.md`, `docs/EDITOR_RAFUI.md`, and `docs/RENDERER.md` for current
-work.
+Current documentation starts at [../README.md](../README.md) and
+[../ARCHITECTURE.md](../ARCHITECTURE.md), with the deep code map in
+[../ARCHITECTURE_MAP.md](../ARCHITECTURE_MAP.md).

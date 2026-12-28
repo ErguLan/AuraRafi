@@ -1,16 +1,17 @@
 # Frame Graph
 
 `crates/raf_agb/src/frame_graph.rs` is the backend-neutral
-scheduling contract for multi-pass rendering. The standalone probe compiles a
-`FramePlan` for scene, overlays and output. The active `BasicDevice` scene path
-has yet to adopt this contract. See the [product migration guide](AGB_MIGRATION.md).
+scheduling contract for multi-pass rendering. `device.rs` compiles a
+`FramePlan` for the active path: scene, optional HDR tonemap,
+overlays, and capture/present. The standalone probe uses the same contract. See
+[AGB_MIGRATION.md](AGB_MIGRATION.md) and `crates/raf_agb/src/device.rs`.
 
 ## Why
 
-The current scene renderer records one command list and presents one target.
-Shadows, post-processing, PBR, particles and skeletal deformation all need
-multiple passes, transient targets and explicit synchronization. Adding those
-passes ad hoc would duplicate resource ownership and make backend parity
+Historically the scene renderer recorded one command list and presented one
+target. Shadows, post-processing, PBR, particles and skeletal deformation all
+need multiple passes, transient targets and explicit synchronization. Adding
+those passes ad hoc would duplicate resource ownership and make backend parity
 unmeasurable.
 
 The frame graph owns:
@@ -66,14 +67,21 @@ States: `Undefined`, `ColorAttachment`, `DepthAttachment`, `ShaderRead`,
 No graphics API type appears in the public contract. Vulkan, DX12, Metal and
 WebGPU execute it through AGB.
 
-## Integration order (when authorized)
+## Current integration and remaining work
 
-1. Map `CompiledFrameGraph` to backend barriers and attachments through the
-   native ApiGraphicBasic product contract.
-2. Move shadow-map preparation to a graph pass.
-3. Move the optimized filter and future post chain to graph passes.
-4. Reuse transient resources by `AliasSlot` under the graphics device budget.
-5. Expose pass timings and transient bytes in `SceneFrameMetrics`.
+The active `FramePlan` (`crates/raf_agb/src/device.rs`) compiles the scene,
+optional HDR tonemap, overlay, and capture/present passes; native backends
+consume the compiled plan through the ApiGraphicBasic/AGB contract. The
+standalone probe compiles the same contract.
+
+Remaining integration items (verify current code before claiming each):
+
+1. Move shadow-map preparation to an explicit graph pass.
+2. Move the optimized filter and future post chain to graph passes.
+3. Reuse transient resources by `AliasSlot` under the graphics device budget
+   where passes are not yet graph-driven.
+4. Expose pass timings and transient bytes in `SceneFrameMetrics` where not
+   already surfaced.
 
 ## Acceptance
 

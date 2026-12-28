@@ -165,6 +165,14 @@ proposal was requested, this is the deliverable:
 10. **Evidence**: tests, captures, or measurements that prove the contract, not
     just compilation.
 
+Documentation discipline: do not create a new Markdown file for each feature,
+plan, finding, or status note. Update the canonical document that owns the
+subject and its links in `docs/README.md` / `ARCHITECTURE_MAP.md`. Create a
+new `.md` only when it is a durable, distinct, non-duplicated contract or guide
+and the policy in `.ai/instructions.md` is satisfied. No `TEMP*`, dated status
+logs, or per-task notes in tracked docs; history belongs in `CHANGELOG.md` and
+git history.
+
 ## 4. What it responds to and what it connects to
 
 Choose only applicable links; do not invent others:

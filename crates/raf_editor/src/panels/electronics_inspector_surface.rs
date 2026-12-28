@@ -58,6 +58,7 @@ pub struct ElectronicsInspectorModel {
 /// hides the preview instead of showing a generic or fabricated illustration.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ElectronicsInspectorPresentation {
+    pub(crate) board: Option<BoardOverview>,
     pub component_symbol_image_key: Option<String>,
     pub component_name: Option<String>,
     pub board_label_visibility: Option<(bool, bool)>,
@@ -68,6 +69,29 @@ pub struct ElectronicsInspectorPresentation {
     /// Component pin label to physical pad number. Empty values remain visible
     /// as unmatched data instead of being replaced by a guessed assignment.
     pub pin_pad_mapping: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BoardOverview {
+    size: Option<[f32; 2]>,
+    components: usize,
+    tracks: usize,
+    vias: usize,
+    airwires: usize,
+}
+
+impl From<&raf_electronics::pcb::PcbLayout> for BoardOverview {
+    fn from(pcb: &raf_electronics::pcb::PcbLayout) -> Self {
+        let size = pcb.board_outline.size();
+        Self {
+            size: (pcb.board_outline.is_closed() && size.is_finite() && size.min_element() > 0.0)
+                .then(|| size.to_array()),
+            components: pcb.components.len(),
+            tracks: pcb.traces.len(),
+            vias: pcb.vias.len(),
+            airwires: pcb.airwires.len(),
+        }
+    }
 }
 
 pub fn build_electronics_inspector_surface(
@@ -205,6 +229,10 @@ pub fn build_electronics_inspector_surface_with_page(
         .with_child(match (page, model.as_ref()) {
             ("sessions", _) => sessions_content(palette, sessions),
             ("appearance", None) => appearance_panel(palette, None, presentation),
+            ("properties", None) => presentation.and_then(|p| p.board.as_ref()).map_or_else(
+                || empty_panel(palette),
+                |board| board_overview(palette, board),
+            ),
             (_, None) => empty_panel(palette),
             (_, Some(model)) => {
                 selected_panel(palette, model, fabrication_status, presentation, page)
@@ -223,7 +251,7 @@ fn desktop_tabs(palette: StudioUiPalette, page: &str) -> UiNode {
         UiNode::new("electronics.inspector.tabs", UiNodeKind::Toolbar).with_layout(UiLayout {
             flow: UiFlow::Row,
             gap: 1.0,
-            ..UiLayout::fixed(0.0, 38.0).fill_width()
+            ..UiLayout::fixed(0.0, 34.0).fill_width()
         });
     for (id, key) in [
         ("properties", "app.properties"),
@@ -240,7 +268,9 @@ fn desktop_tabs(palette: StudioUiPalette, page: &str) -> UiNode {
                 flow: UiFlow::Column,
                 justify_content: raf_ui::UiJustify::End,
                 padding: UiSpacing::xy(3.0, 0.0),
-                ..UiLayout::fixed(0.0, 38.0).fill_width().grow(1.0)
+                ..UiLayout::fixed(0.0, 34.0)
+                    .fill_width()
+                    .grow(if id == "nets" { 0.68 } else { 1.0 })
             })
             .with_text_key(key)
             .with_text_style(electronics_body_style(if active {
@@ -286,6 +316,85 @@ fn field_value<'a>(fields: &'a [(String, String)], key: &str) -> Option<&'a str>
         .iter()
         .find(|(label, _)| label == key)
         .map(|(_, value)| value.as_str())
+}
+
+fn board_overview(palette: StudioUiPalette, board: &BoardOverview) -> UiNode {
+    let t = crate::panels::electronics_surface::electronics_tokens(palette);
+    let mut rows = Vec::new();
+    if let Some([width, height]) = board.size {
+        rows.push((
+            "electronics.desktop.extent",
+            FieldValue::Text(format!("{width:.2} × {height:.2} mm")),
+        ));
+    }
+    for (key, count) in [
+        ("app.schematic_components", board.components),
+        ("electronics.desktop.tracks", board.tracks),
+        ("electronics.desktop.vias", board.vias),
+        ("app.pcb_airwires", board.airwires),
+    ] {
+        rows.push((key, FieldValue::Text(count.to_string())));
+    }
+    let mut panel = UiNode::scroll_view(
+        "electronics.inspector.board",
+        raf_ui::UiScrollAxis::Vertical,
+    )
+    .with_class("electronics-inspector-scroll")
+    .with_layout(UiLayout {
+        gap: 6.0,
+        padding: UiSpacing::xy(4.0, 2.0),
+        ..UiLayout::fill(UiFlow::Column)
+    })
+    .with_child(section(
+        palette,
+        "board",
+        "electronics.desktop.board",
+        &rows,
+    ));
+    for (id, key, command, icon) in [
+        (
+            "fit",
+            "app.electronics_fit",
+            "electronics.fit",
+            UiIconId::Frame,
+        ),
+        (
+            "layers",
+            "electronics.rail.layers",
+            "electronics.navigator.tab:layers",
+            UiIconId::Pcb,
+        ),
+        (
+            "rules",
+            "electronics.pcb.rules_title",
+            "electronics.pcb.menu:rules",
+            UiIconId::Settings,
+        ),
+    ] {
+        panel = panel.with_child(
+            UiNode::new(
+                format!("electronics.inspector.board.{id}"),
+                UiNodeKind::Button,
+            )
+            .with_class("electronics-inspector-footprint-action")
+            .with_layout(UiLayout::fixed(0.0, 32.0).fill_width())
+            .with_icon(UiIcon::new(icon).with_tint(t.text_muted))
+            .with_text_key(key)
+            .with_text_style(electronics_body_style(t.text))
+            .with_text_overflow(UiTextOverflow::Ellipsis)
+            .with_accessibility_label_key(key)
+            .with_accessibility_role(UiAccessibilityRole::Button)
+            .focusable()
+            .with_event(UiEventBinding::command(UiEventKind::Click, command)),
+        );
+    }
+    panel.with_child(
+        UiNode::new("electronics.inspector.board.hint", UiNodeKind::Label)
+            .with_text_key("app.electronics_inspector_select_hint")
+            .with_text_style(electronics_body_style(t.text_muted))
+            .with_text_overflow(UiTextOverflow::Wrap)
+            .with_layout(UiLayout::fit_content().fill_width()),
+    )
 }
 
 fn empty_panel(palette: StudioUiPalette) -> UiNode {
@@ -655,7 +764,7 @@ fn preview_panel(
             .with_text_key("electronics.desktop.preview_beta")
             .with_text_style(electronics_body_style(t.text_muted))
             .with_layout(UiLayout::fixed(0.0, 32.0).fill_width())
-            .with_tooltip_key("electronics.desktop.preview_pending_short")
+            .with_tooltip_key("electronics.desktop.preview_pending")
             .with_accessibility_role(UiAccessibilityRole::Button)
             .with_accessibility_label_key("electronics.desktop.preview_beta")
             .focusable()
@@ -1618,6 +1727,29 @@ mod tests {
             &ProjectSessionRegistry::new(raf_core::project::ProjectType::Electronics),
             tab,
         )
+    }
+
+    #[test]
+    fn electronics_board_overview_uses_actual_closed_extents_and_live_actions() {
+        let mut pcb = raf_electronics::pcb::PcbLayout::new("PCB");
+        pcb.board_outline.points = [(10., 5.), (28., 5.), (28., 14.), (10., 5.)]
+            .map(|(x, y)| glam::Vec2::new(x, y))
+            .to_vec();
+        let summary = BoardOverview::from(&pcb);
+        assert_eq!(summary.size, Some([18., 9.]));
+        let panel = board_overview(StudioUiPalette::IndustrialDark, &summary);
+        assert_eq!(
+            panel
+                .find("electronics.inspector.board.field.0.value")
+                .unwrap()
+                .text_value
+                .as_deref(),
+            Some("18.00 × 9.00 mm")
+        );
+        assert!(panel.find("electronics.inspector.board.rules").unwrap().event_handlers.iter()
+            .any(|event| matches!(&event.action, raf_ui::UiAction::Command { name } if name == "electronics.pcb.menu:rules")));
+        pcb.board_outline.points.pop();
+        assert_eq!(BoardOverview::from(&pcb).size, None);
     }
 
     #[test]

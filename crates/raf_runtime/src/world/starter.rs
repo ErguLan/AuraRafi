@@ -4,6 +4,7 @@ use glam::{Quat, Vec3};
 use raf_core::scene::{
     Aabb, NodeColor, SceneGraph, SceneNode, SceneNodeId as Id, VariableValue as V,
 };
+mod fall;
 mod interaction;
 mod links;
 pub use interaction::{InteractionMode, InteractionPrompt};
@@ -50,6 +51,7 @@ pub(super) struct Gameplay {
     phase: f32,
     time: f32,
     joints: std::collections::HashMap<String, (Id, Uuid, Vec3, Vec3, Vec3)>,
+    fall: fall::Fall,
     landing: f32,
     vertical: f32,
     queued: f32,
@@ -156,6 +158,8 @@ impl Gameplay {
             if let Some(c) = &mut n.character_controller {
                 c.state = Default::default()
             }
+            self.fall = Default::default();
+            self.recovery = 0.;
             self.velocity = Vec3::ZERO;
             self.vertical = 0.;
             self.queued = 0.;
@@ -189,7 +193,22 @@ impl Gameplay {
             } else {
                 value(n, "speed", 3.4)
             };
-            let goal = dir * speed.clamp(0., 60.);
+            let grade = if ground {
+                let normal = c.state.ground_normal;
+                -dir.dot(normal) / normal.y.max(0.25)
+            } else {
+                0.
+            };
+            let effort = 1. + grade.clamp(0., 1.5) * 0.48;
+            let goal = dir * (speed.clamp(0., 60.) / effort);
+            // Discard velocity that the contact solver already removed. Otherwise
+            // reversing off a wall first has to brake an invisible sprint.
+            if ground && self.velocity.length_squared() > 0.01 {
+                let actual = n.rigid_body.velocity * Vec3::new(1., 0., 1.);
+                if actual.dot(self.velocity) < self.velocity.length_squared() * 0.1 {
+                    self.velocity = actual.clamp_length_max(self.velocity.length());
+                }
+            }
             let style = text(n, "style", "balanced");
             let gain = match style {
                 "responsive" => 8.,
@@ -295,9 +314,19 @@ impl Gameplay {
         if impulse.length_squared() > 49. && flag(n, "knockdown") {
             self.recovery = 1.15;
         }
+        if self.fall.active() {
+            self.queued = 0.;
+            self.windup = 0.;
+            self.velocity *= (-dt * if ground { 10. } else { 0.35 }).exp();
+            jump = false;
+        }
         if self.recovery > 0. {
             self.velocity *= (-5. * dt).exp();
             jump = false;
+        }
+        if jump {
+            self.fall
+                .jump(s.world_matrix(id).transform_point3(Vec3::ZERO).y);
         }
         let n = s.get_mut(id).unwrap();
         n.rigid_body.impulse = Vec3::ZERO;
@@ -369,6 +398,8 @@ impl Gameplay {
         p: &mut PhysicsWorld,
         enabled: bool,
         camera: Option<Uuid>,
+        terrain: Option<&dyn crate::terrain::TerrainQuery>,
+        gravity: Vec3,
     ) {
         let Some(id) = self.actor(s) else {
             self.prompt = None;
@@ -379,6 +410,11 @@ impl Gameplay {
         let player = flag(s.get(id).unwrap(), "starter_player");
         let animate_flag = flag(s.get(id).unwrap(), "animate");
         let interactor_flag = flag(s.get(id).unwrap(), "interactor");
+        if player && animate_flag {
+            self.fall.update(s.get(id).unwrap(), pos, dt);
+        } else {
+            self.fall = Default::default();
+        }
         let mode = if player {
             text(s.get(id).unwrap(), "camera", "orbit").to_owned()
         } else {
@@ -401,7 +437,7 @@ impl Gameplay {
             }
         }
         let mut camera_turned = false;
-        if enabled && self.recovery <= 0. && interactor_flag {
+        if enabled && !self.fall.active() && self.recovery <= 0. && interactor_flag {
             if eye == pos {
                 if let Some(camera) = camera {
                     if self.camera.map(|v| v.1) != Some(camera) {
@@ -443,7 +479,10 @@ impl Gameplay {
             let _ = self.place_camera(s, p, id, pos, forward, camera, &mode);
         }
         if player && animate_flag {
-            self.animate(s, p, id, dt);
+            self.animate(s, p, id, dt, terrain);
+            if self.fall.active() {
+                self.simulate_fall(s, p, id, pos, dt, terrain, gravity);
+            }
         }
         for link in &self.links {
             link.fit(s);
@@ -455,6 +494,58 @@ impl Gameplay {
 mod tests {
     use super::*;
     use raf_core::project::starter::{bind, Starter};
+    #[test]
+    fn starter_physical_fall_recovers_and_normal_jump_stays_controlled() {
+        let mut scene = SceneGraph::new();
+        let id = Starter::suggested()
+            .spawn(&mut scene, "Test", Vec3::Y * 5.)
+            .unwrap();
+        let floor = scene.add_root_with_primitive("floor", raf_core::scene::Primitive::Cube);
+        let n = scene.get_mut(floor).unwrap();
+        n.position = Vec3::NEG_Y * 0.5;
+        n.collider.collider_type = raf_core::scene::ColliderType::Aabb;
+        n.collider.aabb = Aabb {
+            min: Vec3::new(-10., -0.5, -10.),
+            max: Vec3::new(10., 0.5, 10.),
+        };
+        let mut physics = PhysicsWorld::prepare(&scene).unwrap();
+        let mut actor = Gameplay::new(&scene);
+        let mut saw_fall = false;
+        let mut jumped = false;
+        for tick in 0..270 {
+            let mut input = InputSnapshot::default();
+            if tick == 170 {
+                input.keys_pressed.push("space".into());
+            }
+            actor.drive(&mut scene, &input, 1. / 60., &mut physics);
+            physics.step(&mut scene, 1. / 60.).unwrap();
+            actor.pose(
+                &mut scene,
+                &input,
+                1. / 60.,
+                &mut physics,
+                false,
+                None,
+                None,
+                Vec3::NEG_Y * 9.81,
+            );
+            let head = scene
+                .world_matrix(actor.joints["Head"].0)
+                .transform_point3(Vec3::ZERO);
+            assert!(head.is_finite());
+            if tick < 160 {
+                saw_fall |= actor.fall.active() && head.y < 1.25;
+            } else {
+                assert!(!actor.fall.active());
+                jumped |= scene.get(id).unwrap().position.y > 1.4;
+            }
+        }
+        assert!(
+            saw_fall && jumped && actor.grounded,
+            "fall {saw_fall} jump {jumped}"
+        );
+    }
+
     #[test]
     fn starter_local_profiles_and_void_recovery() {
         let mut scene = SceneGraph::new();
@@ -507,7 +598,7 @@ mod tests {
                 let dt = 1. / 60.;
                 g.drive(s, i, dt, p);
                 p.step(s, dt).unwrap();
-                g.pose(s, i, dt, p, true, None);
+                g.pose(s, i, dt, p, true, None, None, Vec3::NEG_Y * 9.81);
             };
         for _ in 0..20 {
             tick(&mut g, &mut scene, &mut physics, &i);
@@ -625,12 +716,22 @@ mod tests {
         let mut g = Gameplay::new(&scene);
         let mut physics = PhysicsWorld::prepare(&scene).unwrap();
         let mut input = InputSnapshot::default();
-        let tick = |g: &mut Gameplay, s: &mut SceneGraph, p: &mut PhysicsWorld, i: &InputSnapshot| {
-            let dt = 1. / 60.;
-            g.drive(s, i, dt, p);
-            p.step(s, dt).unwrap();
-            g.pose(s, i, dt, p, true, Some(camera_uuid));
-        };
+        let tick =
+            |g: &mut Gameplay, s: &mut SceneGraph, p: &mut PhysicsWorld, i: &InputSnapshot| {
+                let dt = 1. / 60.;
+                g.drive(s, i, dt, p);
+                p.step(s, dt).unwrap();
+                g.pose(
+                    s,
+                    i,
+                    dt,
+                    p,
+                    true,
+                    Some(camera_uuid),
+                    None,
+                    Vec3::NEG_Y * 9.81,
+                );
+            };
         for _ in 0..30 {
             tick(&mut g, &mut scene, &mut physics, &input);
         }
@@ -651,7 +752,11 @@ mod tests {
             tick(&mut g, &mut scene, &mut physics, &input);
         }
         assert!(g.prompt.as_ref().is_some_and(|prompt| prompt.focused));
-        assert!(g.yaw.cos() > 0.95, "camera did not turn to target: {}", g.yaw);
+        assert!(
+            g.yaw.cos() > 0.95,
+            "camera did not turn to target: {}",
+            g.yaw
+        );
     }
 
     #[test]
@@ -701,12 +806,13 @@ mod tests {
         let mut g = Gameplay::new(&scene);
         let mut physics = PhysicsWorld::prepare(&scene).unwrap();
         let mut input = InputSnapshot::default();
-        let tick = |g: &mut Gameplay, s: &mut SceneGraph, p: &mut PhysicsWorld, i: &InputSnapshot| {
-            let dt = 1. / 60.;
-            g.drive(s, i, dt, p);
-            p.step(s, dt).unwrap();
-            g.pose(s, i, dt, p, true, None);
-        };
+        let tick =
+            |g: &mut Gameplay, s: &mut SceneGraph, p: &mut PhysicsWorld, i: &InputSnapshot| {
+                let dt = 1. / 60.;
+                g.drive(s, i, dt, p);
+                p.step(s, dt).unwrap();
+                g.pose(s, i, dt, p, true, None, None, Vec3::NEG_Y * 9.81);
+            };
         for _ in 0..30 {
             tick(&mut g, &mut scene, &mut physics, &input);
         }
@@ -735,12 +841,18 @@ mod tests {
             .find(|(_, n)| n.uuid == owner)
             .map(|(id, _)| id)
             .expect("owner node");
-        assert_eq!(value(scene.get(owner_id).unwrap(), "interaction_count", 0.), 1.);
+        assert_eq!(
+            value(scene.get(owner_id).unwrap(), "interaction_count", 0.),
+            1.
+        );
         let other = scene
             .iter()
             .find(|(_, n)| n.uuid != owner && n.name == "Box")
             .map(|(id, _)| id)
             .expect("other node");
-        assert_eq!(value(scene.get(other).unwrap(), "interaction_count", 0.), 0.);
+        assert_eq!(
+            value(scene.get(other).unwrap(), "interaction_count", 0.),
+            0.
+        );
     }
 }

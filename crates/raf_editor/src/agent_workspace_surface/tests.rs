@@ -208,6 +208,64 @@ fn world_panel_shows_brief_plan_issues_evidence_and_checkpoints() {
 }
 
 #[test]
+fn project_rail_rows_clear_the_retained_scrollbar() {
+    let settings = EngineSettings {
+        language: Language::English,
+        ..Default::default()
+    };
+    let projects = (0..8)
+        .map(|index| crate::studio_surface::HubSurfaceProject {
+            name: format!("Proyecto {index}"),
+            path: std::path::PathBuf::from(format!("D:/qa/project-{index}")),
+            project_type: raf_core::project::ProjectType::Game,
+            last_opened_label: "today".into(),
+        })
+        .collect::<Vec<_>>();
+    let service = AgentService::default();
+    let tokens = workspace_tokens(StudioUiPalette::IndustrialDark);
+    let rail =
+        super::sessions::projects_rail(&tokens, &service, &projects, &settings, 224.0, 300.0, 0);
+    let surface = UiSurface::new(
+        "agent-project-rail-fixture",
+        StudioUiPalette::IndustrialDark,
+        UiNode::new("root", UiNodeKind::Root)
+            .with_layout(UiLayout::fill(UiFlow::None))
+            .with_child(rail),
+    );
+    let mut host =
+        raf_render::api_graphic_basic::ui_surface::CpuUiSurfaceHost::new(surface, [9, 9, 10, 255]);
+    let rendered = host.render([224, 300], |key| t(key, Language::English));
+    let row = rendered
+        .frame
+        .layout_boxes
+        .iter()
+        .find(|item| item.id == "agent.workspace.project.0.row")
+        .expect("first project row");
+    let track = rendered
+        .frame
+        .layout_boxes
+        .iter()
+        .find(|item| item.id == "__rafui.scrollbar.agent.workspace.projects.track")
+        .expect("project rail scrollbar track");
+    assert!(
+        row.rect.right() <= track.rect.x + 0.5,
+        "project row {row:?} overlaps scrollbar {track:?}"
+    );
+    if let Some(dir) = std::env::var_os("RAF_AGENT_UI_QA_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        image::save_buffer(
+            dir.join("agent-project-rail.png"),
+            rendered.pixels,
+            224,
+            300,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+    }
+}
+
+#[test]
 fn agent_workspace_bulk_modals_block_background_and_fit_both_languages() {
     use raf_render::api_graphic_basic::ui_surface::{CpuUiSurfaceHost, UiSurfaceSession};
     for language in [Language::English, Language::Spanish] {
@@ -324,5 +382,18 @@ fn agent_workspace_copy_has_english_and_spanish_parity() {
     let next = loading_ring(StudioUiPalette::IndustrialDark, 1);
     assert_eq!(first.children.len(), 12);
     assert_ne!(first.children[0].style.fill, next.children[0].style.fill);
+    assert!(first.accessibility_label_key.is_some());
+}
+
+#[test]
+fn loading_bar_moves_its_segment_with_the_phase() {
+    let tokens = workspace_tokens(StudioUiPalette::IndustrialDark);
+    let segment_x = |node: &UiNode| node.children[0].layout.rect.expect("bar segment").x;
+    let first = loading_bar("agent.test.bar", &tokens, 120.0, 0);
+    let middle = loading_bar("agent.test.bar", &tokens, 120.0, 6);
+    let last = loading_bar("agent.test.bar", &tokens, 120.0, 11);
+    assert_eq!(segment_x(&first), 0.0);
+    assert!(segment_x(&middle) > segment_x(&first));
+    assert!(segment_x(&last) > segment_x(&middle));
     assert!(first.accessibility_label_key.is_some());
 }

@@ -1,13 +1,36 @@
 # Scripting internals
 
 Audience: engine contributors. For writing a game, use [Programming guide](SCRIPTING_GUIDE.md).
-This is a code map, not a second architecture specification: `Agent.md`,
-`.ai/SYSTEM_TRUTH.md` and the live implementation take precedence.
+This is the current scripting code map; `Agent.md`, `.ai/SYSTEM_TRUTH.md`, and
+the live implementation take precedence.
 
-Status (2026-10-10): the paths below are connected in source. The owner,
-typed-parameter and prefab update has not been compiled or manually accepted
-in this pass; the user owns functional testing. C++/WASM and online execution
-are not implemented by this update.
+Status: Rhai is the active local Play executor. Supported Nodes compile to Rhai
+through the same Host API. C++/WASM and online execution are prepared seams, not
+active Play capabilities; see [MODDING.md](MODDING.md).
+
+## Tiers and runtime preparation
+
+| Tier | Language | Status | Execution |
+| :--- | :--- | :--- | :--- |
+| 1 | Rhai | **Active** | Compiled in memory to an AST; attached scripts run lifecycle hooks against the isolated runtime snapshot through the shared Host API. Pure Rust, no native code/JIT, bounded by host operations and budgets. |
+| 2 | WASM native module (C++, Rust, Zig, AssemblyScript, ...) | **Prepared** | Contracts and provider seams exist under `backends/wasm_*`; no compiler or executor provider is installed. It is not an implicit fallback and cannot be enabled by attaching a source file or toggling a setting. |
+| 3 | Visual Nodes | **Active for supported graphs** | `raf_nodes::runtime_compiler` emits Rhai using the same lifecycle and Host API; unsupported nodes are reported during preparation. |
+
+Runtime preparation vs Play:
+
+- `script.run` executes `on_start` once against a cloned scene; it is a safe
+  authoring check and never mutates the active editor scene.
+- The authoring `GameRuntimeState` preparation harness is editor-side only; it
+  is not the shipped runtime.
+- Manual Play launches an isolated `RuntimeWorld` snapshot through
+  `raf_runtime` + `raf_player`. Attached Agent/CLI/MCP launch of Play remains
+  disabled; those clients mutate authoring documents through the command gateway.
+- The runtime consumes the same serialized scene, primitive/asset manifests,
+  script attachments, and camera components. It owns its own window/surface
+  lifecycle and never reuses the editor's RafUI shell as an in-game UI host.
+- `script.*` console commands cover create, attach, detach, list, validate, run,
+  and node compile/preview paths; they share the command catalog with the Agent,
+  CLI, and MCP.
 
 ## Execution path
 

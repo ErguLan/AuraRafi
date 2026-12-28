@@ -10,6 +10,8 @@ fn fully_populated() -> MaterialAsset {
         base_color_texture: Some("textures/painted/base.png".to_string()),
         metallic: 0.25,
         roughness: 0.75,
+        reflectance: 0.2,
+        emissive_strength: 4.0,
         metallic_roughness_texture: Some("textures/painted/mr.png".to_string()),
         normal_texture: Some("textures/painted/normal.png".to_string()),
         normal_scale: 0.5,

@@ -870,12 +870,14 @@ pub(crate) fn electronics_tokens(palette: StudioUiPalette) -> UiTokens {
     if palette == StudioUiPalette::IndustrialDark {
         t.background = [9, 16, 23, 255];
         t.canvas = [6, 15, 21, 255];
-        t.surface = [14, 23, 31, 255];
-        t.surface_alt = [17, 27, 36, 255];
-        t.surface_raised = [23, 35, 46, 255];
-        t.border = [44, 61, 74, 255];
-        t.text = [229, 234, 240, 255];
-        t.text_muted = [151, 166, 180, 255];
+        t.surface = [11, 18, 26, 255];
+        t.surface_alt = [15, 23, 33, 255];
+        t.surface_raised = [21, 31, 42, 255];
+        t.border = [43, 58, 73, 255];
+        t.text = [233, 237, 243, 255];
+        t.text_muted = [174, 187, 201, 255];
+        t.accent = [255, 143, 19, 255];
+        t.selection = [61, 46, 36, 255];
     }
     t
 }
@@ -1044,6 +1046,7 @@ impl ElectronicsIconButton {
         }
     }
 
+    #[allow(dead_code)]
     pub fn with_tint(mut self, tint: [u8; 4]) -> Self {
         self.icon_tint = Some(tint);
         self
@@ -1077,10 +1080,10 @@ pub const ELECTRONICS_COMPONENT_CREATE_COMMAND: &str =
 /// [`with_electronics_library_create_action`]) and extend the navigator style
 /// sheet with [`electronics_library_create_action_style_sheet`].
 pub fn electronics_library_create_action(palette: StudioUiPalette) -> UiNode {
-    let tokens = palette.tokens();
+    let tokens = electronics_tokens(palette);
     UiNode::new("electronics.library.create-component", UiNodeKind::Button)
         .with_class("electronics-library-create-action")
-        .with_layout(UiLayout::fixed(152.0, 28.0).with_text_safe_area(true))
+        .with_layout(UiLayout::fixed(88.0, 26.0).with_text_safe_area(false))
         .with_style(UiStyle {
             fill: tokens.surface_alt,
             border: tokens.border,
@@ -1090,7 +1093,7 @@ pub fn electronics_library_create_action(palette: StudioUiPalette) -> UiNode {
             opacity: 1.0,
         })
         .with_icon(UiIcon::new(UiIconId::Add).with_size(UiIconSize::Small))
-        .with_text_key("electronics.component_creator.title")
+        .with_text_key("electronics.desktop.create")
         .with_text_style(UiTextStyle::button(tokens.text))
         .with_text_overflow(UiTextOverflow::Ellipsis)
         .with_tooltip_key("electronics.component_creator.action_tooltip")
@@ -1114,7 +1117,7 @@ pub fn with_electronics_library_create_action(header: UiNode, palette: StudioUiP
 
 /// State rules for [`electronics_library_create_action`].
 pub fn electronics_library_create_action_style_sheet(palette: StudioUiPalette) -> UiStyleSheet {
-    let tokens = palette.tokens();
+    let tokens = electronics_tokens(palette);
     let class = "electronics-library-create-action";
     let mut rules = vec![electronics_class_rule(
         class,
@@ -1361,6 +1364,10 @@ mod tests {
         let action = electronics_library_create_action(StudioUiPalette::IndustrialDark);
         assert_eq!(
             action.text_key.as_deref(),
+            Some("electronics.desktop.create")
+        );
+        assert_eq!(
+            action.accessibility_label_key.as_deref(),
             Some("electronics.component_creator.title")
         );
         assert!(action.event_handlers.iter().any(|event| {

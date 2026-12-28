@@ -399,6 +399,18 @@ turning on Play or Runtime.
 - optional ACP support only if AuraRafi later becomes a visual client for full
   external coding agents rather than merely exposing engine tools.
 
+## Pilot attached control (2026-12-27)
+
+The interactive Pilot mode exposes a minimal control surface on the same attached
+endpoint and generic `raf_command` MCP tool: `pilot.status`, `pilot.stop`,
+`pilot.confirm`, `pilot.cancel`, `pilot.takeover` and `pilot.release`.
+They are control commands (read-only classified for mode guards), never scene
+mutations. Confirmation only queues the resolve for the next editor poll; the
+actual held command still executes through the shared gateway with real history
+and revision. The built-in Pilot agent is registered, heartbeated and removed
+in CollabHub with harness `editor`, so CLI/MCP `agent.status` and the cursor
+feed can observe it while its bar is open. Full command reference: [COMMANDS.md](COMMANDS.md).
+
 ## Explicitly Out of Scope Now
 
 - Play, Stop, game Runtime, runtime simulation, or autonomous in-game agents;

@@ -1,6 +1,7 @@
 //! Tool approval, progress and warning widgets for the Agent surface.
 
-use raf_ai::agent_runtime::{AgentActivitySnapshot, AgentStatus};
+use raf_ai::agent_runtime::{AgentActivitySnapshot, AgentStatus, AgentToolResult};
+use raf_ai::chat::MessageRole;
 use raf_core::ai::AgentMode;
 use raf_core::config::{EngineSettings, Language};
 use raf_core::i18n::t;
@@ -21,9 +22,11 @@ fn chip_style(
     accent: Option<[u8; 4]>,
 ) -> UiStyle {
     UiStyle {
-        fill: tokens.surface_alt,
-        border: accent.unwrap_or([0; 4]),
-        border_width: if accent.is_some() { 1.0 } else { 0.0 },
+        fill: accent
+            .map(|color| crate::agent_workspace_surface::tinted_surface(tokens, color, 30))
+            .unwrap_or(tokens.surface_alt),
+        border: [0; 4],
+        border_width: 0.0,
         radius: 6.0,
         ..UiStyle::transparent()
     }
@@ -66,12 +69,12 @@ pub(super) fn build_status_strip(
         width_mode: UiSizeMode::Fill,
         ..UiLayout::fit_content()
     });
-    let mut chips = UiNode::new("agent.status.chips", UiNodeKind::Toolbar).with_layout(UiLayout {
-        flow: UiFlow::RowWrap,
-        gap: 6.0,
-        padding: UiSpacing::xy(12.0, 4.0),
-        compact: raf_render::api_graphic_basic::ui_surface::UiCompactMode::Wrap,
-        max_size: [0.0, 36.0],
+    // Explicit vertical flow: every status row owns its own height, so a
+    // wrapped warning can never paint over the next one or the chat history.
+    let mut chips = UiNode::new("agent.status.chips", UiNodeKind::Panel).with_layout(UiLayout {
+        flow: UiFlow::Column,
+        gap: 4.0,
+        padding: UiSpacing::xy(12.0, 5.0),
         ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
     });
 
@@ -162,19 +165,59 @@ pub(super) fn build_status_strip(
 
     if settings.agent_mode == AgentMode::Active {
         chips = chips.with_child(
-            UiNode::new("agent.active-warning", UiNodeKind::Label)
+            UiNode::new("agent.active-warning", UiNodeKind::Panel)
                 .with_class("agent-active-warning")
-                .with_text_key("app.agent_active_mode_warning")
-                .with_text_style(UiTextStyle::button(tokens.warning))
-                .with_text_overflow(UiTextOverflow::Ellipsis)
-                .with_icon(UiIcon::new(UiIconId::Warning).with_size(UiIconSize::Small))
-                .with_tooltip_key("app.agent_active_mode_warning")
-                .with_accessibility_label_key("app.agent_active_mode_warning")
                 .with_layout(UiLayout {
-                    padding: UiSpacing::xy(8.0, 4.0),
-                    max_size: [420.0, 34.0],
+                    flow: UiFlow::Row,
+                    align_items: UiAlign::Center,
+                    gap: 8.0,
+                    padding: UiSpacing::xy(10.0, 5.0),
+                    min_size: [0.0, STATUS_CHIP_HEIGHT],
+                    width_mode: UiSizeMode::Fill,
                     ..UiLayout::fit_content()
-                }),
+                })
+                .with_accessibility_role(UiAccessibilityRole::Status)
+                .with_accessibility_label_key("app.agent_active_mode_warning")
+                .with_child(
+                    UiNode::new("agent.active-warning.icon", UiNodeKind::Label)
+                        .with_icon(
+                            UiIcon::new(UiIconId::Warning)
+                                .with_size(UiIconSize::Small)
+                                .with_tint(tokens.warning),
+                        )
+                        .with_text_value("")
+                        .with_layout(UiLayout::fixed(14.0, 14.0)),
+                )
+                .with_child(
+                    UiNode::new("agent.active-warning.label", UiNodeKind::Label)
+                        .with_text_key("app.agent_active_mode_warning")
+                        .with_text_style(UiTextStyle::button(tokens.text).with_size(12.5))
+                        .with_text_overflow(UiTextOverflow::Wrap)
+                        .with_tooltip_key("app.agent_active_mode_warning")
+                        .with_layout(UiLayout {
+                            grow: 1.0,
+                            width_mode: UiSizeMode::Fill,
+                            ..UiLayout::fit_content()
+                        }),
+                )
+                .with_child(
+                    UiNode::new("agent.active-warning.settings", UiNodeKind::Button)
+                        .with_class("agent-button")
+                        .with_layout(UiLayout {
+                            padding: UiSpacing::xy(8.0, 3.0),
+                            ..UiLayout::fit_content()
+                        })
+                        .with_text_key("agent_workspace.open_settings")
+                        .with_text_style(UiTextStyle::button(tokens.text).with_size(12.0))
+                        .with_tooltip_key("agent_workspace.settings_hint")
+                        .with_accessibility_label_key("agent_workspace.open_settings")
+                        .with_accessibility_role(UiAccessibilityRole::Button)
+                        .focusable()
+                        .with_event(UiEventBinding::command(
+                            UiEventKind::Click,
+                            "agent.open-settings",
+                        )),
+                ),
         );
     }
 
@@ -206,6 +249,10 @@ pub(super) fn build_status_strip(
                     ),
             );
         }
+    }
+
+    if let Some(last_result) = last_tool_result_chip(palette, panel, settings.language) {
+        chips = chips.with_child(last_result);
     }
 
     match panel.runtime.status {
@@ -264,6 +311,62 @@ pub(super) fn build_status_strip(
                 }
             }
         }
+        AgentStatus::CompletedWithWarnings => {
+            let warnings = panel.runtime.run_warnings().join(" | ");
+            let label = t("agent.status.completed_with_warnings", settings.language);
+            let full = if warnings.is_empty() {
+                label.clone()
+            } else {
+                format!("{label}: {warnings}")
+            };
+            chips = chips.with_child(
+                UiNode::new("agent.completed_with_warnings", UiNodeKind::Panel)
+                    .with_layout(chip_layout())
+                    .with_style(chip_style(&tokens, Some(tokens.warning)))
+                    .with_accessibility_role(UiAccessibilityRole::Status)
+                    .with_child(
+                        UiNode::new(
+                            "agent.completed_with_warnings.label",
+                            UiNodeKind::Label,
+                        )
+                        .with_text_value(short_text(&full, 200))
+                        .with_text_style(UiTextStyle::button(tokens.text))
+                        .with_text_overflow(UiTextOverflow::Ellipsis)
+                        .with_icon(UiIcon::new(UiIconId::Warning).with_size(UiIconSize::Small))
+                        .with_tooltip_value(full)
+                        .with_layout(UiLayout {
+                            max_size: [380.0, 18.0],
+                            ..UiLayout::fit_content()
+                        }),
+                    ),
+            );
+        }
+        AgentStatus::Blocked => {
+            let error = panel
+                .runtime
+                .last_error
+                .as_deref()
+                .map(|value| short_text(value, 600))
+                .unwrap_or_else(|| t("agent.status.blocked", settings.language));
+            let full_error = format!("{}: {error}", t("agent.status.blocked", settings.language));
+            chips = chips.with_child(
+                UiNode::new("agent.blocked", UiNodeKind::Panel)
+                    .with_class("agent-error")
+                    .with_layout(chip_layout())
+                    .with_child(
+                        UiNode::new("agent.blocked.label", UiNodeKind::Label)
+                            .with_text_value(short_text(&full_error, 200))
+                            .with_text_style(UiTextStyle::button(tokens.text))
+                            .with_text_overflow(UiTextOverflow::Ellipsis)
+                            .with_icon(UiIcon::new(UiIconId::Warning).with_size(UiIconSize::Small))
+                            .with_tooltip_value(full_error)
+                            .with_layout(UiLayout {
+                                max_size: [380.0, 18.0],
+                                ..UiLayout::fit_content()
+                            }),
+                    ),
+            );
+        }
         AgentStatus::Error => {
             let error = panel
                 .runtime
@@ -279,9 +382,13 @@ pub(super) fn build_status_strip(
                     .with_child(
                         UiNode::new("agent.error.label", UiNodeKind::Label)
                             .with_text_value(short_text(&full_error, 200))
-                            .with_text_style(UiTextStyle::button(tokens.text))
+                            .with_text_style(UiTextStyle::button(tokens.text).with_size(12.5))
                             .with_text_overflow(UiTextOverflow::Ellipsis)
-                            .with_icon(UiIcon::new(UiIconId::Warning).with_size(UiIconSize::Small))
+                            .with_icon(
+                                UiIcon::new(UiIconId::Warning)
+                                    .with_size(UiIconSize::Small)
+                                    .with_tint(tokens.danger),
+                            )
                             .with_tooltip_value(full_error)
                             .with_layout(UiLayout {
                                 max_size: [380.0, 18.0],
@@ -508,6 +615,104 @@ pub(super) fn build_status_strip(
     strip
 }
 
+/// Compact last-outcome chip so the strip always ends in a concrete state:
+/// verified, incomplete, failed or unverified.
+fn last_tool_result_chip(
+    palette: StudioUiPalette,
+    panel: &AgentPanel,
+    language: Language,
+) -> Option<UiNode> {
+    use crate::agent_workspace_surface::{verification_state, VerificationState};
+    let tokens = crate::agent_workspace_surface::workspace_tokens(palette);
+    let message = panel
+        .runtime
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.role == MessageRole::Tool)?;
+    let content = message.content.trim();
+    if content.is_empty() {
+        return None;
+    }
+    let (state_key, color, detail) = match serde_json::from_str::<AgentToolResult>(content) {
+        Ok(result) => {
+            let verification = result
+                .verification
+                .as_ref()
+                .and_then(|verification| verification.get("status"))
+                .and_then(serde_json::Value::as_str)
+                .map(verification_state)
+                .filter(|state| *state != VerificationState::None);
+            let key = match verification {
+                Some(VerificationState::Failed) => "agent_workspace.validation_failed",
+                Some(VerificationState::Incomplete) => "agent_workspace.incomplete",
+                Some(VerificationState::Verified) => "agent_workspace.verified",
+                _ if !result.ok => "agent_workspace.validation_failed",
+                _ if result.partial || !result.warnings.is_empty() => "agent_workspace.incomplete",
+                _ => "agent_workspace.unverified",
+            };
+            let color = match key {
+                "agent_workspace.verified" => tokens.positive,
+                "agent_workspace.incomplete" => tokens.warning,
+                "agent_workspace.validation_failed" => tokens.danger,
+                _ => tokens.text_muted,
+            };
+            (key, color, result.summary)
+        }
+        Err(_) => {
+            if !super::history::tool_needs_attention(message) {
+                return None;
+            }
+            let detail = content.lines().next().unwrap_or(content).to_string();
+            ("agent_workspace.validation_failed", tokens.danger, detail)
+        }
+    };
+    let label = format!(
+        "{}: {}",
+        t("agent_workspace.last_result", language),
+        t(state_key, language)
+    );
+    let tooltip = if detail.trim().is_empty() {
+        label.clone()
+    } else {
+        short_text(&format!("{label} · {}", detail.trim()), 240)
+    };
+    Some(
+        UiNode::new("agent.last-result", UiNodeKind::Panel)
+            .with_class("agent-last-result")
+            .with_layout(UiLayout {
+                flow: UiFlow::Row,
+                align_items: UiAlign::Center,
+                gap: 6.0,
+                padding: UiSpacing::xy(8.0, 4.0),
+                min_size: [0.0, STATUS_CHIP_HEIGHT],
+                ..UiLayout::fit_content()
+            })
+            .with_style(chip_style(&tokens, Some(color)))
+            .with_accessibility_role(UiAccessibilityRole::Status)
+            .with_tooltip_value(tooltip)
+            .with_child(
+                UiNode::new("agent.last-result.dot", UiNodeKind::Panel)
+                    .with_layout(UiLayout::fixed(6.0, 6.0))
+                    .with_style(UiStyle {
+                        fill: color,
+                        radius: 3.0,
+                        ..UiStyle::transparent()
+                    }),
+            )
+            .with_child(
+                UiNode::new("agent.last-result.label", UiNodeKind::Label)
+                    .with_text_value(label)
+                    .with_text_style(UiTextStyle::button(tokens.text).with_size(12.0))
+                    .with_text_overflow(UiTextOverflow::Ellipsis)
+                    .with_layout(UiLayout {
+                        max_size: [300.0, 18.0],
+                        ..UiLayout::fit_content()
+                    }),
+            ),
+    )
+}
+
 pub(super) fn build_live_activity(
     palette: StudioUiPalette,
     language: Language,
@@ -565,19 +770,37 @@ pub(super) fn build_live_activity(
             activity.total_tools,
             t("app.agent_activity_tools", language)
         ));
-    } else {
-        details.push(format!(
+    }
+    details.push(match activity.turn_limit {
+        Some(limit) => format!(
+            "{} {}/{}",
+            t("app.agent_activity_turn", language),
+            activity.turn.max(1),
+            limit
+        ),
+        None => format!(
             "{} {}",
             t("app.agent_activity_turn", language),
             activity.turn.max(1)
-        ));
+        ),
+    });
+    if let Some(limit) = activity.tool_call_limit {
+        details.push(format!("{}/{}", activity.completed_tools, limit));
     }
+    if activity.elapsed_seconds > 0 {
+        details.push(format!("{}s", activity.elapsed_seconds));
+    }
+    let mut live_layout = chip_layout();
+    live_layout.grow = 1.0;
+    live_layout.width_mode = UiSizeMode::Fill;
+    live_layout.min_size = [230.0, STATUS_CHIP_HEIGHT];
+    live_layout.max_size = [0.0, 40.0];
     UiNode::new("agent.live-activity", UiNodeKind::Panel)
         .with_class("agent-live-activity")
         .with_accessibility_role(UiAccessibilityRole::Status)
         .with_accessibility_label_key(activity_key)
         .with_accessibility_description_key("app.agent_activity_live_hint")
-        .with_layout(chip_layout())
+        .with_layout(live_layout)
         .with_tooltip_value(details.join("  |  "))
         .with_child(
             UiNode::new("agent.live-activity.icon", UiNodeKind::Label)
@@ -603,23 +826,25 @@ pub(super) fn build_live_activity(
                 .with_child(
                     UiNode::new("agent.live-activity.title", UiNodeKind::Label)
                         .with_text_key(activity_key)
-                        .with_text_style(UiTextStyle::button(tokens.text))
+                        .with_text_style(UiTextStyle::button(tokens.text).with_size(12.5))
                         .with_text_overflow(UiTextOverflow::Ellipsis)
+                        .with_tooltip_value(details.join("  |  "))
                         .with_layout(UiLayout {
                             grow: 1.0,
-                            max_size: [260.0, 18.0],
+                            width_mode: UiSizeMode::Fill,
                             ..UiLayout::fit_content()
                         }),
                 )
                 .with_child(
                     UiNode::new("agent.live-activity.detail", UiNodeKind::Label)
                         .with_text_value(details.join("  |  "))
-                        .with_text_style(UiTextStyle::button(tokens.text_muted).with_size(11.0))
+                        .with_text_style(UiTextStyle::button(tokens.text_muted).with_size(12.0))
                         .with_text_overflow(UiTextOverflow::Ellipsis)
+                        .with_tooltip_value(details.join("  |  "))
                         .with_layout(UiLayout {
                             width_mode: UiSizeMode::Fixed,
                             height_mode: UiSizeMode::Fixed,
-                            basis: [120.0, 16.0],
+                            basis: [136.0, 18.0],
                             ..UiLayout::default()
                         }),
                 ),
@@ -627,7 +852,7 @@ pub(super) fn build_live_activity(
         .with_child(
             UiNode::new("agent.live-activity.elapsed", UiNodeKind::Label)
                 .with_text_value(format_elapsed(activity.elapsed_seconds))
-                .with_text_style(UiTextStyle::button(tokens.accent_hot))
+                .with_text_style(UiTextStyle::button(tokens.text_muted).with_size(12.0))
                 .with_layout(UiLayout::fixed(42.0, 18.0)),
         )
 }
@@ -684,10 +909,10 @@ pub(super) fn build_tool_call_warning(
                                     "{} ({completed_tools})",
                                     t("app.agent_tool_call_warning", language)
                                 ))
-                                .with_text_style(UiTextStyle::button(tokens.text))
+                                .with_text_style(UiTextStyle::button(tokens.text).with_size(12.5))
                                 .with_text_overflow(UiTextOverflow::Ellipsis)
                                 .with_layout(UiLayout {
-                                    max_size: [130.0, 18.0],
+                                    max_size: [180.0, 18.0],
                                     ..UiLayout::fit_content()
                                 }),
                         )
@@ -695,11 +920,12 @@ pub(super) fn build_tool_call_warning(
                             UiNode::new("agent.tool-call-warning.hint", UiNodeKind::Label)
                                 .with_text_key("app.agent_tool_warning_hint")
                                 .with_text_style(
-                                    UiTextStyle::button(tokens.text_muted).with_size(11.0),
+                                    UiTextStyle::button(tokens.text_muted).with_size(12.0),
                                 )
                                 .with_text_overflow(UiTextOverflow::Ellipsis)
+                                .with_tooltip_key("app.agent_tool_warning_hint")
                                 .with_layout(UiLayout {
-                                    max_size: [140.0, 16.0],
+                                    max_size: [220.0, 18.0],
                                     ..UiLayout::fit_content()
                                 }),
                         ),

@@ -45,6 +45,8 @@ mod interaction;
 mod manufacturing;
 #[path = "electronics_pcb_authoring.rs"]
 mod pcb_authoring;
+#[path = "electronics_viewport_3d.rs"]
+mod viewport_3d;
 
 #[path = "electronics_controller/commands.rs"]
 mod commands;
@@ -213,6 +215,10 @@ pub struct NativeElectronicsEditor {
     pcb_route_layer: raf_electronics::PcbLayer,
     pcb_route_width: f32,
     pcb_preview_open: bool,
+    pcb_3d_allowed: bool,
+    pcb_projected: Option<raf_electronics::PcbProjectedScene>,
+    pcb_projected_fingerprint: u64,
+    pcb_3d_framed: bool,
     pcb_route_draft: Option<pcb_authoring::PcbRouteDraft>,
     placement_drag_active: bool,
     placement_preview: Option<Vec2>,
@@ -300,6 +306,10 @@ impl NativeElectronicsEditor {
             pcb_route_layer: raf_electronics::PcbLayer::TopCopper,
             pcb_route_width: 0.25,
             pcb_preview_open: false,
+            pcb_3d_allowed: true,
+            pcb_projected: None,
+            pcb_projected_fingerprint: 0,
+            pcb_3d_framed: false,
             pcb_route_draft: None,
             placement_drag_active: false,
             placement_preview: None,
@@ -610,7 +620,7 @@ impl NativeElectronicsEditor {
         };
         // Fit into the clear drawing area while the overview is expanded.
         // The camera still uses the full canvas coordinate system for input.
-        let reserved = if physical_pcb && !self.minimap_collapsed && size.x >= 600.0 {
+        let reserved = if !self.minimap_collapsed && size.x >= 600.0 {
             self.minimap_rects(size)
                 .map_or(0.0, |r| r.panel.width + 24.0)
         } else {

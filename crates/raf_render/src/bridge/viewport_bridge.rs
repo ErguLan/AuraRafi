@@ -820,6 +820,14 @@ impl ViewportBridge {
         }
     }
 
+    /// Queues a smooth 3D focus toward an arbitrary world point. Used by Pilot
+    /// camera follow for actions that resolve to a world location without a
+    /// persistent scene entity (for example a removed or generated object).
+    pub fn focus_world_point(&mut self, center: Vec3, distance: f32) {
+        self.pending_camera_snap = None;
+        self.pending_focus = Some((center, distance.clamp(1.5, 40.0)));
+    }
+
     /// Advance the smooth-focus animation. Call this once per frame before
     /// rendering. Returns true if the camera is still animating.
     pub fn update_smooth_focus(&mut self) -> bool {

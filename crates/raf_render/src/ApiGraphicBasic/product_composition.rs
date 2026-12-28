@@ -1540,7 +1540,7 @@ impl ProductFrameBuilder {
                         material.alpha_cutoff,
                         f32::from(alpha_mode),
                     ],
-                    [material.emissive[0], material.emissive[1], material.emissive[2], 0.0],
+                    [material.emissive[0], material.emissive[1], material.emissive[2], material.reflectance],
                     material.terrain_tiling,
                     material.double_sided,
                     alpha_mode,
@@ -1562,7 +1562,7 @@ impl ProductFrameBuilder {
                         defaults.alpha_cutoff,
                         f32::from(defaults.alpha_mode.code() as u8),
                     ],
-                    [defaults.emissive[0], defaults.emissive[1], defaults.emissive[2], 0.0],
+                    [defaults.emissive[0], defaults.emissive[1], defaults.emissive[2], defaults.reflectance],
                     defaults.terrain_tiling,
                     defaults.double_sided,
                     0,
@@ -1594,6 +1594,7 @@ impl ProductFrameBuilder {
             // The per-instance tint already carries the scene color. The
             // encoder multiplies both, so a white material avoids tinting twice.
             tint: [1.0; 4],
+            reflectance: emissive[3],
             metallic: factors[0],
             roughness: factors[1],
             normal_scale: factors[2],
@@ -1901,6 +1902,7 @@ pub fn scene_frame_uniforms(frame: &SceneRenderFrame) -> FrameUniforms {
     uniforms.near_cascade = frame.commands.environment.as_ref().is_some_and(|env| env.settings.near_cascade);
     if let Some(env) = frame.commands.environment.as_ref().filter(|env| env.improved()) {
         uniforms.screen_lighting = raf_agb::ScreenLighting {
+            floor_mm: env.settings.planar_reflections.then(|| (env.settings.reflection_height * 1000.).round() as i32),
             ssao: env.settings.ssao,
             screen_gi: env.settings.screen_gi,
             volumetric_fog: env.settings.volumetric_fog,

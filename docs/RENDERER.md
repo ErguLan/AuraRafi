@@ -246,8 +246,8 @@ provided a valid asynchronous timestamp sample; it does not mean zero GPU cost.
 Game 2D is an orthographic 3D scene. `Sprite2D` is no longer an active
 primitive; old serialized/command spellings are accepted as `Plane`. Advanced shadows,
 post-processing and a full PBR/IBL stack remain future, budget-gated work.
-CPU skeletal animation and alpha-bearing Material v2 are active; see
-`docs/ROADMAP_0.12.5.md` for the render/character track and
+CPU skeletal animation and alpha-bearing Material v2 are active; see the
+`0.12.5 / 0.12.6` render track in [ROADMAP.md](ROADMAP.md) and
 `docs/RHAI_API.md` for the runtime surface.
 
 ## Canonical Active Path

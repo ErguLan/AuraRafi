@@ -559,6 +559,20 @@ impl AgentService {
         })
     }
 
+    /// True while a project or conversation row paints an animated working
+    /// indicator. Drives the shared phase clock and continuous presentation.
+    pub fn has_working_indicator(&self) -> bool {
+        self.entries.values().any(|slot| match slot {
+            WorkspaceSlot::Queued | WorkspaceSlot::Loading { .. } => true,
+            WorkspaceSlot::Ready(workspace) => {
+                workspace.closing
+                    || workspace.panel.borrow().has_live_output()
+                    || workspace.panel.borrow().any_session_running()
+            }
+            WorkspaceSlot::Failed(_) => false,
+        })
+    }
+
     /// Poll unopened documents on a bounded scheduler, never on a paint callback.
     pub fn poll(
         &mut self,
@@ -971,8 +985,11 @@ pub(crate) fn poll_conversation(
             panel.promote_queued_prompt(tool_in_flight);
         }
         if std::mem::take(&mut panel.draft_selection) {
-            let targets: Vec<_> = selection.selected_nodes.iter().take(32)
-                .filter_map(|id| scene.get(*id)).collect();
+            let targets: Vec<_> = selection
+                .selected_nodes
+                .iter()
+                .filter_map(|id| scene.get(*id))
+                .collect();
             if targets.is_empty() {
                 panel.set_attachment_error("agent.media.no_selection");
             } else {
@@ -1006,6 +1023,10 @@ pub(crate) fn poll_conversation(
             Some(project.project_type),
             settings.agent_mode,
             graphics.is_some(),
+            settings.agent_reduced_tool_pack,
+            settings
+                .agent_contract_char_limit_enabled
+                .then_some(settings.agent_max_contract_chars as usize),
         );
     }
     let (image_provider, image_model) = panel
@@ -1796,6 +1817,7 @@ mod tests {
         service.request(project.path.clone());
         let settings = EngineSettings {
             language: raf_core::Language::Spanish,
+            agent_mode: raf_core::ai::AgentMode::Plan,
             ..Default::default()
         };
         let deadline = Instant::now() + Duration::from_secs(10);

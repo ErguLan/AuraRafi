@@ -232,6 +232,7 @@ pub struct LocalShadowFrame {
 /// Depth-aware effects share one HDR pass and never require temporal storage.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct ScreenLighting {
+    pub floor_mm: Option<i32>,
     pub ssao: bool,
     pub screen_gi: bool,
     pub volumetric_fog: bool,
@@ -239,7 +240,7 @@ pub struct ScreenLighting {
 
 impl ScreenLighting {
     pub fn enabled(self) -> bool {
-        self.ssao || self.screen_gi || self.volumetric_fog
+        self.ssao || self.screen_gi || self.volumetric_fog || self.floor_mm.is_some()
     }
 }
 

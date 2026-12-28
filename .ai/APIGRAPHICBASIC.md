@@ -6,7 +6,7 @@
 The contributor-facing explanation is [docs/APIGRAPHICBASIC.md](../docs/APIGRAPHICBASIC.md).
 Use both documents for renderer, surface, RafUI, GPU asset, or backend work.
 The product migration cut is recorded in the [migration guide](../docs/AGB_MIGRATION.md).
-The [native probe](../docs/AGB_NATIVE_PROBE.md) records the independent execution paths and hardware evidence.
+The [native probe evidence](../docs/AGB_MIGRATION.md#evidencia-del-probe-nativo-2026-11-20) records the independent execution paths and hardware evidence.
 
 ## 1. Final Direction
 

@@ -44,4 +44,11 @@ pub(super) fn electronics(palette: StudioUiPalette, settings: &EngineSettings) -
             "settings.electronics_show_status",
             settings.electronics_show_status,
         ))
+        .with_child(toggle_row_with_key(
+            palette,
+            "settings.electronics-pcb-3d",
+            "settings.electronics-pcb-3d",
+            "settings.electronics_pcb_3d_enabled",
+            settings.electronics_pcb_3d_enabled,
+        ))
 }

@@ -68,7 +68,7 @@ jobs:
 
       # Strict clippy starts with the transport crate, which is warning-free.
       # The remaining workspace warning debt is tracked in docs/ROADMAP.md
-      # under the TEMP post-0.12 section until it can become a full gate.
+      # until it can become a full gate.
       - name: Clippy raf_net
         run: cargo clippy -p raf_net --lib --no-deps -- -D warnings
 
@@ -159,11 +159,46 @@ jobs:
       - name: Test raf_agb
         run: cargo test -p raf_agb --lib
 
+      - name: Test raf_electronics
+        run: |
+          cargo test -p raf_electronics --lib
+          cargo test -p raf_electronics --test audit_regressions
+          cargo test -p raf_electronics --test pcb_completion
+          cargo test -p raf_electronics --test circuit_templates
+
+      - name: Test raf_hardware
+        run: cargo test -p raf_hardware --lib
+
+      - name: Test raf_assets
+        run: |
+          cargo test -p raf_assets --lib
+          cargo test -p raf_assets --test model_pipeline
+
+      - name: Test raf_ui
+        run: |
+          cargo test -p raf_ui --lib
+          cargo test -p raf_ui --test authoring_contracts
+
+      - name: Test raf_render integration
+        run: |
+          cargo test -p raf_render --test game_ui_designer
+          cargo test -p raf_render --test rafui_authoring
+
+      - name: Test raf_cli
+        run: cargo test -p raf_cli --bin raf
+
+      - name: Test raf_ai
+        run: cargo test -p raf_ai --lib
+
+      - name: Test raf_editor
+        run: cargo test -p raf_editor --lib
+
       - name: Build player binary
         run: cargo build -p raf_player --bin aurarafi-player
 
-      # The smoke job only prints help and runs a tiny fixture. Debug symbols
-      # add hundreds of megabytes to the artifact without helping that check.
+      # The smoke job runs the committed fixture with its input tape and
+      # gameplay assertions. Debug symbols add hundreds of megabytes to the
+      # artifact without helping that check.
       - name: Trim artifact
         run: strip target_gnu/debug/aurarafi-player
 
@@ -237,6 +272,20 @@ jobs:
           cargo test -p raf_script --lib
           cargo test -p raf_player --lib
           cargo test -p raf_agb --lib
+          cargo test -p raf_electronics --lib
+          cargo test -p raf_electronics --test audit_regressions
+          cargo test -p raf_electronics --test pcb_completion
+          cargo test -p raf_electronics --test circuit_templates
+          cargo test -p raf_hardware --lib
+          cargo test -p raf_assets --lib
+          cargo test -p raf_assets --test model_pipeline
+          cargo test -p raf_ui --lib
+          cargo test -p raf_ui --test authoring_contracts
+          cargo test -p raf_render --test game_ui_designer
+          cargo test -p raf_render --test rafui_authoring
+          cargo test -p raf_cli --bin raf
+          cargo test -p raf_ai --lib
+          cargo test -p raf_editor --lib
 
   macos-core:
     name: macOS core checks
@@ -293,8 +342,9 @@ jobs:
       - name: Headless help
         run: ./aurarafi-player --headless --help
 
-      # The committed fixture exercises a real capture run. Loading notes are
-      # informational; only warnings, errors or a missing capture fail the smoke.
+      # The committed fixture exercises a real capture run with an input tape.
+      # Position and script variables in report.json prove the input reached
+      # gameplay, in addition to frames and the camera readiness check.
       - name: Headless frame run
         if: hashFiles('examples/headless/project/**') != ''
         run: |
@@ -302,23 +352,34 @@ jobs:
           ./aurarafi-player \
             --headless \
             --manifest examples/headless/project/runtime.ron \
-            --frames 3 \
+            --frames 8 \
             --size 640x360 \
+            --input examples/headless/project/input.json \
             --out /tmp/rafi-headless \
             --report /tmp/rafi-headless/report.json
           test -s /tmp/rafi-headless/frame_0000.png
-          test -s /tmp/rafi-headless/frame_0002.png
+          test -s /tmp/rafi-headless/frame_0007.png
           python3 - <<'PY'
           import json
           report = json.load(open('/tmp/rafi-headless/report.json'))
           assert report['camera_ready'] is True, report
-          assert report['fixed_ticks'] == 3, report
+          assert report['fixed_ticks'] == 8, report
           problems = [
               d for d in report['diagnostics']
               if d.startswith(('Warning:', 'Error:', 'WARNING:', 'ERROR:'))
           ]
           assert problems == [], problems
           assert report['backend'] in ('vulkan', 'dx12', 'metal', 'cpu_software'), report
+          gameplay = report['gameplay']
+          assert gameplay['available'] is True, gameplay
+          cube = next(e for e in gameplay['entities'] if e['name'] == 'Cube')
+          assert cube['position'][0] >= 2.5, cube
+          moved = [v for v in gameplay['variables'] if v['name'] == 'moved_frames']
+          assert moved, gameplay['variables']
+          value = moved[-1]['value']
+          if isinstance(value, dict):
+              value = value.get('Number', value.get('number'))
+          assert abs(float(value) - 6.0) < 1e-3, moved[-1]
           PY
 
   wasm:

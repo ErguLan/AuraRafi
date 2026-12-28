@@ -182,6 +182,8 @@ impl ModelMaterial {
             base_color_texture: prefixed_texture(package, self.base_color_texture.as_deref()),
             metallic: self.metallic,
             roughness: self.roughness,
+            reflectance: 0.04,
+            emissive_strength: 1.0,
             metallic_roughness_texture: prefixed_texture(
                 package,
                 self.metallic_roughness_texture.as_deref(),

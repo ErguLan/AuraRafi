@@ -12,7 +12,7 @@ use raf_core::agent_context::{
     asset_inspect as core_asset_inspect, assets_catalog as core_assets_catalog, display_name,
     display_path, resolve_target as resolve_core_target,
     scene_check_overlaps as core_scene_check_overlaps, scripts_catalog as core_scripts_catalog,
-    world_bounds, AgentObservationResult,
+    terrain_context as core_terrain_context, world_bounds, AgentObservationResult,
 };
 use raf_core::project::{Project, ProjectType};
 use raf_core::scene::graph::{Primitive, SceneGraph, SceneNode, SceneNodeId};
@@ -31,6 +31,7 @@ pub struct AgentProjectSnapshot {
     pub scene: SnapshotScene,
     pub assets: SnapshotAssets,
     pub scripts: usize,
+    pub terrain: Value,
     pub warnings: Vec<String>,
 }
 
@@ -137,14 +138,12 @@ impl AgentObservationContext<'_> {
                     .roots()
                     .iter()
                     .filter_map(|id| reference(self.scene, *id))
-                    .take(24)
                     .collect(),
                 selected: self
                     .selection
                     .selected_nodes
                     .iter()
                     .filter_map(|id| reference(self.scene, *id))
-                    .take(16)
                     .collect(),
             },
             assets: SnapshotAssets {
@@ -162,6 +161,17 @@ impl AgentObservationContext<'_> {
                 catalog_pending: self.catalog_pending,
             },
             scripts: script_paths.len(),
+            terrain: self
+                .project
+                .map(|project| {
+                    core_terrain_context(
+                        self.scene,
+                        Some(project.path.as_path()),
+                        &serde_json::json!({}),
+                    )
+                    .data
+                })
+                .unwrap_or(Value::Null),
             warnings,
         }
     }
@@ -182,8 +192,9 @@ impl AgentObservationContext<'_> {
             "assets_recommend" => Some(self.assets_recommend(arguments)),
             "asset_inspect" => Some(self.asset_inspect(arguments)),
             "scripts_catalog" => Some(self.scripts_catalog(arguments)),
+            "terrain_summary" => Some(self.terrain_summary(arguments)),
             "project_health" => Some(self.project_health(arguments)),
-            "game_completion_audit" => Some(self.game_completion_audit()),
+            "game_completion_audit" => Some(self.game_completion_audit(arguments)),
             "scene_verify" => Some(self.scene_verify(arguments)),
             "game_validate_layout" => Some(self.validate_layout()),
             _ => None,
@@ -297,7 +308,6 @@ impl AgentObservationContext<'_> {
         let items = ids
             .iter()
             .copied()
-            .take(32)
             .filter_map(|id| node_detail(self.scene, id))
             .collect::<Vec<_>>();
         let partial = !ids.is_empty() && !unresolved_targets.is_empty();
@@ -390,6 +400,14 @@ impl AgentObservationContext<'_> {
 
     fn scripts_catalog(&self, arguments: &Value) -> AgentToolResult {
         observation_to_tool_result(core_scripts_catalog(self.scene, self.assets, arguments))
+    }
+
+    fn terrain_summary(&self, arguments: &Value) -> AgentToolResult {
+        observation_to_tool_result(core_terrain_context(
+            self.scene,
+            self.project.map(|project| project.path.as_path()),
+            arguments,
+        ))
     }
 
     fn project_health(&self, arguments: &Value) -> AgentToolResult {
@@ -487,11 +505,16 @@ impl AgentObservationContext<'_> {
     /// objective foundation an Agent must not skip: visible geometry, a
     /// camera, authored lighting state, attached scripts, and gameplay
     /// signals in those scripts.
-    pub(crate) fn game_completion_audit(&self) -> AgentToolResult {
+    pub(crate) fn game_completion_audit(&self, arguments: &Value) -> AgentToolResult {
+        let include_scripts = arguments
+            .get("include_scripts")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let live = self.scene.all_live_ids();
         let mut renderable = 0usize;
         let mut camera_nodes = 0usize;
         let mut attached_scripts = 0usize;
+        let mut attached_script_paths = BTreeSet::new();
         let mut source_asset_entities = 0usize;
         for id in &live {
             let Some(node) = self.scene.get(*id) else {
@@ -507,6 +530,14 @@ impl AgentObservationContext<'_> {
                 source_asset_entities += 1;
             }
             attached_scripts += node.scripts.len();
+            for script in &node.scripts {
+                attached_script_paths.insert(
+                    script
+                        .trim()
+                        .trim_start_matches('/')
+                        .replace('\\', "/"),
+                );
+            }
         }
         let startup_camera = self
             .project
@@ -523,8 +554,8 @@ impl AgentObservationContext<'_> {
             .map(|project| {
                 let assets = project.path.join("assets");
                 let mut reports = Vec::new();
-                for entry in scan_script_catalog(&assets).into_iter().take(64) {
-                    let source = bounded_source(&entry.absolute_path, 64 * 1024);
+                for entry in scan_script_catalog(&assets) {
+                    let source = std::fs::read_to_string(&entry.absolute_path).unwrap_or_default();
                     // Templates contain commented examples. Only executable
                     // lines count as gameplay evidence.
                     let active = source
@@ -538,8 +569,10 @@ impl AgentObservationContext<'_> {
                         .copied()
                         .filter(|marker| active.contains(marker))
                         .collect::<Vec<_>>();
+                    let attached = attached_script_paths.contains(&entry.relative_path);
                     reports.push(serde_json::json!({
                         "path": entry.relative_path,
+                        "attached": attached,
                         "language": entry.language.label(),
                         "has_on_start": entry.has_on_start,
                         "has_on_update": entry.has_on_update,
@@ -549,13 +582,17 @@ impl AgentObservationContext<'_> {
                 reports
             })
             .unwrap_or_default();
+        // Only scripts attached to live entities prove gameplay intent. A
+        // loose script in assets/ must not turn a geometry-only slate into
+        // "playable_foundation".
         let gameplay_scripts = scripts
             .iter()
             .filter(|script| {
-                script
-                    .get("gameplay_signals")
-                    .and_then(Value::as_array)
-                    .is_some_and(|signals| !signals.is_empty())
+                script.get("attached").and_then(Value::as_bool) == Some(true)
+                    && script
+                        .get("gameplay_signals")
+                        .and_then(Value::as_array)
+                        .is_some_and(|signals| !signals.is_empty())
             })
             .count();
         let environment = self.scene.environment();
@@ -637,6 +674,7 @@ impl AgentObservationContext<'_> {
                     "renderable": renderable,
                     "camera_components": camera_nodes,
                     "attached_scripts": attached_scripts,
+                    "attached_script_paths": attached_script_paths.iter().collect::<Vec<_>>(),
                     "scripts_with_gameplay_signals": gameplay_scripts,
                     "imported_assets": self.assets.len(),
                     "entities_with_source_asset": source_asset_entities,
@@ -644,7 +682,8 @@ impl AgentObservationContext<'_> {
                 "startup_camera": startup_camera.and_then(|id| node_summary(self.scene, id, false)).unwrap_or(Value::Null),
                 "lighting": lighting,
                 "systems": {"physics_enabled": physics, "audio_enabled": audio},
-                "scripts": scripts,
+                "scripts_included": include_scripts,
+                "scripts": if include_scripts { scripts } else { Vec::new() },
                 "missing": missing,
                 "next_actions": next_actions,
             }),
@@ -678,17 +717,6 @@ const GAMEPLAY_SIGNALS: &[&str] = &[
     "set_velocity",
 ];
 
-fn bounded_source(path: &Path, limit: u64) -> String {
-    use std::io::Read;
-    let Ok(file) = std::fs::File::open(path) else {
-        return String::new();
-    };
-    let mut bytes = Vec::new();
-    if file.take(limit + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > limit {
-        return String::new();
-    }
-    String::from_utf8(bytes).unwrap_or_default()
-}
 
 fn observation_to_tool_result(observation: AgentObservationResult) -> AgentToolResult {
     let ok = observation.is_success();
@@ -702,7 +730,6 @@ fn observation_to_tool_result(observation: AgentObservationResult) -> AgentToolR
 }
 
 const AGENTS_CONTRACT_FILE: &str = "AGENTS.md";
-const MAX_CONTRACT_CHARS: usize = 24_000;
 const ENGINE_AGENTS_MD: &str = include_str!("../../raf_ai/agent_contract/AGENTS.md");
 const ENGINE_SKILLS_INDEX: &str = include_str!("../../raf_ai/agent_contract/skills/index.json");
 
@@ -854,23 +881,18 @@ fn append_contract_section(buffer: &mut String, title: &str, body: &str) {
     if body.trim().is_empty() {
         return;
     }
-    let remaining = MAX_CONTRACT_CHARS.saturating_sub(buffer.chars().count());
-    if remaining < 64 {
-        return;
-    }
+    // Full contract fidelity: the editor never truncates AGENTS.md or skills.
     buffer.push_str("\n\n");
     buffer.push_str(title);
     buffer.push('\n');
-    let body_limit = remaining.saturating_sub(title.chars().count() + 2);
-    let body: String = body.trim().chars().take(body_limit).collect();
-    buffer.push_str(&body);
+    buffer.push_str(body.trim());
 }
 
 fn append_project_contract_file(buffer: &mut String, root: &Path, title: &str) {
     let Some(path) = project_relative(root, AGENTS_CONTRACT_FILE) else {
         return;
     };
-    let source = bounded_source(&path, 24 * 1024);
+    let source = std::fs::read_to_string(&path).unwrap_or_default();
     if !source.is_empty() {
         append_contract_section(buffer, title, &source);
     }
@@ -881,8 +903,39 @@ fn append_project_contract_file(buffer: &mut String, root: &Path, title: &str) {
 /// The built-in engine contract and skills are compiled into the binary; the
 /// `.ai` workspace is intentionally not read. A project may add its own
 /// `AGENTS.md` and `agent/skills/index.json` with bodies under
-/// `agent/skills/`. At most two matching skill bodies are loaded.
+/// `agent/skills/`. Every matching skill body is loaded in full; there is no
+/// artificial length or count ceiling.
 pub fn build_agent_contract(
+    root: Option<&Path>,
+    project_type: Option<ProjectType>,
+    prompt: &str,
+) -> String {
+    build_agent_contract_with_limit(root, project_type, prompt, None)
+}
+
+/// Builds the contract injected before every native Agent run. When max_chars
+/// is Some, the caller explicitly opted into the hidden contract-limit
+/// setting: the contract is cut to that ceiling with a visible marker instead
+/// of silently shrinking. None keeps full fidelity.
+pub fn build_agent_contract_with_limit(
+    root: Option<&Path>,
+    project_type: Option<ProjectType>,
+    prompt: &str,
+    max_chars: Option<usize>,
+) -> String {
+    let contract = build_agent_contract_full(root, project_type, prompt);
+    match max_chars {
+        Some(limit) if contract.chars().count() > limit.max(1) => {
+            let limit = limit.max(1);
+            let mut truncated: String = contract.chars().take(limit).collect();
+            truncated.push_str("\n\n[Contract truncated by the optional project contract limit in settings.]");
+            truncated
+        }
+        _ => contract,
+    }
+}
+
+fn build_agent_contract_full(
     root: Option<&Path>,
     project_type: Option<ProjectType>,
     prompt: &str,
@@ -899,7 +952,7 @@ pub fn build_agent_contract(
     let project_index = root.and_then(|root| {
         let agent_root = root.join("agent");
         let path = agent_root.join("skills").join("index.json");
-        let source = bounded_source(&path, 64 * 1024);
+        let source = std::fs::read_to_string(&path).unwrap_or_default();
         if source.is_empty() {
             None
         } else {
@@ -915,12 +968,12 @@ pub fn build_agent_contract(
     }
     let mut index = String::new();
     for skill in &skills {
-        let description: String = skill.description.chars().take(180).collect();
+        let description: String = skill.description.clone();
         index.push_str(&format!("- {}: {}\n", skill.id, description));
     }
     append_contract_section(
         &mut contract,
-        "## Skill index (load only what the task needs)",
+        "## Skill index (all matching skill bodies are included below)",
         &index,
     );
     let prompt_lower = prompt.to_lowercase();
@@ -932,7 +985,7 @@ pub fn build_agent_contract(
         })
         .collect();
     ranked.sort_by(|left, right| right.0.cmp(&left.0).then(right.1.cmp(&left.1)));
-    for (_, _, entry) in ranked.into_iter().take(2) {
+    for (_, _, entry) in ranked {
         let title = format!("### Skill: {}", entry.id);
         if let Some(base) = project_base.as_deref() {
             let Some(path) = project_relative(base, &entry.path) else {
@@ -942,7 +995,7 @@ pub fn build_agent_contract(
             if !path.starts_with(&skills_root) {
                 continue;
             }
-            let source = bounded_source(&path, 32 * 1024);
+            let source = std::fs::read_to_string(&path).unwrap_or_default();
             if source.is_empty() {
                 continue;
             }
@@ -955,7 +1008,7 @@ pub fn build_agent_contract(
         return contract;
     }
     format!(
-        "Read the project contract before acting. Use the listed skills only when they match the task.{}",
+        "Read the project contract before acting. All matching skill bodies are included below.{}",
         contract
     )
 }
@@ -1095,25 +1148,6 @@ fn descendants(scene: &SceneGraph, root: SceneNodeId, max_depth: usize) -> Vec<S
     output
 }
 
-fn outline_ids(scene: &SceneGraph, max_depth: usize) -> Vec<SceneNodeId> {
-    let mut output = Vec::new();
-    let mut seen = HashSet::new();
-    for root in scene.roots() {
-        for id in descendants(scene, *root, max_depth) {
-            if seen.insert(id) {
-                output.push(id);
-            }
-        }
-    }
-    let reachable = reachable_scene_ids(scene);
-    for id in scene.all_live_ids() {
-        if !reachable.contains(&id) && seen.insert(id) {
-            output.push(id);
-        }
-    }
-    output
-}
-
 fn reachable_scene_ids(scene: &SceneGraph) -> HashSet<SceneNodeId> {
     scene
         .roots()
@@ -1182,7 +1216,6 @@ fn target_values(arguments: &Value) -> Vec<String> {
             .iter()
             .filter_map(Value::as_str)
             .map(str::to_string)
-            .take(64)
             .collect();
     }
     string_value(arguments, "target")
@@ -1211,20 +1244,6 @@ fn node_kind(node: &SceneNode) -> &'static str {
             raf_core::scene::graph::Primitive::Sphere2D => "sphere2d",
         }
     }
-}
-
-fn kind_matches(node: &SceneNode, kind: &str) -> bool {
-    if kind.is_empty() {
-        return true;
-    }
-    let canonical = match kind {
-        "box" | "block" => "cube",
-        "ball" | "circle" | "uv_sphere" => "sphere",
-        "floor" | "sprite" | "sprite2d" => "plane",
-        "group" => "folder",
-        other => other,
-    };
-    node_kind(node) == canonical || node.primitive.label().eq_ignore_ascii_case(canonical)
 }
 
 fn project_type_name(project_type: ProjectType) -> &'static str {
@@ -1419,6 +1438,16 @@ mod tests {
         assert_eq!(result.data["verdict"], "playable_foundation");
         assert_eq!(result.data["counts"]["attached_scripts"], 1);
         assert_eq!(result.data["counts"]["scripts_with_gameplay_signals"], 1);
+        assert_eq!(result.data["scripts_included"], false);
+        assert!(result.data["scripts"].as_array().unwrap().is_empty());
+        let with_scripts = context
+            .execute(
+                "game_completion_audit",
+                &serde_json::json!({"include_scripts": true}),
+            )
+            .expect("game completion audit with scripts");
+        assert_eq!(with_scripts.data["scripts_included"], true);
+        assert_eq!(with_scripts.data["scripts"].as_array().unwrap().len(), 1);
 
         scene.get_mut(player).unwrap().scripts.clear();
         let context = AgentObservationContext {
@@ -1480,6 +1509,32 @@ mod tests {
             !contract.contains(".ai/"),
             "engine contract must not read .ai"
         );
+    }
+
+    #[test]
+    fn contract_limit_is_opt_in_and_never_silently_truncates() {
+        let full = build_agent_contract(
+            None,
+            Some(ProjectType::Game),
+            "probar el gameplay con un input tape",
+        );
+        assert_eq!(
+            build_agent_contract_with_limit(
+                None,
+                Some(ProjectType::Game),
+                "probar el gameplay con un input tape",
+                None
+            ),
+            full
+        );
+        let limited = build_agent_contract_with_limit(
+            None,
+            Some(ProjectType::Game),
+            "probar el gameplay con un input tape",
+            Some(2_048),
+        );
+        assert!(limited.chars().count() < full.chars().count());
+        assert!(limited.contains("Contract truncated by the optional project contract limit in settings."));
     }
 
     #[test]

@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::layers::TerrainLayerDef;
-use super::types::{mix_seed, TERRAIN_MAX_LAYERS};
+use super::types::{
+    mix_seed, TerrainGeneratorParams, TerrainWorldExtent, TERRAIN_ENDLESS_MAX_COORD_M,
+    TERRAIN_MAX_LAYERS,
+};
 
 /// Hard cap for logical regions in one terrain world.
 pub const TERRAIN_MAX_REGIONS: usize = 64;
@@ -483,6 +486,12 @@ pub struct TerrainRegionRecord {
     pub shape: TerrainRegionShape,
     /// Region generation salt. Zero uses the world seed unchanged.
     pub seed: u64,
+    /// Optional generator override. None inherits the world generator params.
+    #[serde(default)]
+    pub generator: Option<TerrainGeneratorParams>,
+    /// Optional climate override. None inherits the world climate.
+    #[serde(default)]
+    pub climate: Option<TerrainClimate>,
     /// Paint layer stack. Empty falls back to the world layer stack.
     pub layers: Vec<TerrainLayerPreset>,
     /// Pages owned by this region, keyed by `(region uuid, chunk, lod)`.
@@ -503,6 +512,8 @@ impl Default for TerrainRegionRecord {
             bounds: TerrainRegionBounds::default(),
             shape: TerrainRegionShape::Rect,
             seed: 0,
+            generator: None,
+            climate: None,
             layers: Vec::new(),
             pages: Vec::new(),
             is_default: false,
@@ -529,6 +540,16 @@ impl TerrainRegionRecord {
         } else {
             mix_seed(world_seed, self.seed)
         }
+    }
+
+    /// Generator params actually used by this region.
+    pub fn generator_for(&self, world: &TerrainGeneratorParams) -> TerrainGeneratorParams {
+        self.generator.as_ref().unwrap_or(world).to_owned()
+    }
+
+    /// Climate actually used by this region.
+    pub fn climate_for(&self, world: &TerrainClimate) -> TerrainClimate {
+        self.climate.unwrap_or(*world)
     }
 
     pub fn contains_point(&self, x: f32, z: f32) -> bool {
@@ -567,6 +588,15 @@ impl TerrainRegionRecord {
     }
 
     pub fn validate(&self, world_size_m: f32, label: &str) -> Result<(), String> {
+        self.validate_with_extent(world_size_m, TerrainWorldExtent::Bounded, label)
+    }
+
+    pub fn validate_with_extent(
+        &self,
+        world_size_m: f32,
+        extent: TerrainWorldExtent,
+        label: &str,
+    ) -> Result<(), String> {
         if self.name.trim().is_empty() {
             return Err(format!("{label} name must not be empty."));
         }
@@ -576,7 +606,17 @@ impl TerrainRegionRecord {
             ));
         }
         self.bounds.validate(&format!("{label} bounds"))?;
-        if self.bounds.min_x < -TERRAIN_REGION_BOUNDS_EPSILON
+        if extent.is_endless() {
+            if self.bounds.min_x.abs() > TERRAIN_ENDLESS_MAX_COORD_M
+                || self.bounds.max_x.abs() > TERRAIN_ENDLESS_MAX_COORD_M
+                || self.bounds.min_z.abs() > TERRAIN_ENDLESS_MAX_COORD_M
+                || self.bounds.max_z.abs() > TERRAIN_ENDLESS_MAX_COORD_M
+            {
+                return Err(format!(
+                    "{label} bounds must stay within ±{TERRAIN_ENDLESS_MAX_COORD_M} m in an Endless world."
+                ));
+            }
+        } else if self.bounds.min_x < -TERRAIN_REGION_BOUNDS_EPSILON
             || self.bounds.min_z < -TERRAIN_REGION_BOUNDS_EPSILON
             || self.bounds.max_x > world_size_m + TERRAIN_REGION_BOUNDS_EPSILON
             || self.bounds.max_z > world_size_m + TERRAIN_REGION_BOUNDS_EPSILON
@@ -586,6 +626,16 @@ impl TerrainRegionRecord {
             ));
         }
         self.shape.validate(&self.bounds, label)?;
+        if let Some(generator) = &self.generator {
+            generator
+                .validate()
+                .map_err(|error| format!("{label} generator: {error}"))?;
+        }
+        if let Some(climate) = &self.climate {
+            climate
+                .validate()
+                .map_err(|error| format!("{label} climate: {error}"))?;
+        }
         if self.layers.len() > TERRAIN_MAX_LAYERS {
             return Err(format!(
                 "{label} exceeds the {TERRAIN_MAX_LAYERS}-layer paint stack limit."
@@ -612,7 +662,7 @@ impl TerrainRegionRecord {
                     page.chunk_x, page.chunk_z, page.lod
                 ));
             }
-            if page.chunk_x < 0 || page.chunk_z < 0 {
+            if !extent.is_endless() && (page.chunk_x < 0 || page.chunk_z < 0) {
                 return Err(format!(
                     "{label} page ({}, {}) has negative chunk coordinates.",
                     page.chunk_x, page.chunk_z
@@ -682,6 +732,17 @@ pub fn validate_region_layout(
     regions: &[TerrainRegionRecord],
     world_size_m: f32,
 ) -> Result<(), String> {
+    validate_region_layout_for_extent(regions, world_size_m, TerrainWorldExtent::Bounded)
+}
+
+/// Validate region bounds, names, generators and page records for an explicit
+/// world extent. Endless worlds accept signed coordinates outside `size_m`
+/// within the practical authored range.
+pub fn validate_region_layout_for_extent(
+    regions: &[TerrainRegionRecord],
+    world_size_m: f32,
+    extent: TerrainWorldExtent,
+) -> Result<(), String> {
     if regions.len() > TERRAIN_MAX_REGIONS {
         return Err(format!(
             "Terrain worlds support at most {TERRAIN_MAX_REGIONS} regions."
@@ -689,7 +750,7 @@ pub fn validate_region_layout(
     }
     let mut names = std::collections::BTreeSet::new();
     for (index, region) in regions.iter().enumerate() {
-        region.validate(world_size_m, &format!("Region {index}"))?;
+        region.validate_with_extent(world_size_m, extent, &format!("Region {index}"))?;
         if !names.insert(region.name.clone()) {
             return Err(format!("Region name '{}' is duplicated.", region.name));
         }

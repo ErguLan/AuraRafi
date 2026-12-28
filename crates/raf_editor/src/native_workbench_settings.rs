@@ -5,7 +5,9 @@
 //! lifecycle coordinator so editor composition does not own settings policy.
 
 use raf_core::ai::AiProvider;
-use raf_core::config::{AgentTransitionStyle, EngineSettings, Language, Theme};
+use raf_core::config::{
+    AgentTransitionStyle, EngineSettings, Language, PilotPermission, Theme,
+};
 
 pub(crate) fn apply_settings_toggle(settings: &mut EngineSettings, key: &str, value: bool) -> bool {
     match key {
@@ -49,6 +51,11 @@ pub(crate) fn apply_settings_toggle(settings: &mut EngineSettings, key: &str, va
         "settings.agent_vision_enabled" => settings.agent_vision_enabled = value,
         "settings.external_studio.enabled" => settings.external_asset_studio.enabled = value,
         "settings.show_agent_cursors" => settings.show_agent_cursors = value,
+        "settings.pilot_camera_follow" => settings.pilot_camera_follow = value,
+        "settings.pilot_review_broad" => settings.pilot_review_broad = value,
+        "settings.pilot_studio_review_pauses" => {
+            settings.pilot_studio_review_pauses = value
+        }
         "settings.hierarchy_show_icons" => settings.hierarchy_show_icons = value,
         "settings.hierarchy_show_script_links" => settings.hierarchy_show_script_links = value,
         "settings.hierarchy_show_script_indicators" => {
@@ -63,6 +70,7 @@ pub(crate) fn apply_settings_toggle(settings: &mut EngineSettings, key: &str, va
         "settings.hierarchy_expand_on_select" => settings.hierarchy_expand_on_select = value,
         "settings.hierarchy_animations" => settings.hierarchy_animations = value,
         "settings.electronics_show_status" => settings.electronics_show_status = value,
+        "settings.electronics_pcb_3d_enabled" => settings.electronics_pcb_3d_enabled = value,
         "settings.show_viewport_labels" => settings.show_viewport_labels = value,
         "settings.solid_show_surface_edges" => settings.solid_show_surface_edges = value,
         "settings.solid_xray_mode" => settings.solid_xray_mode = value,
@@ -85,6 +93,21 @@ pub(crate) fn apply_settings_toggle(settings: &mut EngineSettings, key: &str, va
         "settings.script_hot_reload" => settings.script_hot_reload = value,
         "settings.agent_streaming_enabled" => settings.agent_streaming_enabled = value,
         "settings.agent_tool_call_limit_enabled" => settings.agent_tool_call_limit_enabled = value,
+        "settings.agent_harness_advanced_open" => settings.agent_harness_advanced_open = value,
+        "settings.agent_turn_limit_enabled" => settings.agent_turn_limit_enabled = value,
+        "settings.agent_result_budget_enabled" => settings.agent_result_budget_enabled = value,
+        "settings.agent_history_compaction_enabled" => {
+            settings.agent_history_compaction_enabled = value
+        }
+        "settings.agent_scene_budget_enabled" => settings.agent_scene_budget_enabled = value,
+        "settings.agent_contract_char_limit_enabled" => {
+            settings.agent_contract_char_limit_enabled = value
+        }
+        "settings.agent_strict_evidence_gate" => settings.agent_strict_evidence_gate = value,
+        "settings.agent_strict_visual_gate" => settings.agent_strict_visual_gate = value,
+        "settings.agent_strict_build_contract" => settings.agent_strict_build_contract = value,
+        "settings.agent_repeated_call_guard" => settings.agent_repeated_call_guard = value,
+        "settings.agent_reduced_tool_pack" => settings.agent_reduced_tool_pack = value,
         "settings.theme.dark" if value => settings.theme = raf_core::config::Theme::Dark,
         "settings.theme.light" if value => settings.theme = raf_core::config::Theme::Light,
         "settings.theme.system" if value => settings.theme = raf_core::config::Theme::System,
@@ -396,6 +419,13 @@ pub(crate) fn apply_settings_reset(settings: &mut EngineSettings, key: &str) -> 
             settings.agent_transition_style = defaults.agent_transition_style
         }
         "settings.simple-mode" => settings.simple_mode = defaults.simple_mode,
+        "settings.show-agent-cursors" => settings.show_agent_cursors = defaults.show_agent_cursors,
+        "settings.pilot-camera-follow" => settings.pilot_camera_follow = defaults.pilot_camera_follow,
+        "settings.pilot-review-broad" => settings.pilot_review_broad = defaults.pilot_review_broad,
+        "settings.pilot-studio-review-pauses" => {
+            settings.pilot_studio_review_pauses = defaults.pilot_studio_review_pauses
+        }
+        "settings.pilot-permission" => settings.pilot_permission = defaults.pilot_permission,
         _ => return false,
     }
     true
@@ -408,6 +438,15 @@ pub(crate) fn apply_settings_select(settings: &mut EngineSettings, key: &str, va
                 "dark" => Theme::Dark,
                 "light" => Theme::Light,
                 "system" => Theme::System,
+                _ => return false,
+            }
+        }
+        "settings.pilot_permission" => {
+            settings.pilot_permission = match value {
+                "strict" => PilotPermission::Strict,
+                "balanced" => PilotPermission::Balanced,
+                "open" => PilotPermission::Open,
+                "unrestricted" => PilotPermission::Unrestricted,
                 _ => return false,
             }
         }
@@ -673,11 +712,66 @@ pub(crate) fn apply_settings_range(settings: &mut EngineSettings, key: &str, val
                 raf_core::config::AGENT_MAX_TOOL_CALLS_MAX as f32,
             ) as u32;
         }
+        "settings.agent_max_turns" => {
+            settings.agent_max_turns = value.round().clamp(
+                raf_core::config::AGENT_MAX_TURNS_MIN as f32,
+                raf_core::config::AGENT_MAX_TURNS_MAX as f32,
+            ) as u32;
+        }
+        "settings.agent_max_result_chars" => {
+            settings.agent_max_result_chars = value.round().clamp(
+                raf_core::config::AGENT_MAX_RESULT_CHARS_MIN as f32,
+                raf_core::config::AGENT_MAX_RESULT_CHARS_MAX as f32,
+            ) as u32;
+        }
+        "settings.agent_history_compaction_max_bytes" => {
+            settings.agent_history_compaction_max_bytes = value.round().clamp(
+                raf_core::config::AGENT_HISTORY_COMPACTION_MAX_BYTES_MIN as f32,
+                raf_core::config::AGENT_HISTORY_COMPACTION_MAX_BYTES_MAX as f32,
+            ) as u32;
+        }
+        "settings.agent_history_compaction_max_messages" => {
+            settings.agent_history_compaction_max_messages = value.round().clamp(
+                raf_core::config::AGENT_HISTORY_COMPACTION_MAX_MESSAGES_MIN as f32,
+                raf_core::config::AGENT_HISTORY_COMPACTION_MAX_MESSAGES_MAX as f32,
+            ) as u32;
+        }
+        "settings.agent_max_scene_operations" => {
+            settings.agent_max_scene_operations = value.round().clamp(
+                raf_core::config::AGENT_MAX_SCENE_OPERATIONS_MIN as f32,
+                raf_core::config::AGENT_MAX_SCENE_OPERATIONS_MAX as f32,
+            ) as u32;
+        }
+        "settings.agent_max_scene_entities" => {
+            settings.agent_max_scene_entities = value.round().clamp(
+                raf_core::config::AGENT_MAX_SCENE_ENTITIES_MIN as f32,
+                raf_core::config::AGENT_MAX_SCENE_ENTITIES_MAX as f32,
+            ) as u32;
+        }
+        "settings.agent_max_contract_chars" => {
+            settings.agent_max_contract_chars = value.round().clamp(
+                raf_core::config::AGENT_MAX_CONTRACT_CHARS_MIN as f32,
+                raf_core::config::AGENT_MAX_CONTRACT_CHARS_MAX as f32,
+            ) as u32;
+        }
+        "settings.agent_provider_retry_limit" => {
+            settings.agent_provider_retry_limit = value
+                .round()
+                .clamp(0.0, raf_core::config::AGENT_PROVIDER_RETRY_LIMIT_MAX as f32)
+                as u32;
+        }
+        "settings.agent_request_timeout_seconds" => {
+            settings.agent_request_timeout_seconds = value.round().clamp(
+                raf_core::config::AGENT_REQUEST_TIMEOUT_SECONDS_MIN as f32,
+                raf_core::config::AGENT_REQUEST_TIMEOUT_SECONDS_MAX as f32,
+            ) as u32;
+        }
         _ => return false,
     }
     true
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn is_settings_numeric_text_key(key: &str) -> bool {
     let Some(key) = key.strip_suffix(".text") else {
         return false;
@@ -716,6 +810,15 @@ pub(crate) fn is_settings_numeric_text_key(key: &str) -> bool {
             | "settings.agent_max_tool_calls"
             | "settings.agent_max_image_attachments"
             | "settings.agent_attachment_image_edge"
+            | "settings.agent_max_turns"
+            | "settings.agent_max_result_chars"
+            | "settings.agent_history_compaction_max_bytes"
+            | "settings.agent_history_compaction_max_messages"
+            | "settings.agent_max_scene_operations"
+            | "settings.agent_max_scene_entities"
+            | "settings.agent_max_contract_chars"
+            | "settings.agent_provider_retry_limit"
+            | "settings.agent_request_timeout_seconds"
     )
 }
 
@@ -946,6 +1049,64 @@ mod tests {
         assert!(!is_settings_numeric_text_key(
             "settings.agent_message_page_size.text"
         ));
+    }
+
+    #[test]
+    fn advanced_harness_settings_adapters_are_real_and_default_off() {
+        let defaults = EngineSettings::default();
+        assert!(!defaults.agent_harness_advanced_open);
+        assert_eq!(defaults.agent_provider_retry_limit, 0);
+        assert_eq!(defaults.agent_request_timeout_seconds, 1_800);
+        let mut settings = defaults.clone();
+        for key in [
+            "settings.agent_harness_advanced_open",
+            "settings.agent_turn_limit_enabled",
+            "settings.agent_result_budget_enabled",
+            "settings.agent_history_compaction_enabled",
+            "settings.agent_scene_budget_enabled",
+            "settings.agent_contract_char_limit_enabled",
+            "settings.agent_strict_evidence_gate",
+            "settings.agent_strict_visual_gate",
+            "settings.agent_strict_build_contract",
+            "settings.agent_repeated_call_guard",
+            "settings.agent_reduced_tool_pack",
+        ] {
+            let mut draft = EngineSettings::default();
+            assert!(apply_settings_toggle(&mut draft, key, true), "toggle {key}");
+        }
+        assert!(apply_settings_range(&mut settings, "settings.agent_max_turns", 0.0));
+        assert_eq!(settings.agent_max_turns, raf_core::config::AGENT_MAX_TURNS_MIN);
+        assert!(apply_settings_range(
+            &mut settings,
+            "settings.agent_provider_retry_limit",
+            0.0
+        ));
+        assert_eq!(settings.agent_provider_retry_limit, 0);
+        assert!(apply_settings_range(
+            &mut settings,
+            "settings.agent_request_timeout_seconds",
+            999_999.0
+        ));
+        assert_eq!(
+            settings.agent_request_timeout_seconds,
+            raf_core::config::AGENT_REQUEST_TIMEOUT_SECONDS_MAX
+        );
+        for key in [
+            "settings.agent_max_turns",
+            "settings.agent_max_result_chars",
+            "settings.agent_history_compaction_max_bytes",
+            "settings.agent_history_compaction_max_messages",
+            "settings.agent_max_scene_operations",
+            "settings.agent_max_scene_entities",
+            "settings.agent_max_contract_chars",
+            "settings.agent_provider_retry_limit",
+            "settings.agent_request_timeout_seconds",
+        ] {
+            assert!(
+                is_settings_numeric_text_key(&format!("{key}.text")),
+                "numeric key {key}"
+            );
+        }
     }
 
     #[test]

@@ -60,52 +60,54 @@ pub(super) fn document_tools(controls: &mut Vec<ToolbarControl>) {
     ));
 }
 
-/// PCB-only preview, layers, export and 3D controls of the wide ribbon.
+/// PCB view, physical footprint preview, layer and fabrication controls.
 pub(super) fn append_desktop_view_controls(
     root: UiNode,
     tokens: &UiTokens,
     surface: CadSurfaceKind,
     width: f32,
+    view_3d: bool,
 ) -> UiNode {
     let mut root = root;
     if surface == CadSurfaceKind::Pcb && width >= 1320.0 {
         root = root.with_child(separator("electronics.toolbar.view-separator"));
-        for (id, key, text, command, active) in [
+        for (id, key, caption, command, active) in [
             (
                 "2d",
                 "electronics.desktop.view2d",
-                "2D",
+                "app.viewport_2d_short",
                 "electronics.pcb.preview.close",
-                true,
+                !view_3d,
             ),
             (
                 "3d",
                 "electronics.desktop.preview_beta",
-                "3D",
+                "electronics.desktop.preview",
                 "electronics.pcb.preview.toggle",
-                false,
+                view_3d,
             ),
             (
                 "layers",
                 "electronics.rail.layers",
-                "",
+                "electronics.rail.layers",
                 "electronics.navigator.tab:layers",
                 false,
             ),
             (
                 "export",
                 "electronics.pcb.fabrication",
-                "",
+                "electronics.pcb.fabrication",
                 "electronics.fabrication.export",
                 false,
             ),
         ] {
-            let mut button = UiNode::new(format!("electronics.toolbar.{id}"), UiNodeKind::Button)
+            let button = UiNode::new(format!("electronics.toolbar.{id}"), UiNodeKind::Button)
                 .with_layout(UiLayout::fixed(
-                    if id == "layers" || id == "export" {
-                        88.0
-                    } else {
-                        38.0
+                    match id {
+                        "layers" => 72.0,
+                        "3d" => 82.0,
+                        "export" => 96.0,
+                        _ => 38.0,
                     },
                     32.0,
                 ))
@@ -121,25 +123,25 @@ pub(super) fn append_desktop_view_controls(
                 .with_class(if active {
                     "electronics-desktop-mode-active"
                 } else {
-                    CLASS_BUTTON
+                    "electronics-desktop-view"
                 })
                 .with_accessibility_role(UiAccessibilityRole::Button)
                 .with_accessibility_label_key(key)
                 .with_tooltip_key(key)
                 .focusable()
                 .with_event(UiEventBinding::command(UiEventKind::Click, command));
-            button = if text.is_empty() {
-                button.with_text_key(key)
-            } else {
-                button.with_text_value(text)
-            };
-            root = root.with_child(button);
+            root = root.with_child(button.with_text_key(caption));
         }
     }
     if surface == CadSurfaceKind::Pcb && width < 1320.0 {
         root = root.with_child(
             UiNode::new("electronics.toolbar.3d", UiNodeKind::Button)
-                .with_icon(UiIcon::new(UiIconId::Cube))
+                .with_class(if view_3d {
+                    "electronics-desktop-mode-active"
+                } else {
+                    CLASS_BUTTON
+                })
+                .with_icon(UiIcon::new(UiIconId::Pcb))
                 .with_layout(UiLayout::fixed(28.0, 32.0))
                 .with_accessibility_label_key("electronics.desktop.preview_beta")
                 .with_tooltip_key("electronics.desktop.preview_beta")

@@ -1015,6 +1015,7 @@ pub(super) fn light_section(palette: StudioUiPalette, node: &raf_core::scene::Sc
     section
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn material_section(
     palette: StudioUiPalette,
     id: SceneNodeId,
@@ -1252,7 +1253,32 @@ pub(super) fn material_section_with_project(
                 palette,
                 "app.material_albedo",
                 &material_albedo_hex(asset.albedo),
-            ))
+            ));
+        if material.path.is_none() {
+            let mut looks = UiNode::new("inspector.material.looks", UiNodeKind::Toolbar)
+                .with_layout(UiLayout {
+                    flow: UiFlow::RowWrap, gap: 4.0,
+                    ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)
+                });
+            for (slug, label) in [
+                ("glass","app.material_look_glass"), ("metal","app.material_look_metal"),
+                ("matte","app.material_look_matte"), ("glow","app.material_look_glow"),
+            ] {
+                let key = format!("inspector.material.look.{slug}");
+                looks = looks.with_child(action_button(palette, &key, label,
+                    format!("inspector.material.look:{slug}:{node_id}")));
+            }
+            section = section.with_child(looks)
+                .with_child(range_labeled(palette,"app.material_reflectance",
+                    "inspector.material.factor.reflectance",asset.reflectance,0.,1.,0.01))
+                .with_child(range_labeled(palette,"app.material_emissive_strength",
+                    "inspector.material.factor.emissive_strength",asset.emissive_strength,0.,16.,0.1))
+                .with_child(range_labeled(palette,"app.material_roughness",
+                    "inspector.material.factor.roughness",asset.roughness,0.,1.,0.01))
+                .with_child(range_labeled(palette,"app.material_metallic",
+                    "inspector.material.factor.metallic",asset.metallic,0.,1.,0.01));
+        } else {
+            section = section
             .with_child(metadata_line(
                 palette,
                 "app.material_metallic",
@@ -1263,6 +1289,10 @@ pub(super) fn material_section_with_project(
                 "app.material_roughness",
                 &format!("{:.2}", asset.roughness),
             ))
+                .with_child(metadata_line(palette,"app.material_reflectance",&format!("{:.2}",asset.reflectance)))
+                .with_child(metadata_line(palette,"app.material_emissive_strength",&format!("{:.2}",asset.emissive_strength)));
+        }
+        section = section
             .with_child(metadata_key_line(
                 palette,
                 "app.material_alpha_mode",
@@ -1798,8 +1828,8 @@ fn is_safe_material_document_path(value: &str) -> bool {
 fn material_preview(palette: StudioUiPalette, asset: &raf_core::scene::MaterialAsset) -> UiNode {
     let tokens = palette.tokens();
     let [r, g, b, _] = asset.albedo;
-    let [er, eg, eb] = asset.emissive;
-    let source = format!("builtin://material/{r:.4}/{g:.4}/{b:.4}/{:.4}/{:.4}/{er:.4}/{eg:.4}/{eb:.4}", asset.metallic, asset.roughness);
+    let [er, eg, eb] = asset.emissive.map(|c| c * asset.emissive_strength);
+    let source = format!("builtin://material/{r:.4}/{g:.4}/{b:.4}/{:.4}/{:.4}/{er:.4}/{eg:.4}/{eb:.4}/{:.4}", asset.metallic, asset.roughness, asset.reflectance);
     UiNode::new("inspector.material.preview.group", UiNodeKind::Panel)
         .with_layout(UiLayout { flow: UiFlow::Column, gap: 4.0, align_items: UiAlign::Center,
             ..UiLayout::fit_content().with_width_mode(UiSizeMode::Fill) })
@@ -1954,7 +1984,7 @@ pub(super) fn surface_section(
     id: SceneNodeId,
     node: &raf_core::scene::SceneNode,
 ) -> UiNode {
-    UiNode::new("inspector.surface", UiNodeKind::Panel)
+    let mut section = UiNode::new("inspector.surface", UiNodeKind::Panel)
         .with_layout(UiLayout {
             flow: UiFlow::Column,
             gap: 4.0,
@@ -1974,7 +2004,31 @@ pub(super) fn surface_section(
             node.surface.double_sided,
         ))
         .with_child(surface_tiling_row(palette, id, node.surface.texture_tiling))
-        .with_child(surface_pivot_row(palette, id, node.pivot))
+        .with_child(surface_pivot_row(palette, id, node.pivot));
+    if let Some(grid) = raf_core::scene::instance_grid::InstanceGrid::from_node(node) {
+        let columns = grid.max_columns();
+        let rows = grid.max_rows();
+        section = section
+            .with_child(section_label(palette, "app.grid_visual"))
+            .with_child(range_labeled(palette, "app.grid_columns", "inspector.grid.instance_columns",
+                grid.columns as f32, 1., columns, 1.))
+            .with_child(range_labeled(palette, "app.grid_rows", "inspector.grid.instance_rows",
+                grid.rows as f32, 1., rows, 1.));
+        for (label, key, spacing) in [
+            ("app.grid_spacing_x", "inspector.grid.instance_step_x", grid.step_x),
+            ("app.grid_spacing_z", "inspector.grid.instance_step_z", grid.step_z),
+        ] {
+            let limit = spacing.abs().max(20.);
+            section = section.with_child(range_labeled(palette, label, key, spacing, -limit, limit, 0.1));
+        }
+        section = section.with_child(action_button(palette, "inspector.grid.remove",
+            "app.grid_remove", format!("inspector.grid.remove:{}", id.0)));
+    } else if raf_core::scene::instance_grid::InstanceGrid::can_add(node) {
+        section = section.with_child(action_button(palette, "inspector.grid.add",
+            "app.grid_visual", format!("inspector.range:inspector.grid.instance_columns:2:{}", id.0))
+            .with_tooltip_key("app.grid_hint"));
+    }
+    section
 }
 
 fn surface_tiling_row(palette: StudioUiPalette, id: SceneNodeId, tiling: [f32; 2]) -> UiNode {

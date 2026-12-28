@@ -1,5 +1,7 @@
 # Native runtime verification
 
+Verification tools are always available and strongly recommended. Strict completion gates are optional and off by default; report exact runtime errors or missing reviewers instead of inventing evidence.
+
 `runtime_state`, `runtime_probe` and `runtime_capture` observe the project.
 `runtime_control` starts or steers a run and requires `confirm=true`. None of
 them write runtime changes back into the authoring scene.

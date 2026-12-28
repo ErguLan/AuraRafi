@@ -11,9 +11,10 @@ use std::path::Path;
 
 use raf_core::terrain::{
     chunk_cells, max_lod_for_cells, mix_seed, serde_support, validate_layers,
-    validate_region_layout, ChunkCoord, TerrainAutoRule, TerrainClimate, TerrainGeneratorParams,
-    TerrainLayerDef, TerrainLayerPreset, TerrainRegionBounds, TerrainRegionPage,
-    TerrainRegionRecord, TerrainRegionShape, TERRAIN_GENERATOR_VERSION, TERRAIN_MAX_AUTO_RULES,
+    validate_region_layout_for_extent, ChunkCoord, TerrainAutoRule, TerrainClimate,
+    TerrainGeneratorParams, TerrainLayerDef, TerrainLayerPreset, TerrainRegionBounds,
+    TerrainRegionPage, TerrainRegionRecord, TerrainRegionShape, TerrainWorldExtent,
+    TERRAIN_ENDLESS_MAX_CHUNK_COORD, TERRAIN_GENERATOR_VERSION, TERRAIN_MAX_AUTO_RULES,
     TERRAIN_MAX_CHUNKS_PER_SIDE, TERRAIN_MAX_CHUNK_SIZE_M, TERRAIN_MAX_HEIGHT_RESOLUTION_M,
     TERRAIN_MAX_HEIGHT_SCALE_M, TERRAIN_MAX_LAYERS, TERRAIN_MAX_REGIONS, TERRAIN_MAX_REGION_PAGES,
     TERRAIN_MAX_SAMPLES_PER_CHUNK, TERRAIN_MAX_SIZE_M, TERRAIN_MIN_CHUNK_SIZE_M,
@@ -72,8 +73,12 @@ pub struct TerrainManifest {
     pub name: String,
     pub seed: u64,
     pub generator_version: u32,
-    /// Total terrain edge length, in meters.
+    /// Total terrain edge length, in meters. In Endless worlds this stays the
+    /// nominal/home extent used for initial positions and authored regions.
     pub size_m: f32,
+    /// Bounded square world or infinite Endless streaming.
+    #[serde(default)]
+    pub extent: TerrainWorldExtent,
     /// Chunk edge length, in meters.
     pub chunk_size_m: f32,
     /// Height sample spacing, in meters.
@@ -119,6 +124,7 @@ impl Default for TerrainManifest {
             seed: 0,
             generator_version: TERRAIN_GENERATOR_VERSION,
             size_m: 512.0,
+            extent: TerrainWorldExtent::Bounded,
             chunk_size_m: raf_core::terrain::TERRAIN_CHUNK_SIZE_M,
             height_resolution_m: raf_core::terrain::TERRAIN_CHUNK_STEP_M,
             height_scale_m: 24.0,
@@ -211,6 +217,10 @@ impl TerrainManifest {
     /// Save the canonical JSON form.
     pub fn save(&self, path: impl AsRef<Path>) -> Result<(), TerrainManifestError> {
         self.save_json(path)
+    }
+
+    pub fn is_endless(&self) -> bool {
+        self.extent.is_endless()
     }
 
     /// Number of chunks along one terrain axis.
@@ -462,6 +472,10 @@ impl TerrainManifest {
     }
 
     pub fn contains_chunk(&self, chunk: ChunkCoord) -> bool {
+        if self.is_endless() {
+            return chunk.x.unsigned_abs() <= TERRAIN_ENDLESS_MAX_CHUNK_COORD as u32
+                && chunk.z.unsigned_abs() <= TERRAIN_ENDLESS_MAX_CHUNK_COORD as u32;
+        }
         let side = self.chunks_per_side() as i32;
         chunk.x >= 0 && chunk.z >= 0 && chunk.x < side && chunk.z < side
     }
@@ -548,7 +562,7 @@ impl TerrainManifest {
     /// Chunks that have authored pages. Empty legacy manifests return every
     /// chunk so old scenes keep streaming. Empty regions cost zero pages.
     pub fn authored_chunks(&self) -> BTreeSet<ChunkCoord> {
-        if self.is_legacy_world() || self.procedural_surface {
+        if !self.is_endless() && (self.is_legacy_world() || self.procedural_surface) {
             let side = self.chunks_per_side() as i32;
             let mut chunks = BTreeSet::new();
             for z in 0..side {
@@ -571,7 +585,7 @@ impl TerrainManifest {
     }
 
     pub fn chunk_is_authored(&self, chunk: ChunkCoord) -> bool {
-        if self.is_legacy_world() || self.procedural_surface {
+        if !self.is_endless() && (self.is_legacy_world() || self.procedural_surface) {
             return self.contains_chunk(chunk);
         }
         self.regions.iter().any(|region| {
@@ -581,6 +595,82 @@ impl TerrainManifest {
                     .iter()
                     .any(|page| page.chunk_x == chunk.x && page.chunk_z == chunk.z)
         })
+    }
+
+    /// Chunks covered by one region's bounds, clipped to the terrain grid.
+    pub fn region_canvas_chunks(&self, region: &TerrainRegionRecord) -> BTreeSet<ChunkCoord> {
+        let side = self.chunks_per_side() as i32;
+        let mut chunks = BTreeSet::new();
+        let chunk_size = self.chunk_size_m;
+        if !chunk_size.is_finite() || chunk_size <= 0.0 || !region.visible {
+            return chunks;
+        }
+        let (chunk_min, chunk_max) = if self.is_endless() {
+            let limit = TERRAIN_ENDLESS_MAX_CHUNK_COORD;
+            (-limit, limit)
+        } else {
+            if side <= 0 {
+                return chunks;
+            }
+            (0, side - 1)
+        };
+        let bounds = region.bounds;
+        if !bounds.is_finite() || !bounds.is_ordered() {
+            return chunks;
+        }
+        let min = chunk_min as f32;
+        let max = chunk_max as f32;
+        let start_x = (bounds.min_x / chunk_size).floor().clamp(min, max) as i32;
+        let end_x = (bounds.max_x / chunk_size).floor().clamp(min, max) as i32;
+        let start_z = (bounds.min_z / chunk_size).floor().clamp(min, max) as i32;
+        let end_z = (bounds.max_z / chunk_size).floor().clamp(min, max) as i32;
+        for chunk_z in start_z..=end_z {
+            for chunk_x in start_x..=end_x {
+                let chunk = ChunkCoord::new(chunk_x, chunk_z);
+                if bounds.overlaps_area(
+                    &self.chunk_world_bounds(chunk),
+                    raf_core::terrain::TERRAIN_REGION_BOUNDS_EPSILON,
+                ) {
+                    chunks.insert(chunk);
+                }
+            }
+        }
+        chunks
+    }
+
+    /// Chunks that belong to the rendered authored canvas.
+    ///
+    /// A visible region contributes to the canvas only after it owns at least
+    /// one page record, so a brand-new project with an empty region costs zero
+    /// pages, render work and collision. Once authored, the whole region
+    /// footprint renders and collides as one continuous flat canvas at
+    /// `base_height_m`: missing chunks resolve to the flat authoring page
+    /// instead of procedural terrain, so sculpting deforms the ground under the
+    /// brush instead of materializing isolated square slabs. Page records stay
+    /// the authored storage unit; this set never writes them. Legacy and
+    /// `procedural_surface` worlds return every chunk.
+    pub fn canvas_chunks(&self) -> BTreeSet<ChunkCoord> {
+        let side = self.chunks_per_side() as i32;
+        let mut chunks = BTreeSet::new();
+        if !self.is_endless() && side <= 0 {
+            return chunks;
+        }
+        if !self.is_endless() && (self.is_legacy_world() || self.procedural_surface) {
+            for z in 0..side {
+                for x in 0..side {
+                    chunks.insert(ChunkCoord::new(x, z));
+                }
+            }
+            return chunks;
+        }
+        for region in self
+            .regions
+            .iter()
+            .filter(|region| region.visible && !region.pages.is_empty())
+        {
+            chunks.extend(self.region_canvas_chunks(region));
+        }
+        chunks
     }
 
     /// Layer definitions used to build or interpret one region's weight pages.
@@ -728,7 +818,7 @@ impl TerrainManifest {
             )));
         }
         if !self.regions.is_empty() {
-            validate_region_layout(&self.regions, self.size_m)
+            validate_region_layout_for_extent(&self.regions, self.size_m, self.extent)
                 .map_err(TerrainManifestError::Invalid)?;
             let max_lod = self.max_lod();
             let mut page_checksums: BTreeMap<(i32, i32, u8), (u32, Option<u32>)> = BTreeMap::new();

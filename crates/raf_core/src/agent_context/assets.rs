@@ -220,8 +220,9 @@ pub fn assets_recommend_with_metadata(
     let limit = args
         .get("limit")
         .and_then(Value::as_u64)
-        .unwrap_or(8)
-        .clamp(1, 24) as usize;
+        .filter(|limit| *limit > 0)
+        .map(|limit| limit.min(usize::MAX as u64) as usize)
+        .unwrap_or(8);
     let mut tokens = semantic_tokens(intent);
     for (source, related) in [
         ("shelf", &["rack", "cabinet", "display", "estante"][..]),

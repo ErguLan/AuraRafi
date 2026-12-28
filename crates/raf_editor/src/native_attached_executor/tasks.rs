@@ -126,7 +126,13 @@ pub(super) fn parse_task_id(params: &Value) -> Option<raf_core::AgentTaskId> {
     let id = value.as_str()?;
     uuid::Uuid::parse_str(id).ok().map(raf_core::AgentTaskId)
 }
-pub(super) fn execute_attached_visual_review(request: &EngineCommandRequest,project: Option<&Project>,settings: &EngineSettings,revision: u64,language: Language,) -> EngineCommandResponse {
+pub(super) fn execute_attached_visual_review(
+    request: &EngineCommandRequest,
+    project: Option<&Project>,
+    settings: &EngineSettings,
+    revision: u64,
+    language: Language,
+) -> EngineCommandResponse {
     let Some(project) = project else {
         return EngineCommandResponse::error(
             request.id,

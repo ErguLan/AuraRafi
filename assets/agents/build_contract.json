@@ -10,7 +10,7 @@
     },
     {
       "id": "terrain",
-      "tools": ["terrain_configure"],
+      "tools": ["world_streaming_configure", "terrain_configure"],
       "minimum": 1,
       "label_key": "agent.contract.terrain"
     },

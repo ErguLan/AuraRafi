@@ -10,6 +10,48 @@ use serde::{Deserialize, Serialize};
 pub const TERRAIN_MANIFEST_EXTENSION: &str = "rterrain";
 /// Longest accepted project-relative asset reference.
 pub const TERRAIN_MAX_ASSET_PATH_BYTES: usize = 512;
+/// Practical half-range for authored region bounds in an Endless world, in
+/// meters. Runtime streaming is not bounded by this; it only keeps authored
+/// region coordinates representable in `f32` with sensible precision.
+pub const TERRAIN_ENDLESS_MAX_COORD_M: f32 = 1_000_000.0;
+/// Practical absolute chunk coordinate accepted by streamed Endless pages.
+pub const TERRAIN_ENDLESS_MAX_CHUNK_COORD: i32 = 1_048_576;
+
+/// Horizontal extent model of a terrain world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerrainWorldExtent {
+    /// Finite square grid authored inside `size_m`.
+    #[default]
+    Bounded,
+    /// Infinite procedural terrain streamed across signed chunk coordinates.
+    /// `size_m` stays as the nominal/home extent for authored regions.
+    Endless,
+}
+
+impl TerrainWorldExtent {
+    pub fn is_endless(self) -> bool {
+        matches!(self, Self::Endless)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bounded => "bounded",
+            Self::Endless => "endless",
+        }
+    }
+
+    /// Accept the canonical names plus common user aliases.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "bounded" | "finite" | "fixed" => Some(Self::Bounded),
+            "endless" | "infinite" | "infinito" | "sin_limite" | "sin limite" => {
+                Some(Self::Endless)
+            }
+            _ => None,
+        }
+    }
+}
 /// Smallest supported chunk edge, in meters.
 pub const TERRAIN_MIN_CHUNK_SIZE_M: f32 = 8.0;
 /// Largest supported chunk edge, in meters.

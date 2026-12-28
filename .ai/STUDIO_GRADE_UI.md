@@ -236,5 +236,6 @@ global identity and cannot silently redefine architecture.
 
 Documents under `.ai/archive/`, `docs/archive/`, and
 `.ulpi/design/archive/` are HISTORICAL unless an explicit task asks to compare
-them. `docs/STABILIZATION_STATUS.md` remains a project record and is not edited
-or used as the visual authority by this guide.
+them; archived working files live in git history and only pointer READMEs
+remain. The retired stabilization log is also history-only; current status and
+evidence live in `docs/ROADMAP.md` and `docs/ARCHITECTURE_MAP.md`.

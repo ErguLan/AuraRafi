@@ -235,6 +235,7 @@ pub fn build_cad_surface_frame(
     options: CadSurfaceOptions,
 ) -> CadSurfaceFrame {
     let mut commands = BasicCommandList::new();
+    commands.preserve_paint_order = true;
     commands.clear(options.clear_color);
     // CAD is a two-dimensional instrument. The Y-down projection must not
     // cull its filled pads and silhouettes as back-facing 3D geometry.

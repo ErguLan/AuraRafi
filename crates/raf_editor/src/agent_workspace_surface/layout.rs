@@ -13,11 +13,71 @@ pub(crate) fn workspace_tokens(palette: StudioUiPalette) -> UiTokens {
         // must not pick up a blue tint from the editor palette.
         tokens.background = [9, 9, 10, 255];
         tokens.surface = [14, 14, 15, 255];
-        tokens.surface_alt = [20, 20, 21, 255];
-        tokens.surface_raised = [26, 26, 27, 255];
-        tokens.border = [48, 48, 50, 255];
+        tokens.surface_alt = [21, 21, 23, 255];
+        tokens.surface_raised = [28, 28, 31, 255];
+        tokens.border = [44, 44, 48, 255];
+        // Secondary text must stay readable at 12-13px on the dark base.
+        tokens.text_muted = [186, 191, 200, 255];
     }
     tokens
+}
+
+/// Slightly lighter surface used for hover feedback without accent colour.
+pub(crate) fn hover_fill(tokens: &UiTokens) -> [u8; 4] {
+    let base = tokens.surface_raised;
+    [
+        base[0].saturating_add(12),
+        base[1].saturating_add(12),
+        base[2].saturating_add(13),
+        255,
+    ]
+}
+
+/// Soft semantic tint for status pills built on the dark base.
+pub(crate) fn tinted_surface(tokens: &UiTokens, color: [u8; 4], alpha: u8) -> [u8; 4] {
+    let a = f32::from(alpha) / 255.0;
+    let mix = |base: u8, top: u8| -> u8 {
+        (f32::from(base) * (1.0 - a) + f32::from(top) * a).round() as u8
+    };
+    [
+        mix(tokens.surface_alt[0], color[0]),
+        mix(tokens.surface_alt[1], color[1]),
+        mix(tokens.surface_alt[2], color[2]),
+        255,
+    ]
+}
+
+/// Semantic outcome of a tool verification payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VerificationState {
+    Verified,
+    Incomplete,
+    Failed,
+    None,
+}
+
+/// Maps the verification payload status onto a single semantic scale so the
+/// agent surface, tool rows and review panel never disagree.
+pub(crate) fn verification_state(status: &str) -> VerificationState {
+    match status.trim().to_ascii_lowercase().as_str() {
+        "ok" | "passed" | "pass" | "success" | "reviewed" | "verified" | "foundation_present" => {
+            VerificationState::Verified
+        }
+        "failed" | "error" | "errors" | "fail" | "validation_failed" => VerificationState::Failed,
+        "incomplete" | "partial" | "partial_coverage" | "unverified" | "pending" | "skipped"
+        | "missing" | "not_checked" | "no_change" => VerificationState::Incomplete,
+        _ => VerificationState::None,
+    }
+}
+
+/// Localized short label for a verification outcome.
+pub(crate) fn verification_label_key(state: VerificationState) -> &'static str {
+    match state {
+        VerificationState::Verified => "agent_workspace.verified",
+        VerificationState::Incomplete => "agent_workspace.incomplete",
+        VerificationState::Failed => "agent_workspace.validation_failed",
+        VerificationState::None => "agent_workspace.unverified",
+    }
 }
 
 pub(crate) fn loading_ring(palette: StudioUiPalette, step: u8) -> UiNode {
@@ -50,6 +110,48 @@ pub(crate) fn loading_ring(palette: StudioUiPalette, step: u8) -> UiNode {
         );
     }
     ring
+}
+
+/// Height of the indeterminate bar painted on rows with live Agent work.
+pub(crate) const LOADING_BAR_HEIGHT: f32 = 2.0;
+
+/// Thin indeterminate progress bar shown on project and conversation rows
+/// while Agent work is live. `step` wraps through 12 phases; phase zero keeps a
+/// static leading segment for reduced motion.
+pub(crate) fn loading_bar(
+    id: impl Into<String>,
+    tokens: &UiTokens,
+    width: f32,
+    step: u8,
+) -> UiNode {
+    let id = id.into();
+    let width = width.max(1.0);
+    let segment = (width * 0.34).max(8.0_f32.min(width));
+    let travel = (width - segment).max(0.0);
+    let progress = f32::from(step % 12) / 11.0;
+    UiNode::new(id.clone(), UiNodeKind::Panel)
+        .with_layout(UiLayout::fixed(width, LOADING_BAR_HEIGHT))
+        .with_style(UiStyle {
+            fill: tokens.border,
+            radius: LOADING_BAR_HEIGHT * 0.5,
+            ..UiStyle::transparent()
+        })
+        .with_accessibility_role(UiAccessibilityRole::Status)
+        .with_accessibility_label_key("agent_workspace.running")
+        .with_child(
+            UiNode::new(format!("{id}.fill"), UiNodeKind::Panel)
+                .with_layout(UiLayout::absolute(UiRect::new(
+                    travel * progress,
+                    0.0,
+                    segment,
+                    LOADING_BAR_HEIGHT,
+                )))
+                .with_style(UiStyle {
+                    fill: tokens.accent_hot,
+                    radius: LOADING_BAR_HEIGHT * 0.5,
+                    ..UiStyle::transparent()
+                }),
+        )
 }
 
 pub(crate) fn button(id: &str, label: &str, command: &str, tokens: &UiTokens) -> UiNode {
@@ -124,6 +226,23 @@ pub(super) fn append_dividers(
                     fill: tokens.border,
                     ..UiStyle::transparent()
                 }),
+            )
+            .with_child(
+                UiNode::new(
+                    format!("agent.workspace.divider.{name}.grip"),
+                    UiNodeKind::Panel,
+                )
+                .with_layout(UiLayout::absolute(UiRect::new(
+                    3.0,
+                    (rect.height * 0.5 - 18.0).max(4.0),
+                    2.0,
+                    36.0,
+                )))
+                .with_style(UiStyle {
+                    fill: tokens.border,
+                    radius: 1.0,
+                    ..UiStyle::transparent()
+                }),
             ),
         );
     }
@@ -150,12 +269,13 @@ pub(super) fn apply_style_sheet(
             );
         }
     }
+    let hover = hover_fill(tokens);
     for class in ["agent-workspace-button", "agent-workspace-project"] {
         rules.push(
             UiStyleRule::new(
                 UiStyleSelector::Class(class.into()),
                 UiStylePatch {
-                    fill: Some(tokens.surface_raised),
+                    fill: Some(hover),
                     ..Default::default()
                 },
             )
@@ -165,7 +285,7 @@ pub(super) fn apply_style_sheet(
             UiStyleRule::new(
                 UiStyleSelector::Class(class.into()),
                 UiStylePatch {
-                    border: Some(tokens.accent_hot),
+                    border: Some(tokens.focus),
                     border_width: Some(1.0),
                     ..Default::default()
                 },
@@ -179,7 +299,7 @@ pub(super) fn apply_style_sheet(
             UiStyleRule::new(
                 UiStyleSelector::Class("agent-workspace-divider".into()),
                 UiStylePatch {
-                    fill: Some(tokens.selection),
+                    fill: Some([255, 255, 255, 14]),
                     ..Default::default()
                 },
             )

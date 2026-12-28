@@ -155,3 +155,33 @@ specific task, but they do not replace the product-wide visual guide.
   reduced-motion preferences. Do not add perpetual decorative animation. Treat
   every transition as a performance change: measure CPU/GPU frame time,
   allocations, texture/atlas work, and idle repaint before closing the task.
+
+## 8. Documentation Discipline — No Ad-Hoc Markdown
+
+- **Default: update, do not create.** A task, bug fix, feature, experiment,
+  review, or finding normally updates the existing canonical document for its
+  area (indexed in `docs/README.md` and mapped in `docs/ARCHITECTURE_MAP.md`).
+  Do not add a new `.md` for every task, decision, plan, status log, progress
+  report, postmortem, meeting note, or scratch explanation.
+- **Forbidden in tracked docs:** `TEMP*`, `*_STATUS`, dated progress logs,
+  per-task summaries, per-agent handoffs, scratch design notes, duplicate
+  architecture/README files, and notes without a current owner. History belongs
+  in `CHANGELOG.md` and git history; transient evidence stays in ignored
+  artifact locations or task output, never as a parallel truth document.
+- **When a new `.md` is justified:** only when ALL hold: (1) it is a durable
+  contract, reference, or user/contributor guide for a distinct subject not
+  owned by an existing doc; (2) it cannot be merged cleanly into an existing
+  canonical doc without mixing unrelated ownership; (3) it has a clear
+  owner/domain and will be kept current with code; (4) it does not duplicate
+  existing docs; (5) it is registered in `docs/README.md` and linked from the
+  relevant canonical doc/architecture map. Prefer extending an existing doc
+  with a section over creating a new file; if the content fits as one section,
+  merge it.
+- **When replacing a document:** merge unique current content into the
+  canonical target, delete the obsolete file (or keep only a short pointer when
+  needed for external references), update inbound links plus
+  `docs/README.md`/`docs/ARCHITECTURE_MAP.md`, and verify no broken links or
+  stale references remain. Never keep two parallel sources of truth.
+- **Features and code changes:** follow `.ai/skills/new-features/SKILL.md`.
+  Documentation is part of the vertical slice, but it goes into the canonical
+  feature/domain document, not into a new file per change.

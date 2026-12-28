@@ -1,7 +1,8 @@
 //! General editor settings: appearance, editor workspace, scripting and platform.
 
 use raf_core::config::{
-    AgentTransitionStyle, EngineSettings, Language, ScriptLanguage, TargetPlatform, Theme,
+    AgentTransitionStyle, EngineSettings, Language, PilotPermission, ScriptLanguage,
+    TargetPlatform, Theme,
 };
 use raf_render::api_graphic_basic::ui_surface::{StudioUiPalette, UiNode, UiSelectOption};
 
@@ -212,6 +213,55 @@ pub(super) fn appearance(
         ),
         settings.show_agent_cursors != defaults.show_agent_cursors,
         "settings.show-agent-cursors",
+    ));
+    node = node.with_child(row_with_reset(
+        palette,
+        toggle_row_with_description(
+            palette,
+            "settings.pilot-camera-follow",
+            "settings.pilot_camera_follow",
+            settings.pilot_camera_follow,
+            "settings.pilot_camera_follow_desc",
+        ),
+        settings.pilot_camera_follow != defaults.pilot_camera_follow,
+        "settings.pilot-camera-follow",
+    ));
+    node = node.with_child(row_with_reset(
+        palette,
+        toggle_row_with_description(
+            palette,
+            "settings.pilot-studio-review-pauses",
+            "settings.pilot_studio_review_pauses",
+            settings.pilot_studio_review_pauses,
+            "settings.pilot_studio_review_pauses_desc",
+        ),
+        settings.pilot_studio_review_pauses != defaults.pilot_studio_review_pauses,
+        "settings.pilot-studio-review-pauses",
+    ));
+    node = node.with_child(row_with_reset(
+        palette,
+        select_row_with_description(
+            palette,
+            "settings.pilot-permission",
+            "settings.pilot_permission",
+            "settings.pilot_permission",
+            vec![
+                UiSelectOption::new("strict", "pilot.permission.strict"),
+                UiSelectOption::new("balanced", "pilot.permission.balanced"),
+                UiSelectOption::new("open", "pilot.permission.open"),
+                UiSelectOption::new("unrestricted", "pilot.permission.unrestricted"),
+            ],
+            match settings.pilot_permission {
+                PilotPermission::Strict => 0,
+                PilotPermission::Balanced => 1,
+                PilotPermission::Open => 2,
+                PilotPermission::Unrestricted => 3,
+            },
+            open_select,
+            "settings.pilot_permission_desc",
+        ),
+        settings.pilot_permission != defaults.pilot_permission,
+        "settings.pilot-permission",
     ));
 
     node = node.with_child(row_with_reset(

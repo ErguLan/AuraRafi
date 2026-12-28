@@ -289,9 +289,8 @@ su densidad al zoom. Electronics usa una base de texto de 14 px y respeta
 preferencias mayores. Games comparte el estilo de la barra inferior y la
 consola. El acceso a 3D sigue en beta.
 
-Ver [flujo físico de PCB](ARCHITECTURE.md#pcb-fabrication-workflow),
-[laboratorio](AGENT_WORKSPACE.md#electronics-laboratory) y
-[evidencia de QA](STABILIZATION_STATUS.md#electronics-beta-preview).
+Ver [Electrónica](ELECTRONICS.md) para arquitectura, flujo físico y límites, y
+[laboratorio](ELECTRONICS_LAB.md) para el protocolo serial.
 
 ## Settings
 

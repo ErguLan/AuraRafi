@@ -131,16 +131,19 @@ impl AgentToolExecutor<'_> {
         let max_diagnostics = arguments
             .get("max_diagnostics")
             .and_then(Value::as_u64)
-            .unwrap_or(RUNTIME_PROBE_DEFAULT_DIAGNOSTICS as u64)
-            .min(RUNTIME_PROBE_MAX_DIAGNOSTICS as u64) as usize;
+            .filter(|limit| *limit > 0)
+            .map(|limit| limit.min(usize::MAX as u64) as usize)
+            .unwrap_or(usize::MAX);
         let mut diagnostics = string_list(report.get("diagnostics"));
         let mut script_errors = string_list(state.get("script_errors"));
         if let Some(query) = query.as_deref() {
             diagnostics.retain(|line| line.to_ascii_lowercase().contains(query));
             script_errors.retain(|line| line.to_ascii_lowercase().contains(query));
         }
-        diagnostics.truncate(max_diagnostics);
-        script_errors.truncate(max_diagnostics);
+        if max_diagnostics != usize::MAX {
+            diagnostics.truncate(max_diagnostics);
+            script_errors.truncate(max_diagnostics);
+        }
 
         // Report fields come from the report itself, never from the compact
         // snapshot defaults. A missing report therefore yields unavailable
@@ -249,7 +252,11 @@ impl AgentToolExecutor<'_> {
             ("available".to_string(), Value::Bool(available)),
             (
                 "max_diagnostics".to_string(),
-                serde_json::json!(max_diagnostics),
+                if max_diagnostics == usize::MAX {
+                    Value::Null
+                } else {
+                    serde_json::json!(max_diagnostics)
+                },
             ),
         ]);
         if !reason.is_empty() {
@@ -694,6 +701,7 @@ impl AgentToolExecutor<'_> {
                 "path": relative,
                 "references": references,
                 "file_changed": true,
+                "irreversible": true,
             }),
         );
         result.changed = false;
@@ -728,8 +736,6 @@ const RUNTIME_PROBE_REPORT_FIELDS: &[&str] = &[
     "last_frame_hash",
 ];
 
-const RUNTIME_PROBE_DEFAULT_DIAGNOSTICS: usize = 16;
-const RUNTIME_PROBE_MAX_DIAGNOSTICS: usize = 64;
 
 fn string_list(value: Option<&Value>) -> Vec<String> {
     value

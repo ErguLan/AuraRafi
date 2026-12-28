@@ -1,4 +1,4 @@
 # Build for the host by default. Windows users on the GNU toolchain still need
-# MinGW (see SETUP.md); CI and release jobs select their target explicitly.
+# MinGW (see docs/GETTING_STARTED.md); CI and release jobs select their target explicitly.
 [build]
 target-dir = "target_gnu"

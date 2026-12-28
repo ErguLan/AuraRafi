@@ -86,12 +86,21 @@ pub struct OpenAiMessage {
     pub reasoning: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning_details: Vec<Value>,
+    /// Finish reason reported for the completed provider response. Never sent
+    /// back in request history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_reason: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub enum StreamDelta {
     Text(String),
     Reasoning(String),
+    /// A streamed tool call whose arguments are already a complete JSON value.
+    /// Emitted as soon as the object closes so a real-time host can start work
+    /// before the provider finishes the rest of the response. Chat-only
+    /// consumers may ignore it; the completed message still carries every call.
+    ToolCallReady(ToolCall),
 }
 
 const MAX_REASONING_BYTES: usize = 8 * 1024 * 1024;
@@ -169,6 +178,14 @@ impl OpenAiClient {
     /// Keep the service session tied to the saved conversation across restarts.
     pub fn set_session_id(&mut self, id: &str) {
         if uuid::Uuid::parse_str(id).is_ok() { self.session_id = id.to_owned(); }
+    }
+
+    /// Apply the optional request timeout from the hidden harness settings.
+    pub fn set_request_timeout_seconds(&mut self, seconds: u64) {
+        let seconds = seconds.max(1);
+        self.agent = ureq::AgentBuilder::new()
+            .timeout(std::time::Duration::from_secs(seconds))
+            .build();
     }
 
     /// Send a chat request with optional tools.
@@ -358,13 +375,65 @@ impl OpenAiClient {
         F: FnMut(StreamDelta),
     {
         let reader = BufReader::new(response.into_reader());
+        let mut lines = reader.lines();
+        let first_sse_line = loop {
+            match lines.next() {
+                Some(Ok(line)) => {
+                    let trimmed = line.trim_start();
+                    if trimmed.is_empty()
+                        || trimmed.starts_with(':')
+                        || trimmed.starts_with("event:")
+                        || trimmed.starts_with("id:")
+                        || trimmed.starts_with("retry:")
+                    {
+                        continue;
+                    }
+                    if trimmed.starts_with("data:") {
+                        break line;
+                    }
+                    // Some OpenAI-compatible providers ignore stream=true and
+                    // answer with one JSON document. Consume that body through
+                    // the local non-stream parser instead of treating it as an
+                    // incomplete SSE stream.
+                    let mut body = line;
+                    for rest in lines {
+                        let rest = rest.map_err(|error| {
+                            format!("Failed to read streaming response: {error}")
+                        })?;
+                        body.push('\n');
+                        body.push_str(&rest);
+                    }
+                    let message = Self::parse_response(&body)?;
+                    if let Some(text) = message.content.as_str() {
+                        if !text.is_empty() {
+                            on_delta(StreamDelta::Text(text.to_string()));
+                        }
+                    }
+                    if let Some(reasoning) = message.reasoning_content.as_deref() {
+                        if !reasoning.is_empty() {
+                            on_delta(StreamDelta::Reasoning(reasoning.to_string()));
+                        }
+                    }
+                    return Ok(message);
+                }
+                Some(Err(error)) => {
+                    return Err(format!("Failed to read streaming response: {error}"));
+                }
+                None => {
+                    return Err("The provider stream ended before completion. Partial output is not a completed task; inspect saved state before continuing.".into());
+                }
+            }
+        };
         let mut content = String::new();
         let mut tool_calls = BTreeMap::<usize, StreamToolCallAccumulator>::new();
         let mut reasoning = StreamReasoning::default();
         let mut saw_choice = false;
         let mut completed = false;
+        let mut finish_reason: Option<String> = None;
+        let mut emitted_calls = std::collections::BTreeSet::<usize>::new();
 
-        for line in reader.lines() {
+        let chained = std::iter::once(Ok::<String, std::io::Error>(first_sse_line)).chain(lines);
+        for line in chained {
             let line =
                 line.map_err(|error| format!("Failed to read streaming response: {error}"))?;
             let Some(data) = line.strip_prefix("data:").map(str::trim) else {
@@ -378,8 +447,17 @@ impl OpenAiClient {
                 break;
             }
 
-            let (has_choice, terminal) =
-                Self::consume_stream_payload(data, &mut content, &mut tool_calls, &mut reasoning, on_delta)?;
+            let (has_choice, terminal, choice_finish) = Self::consume_stream_payload(
+                data,
+                &mut content,
+                &mut tool_calls,
+                &mut reasoning,
+                on_delta,
+            )?;
+            if choice_finish.is_some() {
+                finish_reason = choice_finish;
+            }
+            Self::emit_ready_tool_calls(&tool_calls, &mut emitted_calls, on_delta);
             saw_choice |= has_choice;
             completed |= terminal;
         }
@@ -411,6 +489,7 @@ impl OpenAiClient {
             reasoning_content: (!reasoning.text.is_empty()).then_some(reasoning.text),
             reasoning: None,
             reasoning_details: reasoning.details,
+            finish_reason,
         })
     }
 
@@ -420,7 +499,7 @@ impl OpenAiClient {
         tool_calls: &mut BTreeMap<usize, StreamToolCallAccumulator>,
         reasoning: &mut StreamReasoning,
         on_delta: &mut F,
-    ) -> Result<(bool, bool), String>
+    ) -> Result<(bool, bool, Option<String>), String>
     where
         F: FnMut(StreamDelta),
     {
@@ -431,8 +510,12 @@ impl OpenAiClient {
         }
         let saw_choice = !chunk.choices.is_empty();
         let mut completed = false;
+        let mut choice_finish = None;
         for choice in chunk.choices {
             check_finish_reason(choice.finish_reason.as_deref())?;
+            if choice_finish.is_none() {
+                choice_finish = choice.finish_reason.clone();
+            }
             completed |= matches!(
                 choice.finish_reason.as_deref(),
                 Some("stop" | "tool_calls" | "function_call")
@@ -481,7 +564,42 @@ impl OpenAiClient {
                 }
             }
         }
-        Ok((saw_choice, completed))
+        Ok((saw_choice, completed, choice_finish))
+    }
+
+    /// Emits each streamed tool call once its accumulated arguments parse as a
+    /// complete JSON value. A valid JSON object cannot be a prefix of a longer
+    /// valid object, so this is the earliest safe point to start executing it.
+    fn emit_ready_tool_calls<F>(
+        tool_calls: &BTreeMap<usize, StreamToolCallAccumulator>,
+        emitted: &mut std::collections::BTreeSet<usize>,
+        on_delta: &mut F,
+    ) where
+        F: FnMut(StreamDelta),
+    {
+        for (index, call) in tool_calls {
+            if emitted.contains(index) || call.name.trim().is_empty() {
+                continue;
+            }
+            if call.id.as_deref().is_none_or(str::is_empty) {
+                continue;
+            }
+            if serde_json::from_str::<Value>(&call.arguments).is_err() {
+                continue;
+            }
+            emitted.insert(*index);
+            on_delta(StreamDelta::ToolCallReady(ToolCall {
+                id: call
+                    .id
+                    .clone()
+                    .unwrap_or_else(|| format!("stream-call-{index}")),
+                call_type: "function".to_string(),
+                function: FunctionCall {
+                    name: call.name.clone(),
+                    arguments: call.arguments.clone(),
+                },
+            }));
+        }
     }
 
     fn parse_response(text: &str) -> Result<OpenAiMessage, String> {
@@ -498,8 +616,11 @@ impl OpenAiClient {
             .next()
             .ok_or_else(|| "Response contained no choices".to_string())
             .and_then(|choice| {
+                let finish_reason = choice.finish_reason.clone();
                 check_finish_reason(choice.finish_reason.as_deref())?;
-                Ok(choice.message)
+                let mut message = choice.message;
+                message.finish_reason = finish_reason;
+                Ok(message)
             })
     }
 }
@@ -674,6 +795,47 @@ mod tests {
     }
 
     #[test]
+    fn streaming_emits_ready_tool_call_when_arguments_close() {
+        let mut calls = BTreeMap::new();
+        calls.insert(
+            0,
+            StreamToolCallAccumulator {
+                id: Some("call_ready".to_string()),
+                name: "pilot_command".to_string(),
+                arguments: "{\"name\":\"game.add\",\"params\":".to_string(),
+            },
+        );
+        let mut emitted = std::collections::BTreeSet::new();
+        let mut ready = Vec::new();
+        OpenAiClient::emit_ready_tool_calls(&calls, &mut emitted, &mut |delta| {
+            if let StreamDelta::ToolCallReady(call) = delta {
+                ready.push(call);
+            }
+        });
+        assert!(ready.is_empty(), "an open JSON object must not run early");
+        calls.get_mut(&0).unwrap().arguments.push_str("{\"name\":\"Cube\"}}");
+        OpenAiClient::emit_ready_tool_calls(&calls, &mut emitted, &mut |delta| {
+            if let StreamDelta::ToolCallReady(call) = delta {
+                ready.push(call);
+            }
+        });
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].id, "call_ready");
+        assert_eq!(ready[0].function.name, "pilot_command");
+        assert_eq!(
+            serde_json::from_str::<Value>(&ready[0].function.arguments)
+                .unwrap()["params"]["name"],
+            "Cube"
+        );
+        OpenAiClient::emit_ready_tool_calls(&calls, &mut emitted, &mut |delta| {
+            if let StreamDelta::ToolCallReady(call) = delta {
+                ready.push(call);
+            }
+        });
+        assert_eq!(ready.len(), 1, "each call is emitted once");
+    }
+
+    #[test]
     fn reasoning_stream_preserves_provider_details_and_visible_text() {
         let mut reasoning = StreamReasoning::default();
         let mut visible = String::new();
@@ -737,6 +899,7 @@ mod tests {
                     reasoning_content: None,
                     reasoning: None,
                     reasoning_details: Vec::new(),
+                    finish_reason: None,
                 }],
                 None,
                 false,
@@ -745,4 +908,33 @@ mod tests {
 
         assert_eq!(body["max_tokens"], serde_json::json!(8_192));
     }
+    #[test]
+    fn parsed_response_keeps_finish_reason_for_diagnostics() {
+        let body = r#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]}"#;
+        let message = OpenAiClient::parse_response(body).expect("valid response");
+        assert_eq!(message.finish_reason.as_deref(), Some("stop"));
+        let tool_body = r#"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"scene_digest","arguments":"{}"}}]}}]}"#;
+        let tool_message = OpenAiClient::parse_response(tool_body).expect("valid tool response");
+        assert_eq!(tool_message.finish_reason.as_deref(), Some("tool_calls"));
+    }
+
+    #[test]
+    fn stream_accumulator_reports_finish_reason() {
+        let payload = r#"{"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}"#;
+        let mut content = String::new();
+        let mut calls = BTreeMap::new();
+        let mut reasoning = StreamReasoning::default();
+        let (saw, completed, finish) = OpenAiClient::consume_stream_payload(
+            payload,
+            &mut content,
+            &mut calls,
+            &mut reasoning,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(saw);
+        assert!(completed);
+        assert_eq!(finish.as_deref(), Some("stop"));
+    }
+
 }

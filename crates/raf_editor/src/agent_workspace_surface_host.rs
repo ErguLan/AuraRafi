@@ -279,6 +279,18 @@ impl AgentWorkspaceSurfaceHost {
         let logical_size = rect.logical_size().map(|value| value as f32);
         let project_rail = self.layout.resolve(logical_size, false, false).projects;
         self.sync_laboratory_field(laboratory, palette, logical_size, project_rail);
+        // A chat whose workspace is on screen has been seen: only hidden or
+        // background conversations keep their completion notification.
+        let chat_visible = laboratory.is_none()
+            || laboratory
+                .is_some_and(|editor| editor.lab.view == crate::electronics_lab::LabView::Chat);
+        if chat_visible {
+            if let Some(workspace) = service.selected_workspace() {
+                if !workspace.closing {
+                    workspace.panel.borrow_mut().mark_active_session_viewed();
+                }
+            }
+        }
         let loading = service.loading()
             || (service
                 .selected
@@ -288,7 +300,8 @@ impl AgentWorkspaceSurfaceHost {
             || service
                 .selected_workspace()
                 .is_some_and(|w| w.panel.borrow().opening);
-        let phase = if loading && !settings.prefers_reduced_motion {
+        let animating = loading || service.has_working_indicator();
+        let phase = if animating && !settings.prefers_reduced_motion {
             (self.started.elapsed().as_millis() / 80 % 12) as u8
         } else {
             0
@@ -391,6 +404,7 @@ impl AgentWorkspaceSurfaceHost {
             controls.set_text("agent.input", &panel.input_text, 16_384);
             controls.set_text("agent.image.crop", &panel.crop_spec, 64);
             controls.set_text("agent.new-model.id", &panel.new_model_id, 256);
+            controls.set_text("agent.model.query", &panel.model_query, 128);
         }
         self.last_key = key;
     }
@@ -508,24 +522,29 @@ impl AgentWorkspaceSurfaceHost {
                 }
                 UiAction::Command { name } => match name.as_str() {
                     command if command.starts_with("agent.model.provider.select:") => {
-                        let changed = command["agent.model.provider.select:".len()..]
+                        let selection = command["agent.model.provider.select:".len()..]
                             .split_once(':')
                             .and_then(|(provider_id, value)| {
                                 crate::native_workbench::ai_provider_from_id(provider_id)
                                     .map(|provider| (provider, value))
-                            })
-                            .is_some_and(|(provider, value)| {
-                                crate::panels::ai_model_options::apply_model_selection(
-                                    settings, provider, value, true,
-                                )
                             });
+                        let changed = selection.as_ref().is_some_and(|(provider, value)| {
+                            crate::panels::ai_model_options::apply_model_selection(
+                                settings, *provider, *value, true,
+                            )
+                        });
                         if let Some(workspace) = service.selected_workspace() {
                             let mut panel = workspace.panel.borrow_mut();
                             panel.model_menu_open = false;
+                            panel.add_model_open = false;
+                            panel.model_query.clear();
                             if changed {
                                 panel.selected_model =
                                     crate::panels::ai_chat::MODEL_SENTINEL.to_string();
                                 panel.settings_changed = true;
+                            }
+                            if let Some((provider, value)) = selection {
+                                panel.remember_recent_model(provider, value);
                             }
                         }
                     }
@@ -626,6 +645,8 @@ impl AgentWorkspaceSurfaceHost {
                     }
                     "agent.workspace.retry" => service.retry_open(),
                     "agent.workspace.review" => self.review_open = !self.review_open,
+                    "agent.workspace.review.close" => self.review_open = false,
+                    "agent.workspace.projects.rail" => self.layout.toggle_projects(),
                     "agent.workspace.tab.changes" => self.evidence = EvidenceTab::Changes,
                     "agent.workspace.tab.world" => self.evidence = EvidenceTab::World,
                     "agent.workspace.tab.artifacts" => self.evidence = EvidenceTab::Artifacts,
@@ -651,6 +672,8 @@ impl AgentWorkspaceSurfaceHost {
                                     action,
                                     AgentAction::NewChat | AgentAction::SelectSession(_)
                                 );
+                                let toggles_custom =
+                                    matches!(&action, AgentAction::ToggleAddModel);
                                 workspace.panel.borrow_mut().apply_action(action, settings);
                                 if reset {
                                     self.reset(router);
@@ -660,7 +683,9 @@ impl AgentWorkspaceSurfaceHost {
                                         .focus
                                         .request_focus("agent.input");
                                 }
-                                if workspace.panel.borrow().model_menu_open {
+                                if toggles_custom
+                                    && workspace.panel.borrow().add_model_open
+                                {
                                     self.host
                                         .session_mut()
                                         .interaction
@@ -686,6 +711,7 @@ impl AgentWorkspaceSurfaceHost {
                             Some(AgentAction::SetQuestionAnswer(value))
                         }
                         "agent.new-model.id" => Some(AgentAction::SetNewModelId(value)),
+                        "agent.model.query" => Some(AgentAction::SetModelQuery(value)),
                         _ => None,
                     };
                     if let (Some(action), Some(workspace)) = (action, service.selected_workspace())
@@ -714,14 +740,28 @@ impl AgentWorkspaceSurfaceHost {
                     }
                 }
                 UiAction::SetSelectOpen { id, open } => {
+                    let mut focus_query = false;
                     if let Some(workspace) = service.selected_workspace() {
                         let mut panel = workspace.panel.borrow_mut();
                         panel.close_menus();
                         match id.as_str() {
-                            "agent.model.trigger" => panel.model_menu_open = open,
+                            "agent.model.trigger" => {
+                                panel.model_menu_open = open;
+                                if open {
+                                    panel.model_query.clear();
+                                    focus_query = true;
+                                }
+                            }
                             "agent.mode.trigger" => panel.mode_menu_open = open,
                             _ => {}
                         }
+                    }
+                    if focus_query {
+                        self.host
+                            .session_mut()
+                            .interaction
+                            .focus
+                            .request_focus("agent.model.query");
                     }
                 }
                 UiAction::ScrollTo { id, offset } if id == "agent.history" => {

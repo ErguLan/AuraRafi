@@ -10,12 +10,19 @@ pub(super) struct VisualCompletion {
     revision: Option<u64>,
     captures: BTreeMap<String, String>,
     passed: bool,
+    /// The configured reviewer was unavailable for the current revision. The
+    /// run may finish honestly as "built, visually unverified" instead of
+    /// failing because no vision model is configured.
+    reviewer_unavailable: bool,
     demands: u8,
 }
 
 pub(super) enum Decision {
     Ready,
     Demand(&'static str),
+    /// The reviewer could not inspect the current captures. Completion is
+    /// allowed with an explicit unverified warning.
+    ReadyUnverified,
     Unverified,
 }
 
@@ -65,6 +72,7 @@ impl VisualCompletion {
                 self.revision = result.revision;
                 self.captures.clear();
                 self.passed = false;
+                self.reviewer_unavailable = false;
             }
         }
         if !self.required || self.revision.is_none() || result.revision != self.revision {
@@ -92,6 +100,16 @@ impl VisualCompletion {
                         .insert(file.replace('\\', "/"), view.to_string());
                 }
             }
+        }
+        if target == "scene_visual_review"
+            && matches!(
+                result.data.get("status").and_then(Value::as_str),
+                Some("unavailable" | "unstructured")
+            )
+        {
+            self.reviewer_unavailable = true;
+            self.passed = false;
+            return;
         }
         if target == "scene_visual_review"
             && result.data.get("status").and_then(Value::as_str) == Some("reviewed")
@@ -150,10 +168,14 @@ impl VisualCompletion {
         if current.is_some() && current != self.revision {
             self.passed = false;
             self.captures.clear();
+            self.reviewer_unavailable = false;
             self.revision = current;
         }
         if self.passed {
             return Decision::Ready;
+        }
+        if self.reviewer_unavailable {
+            return Decision::ReadyUnverified;
         }
         if self.demands >= 2 {
             return Decision::Unverified;
@@ -250,5 +272,46 @@ mod tests {
         );
         assert!(!matches!(gate.completion(Some(9)), Decision::Ready));
         assert!(!matches!(gate.completion(Some(10)), Decision::Ready));
+    }
+
+    #[test]
+    fn unavailable_reviewer_allows_honest_unverified_completion() {
+        let mut gate = VisualCompletion::default();
+        let mut mutation = AgentToolResult::success("created", json!({}));
+        mutation.changed = true;
+        mutation.revision = Some(12);
+        gate.observe(
+            "scene_reconcile",
+            &json!({}),
+            AgentToolKind::Mutation,
+            ToolExecutionMode::Apply,
+            &mutation,
+        );
+        let mut capture = AgentToolResult::success(
+            "capture",
+            json!({"visual_evidence":[{"file":"evidence/current.png"}]}),
+        );
+        capture.revision = Some(12);
+        gate.observe(
+            "viewport_capture",
+            &json!({"preset":"contact_sheet"}),
+            AgentToolKind::Read,
+            ToolExecutionMode::Apply,
+            &capture,
+        );
+        let mut unavailable = AgentToolResult::success(
+            "review",
+            json!({"status":"unavailable","images":["evidence/current.png"]}),
+        );
+        unavailable.revision = Some(12);
+        unavailable.partial = true;
+        gate.observe(
+            "scene_visual_review",
+            &json!({}),
+            AgentToolKind::Read,
+            ToolExecutionMode::Apply,
+            &unavailable,
+        );
+        assert!(matches!(gate.completion(Some(12)), Decision::ReadyUnverified));
     }
 }

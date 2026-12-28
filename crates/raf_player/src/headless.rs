@@ -542,8 +542,7 @@ impl HeadlessInputScript {
         out.pointer_buttons_down.clear();
         out.pointer_pressed_buttons.clear();
         out.pointer_released_buttons.clear();
-        out.pointer_position =
-            pointer.filter(|pair| pair[0].is_finite() && pair[1].is_finite());
+        out.pointer_position = pointer.filter(|pair| pair[0].is_finite() && pair[1].is_finite());
         out.pointer_delta = mouse_delta;
         out.relative_pointer_delta = mouse_delta;
         out.scroll_delta = wheel;
@@ -872,5 +871,121 @@ mod tests {
         assert_eq!(snapshot.pointer_position, None);
         script.fill_snapshot(2, 1.0 / 60.0, &mut state, &mut snapshot);
         assert_eq!(snapshot.pointer_position, None);
+    }
+
+    #[test]
+    fn committed_headless_fixture_wires_input_tape_to_gameplay_script() {
+        let project =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/headless/project");
+        let manifest_path = project.join("runtime.ron");
+        let raw = std::fs::read_to_string(&manifest_path).expect("committed runtime fixture");
+        let manifest: RuntimeManifest = ron::from_str(&raw).expect("fixture manifest parses");
+        let script_relative = "examples/headless/project/scripts/input_probe.rhai";
+        assert!(
+            project.join("scripts/input_probe.rhai").is_file(),
+            "fixture script must exist beside the project"
+        );
+        let cube = manifest
+            .scene
+            .iter()
+            .find(|(_, node)| node.name == "Cube")
+            .map(|(_, node)| node)
+            .expect("fixture Cube entity");
+        assert!(
+            cube.scripts.iter().any(|script| script == script_relative),
+            "Cube scripts: {:?}",
+            cube.scripts
+        );
+
+        let tape = HeadlessInputScript::load(Some(&project.join("input.json")))
+            .expect("committed input tape parses");
+        assert_eq!(tape.frames.len(), 8);
+        assert!(tape.unknown_keys.is_empty(), "{:?}", tape.unknown_keys);
+        assert!(tape
+            .frames
+            .get(&0)
+            .is_some_and(|frame| frame.keys.contains(&InputKey::D)));
+        assert_eq!(tape.frames.get(&5).map(|frame| frame.keys.len()), Some(1));
+        assert!(tape
+            .frames
+            .get(&6)
+            .is_some_and(|frame| frame.keys.is_empty()));
+
+        let mut state = FrameInputState::default();
+        let mut snapshot = InputSnapshot::default();
+        tape.fill_snapshot(0, 1.0 / 60.0, &mut state, &mut snapshot);
+        assert!(snapshot.keys_down.contains(InputKey::D));
+        assert!(snapshot.keys_pressed.contains(InputKey::D));
+        tape.fill_snapshot(6, 1.0 / 60.0, &mut state, &mut snapshot);
+        assert!(snapshot.keys_released.contains(InputKey::D));
+    }
+
+    #[test]
+    fn committed_fixture_input_tape_drives_runtime_transform() {
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .expect("workspace root");
+        let project = repo_root.join("examples/headless/project");
+        let raw = std::fs::read_to_string(project.join("runtime.ron")).expect("fixture manifest");
+        let mut manifest: RuntimeManifest = ron::from_str(&raw).expect("fixture manifest parses");
+        manifest.project_root = repo_root;
+        let tape = HeadlessInputScript::load(Some(&project.join("input.json")))
+            .expect("committed input tape parses");
+        let fixed_hz = 60_u32;
+        let dt = 1.0 / f64::from(fixed_hz);
+        let cancellation = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let settings = manifest.host_settings.clone();
+        let mut world = RuntimeWorld::prepare(
+            manifest.instance,
+            manifest.scene,
+            &manifest.project_root,
+            manifest.project_settings,
+            settings.runtime,
+            cancellation,
+            |_| {},
+        )
+        .expect("headless fixture prepares");
+        world.start();
+        assert_eq!(
+            world.status().phase,
+            raf_runtime::RuntimePhase::Running,
+            "{:?}",
+            world.status().last_error
+        );
+        let mut input_state = FrameInputState::default();
+        let mut frame_input = InputSnapshot::default();
+        for frame in 0..8 {
+            tape.fill_snapshot(frame, dt, &mut input_state, &mut frame_input);
+            let script_input =
+                raf_runtime::input::RuntimeInputState::from_input(&frame_input).snapshot;
+            world.advance(dt, &script_input);
+        }
+        let gameplay = crate::observation::gameplay_snapshot(Some(&world));
+        let cube = gameplay["entities"]
+            .as_array()
+            .expect("entities")
+            .iter()
+            .find(|entity| entity["name"] == "Cube")
+            .expect("Cube entity");
+        assert!(
+            cube["position"][0].as_f64().unwrap_or_default() >= 2.5,
+            "{gameplay}"
+        );
+        let moved = gameplay["variables"]
+            .as_array()
+            .expect("variables")
+            .iter()
+            .find(|variable| variable["name"] == "moved_frames")
+            .expect("moved_frames variable");
+        let value = match &moved["value"] {
+            serde_json::Value::Number(number) => number.as_f64().unwrap_or_default(),
+            serde_json::Value::Object(map) => map
+                .get("Number")
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or_default(),
+            _ => 0.0,
+        };
+        assert!((value - 6.0).abs() < 1e-3, "{gameplay}");
     }
 }

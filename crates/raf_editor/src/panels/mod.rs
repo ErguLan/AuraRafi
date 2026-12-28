@@ -48,6 +48,7 @@ pub mod nodes_surface_host;
 pub mod pcb_tool_options_surface;
 pub mod particle_system_host;
 pub mod particle_system_surface;
+pub mod pilot_surface;
 pub mod primitive_create;
 pub mod project_settings_surface_host;
 pub mod project_surface;

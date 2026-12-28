@@ -6,6 +6,32 @@ AuraRafi es el motor y editor de escritorio de Yoll. Este archivo es el punto de
 
 `Agent.md` y `crates/raf_ai/AGENT.md` son de solo lectura para agentes: no los reescribas ni los reemplaces; solo añade un puntero mínimo si una instrucción explícita lo pide.
 
+## Harness capability contract
+
+El harness del agente nativo no impone techos artificiales por defecto: sin
+límite de turnos, llamadas ni cantidad de herramientas, sin truncado de
+resultados ni de historial, sin presupuesto de autoría de escena ni recorte de
+contrato. Los límites opcionales viven en Ajustes > AI Providers > Agente >
+Límites del harness (avanzado), todos desactivados o sin tope por defecto.
+
+- **Active es el modo por defecto.** Inspect y Plan aplican solo si el usuario
+  los elige explícitamente.
+- **Capacidad máxima:** el agente recibe todas las herramientas de su tipo de
+  proyecto y todo el detalle necesario para completar el alcance AAA. No debe
+  detenerse antes por economía de tokens, brevedad o presupuestos supuestos.
+- **Sin truncado silencioso:** los datos estructurados, propiedades de escena,
+  avisos, capturas y resultados de comandos llegan completos salvo que el
+  usuario active un presupuesto opcional. Las tools de observación son bajo
+  demanda: identidad/navegación compacta por defecto y parámetros explícitos por
+  llamada (`detail=full`, `include_items=true`, `include_scripts=true`,
+  `limit`, `scene_inspect`) para pedir más detalle.
+- **Verificar es recomendación, no gate artificial:** capturas de runtime,
+  revisión visual y auditoría de cierre siguen disponibles; los gates estrictos
+  son opcionales y están desactivados por defecto.
+- Los únicos límites reales son los físicos del proveedor/modelo y los del
+  dominio del motor. Se reportan exactamente; nunca se inventan resultados ni se
+  encoge el trabajo en silencio.
+
 ## Identidad y promesa
 
 AuraRafi reúne creación de juegos, diseño electrónico, render, UI y herramientas
@@ -40,6 +66,13 @@ dilo y ofrece la ruta verificable; no la simules.
    en código, comentarios, docs, commits ni prompts.
 8. **Una pasada completa.** Entrega la solución completa y coherente; no dividas
    el trabajo en fases ni dejes ramas a medio conectar.
+9. **Documentación canónica, sin .md sueltos.** No crees archivos `.md` nuevos
+   para tareas, hallazgos, planes, estados o notas temporales: actualiza el
+   documento canónico existente (índice en `docs/README.md`). Crea un `.md`
+   nuevo solo cuando sea un contrato o guía durable no cubierto por otro doc,
+   con justificación, y regístralo en `docs/README.md`; nada de `TEMP*`, logs
+   fechados ni notas por tarea en docs trackeados. El historial va en
+   `CHANGELOG.md` y git.
 
 ## Comandos reales
 

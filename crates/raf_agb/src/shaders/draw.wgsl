@@ -1021,13 +1021,9 @@ fn material_frame(n: vec3<f32>) -> mat3x3<f32> {
     return mat3x3<f32>(tangent, bitangent, n);
 }
 
-fn material_tbn(n: vec3<f32>, world: vec3<f32>, uv: vec2<f32>) -> mat3x3<f32> {
+fn material_tbn(n: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>) -> mat3x3<f32> {
     // Cotangent frame from screen-space derivatives; no vertex tangent layout
     // is required, and the same derivation is used by the CPU rasterizer.
-    let dp1 = dpdx(world);
-    let dp2 = dpdy(world);
-    let duv1 = dpdx(uv);
-    let duv2 = dpdy(uv);
     let determinant = duv1.x * duv2.y - duv2.x * duv1.y;
     if abs(determinant) < 0.0000001 {
         return material_frame(n);
@@ -1096,6 +1092,8 @@ fn shade_material_linear(input: Paint, sun_visibility: f32) -> vec4<f32> {
     // Capture gradients before divergent layer weights and alpha discard.
     let dx = dpdx(input.uv);
     let dy = dpdy(input.uv);
+    let world_dx = dpdx(input.world);
+    let world_dy = dpdy(input.world);
     let ao_dx = dpdx(ao_uv);
     let ao_dy = dpdy(ao_uv);
     let base_sample = textureSampleGrad(color_texture, color_sampler, uv, dx * tiling, dy * tiling);
@@ -1144,11 +1142,15 @@ fn shade_material_linear(input: Paint, sun_visibility: f32) -> vec4<f32> {
     if alpha_mode > 0.5 && alpha_mode < 1.5 && sampled_alpha < material.params.z {
         discard;
     }
+    var normal_variance = 0.0;
     var tangent_normal = vec3<f32>(0.0, 0.0, 1.0);
     if (texture_flags & 2u) != 0u {
         let mapped = textureSampleGrad(normal_texture, color_sampler, uv, dx * tiling, dy * tiling).xyz * 2.0 - vec3<f32>(1.0);
         let normal_scale = material.factors.z;
         let magnitude = abs(normal_scale);
+        // Filtering divergent normals shortens the vector. Widen small
+        // highlights with that lost variance, using the same texture fetch.
+        normal_variance = 0.18 * clamp(1.0 - dot(mapped, mapped), 0.0, 1.0) * min(magnitude * magnitude, 1.0);
         let green_sign = select(1.0, -1.0, normal_scale < 0.0);
         tangent_normal = normalize(vec3<f32>(
             mapped.x * magnitude,
@@ -1165,14 +1167,19 @@ fn shade_material_linear(input: Paint, sun_visibility: f32) -> vec4<f32> {
     if two_sided && dot(n, view) < 0.0 {
         n = -n;
     }
-    let tbn = material_tbn(n, input.world, uv);
-    n = normalize(tbn * tangent_normal);
+    if (texture_flags & 2u) != 0u {
+        let tbn = material_tbn(n, world_dx, world_dy, dx * tiling, dy * tiling);
+        n = normalize(tbn * tangent_normal);
+    }
     var metallic = clamp(material.factors.x, 0.0, 1.0);
     var roughness = clamp(material.factors.y, 0.0, 1.0);
     if (texture_flags & 4u) != 0u {
         let mr = textureSampleGrad(metallic_roughness_texture, color_sampler, uv, dx * tiling, dy * tiling);
         metallic = clamp(material.factors.x * mr.b, 0.0, 1.0);
         roughness = clamp(material.factors.y * mr.g, 0.0, 1.0);
+    }
+    if frame.lighting.y > 0.5 && normal_variance > 0.0 {
+        roughness = sqrt(min(1.0, roughness * roughness + normal_variance));
     }
     var occlusion = 1.0;
     if (texture_flags & 16u) != 0u {
@@ -1204,7 +1211,9 @@ fn shade_material_linear(input: Paint, sun_visibility: f32) -> vec4<f32> {
         let sun = frame.light_color.xyz * (direct * solar_weight * sun_visibility);
         let nv = clamp(abs(dot(n,view)),0.0001,1.0);
         let alpha = max(0.025,roughness*roughness);
-        let f0 = mix(vec3<f32>(0.04),albedo,metallic);
+        let encoded = texture_flags >> 9u;
+        let dielectric = select(0.04,(f32(encoded)-1.0)*0.001,encoded != 0u);
+        let f0 = mix(vec3<f32>(dielectric),albedo,metallic);
         let surface_data = Surface(view,f0,albedo*(1.0-metallic),alpha*alpha,
             select(0.0,nv,frame.lighting.y>0.5));
         let local = hero_lights(n,input.world,two_sided,surface_data) +
@@ -1246,7 +1255,7 @@ fn shade_material_linear(input: Paint, sun_visibility: f32) -> vec4<f32> {
                 }
                 let path = 1.0 / max(0.25,abs(dot(face,ray)));
                 let tint = pow(clamp(albedo,vec3<f32>(0.001),vec3<f32>(1.0)),vec3<f32>(path));
-                let rim = (0.04 + 0.96*grazing)*smoothstep(0.0,0.1,sampled_alpha);
+                let rim = (dielectric + (1.0-dielectric)*grazing)*smoothstep(0.0,0.1,sampled_alpha);
                 let glass = 1.0 - smoothstep(0.08,0.3,roughness);
                 let coverage = mix(sampled_alpha,1.0,rim);
                 let surface = reflected*rim + refracted*tint*(sampled_alpha*(1.0-rim));

@@ -248,10 +248,6 @@ impl ShapeStack {
     pub fn as_slice(&self) -> &[Shape] {
         &self.shapes[..self.len]
     }
-
-    pub fn len(&self) -> usize {
-        self.len
-    }
 }
 
 #[derive(Clone, Copy)]

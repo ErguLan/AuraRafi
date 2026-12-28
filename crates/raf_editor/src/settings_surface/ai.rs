@@ -117,71 +117,6 @@ pub(super) fn ai(
             "settings.agent_streaming_enabled",
             settings.agent_streaming_enabled,
         ))
-        .with_child(range_row_disabled_with_description(
-            palette, "settings.agent-image-count", "settings.agent_max_image_attachments",
-            settings.agent_max_image_attachments as f32, 0.0, 128.0, 1.0,
-            settings.agent_max_image_attachments.to_string(), false,
-            "settings.agent_max_image_attachments_desc",
-        ))
-        .with_child(range_row_disabled_with_description(
-            palette, "settings.agent-image-edge", "settings.agent_attachment_image_edge",
-            settings.agent_attachment_image_edge as f32, 0.0, 8192.0, 256.0,
-            settings.agent_attachment_image_edge.to_string(), false,
-            "settings.agent_attachment_image_edge_desc",
-        ))
-        .with_child(toggle_row_with_description(
-            palette,
-            "settings.agent-tool-call-limit",
-            "settings.agent_tool_call_limit_enabled",
-            settings.agent_tool_call_limit_enabled,
-            "settings.agent_tool_call_limit_enabled_desc",
-        ))
-        .with_child(if settings.agent_tool_call_limit_enabled {
-            range_row_disabled_with_description(
-                palette,
-                "settings.agent-max-tool-calls",
-                "settings.agent_max_tool_calls",
-                settings.agent_max_tool_calls as f32,
-                raf_core::config::AGENT_MAX_TOOL_CALLS_MIN as f32,
-                raf_core::config::AGENT_MAX_TOOL_CALLS_MAX as f32,
-                1.0,
-                settings.agent_max_tool_calls.to_string(),
-                !settings.agent_tool_call_limit_enabled,
-                "settings.agent_max_tool_calls_desc",
-            )
-        } else {
-            UiNode::new("settings.agent-max-tool-calls.hidden", UiNodeKind::Panel)
-                .with_style(UiStyle::transparent())
-                .with_layout(UiLayout::fixed(0.0, 0.0))
-        })
-        .with_child(toggle_row_with_description(
-            palette,
-            "settings.agent-response-limit",
-            "settings.agent_response_limit_enabled",
-            settings.agent_response_limit_enabled,
-            "settings.agent_response_limit_enabled_desc",
-        ))
-        .with_child(if settings.agent_response_limit_enabled {
-            range_row_disabled_with_description(
-                palette,
-                "settings.agent-max-response-tokens",
-                "settings.agent_max_response_tokens",
-                settings.agent_max_response_tokens as f32,
-                raf_core::config::AGENT_MAX_RESPONSE_TOKENS_MIN as f32,
-                raf_core::config::AGENT_MAX_RESPONSE_TOKENS_MAX as f32,
-                256.0,
-                settings.agent_max_response_tokens.to_string(),
-                !settings.agent_response_limit_enabled,
-                "settings.agent_response_limit_enabled_desc",
-            )
-        } else {
-            UiNode::new(
-                "settings.agent-max-response-tokens.hidden",
-                UiNodeKind::Panel,
-            )
-            .with_style(UiStyle::transparent())
-            .with_layout(UiLayout::fixed(0.0, 0.0))
-        })
         .with_child(select_row_with_description(
             palette,
             "settings.agent-reasoning",
@@ -208,10 +143,320 @@ pub(super) fn ai(
             "settings.agent_show_reasoning",
             settings.agent_show_reasoning,
             "settings.agent_show_reasoning_desc",
+        ))
+        .with_child(toggle_row_with_description(
+            palette,
+            "settings.agent-harness-advanced",
+            "settings.agent_harness_advanced_open",
+            settings.agent_harness_advanced_open,
+            "settings.agent_harness_advanced_desc",
         ));
+    if settings.agent_harness_advanced_open {
+        root = root.with_child(
+            UiNode::new("settings.agent-harness-note", UiNodeKind::Label)
+                .with_text_key("settings.agent_harness_limits_note")
+                .with_text_style(UiTextStyle::body(tokens.text_muted))
+                .with_text_overflow(UiTextOverflow::Wrap)
+                .with_layout(UiLayout::fit_content().with_width_mode(UiSizeMode::Fill)),
+        );
+        root = root
+            .with_child(range_row_disabled_with_description(
+                palette,
+                "settings.agent-image-count",
+                "settings.agent_max_image_attachments",
+                settings.agent_max_image_attachments as f32,
+                0.0,
+                128.0,
+                1.0,
+                settings.agent_max_image_attachments.to_string(),
+                false,
+                "settings.agent_max_image_attachments_desc",
+            ))
+            .with_child(range_row_disabled_with_description(
+                palette,
+                "settings.agent-image-edge",
+                "settings.agent_attachment_image_edge",
+                settings.agent_attachment_image_edge as f32,
+                0.0,
+                8192.0,
+                256.0,
+                settings.agent_attachment_image_edge.to_string(),
+                false,
+                "settings.agent_attachment_image_edge_desc",
+            ))
+            .with_child(toggle_row_with_description(
+                palette,
+                "settings.agent-tool-call-limit",
+                "settings.agent_tool_call_limit_enabled",
+                settings.agent_tool_call_limit_enabled,
+                "settings.agent_tool_call_limit_enabled_desc",
+            ))
+            .with_child(if settings.agent_tool_call_limit_enabled {
+                range_row_disabled_with_description(
+                    palette,
+                    "settings.agent-max-tool-calls",
+                    "settings.agent_max_tool_calls",
+                    settings.agent_max_tool_calls as f32,
+                    raf_core::config::AGENT_MAX_TOOL_CALLS_MIN as f32,
+                    raf_core::config::AGENT_MAX_TOOL_CALLS_MAX as f32,
+                    1.0,
+                    settings.agent_max_tool_calls.to_string(),
+                    false,
+                    "settings.agent_max_tool_calls_desc",
+                )
+            } else {
+                UiNode::new("settings.agent-max-tool-calls.hidden", UiNodeKind::Panel)
+            .with_style(UiStyle::transparent())
+            .with_layout(UiLayout::fixed(0.0, 0.0))
+            })
+            .with_child(toggle_row_with_description(
+                palette,
+                "settings.agent-response-limit",
+                "settings.agent_response_limit_enabled",
+                settings.agent_response_limit_enabled,
+                "settings.agent_response_limit_enabled_desc",
+            ))
+            .with_child(if settings.agent_response_limit_enabled {
+                range_row_disabled_with_description(
+                    palette,
+                    "settings.agent-max-response-tokens",
+                    "settings.agent_max_response_tokens",
+                    settings.agent_max_response_tokens as f32,
+                    raf_core::config::AGENT_MAX_RESPONSE_TOKENS_MIN as f32,
+                    raf_core::config::AGENT_MAX_RESPONSE_TOKENS_MAX as f32,
+                    256.0,
+                    settings.agent_max_response_tokens.to_string(),
+                    false,
+                    "settings.agent_response_limit_enabled_desc",
+                )
+            } else {
+                UiNode::new("settings.agent-max-response-tokens.hidden", UiNodeKind::Panel)
+            .with_style(UiStyle::transparent())
+            .with_layout(UiLayout::fixed(0.0, 0.0))
+            })
+            .with_child(toggle_row_with_description(
+                palette,
+                "settings.agent-turn-limit",
+                "settings.agent_turn_limit_enabled",
+                settings.agent_turn_limit_enabled,
+                "settings.agent_turn_limit_enabled_desc",
+            ))
+            .with_child(if settings.agent_turn_limit_enabled {
+                range_row_disabled_with_description(
+                    palette,
+                    "settings.agent-max-turns",
+                    "settings.agent_max_turns",
+                    settings.agent_max_turns as f32,
+                    raf_core::config::AGENT_MAX_TURNS_MIN as f32,
+                    raf_core::config::AGENT_MAX_TURNS_MAX as f32,
+                    1.0,
+                    settings.agent_max_turns.to_string(),
+                    false,
+                    "settings.agent_turn_limit_enabled_desc",
+                )
+            } else {
+                UiNode::new("settings.agent-max-turns.hidden", UiNodeKind::Panel)
+            .with_style(UiStyle::transparent())
+            .with_layout(UiLayout::fixed(0.0, 0.0))
+            })
+            .with_child(toggle_row_with_description(
+                palette,
+                "settings.agent-result-budget",
+                "settings.agent_result_budget_enabled",
+                settings.agent_result_budget_enabled,
+                "settings.agent_result_budget_enabled_desc",
+            ))
+            .with_child(if settings.agent_result_budget_enabled {
+                range_row_disabled_with_description(
+                    palette,
+                    "settings.agent-max-result-chars",
+                    "settings.agent_max_result_chars",
+                    settings.agent_max_result_chars as f32,
+                    raf_core::config::AGENT_MAX_RESULT_CHARS_MIN as f32,
+                    raf_core::config::AGENT_MAX_RESULT_CHARS_MAX as f32,
+                    256.0,
+                    settings.agent_max_result_chars.to_string(),
+                    false,
+                    "settings.agent_result_budget_enabled_desc",
+                )
+            } else {
+                UiNode::new("settings.agent-max-result-chars.hidden", UiNodeKind::Panel)
+            .with_style(UiStyle::transparent())
+            .with_layout(UiLayout::fixed(0.0, 0.0))
+            })
+            .with_child(toggle_row_with_description(
+                palette,
+                "settings.agent-history-compaction",
+                "settings.agent_history_compaction_enabled",
+                settings.agent_history_compaction_enabled,
+                "settings.agent_history_compaction_enabled_desc",
+            ))
+            .with_child(if settings.agent_history_compaction_enabled {
+                range_row_disabled_with_description(
+                    palette,
+                    "settings.agent-history-max-bytes",
+                    "settings.agent_history_compaction_max_bytes",
+                    settings.agent_history_compaction_max_bytes as f32,
+                    raf_core::config::AGENT_HISTORY_COMPACTION_MAX_BYTES_MIN as f32,
+                    raf_core::config::AGENT_HISTORY_COMPACTION_MAX_BYTES_MAX as f32,
+                    4096.0,
+                    settings.agent_history_compaction_max_bytes.to_string(),
+                    false,
+                    "settings.agent_history_compaction_enabled_desc",
+                )
+            } else {
+                UiNode::new("settings.agent-history-max-bytes.hidden", UiNodeKind::Panel)
+            .with_style(UiStyle::transparent())
+            .with_layout(UiLayout::fixed(0.0, 0.0))
+            })
+            .with_child(if settings.agent_history_compaction_enabled {
+                range_row_disabled_with_description(
+                    palette,
+                    "settings.agent-history-max-messages",
+                    "settings.agent_history_compaction_max_messages",
+                    settings.agent_history_compaction_max_messages as f32,
+                    raf_core::config::AGENT_HISTORY_COMPACTION_MAX_MESSAGES_MIN as f32,
+                    raf_core::config::AGENT_HISTORY_COMPACTION_MAX_MESSAGES_MAX as f32,
+                    1.0,
+                    settings.agent_history_compaction_max_messages.to_string(),
+                    false,
+                    "settings.agent_history_compaction_enabled_desc",
+                )
+            } else {
+                UiNode::new("settings.agent-history-max-messages.hidden", UiNodeKind::Panel)
+            .with_style(UiStyle::transparent())
+            .with_layout(UiLayout::fixed(0.0, 0.0))
+            })
+            .with_child(toggle_row_with_description(
+                palette,
+                "settings.agent-scene-budget",
+                "settings.agent_scene_budget_enabled",
+                settings.agent_scene_budget_enabled,
+                "settings.agent_scene_budget_enabled_desc",
+            ))
+            .with_child(if settings.agent_scene_budget_enabled {
+                range_row_disabled_with_description(
+                    palette,
+                    "settings.agent-max-scene-operations",
+                    "settings.agent_max_scene_operations",
+                    settings.agent_max_scene_operations as f32,
+                    raf_core::config::AGENT_MAX_SCENE_OPERATIONS_MIN as f32,
+                    raf_core::config::AGENT_MAX_SCENE_OPERATIONS_MAX as f32,
+                    1.0,
+                    settings.agent_max_scene_operations.to_string(),
+                    false,
+                    "settings.agent_scene_budget_enabled_desc",
+                )
+            } else {
+                UiNode::new("settings.agent-max-scene-operations.hidden", UiNodeKind::Panel)
+            .with_style(UiStyle::transparent())
+            .with_layout(UiLayout::fixed(0.0, 0.0))
+            })
+            .with_child(if settings.agent_scene_budget_enabled {
+                range_row_disabled_with_description(
+                    palette,
+                    "settings.agent-max-scene-entities",
+                    "settings.agent_max_scene_entities",
+                    settings.agent_max_scene_entities as f32,
+                    raf_core::config::AGENT_MAX_SCENE_ENTITIES_MIN as f32,
+                    raf_core::config::AGENT_MAX_SCENE_ENTITIES_MAX as f32,
+                    1.0,
+                    settings.agent_max_scene_entities.to_string(),
+                    false,
+                    "settings.agent_scene_budget_enabled_desc",
+                )
+            } else {
+                UiNode::new("settings.agent-max-scene-entities.hidden", UiNodeKind::Panel)
+            .with_style(UiStyle::transparent())
+            .with_layout(UiLayout::fixed(0.0, 0.0))
+            })
+            .with_child(toggle_row_with_description(
+                palette,
+                "settings.agent-contract-char-limit",
+                "settings.agent_contract_char_limit_enabled",
+                settings.agent_contract_char_limit_enabled,
+                "settings.agent_contract_char_limit_enabled_desc",
+            ))
+            .with_child(if settings.agent_contract_char_limit_enabled {
+                range_row_disabled_with_description(
+                    palette,
+                    "settings.agent-max-contract-chars",
+                    "settings.agent_max_contract_chars",
+                    settings.agent_max_contract_chars as f32,
+                    raf_core::config::AGENT_MAX_CONTRACT_CHARS_MIN as f32,
+                    raf_core::config::AGENT_MAX_CONTRACT_CHARS_MAX as f32,
+                    1024.0,
+                    settings.agent_max_contract_chars.to_string(),
+                    false,
+                    "settings.agent_contract_char_limit_enabled_desc",
+                )
+            } else {
+                UiNode::new("settings.agent-max-contract-chars.hidden", UiNodeKind::Panel)
+            .with_style(UiStyle::transparent())
+            .with_layout(UiLayout::fixed(0.0, 0.0))
+            })
+            .with_child(toggle_row_with_description(
+                palette,
+                "settings.agent-strict-evidence-gate",
+                "settings.agent_strict_evidence_gate",
+                settings.agent_strict_evidence_gate,
+                "settings.agent_strict_evidence_gate_desc",
+            ))
+            .with_child(toggle_row_with_description(
+                palette,
+                "settings.agent-strict-visual-gate",
+                "settings.agent_strict_visual_gate",
+                settings.agent_strict_visual_gate,
+                "settings.agent_strict_visual_gate_desc",
+            ))
+            .with_child(toggle_row_with_description(
+                palette,
+                "settings.agent-strict-build-contract",
+                "settings.agent_strict_build_contract",
+                settings.agent_strict_build_contract,
+                "settings.agent_strict_build_contract_desc",
+            ))
+            .with_child(toggle_row_with_description(
+                palette,
+                "settings.agent-repeated-call-guard",
+                "settings.agent_repeated_call_guard",
+                settings.agent_repeated_call_guard,
+                "settings.agent_repeated_call_guard_desc",
+            ))
+            .with_child(range_row_disabled_with_description(
+                palette,
+                "settings.agent-provider-retry-limit",
+                "settings.agent_provider_retry_limit",
+                settings.agent_provider_retry_limit as f32,
+                0.0,
+                raf_core::config::AGENT_PROVIDER_RETRY_LIMIT_MAX as f32,
+                1.0,
+                settings.agent_provider_retry_limit.to_string(),
+                false,
+                "settings.agent_provider_retry_limit_desc",
+            ))
+            .with_child(range_row_disabled_with_description(
+                palette,
+                "settings.agent-request-timeout",
+                "settings.agent_request_timeout_seconds",
+                settings.agent_request_timeout_seconds as f32,
+                raf_core::config::AGENT_REQUEST_TIMEOUT_SECONDS_MIN as f32,
+                raf_core::config::AGENT_REQUEST_TIMEOUT_SECONDS_MAX as f32,
+                30.0,
+                settings.agent_request_timeout_seconds.to_string(),
+                false,
+                "settings.agent_request_timeout_seconds_desc",
+            ))
+            .with_child(toggle_row_with_description(
+                palette,
+                "settings.agent-reduced-tool-pack",
+                "settings.agent_reduced_tool_pack",
+                settings.agent_reduced_tool_pack,
+                "settings.agent_reduced_tool_pack_desc",
+            ));
+    }
     root
 }
-
 fn agent_model_picker_row(
     palette: StudioUiPalette,
     settings: &EngineSettings,

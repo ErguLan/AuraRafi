@@ -3,11 +3,13 @@
 
 use super::*;
 use raf_assets::terrain::{
-    bake_manifest_pages, terrain_chunks_dir, TerrainBakeOptions, TerrainDiskConfig, TerrainPageDisk,
+    bake_manifest_pages, height_page_path, terrain_chunks_dir, write_height_page,
+    TerrainBakeOptions, TerrainDiskConfig, TerrainPageDisk,
 };
 use raf_core::terrain::{
-    RoadComponent, RoadSpline, TerrainAssetRef, TerrainAutoRule, TerrainGeneratorParams,
-    TerrainLayerDef,
+    quantize_height_m, RoadComponent, RoadSpline, TerrainAssetRef, TerrainAutoRule,
+    TerrainGeneratorParams, TerrainLayerDef, TerrainNoiseKind, TerrainRegionBounds,
+    TerrainRegionRecord, TerrainWorldExtent, TERRAIN_ENDLESS_MAX_CHUNK_COORD,
 };
 use raf_core::SceneGraph;
 use std::fs;
@@ -886,12 +888,14 @@ fn runtime_terrain_shares_lod0_pages_between_critical_and_render_caches() {
 }
 
 #[test]
-fn empty_region_streams_zero_pages_render_and_collision() {
+fn empty_region_streams_no_canvas_until_authored() {
     let mut manifest = test_manifest(128.0, 64.0);
     manifest.region_model = true;
     manifest.procedural_surface = false;
     manifest.ensure_default_region("Empty Region");
     manifest.regions[0].pages.clear();
+    assert!(manifest.authored_chunks().is_empty());
+    assert!(manifest.canvas_chunks().is_empty());
     let project = Project::with_manifest(&manifest);
     let mut set = RuntimeTerrainSet::default();
     let messages = set.prepare(
@@ -910,4 +914,392 @@ fn empty_region_streams_zero_pages_render_and_collision() {
     assert!(set
         .raycast(Vec3::new(32.0, 100.0, 32.0), Vec3::NEG_Y, 200.0)
         .is_none());
+}
+
+#[test]
+fn authored_region_streams_flat_canvas_around_written_page() {
+    let mut manifest = test_manifest(128.0, 64.0);
+    manifest.region_model = true;
+    manifest.procedural_surface = false;
+    manifest.ensure_default_region("Authored Region");
+    manifest.regions[0]
+        .pages
+        .push(raf_core::terrain::TerrainRegionPage {
+            chunk_x: 0,
+            chunk_z: 0,
+            lod: 0,
+            ..raf_core::terrain::TerrainRegionPage::default()
+        });
+    assert_eq!(manifest.canvas_chunks().len(), 4);
+    let project = Project::with_manifest(&manifest);
+    let scene = scene_with_terrain(terrain_component(true));
+    let focus = Vec3::new(32.0, 0.0, 32.0);
+    let mut set = RuntimeTerrainSet::default();
+    set.prepare(&scene, project.root(), focus);
+    wait_for_render_pages(&mut set, &scene, focus, 4);
+    let height = set
+        .height_at(96.0, 96.0)
+        .expect("missing canvas chunks resolve to flat ground");
+    assert!((height - manifest.base_height_m).abs() < 1.0e-2);
+    assert_eq!(
+        manifest.authored_chunks().len(),
+        1,
+        "canvas streaming must never write page records"
+    );
+}
+
+#[test]
+fn first_interactive_page_activates_the_empty_region_canvas() {
+    let mut manifest = test_manifest(128.0, 64.0);
+    manifest.region_model = true;
+    manifest.procedural_surface = false;
+    manifest.ensure_default_region("Empty Region");
+    manifest.regions[0].pages.clear();
+    let project = Project::with_manifest(&manifest);
+    let scene = scene_with_terrain(terrain_component(true));
+    let focus = Vec3::new(32.0, 0.0, 32.0);
+    let mut set = RuntimeTerrainSet::default();
+    set.prepare(&scene, project.root(), focus);
+    assert!(set.snapshot().nodes[0].render_chunks.is_empty());
+    let height = build_flat_height_page(
+        ChunkCoord::new(0, 0),
+        0,
+        manifest.chunk_size_m,
+        manifest.height_resolution_m,
+        manifest.base_height_m,
+        manifest.height_scale_m,
+        TERRAIN_PAGE_HALO,
+    )
+    .expect("flat page");
+    let applied = set.apply_edited_pages(
+        TEST_ASSET,
+        &[RuntimeTerrainPageEdit {
+            chunk: ChunkCoord::new(0, 0),
+            lod: 0,
+            height: Arc::new(height),
+            layers: None,
+        }],
+    );
+    assert_eq!(applied, 1);
+    wait_for_render_pages(&mut set, &scene, focus, 4);
+    assert!(
+        set.height_at(96.0, 96.0).is_some(),
+        "the activated canvas must cover untouched chunks"
+    );
+    assert!(manifest.authored_chunks().is_empty());
+}
+
+#[test]
+fn endless_terrain_streams_signed_chunks_around_negative_and_positive_focus() {
+    let mut manifest = test_manifest(128.0, 64.0);
+    manifest.extent = TerrainWorldExtent::Endless;
+    let project = Project::with_manifest(&manifest);
+    let scene = scene_with_terrain(terrain_component(true));
+    let negative_focus = Vec3::new(-96.0, 0.0, -32.0);
+    let mut terrain = RuntimeTerrainSet::default();
+    let messages = terrain.prepare(&scene, project.root(), negative_focus);
+    assert!(
+        !messages.iter().any(|message| message.contains("invalid")),
+        "{messages:?}"
+    );
+    let snapshot = terrain.snapshot();
+    assert_eq!(snapshot.nodes.len(), 1);
+    assert!(snapshot.nodes[0].endless);
+    assert_eq!(snapshot.nodes[0].chunks_per_side, 2);
+    assert!(snapshot.nodes[0].critical_pages > 0);
+    {
+        let node = terrain.nodes.values().next().expect("terrain node");
+        assert!(node.canvas_chunks.is_none());
+        assert!(!node.loader.flat_missing_pages);
+        let center = ChunkCoord::new(-2, -1);
+        assert!(node.contains(center));
+        assert!(node.contains(ChunkCoord::new(0, 0)));
+        assert!(node.critical.contains_key(&center));
+        let signed = node
+            .loader
+            .build_height_page(TerrainPageKey::new(ChunkCoord::new(-1, -1), 0))
+            .expect("negative chunk generates in Endless");
+        assert_eq!(signed.chunk, ChunkCoord::new(-1, -1));
+        assert!(node
+            .loader
+            .build_height_page(TerrainPageKey::new(
+                ChunkCoord::new(TERRAIN_ENDLESS_MAX_CHUNK_COORD + 1, 0),
+                0,
+            ))
+            .is_err());
+    }
+
+    let generator = TerrainGenerator::new(
+        manifest.seed,
+        manifest.generator,
+        manifest.base_height_m,
+        manifest.height_scale_m,
+    )
+    .unwrap();
+    let expected = generator.height_at(-96.0, -32.0);
+    let actual = terrain
+        .height_at(-96.0, -32.0)
+        .expect("negative chunk critical page");
+    assert!(
+        (actual - expected).abs() < 0.02,
+        "endless generated height {actual} vs {expected}"
+    );
+    let sample = terrain.sample_at(-96.0, -32.0).expect("endless sample");
+    assert_eq!(sample.chunk, ChunkCoord::new(-2, -1));
+    assert!(sample.normal.is_finite());
+    let hit = terrain
+        .raycast(
+            Vec3::new(-96.0, actual + 50.0, -32.0),
+            Vec3::NEG_Y,
+            200.0,
+        )
+        .expect("endless negative-chunk raycast");
+    assert_eq!(hit.chunk, ChunkCoord::new(-2, -1));
+
+    wait_for_render_pages(&mut terrain, &scene, negative_focus, 4);
+    let snapshot = terrain.snapshot();
+    assert!(
+        snapshot.nodes[0]
+            .render_chunks
+            .iter()
+            .any(|chunk| chunk.chunk.x < 0 || chunk.chunk.z < 0),
+        "streamer must expose signed negative render chunks"
+    );
+
+    let positive_focus = Vec3::new(160.0, 0.0, 100.0);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && terrain.height_at(160.0, 100.0).is_none() {
+        terrain.update(&scene, positive_focus);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        terrain.height_at(160.0, 100.0).is_some(),
+        "Endless streaming must cross into positive signed chunks"
+    );
+    let snapshot = terrain.snapshot();
+    assert!(snapshot.nodes[0]
+        .render_chunks
+        .iter()
+        .any(|chunk| chunk.chunk.x > 0 && chunk.chunk.z > 0));
+}
+
+#[test]
+fn endless_terrain_prefers_signed_disk_pages_over_generated() {
+    let mut manifest = test_manifest(128.0, 64.0);
+    manifest.extent = TerrainWorldExtent::Endless;
+    let project = Project::with_manifest(&manifest);
+    let manifest_path = project.root().join("assets").join(TEST_ASSET);
+    let chunks_dir = terrain_chunks_dir(&manifest_path);
+    fs::create_dir_all(&chunks_dir).unwrap();
+    let chunk = ChunkCoord::new(-1, -1);
+    let target_height = 9.0;
+    let mut disk_page = build_flat_height_page(
+        chunk,
+        0,
+        manifest.chunk_size_m,
+        manifest.height_resolution_m,
+        manifest.base_height_m,
+        manifest.height_scale_m,
+        TERRAIN_PAGE_HALO,
+    )
+    .expect("disk page");
+    let target_raw = quantize_height_m(
+        target_height,
+        manifest.base_height_m,
+        manifest.height_scale_m,
+    );
+    for height in &mut disk_page.heights {
+        *height = target_raw;
+    }
+    write_height_page(height_page_path(&chunks_dir, chunk, 0), &disk_page).expect("write page");
+
+    let scene = scene_with_terrain(terrain_component(true));
+    let focus = Vec3::new(-32.0, 0.0, -32.0);
+    let mut terrain = RuntimeTerrainSet::default();
+    terrain.prepare(&scene, project.root(), focus);
+    let height = terrain
+        .height_at(-32.0, -32.0)
+        .expect("disk-backed signed height");
+    assert!(
+        (height - target_height).abs() < 0.02,
+        "disk page must win over generated terrain: {height}"
+    );
+    let snapshot = terrain.snapshot();
+    assert!(snapshot.nodes[0].disk_hits >= 1);
+}
+
+#[test]
+fn runtime_terrain_region_generator_override_changes_generated_pages_deterministically() {
+    let world_manifest = test_manifest(128.0, 64.0);
+    let world_project = Project::with_manifest(&world_manifest);
+    let scene = scene_with_terrain(terrain_component(true));
+    let focus = Vec3::new(32.0, 0.0, 32.0);
+    let mut world = RuntimeTerrainSet::default();
+    world.prepare(&scene, world_project.root(), focus);
+
+    let mut manifest = test_manifest(128.0, 64.0);
+    manifest.region_model = true;
+    manifest.procedural_surface = true;
+    let mut region = TerrainRegionRecord::new(
+        "Highlands",
+        TerrainRegionBounds::new(0.0, 0.0, 128.0, 128.0),
+        0,
+    );
+    region.seed = 0x5EED;
+    let override_params = TerrainGeneratorParams {
+        kind: TerrainNoiseKind::RidgedFbm,
+        frequency: 0.21,
+        octaves: 2,
+        lacunarity: 2.0,
+        gain: 0.4,
+        ..TerrainGeneratorParams::default()
+    };
+    region.generator = Some(override_params);
+    manifest.regions.push(region.clone());
+    let project = Project::with_manifest(&manifest);
+
+    let mut first = RuntimeTerrainSet::default();
+    let messages = first.prepare(&scene, project.root(), focus);
+    assert!(messages.is_empty(), "{messages:?}");
+    let mut second = RuntimeTerrainSet::default();
+    second.prepare(&scene, project.root(), focus);
+
+    let region_generator = TerrainGenerator::new(
+        region.effective_seed(manifest.seed),
+        override_params,
+        manifest.base_height_m,
+        manifest.height_scale_m,
+    )
+    .unwrap();
+    let field = region_generator
+        .generate_chunk(
+            ChunkCoord::new(0, 0),
+            manifest.chunk_size_m,
+            manifest.height_resolution_m,
+            TERRAIN_PAGE_HALO,
+        )
+        .unwrap();
+    let expected_page = TerrainHeightPage::from_field(
+        ChunkCoord::new(0, 0),
+        0,
+        TERRAIN_PAGE_HALO,
+        &field,
+    )
+    .unwrap();
+    let expected = expected_page
+        .to_height_field()
+        .unwrap()
+        .sample_surface(32.0, 32.0)
+        .height_m;
+    let actual = first.height_at(32.0, 32.0).expect("region page");
+    assert!(
+        (actual - expected).abs() < 1.0e-4,
+        "region override page mismatch: {actual} vs {expected}"
+    );
+    assert_eq!(first.height_at(32.0, 32.0), second.height_at(32.0, 32.0));
+
+    let world_height = world.height_at(32.0, 32.0).expect("world page");
+    assert!(
+        (actual - world_height).abs() > 0.05,
+        "region override must change generated heights: {actual} vs {world_height}"
+    );
+}
+
+#[test]
+fn endless_terrain_region_override_applies_on_signed_chunks() {
+    let mut manifest = test_manifest(128.0, 64.0);
+    manifest.extent = TerrainWorldExtent::Endless;
+    manifest.region_model = true;
+    manifest.procedural_surface = true;
+    let override_params = TerrainGeneratorParams {
+        kind: TerrainNoiseKind::RidgedFbm,
+        frequency: 0.17,
+        octaves: 3,
+        lacunarity: 2.0,
+        gain: 0.5,
+        ..TerrainGeneratorParams::default()
+    };
+    let mut region = TerrainRegionRecord::new(
+        "West",
+        TerrainRegionBounds::new(-128.0, -128.0, 0.0, 0.0),
+        0,
+    );
+    region.generator = Some(override_params);
+    manifest.regions.push(region.clone());
+    let project = Project::with_manifest(&manifest);
+    let scene = scene_with_terrain(terrain_component(true));
+    let focus = Vec3::new(-32.0, 0.0, -32.0);
+    let mut terrain = RuntimeTerrainSet::default();
+    terrain.prepare(&scene, project.root(), focus);
+
+    let region_generator = TerrainGenerator::new(
+        region.effective_seed(manifest.seed),
+        override_params,
+        manifest.base_height_m,
+        manifest.height_scale_m,
+    )
+    .unwrap();
+    let field = region_generator
+        .generate_chunk(
+            ChunkCoord::new(-1, -1),
+            manifest.chunk_size_m,
+            manifest.height_resolution_m,
+            TERRAIN_PAGE_HALO,
+        )
+        .unwrap();
+    let expected_page = TerrainHeightPage::from_field(
+        ChunkCoord::new(-1, -1),
+        0,
+        TERRAIN_PAGE_HALO,
+        &field,
+    )
+    .unwrap();
+    let expected = expected_page
+        .to_height_field()
+        .unwrap()
+        .sample_surface(-32.0, -32.0)
+        .height_m;
+    let actual = terrain.height_at(-32.0, -32.0).expect("signed region page");
+    assert!(
+        (actual - expected).abs() < 1.0e-4,
+        "signed region override mismatch: {actual} vs {expected}"
+    );
+}
+
+#[test]
+fn bounded_terrain_loader_rejects_signed_and_out_of_grid_chunks() {
+    let manifest = test_manifest(128.0, 64.0);
+    let project = Project::with_manifest(&manifest);
+    let scene = scene_with_terrain(terrain_component(true));
+    let mut terrain = RuntimeTerrainSet::default();
+    terrain.prepare(&scene, project.root(), Vec3::new(32.0, 0.0, 32.0));
+    assert!(!terrain.snapshot().nodes[0].endless);
+    let node = terrain.nodes.values().next().expect("terrain node");
+    assert!(node
+        .loader
+        .build_height_page(TerrainPageKey::new(ChunkCoord::new(-1, 0), 0))
+        .is_err());
+    assert!(node
+        .loader
+        .build_height_page(TerrainPageKey::new(ChunkCoord::new(2, 0), 0))
+        .is_err());
+    assert!(node
+        .loader
+        .build_height_page(TerrainPageKey::new(ChunkCoord::new(1, 1), 0))
+        .is_ok());
+}
+
+#[test]
+fn runtime_terrain_ring_radius_is_not_clamped_to_64() {
+    let manifest = test_manifest(128.0, 64.0);
+    let project = Project::with_manifest(&manifest);
+    let mut component = terrain_component(true);
+    component.view_distance_m = 8192.0;
+    let scene = scene_with_terrain(component);
+    let mut terrain = RuntimeTerrainSet::default();
+    terrain.prepare(&scene, project.root(), Vec3::new(32.0, 0.0, 32.0));
+    let node = terrain.nodes.values().next().expect("terrain node");
+    let config = node.streamer.config();
+    assert_eq!(config.max_ring_radius, 128);
+    assert!(config.validate().is_ok());
 }

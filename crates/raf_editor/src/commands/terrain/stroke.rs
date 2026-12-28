@@ -21,7 +21,7 @@ use raf_assets::terrain::{
     TerrainPageBuilder, TERRAIN_HEIGHT_PAGE_HEADER_BYTES,
 };
 use raf_core::scene::SceneGraph;
-use raf_core::terrain::{ChunkCoord, TerrainBrushStroke, TerrainRegionPage};
+use raf_core::terrain::{ChunkCoord, TerrainRegionPage};
 use uuid::Uuid;
 
 use super::history;

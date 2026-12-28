@@ -46,8 +46,9 @@ paths:
 - `crates/raf_editor/src/terrain_workspace/**`
 
 Reglas:
-- `ApiGraphicBasic` es el dueño público. Los backends nativos lo ejecutan; WGPU
-  es un backend de compatibilidad controlado, nunca el dueño público.
+- `ApiGraphicBasic` es el dueño público. Vulkan, DX12, Metal y WebGPU son los
+  ejecutores nativos; el CPU es recuperación. WGPU fue retirado en 0.11.5 y no
+  es dependencia, ejecutor ni fallback.
 - No crees un segundo renderer ni dupliques proyección, hit-test o presentación
   entre Game y CAD.
 - Cada wrapper nativo reenvía la superficie completa de capacidades del backend
@@ -111,9 +112,8 @@ Reglas:
 - Define el hit-test CAD antes de la presentación y conserva nombres de nets
   intencionales.
 
-Remisiones: `.ai/roles/electronics.md`,
-`docs/ELECTRONICS_NATIVE_ARCHITECTURE.md`, `docs/ELECTRONICS_RELIABILITY.md`,
-`docs/ELECTRONICS_LAB.md`, `docs/ElectricalSystem.md`.
+Remisiones: `.ai/roles/electronics.md`, `docs/ELECTRONICS.md`,
+`docs/ELECTRONICS_LAB.md`.
 
 ## Runtime
 
@@ -143,4 +143,4 @@ Reglas:
 
 Remisiones: `.ai/skills/raf-runtime-verify/SKILL.md`, `docs/LOCAL_RUNTIME.md`,
 `docs/RUNTIME_SERVICES.md`, `docs/PHYSICS_RUNTIME.md`,
-`docs/CAMERA_RUNTIME.md`, `docs/SCRIPT_RUNTIME_PREPARATION.md`.
+`docs/CAMERA_RUNTIME.md`, `docs/SCRIPTING_INTERNALS.md`.

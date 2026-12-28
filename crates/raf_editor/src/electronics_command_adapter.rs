@@ -18,22 +18,34 @@ impl NativeElectronicsEditor {
     ) -> crate::commands::output::CommandOutput {
         // Reuse the displayed result: a transport request must not run the
         // solver twice or return schematic ERC while the PCB displays DRC.
+        if matches!(
+            command_name,
+            "pcb.view3d" | "pcb.view2d" | "pcb.view3d.describe"
+        ) {
+            return self.execute_pcb_view_command(command_name, command);
+        }
         if command_name == "electronics.drc" {
             self.run_drc();
-            let mut output = crate::commands::electronics::drc_output(
-                self.drc_report.as_ref().expect("DRC completed"),
-            );
+            let Some(report) = self.drc_report.as_ref() else {
+                return crate::commands::output::CommandOutput::error(
+                    "Electronics DRC",
+                    "The analysis pass did not produce a DRC report.",
+                );
+            };
+            let mut output = crate::commands::electronics::drc_output(report);
             output.changed = true;
             return output;
         }
         if command_name == "electronics.simulate" {
             self.run_simulation();
-            let mut output = crate::commands::electronics::simulation_output(
-                &self.schematic,
-                self.simulation_results
-                    .as_ref()
-                    .expect("simulation completed"),
-            );
+            let Some(simulation) = self.simulation_results.as_ref() else {
+                return crate::commands::output::CommandOutput::error(
+                    "Electronics simulation",
+                    "The analysis pass did not produce simulation results.",
+                );
+            };
+            let mut output =
+                crate::commands::electronics::simulation_output(&self.schematic, simulation);
             output.changed = true;
             return output;
         }
@@ -138,6 +150,62 @@ impl NativeElectronicsEditor {
             self.touch_ui();
         }
         output
+    }
+
+    fn execute_pcb_view_command(
+        &mut self,
+        command_name: &str,
+        command: &crate::commands::parser::ParsedCommand,
+    ) -> crate::commands::output::CommandOutput {
+        match command_name {
+            "pcb.view3d.describe" => {
+                let report = self.pcb_view3d_report();
+                crate::commands::output::CommandOutput::info(
+                    "PCB 3D projection",
+                    vec![
+                        format!("view: {}", report["view"].as_str().unwrap_or("2d")),
+                        format!("nodes: {}", report["nodes"]),
+                        format!("components: {}", report["components"]),
+                    ],
+                    report,
+                )
+            }
+            "pcb.view2d" => match self.set_pcb_view_3d(false) {
+                Ok(()) => crate::commands::output::CommandOutput::info(
+                    "PCB 2D view",
+                    vec!["view: 2d".to_string()],
+                    serde_json::json!({"ok": true, "view": "2d"}),
+                ),
+                Err(key) => crate::commands::output::CommandOutput::error(
+                    "PCB 2D view",
+                    raf_core::i18n::t(key, self.language),
+                ),
+            },
+            _ => {
+                let enabled = command
+                    .arg("enabled")
+                    .map(|value| matches!(value, "true" | "1" | "yes" | "on"))
+                    .unwrap_or(true);
+                match self.set_pcb_view_3d(enabled) {
+                    Ok(()) => {
+                        let report = self.pcb_view3d_report();
+                        crate::commands::output::CommandOutput::info(
+                            if enabled {
+                                "PCB 3D view"
+                            } else {
+                                "PCB 2D view"
+                            },
+                            vec![format!("view: {}", report["view"].as_str().unwrap_or("2d"))],
+                            report,
+                        )
+                    }
+                    Err(key) => crate::commands::output::CommandOutput::error(
+                        "PCB 3D view",
+                        raf_core::i18n::t(key, self.language),
+                    ),
+                }
+            }
+        }
     }
 
     fn apply_catalog_selection(

@@ -322,6 +322,11 @@ impl MaterialParameters {
                 flags |= 1u32 << slot;
             }
         }
+        // High bits in the exact integer payload keep the 64-byte row and
+        // the old texture and terrain flags. Zero means the legacy F0.
+        if material.reflectance != 0.04 {
+            flags |= (1 + (material.reflectance.clamp(0., 1.) * 1000.).round() as u32) << 9;
+        }
         if material.terrain_layers {
             flags |= TERRAIN_LAYER_MATERIAL_FLAG;
         }
@@ -375,9 +380,9 @@ impl MaterialParameters {
         }
         if emissive[..3]
             .iter()
-            .any(|value| !value.is_finite() || !(0. ..=1.).contains(value))
+            .any(|value| !value.is_finite() || !(0. ..=16.).contains(value))
             || !emissive[3].is_finite()
-            || !(0. ..=511.).contains(&emissive[3])
+            || !(0. ..=513023.).contains(&emissive[3]) || emissive[3].fract() != 0.
         {
             return Err(Error::Invalid("invalid material emissive"));
         }
@@ -419,6 +424,7 @@ pub struct Material {
     pub emissive_texture: Option<u32>,
     pub occlusion_texture: Option<u32>,
     pub tint: [f32; 4],
+    pub reflectance: f32,
     pub metallic: f32,
     pub roughness: f32,
     pub normal_scale: f32,
@@ -451,6 +457,7 @@ impl Default for Material {
             emissive_texture: None,
             occlusion_texture: None,
             tint: [1.; 4],
+            reflectance: 0.04,
             metallic: 0.,
             roughness: 0.5,
             normal_scale: 1.,

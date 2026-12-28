@@ -12,25 +12,28 @@ impl NativeGameWorkbench {
             return true;
         }
         if let Some(rest) = name.strip_prefix("agent.model.provider.select:") {
-            let changed = rest
-                .split_once(':')
-                .and_then(|(provider_id, value)| {
-                    crate::native_workbench::ai_provider_from_id(provider_id)
-                        .map(|provider| (provider, value))
-                })
-                .is_some_and(|(provider, value)| {
-                    crate::panels::ai_model_options::apply_model_selection(
-                        &mut self.agent_settings,
-                        provider,
-                        value,
-                        true,
-                    )
-                });
+            let selection = rest.split_once(':').and_then(|(provider_id, value)| {
+                crate::native_workbench::ai_provider_from_id(provider_id)
+                    .map(|provider| (provider, value))
+            });
+            let changed = selection.as_ref().is_some_and(|(provider, value)| {
+                crate::panels::ai_model_options::apply_model_selection(
+                    &mut self.agent_settings,
+                    *provider,
+                    *value,
+                    true,
+                )
+            });
             let mut panel = self.agent_panel.borrow_mut();
             panel.model_menu_open = false;
+            panel.add_model_open = false;
+            panel.model_query.clear();
             if changed {
                 panel.selected_model = crate::panels::ai_chat::MODEL_SENTINEL.to_string();
                 panel.settings_changed = true;
+            }
+            if let Some((provider, value)) = selection {
+                panel.remember_recent_model(provider, value);
             }
             drop(panel);
             if changed {
@@ -95,10 +98,7 @@ impl NativeGameWorkbench {
             return true;
         }
         if let Some(menu_id) = name.strip_prefix("application.menu.") {
-            self.open_menu =
-                (self.open_menu.as_deref() != Some(menu_id)).then(|| menu_id.to_string());
-            self.open_submenu = None;
-            self.toolbar_revision = self.toolbar_revision.wrapping_add(1).max(1);
+            self.toggle_application_menu(menu_id);
             return true;
         }
         // Hierarchy rows publish hover/drag-over commands from

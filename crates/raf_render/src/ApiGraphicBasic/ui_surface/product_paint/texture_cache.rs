@@ -153,10 +153,12 @@ impl UiTextureCache {
             .texture
     }
 
+    #[allow(dead_code)]
     pub(crate) fn resident_bytes(&self) -> u64 {
         self.resident_bytes
     }
 
+    #[allow(dead_code)]
     pub(crate) fn entry_count(&self) -> usize {
         self.entries.len()
     }

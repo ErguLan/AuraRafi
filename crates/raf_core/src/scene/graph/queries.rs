@@ -257,6 +257,11 @@ fn mix_node_render_fingerprint(hash: &mut u64, index: usize, node: &SceneNode) {
     } else {
         mix_render_fingerprint(hash, 0);
     }
+    if let Some(grid) = crate::scene::instance_grid::InstanceGrid::from_node(node) {
+        for word in [grid.columns,grid.rows,grid.step_x.to_bits(),grid.step_z.to_bits()] {
+            mix_render_fingerprint(hash,word as u64);
+        }
+    }
     mix_render_fingerprint(hash, node.visible as u64);
     mix_render_fingerprint(hash, node.casts_shadows as u64);
     mix_render_fingerprint(hash, node.receives_shadows as u64);
@@ -387,6 +392,8 @@ fn mix_material_fingerprint(hash: &mut u64, material: Option<&crate::scene::Mate
     for value in [
         asset.metallic,
         asset.roughness,
+        asset.reflectance,
+        asset.emissive_strength,
         asset.normal_scale,
         asset.occlusion_strength,
         asset.alpha_cutoff,

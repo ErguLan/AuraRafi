@@ -2,6 +2,20 @@
 
 This document outlines the development roadmap for AuraRafi.
 
+## Pilot real-time mode (2026-12-27)
+
+- [x] Pilot contracts and streaming harness inside the existing AI module (`raf_ai::pilot`): mode, pacing, phase, host-safe tool requests, chat-compatible streaming tools and early tool-call emission when arguments close.
+- [x] Build, Guide and Play modes from the viewport Pilot bar: catalog commands through the shared gateway, host-side risk classification, hold gate with explicit confirmation and timeout cancel, optional action caps (unlimited by default), Stop/Esc twice and gesture undo through scene history. Edit permission profiles (Ask, Auto, Wide, Free) control when a hold appears; pacing only controls action cadence.
+- [x] Persistent Play lane in the editor: authored-scene snapshot, existing `raf_player` stream host, authenticated loopback client, bounded input horizons, Stage presentation and user takeover.
+- [x] Guide annotations at real entity/world/screen anchors plus optional camera follow with the viewport bridge smooth focus.
+- [x] In-process agent presence v2: world-projected Pilot cursor, CLI/MCP feed cursor projection, presence rail, curated palette, nameplates, state icons and annotations; one overlay layer rendered inside the editor compositor.
+- [x] Pilot bar, General settings rows (camera follow, edit permission profile, Studio review pauses, agent cursors), EN/ES localization, catalog/external control commands `pilot.status/stop/confirm/cancel/takeover/release`, and CollabHub registration/heartbeat.
+- [x] **Operate mode** (unified real-time operator): Build, Guide and Play tool families in one session; Guide annotations over the live canvas/Stage; Play lane snapshot refreshed whenever the authored scene revision changes; same permission/pace controls.
+- [x] **Studio production mode**: persistent eight-milestone plan (`brief → blockout → systems → assets → lighting/lookdev → composition → testing → polish`), specialist role handoffs (art director, level architect, gameplay programmer, asset modeler, material/lighting artist, visual reviewer), milestone checkpoints and QA artifacts under `.aura_rafi/pilot/studio/`, role-scoped fresh sessions per phase, automatic advance or optional review pauses, Continue/New bar controls, and crash-safe resume from persisted memory.
+- [x] **Max-capability Pilot contract**: `pilot_query` read-only catalog inspection in Build/Operate/Studio; full catalog hints, complete entity observation, lossless receipts and no default action ceiling; Studio attaches visual evidence when the selected model can attempt images and transparently falls back to text-only when a provider rejects images.
+- [x] Canonical documentation updates in `AGENT_CURSORS.md`, `LOCAL_RUNTIME.md`, `COMMANDS.md`, `ROADMAP.md` and `CHANGELOG.md`.
+- [ ] Pilot follow-ups (explicitly outside this pass): full-duplex realtime provider transport (audio/video streaming tools), local speech-to-text input, session replay/recording, several simultaneous Pilot sessions, native high-density sculpt/retopology/UV bake/layered texture painting inside the editor (external DCC/GLB and procedural/GI texture routes remain the supported pipeline), and desktop-level overlays outside the editor on macOS/Linux.
+
 ## Command Code provider (2026-12-20)
 
 - [x] `AiProvider::CommandCode` in `raf_core` with the OpenAI-compatible base
@@ -36,15 +50,15 @@ This document outlines the development roadmap for AuraRafi.
   atlas/flipbook animation, per-billboard sorting layer/order, depth-test/write
   toggles, billboard shadow casting and real visual/performance capture evidence.
 
-## TEMP — Pendientes técnicos post-0.12 (diferidos, no ejecutar en 0.12)
+## Pendientes tecnicos post-0.12 (diferidos)
 
 Estos puntos se retoman **después** del cierre 0.12, en este orden. No forman
 parte del alcance actual; quedan aquí para no perderlos.
 
-- [ ] **`generate_circuit` real o retirado.** Hoy es un template LED con 4
-  componentes fijos (`crates/raf_editor/src/commands/electronics.rs:290`), no un
-  generador de circuitos. Convertirlo en un flujo real (netlist estructurada →
-  validación → instanciación) o renombrarlo/retirarlo del catálogo público.
+- [x] **`generate_circuit` real.** `raf_electronics::circuit_generator` validates
+  and instantiates the LED, voltage divider and RC low-pass templates with
+  anchored wires, netlist generation, DRC/ERC and DC simulation, and the same
+  model is used by the native editor and the headless CLI/MCP host.
 - [ ] **Partir `raf_editor` por dominio.** `agent`, `electronics`, `workbench`,
   `settings`, `commands`. Hoy concentra ~156k líneas y 300+ archivos. Imponer
   límites de tamaño de archivo/módulo y separar el agente del editor base.
@@ -74,8 +88,6 @@ Follow-ups detectados al cerrar P0:
 - [ ] **macOS editor bring-up.** La CI cubre `raf_core`/`raf_net` en macOS; el
   editor y el renderer siguen pendientes de validación nativa.
 
-Auditoría P2 actual: [TEMP_TECH_AUDIT.md](TEMP_TECH_AUDIT.md).
-
 ## 0.12 — cimientos nuevos en integración
 
 Los núcleos de los frentes nuevos están implementados y probados por crate. La
@@ -87,9 +99,9 @@ capacidad cerrada hasta que exista evidencia de extremo a extremo.
   Alpha Mask/Blend, normal map tangente, metallic/roughness, emissive, AO,
   tiling, 5 slots de textura, DX12/Vulkan/Metal/WebGPU, paridad CPU y autoría
   por componente/Inspector. El loader `.rafmat` ya existe en `raf_assets`;
-  faltan HDR/tonemap real, integración del resolver en renderer/editor,
-  extracción de texturas `embedded:`, AO con UV1, sombra propia de casters Mask
-  y selector/preview de material en integración.
+  ya hay HDR/tonemap en Vulkan y DX12, AO con UV1, sombra Mask y preview
+  de material. Sigue pendiente acreditar el resolver y las texturas
+  `embedded:` de extremo a extremo en editor y runtime.
 - [x] Terreno core + runtime + render v1: manifiesto `.rterrain`, generador
   determinista, heightfield con diagonal fija, páginas RTH1/RTW1, streamer por
   anillos/LOD, `RuntimeTerrainSet` por nodo, colisión LOD0, cápsula y cajas
@@ -888,11 +900,11 @@ this section complete until the media path is measured end to end.
 
 ### Deferred advanced rendering (moved from v0.7.0)
 
-- [ ] Product PBR material rendering with metallic/roughness, normal and
+- [x] Product PBR material rendering with metallic/roughness, normal and
   emissive texture slots on the active GPU and CPU-recovery paths.
-- [ ] Point and spot lights registered as editable scene capabilities with
+- [x] Point and spot lights registered as editable scene capabilities with
   Inspector, shading and automation schemas.
-- [ ] Ambient occlusion (SSAO) and a general post-processing stack.
+- [x] Ambient occlusion (SSAO) and a general post-processing stack.
 - [x] Particle systems as a real rendering capability, not only a budget:
   data-driven `.rafparticle` JSON, CPU simulation, flipbook atlases, quality
   budgets, scene component, editor preview controls, runtime project policy,
@@ -957,6 +969,121 @@ this section complete until the media path is measured end to end.
 - [ ] Reinforcement learning environment interface
 - [ ] 3D projection for robot visualization
 
+## 0.12.5 / 0.12.6 — Render, glass, and characters (folded into the 1.0 gate)
+
+This track was formerly a separate working proposal (removed during the
+documentation cleanup). It is
+kept here as the detailed rendering/character plan inside the 1.0 visual gate;
+it does not create a public 0.12.5 or 0.12.6 release (see the release policy
+below). Status: **working proposal**, not closed implementation.
+
+### Current truth (read from code, December 2026)
+
+- **Material v2** already supports base color, normal, metallic-roughness,
+  emissive, and occlusion; `Opaque`, `Mask`, and `Blend` are distinct states.
+  `SurfaceStyle` now also authors `alpha_mode` and `alpha_cutoff` for the
+  fallback without `MaterialAsset`.
+- **Skeletal skinning** exists on CPU: `SkinBinding`, `SkinMesh`,
+  `SceneRenderer`, and `SkinCache`, with up to 256 joints. The practical
+  cache is 8 source models and 16 poses.
+- **Rig animation** (`AnimationRig`) and **IK** exist; they are not the same
+  system as mesh skinning.
+- **Enhanced rendering** includes GGX, sky/probe reflections, thin glass,
+  screen-space bounce, SSAO, volumetric fog and HDR post. Screen effects
+  are bounded by visible depth and backend support.
+- **UI/PNG:** UI images with alpha work; primitive 3D alpha was addressed by
+  `SurfaceStyle`. The PNG pipeline still needs a full audit of sRGB/linear,
+  premultiplication, mipmaps, and filtering in the AGB path.
+- **Scalability:** the many-textures/draw-calls freeze incident is not
+  root-caused. Do not split the static store before a reproducible stress test
+  and a material/draw budget exist.
+
+### Proposed order
+
+#### 0.12.5-alpha — Materials and alpha correct
+
+Goal: a material/PNG with transparency looks the same in UI, primitive, GLB, and
+runtime without degrading the rest.
+
+- Close `SurfaceStyle.alpha_mode/alpha_cutoff` authoring in editor, commands,
+  MCP, and native Agent.
+- Verify `Blend`/`Mask` in opaque/transparent queues, cutoff, sorting, and depth
+  write.
+- Audit PNG: RGBA8 decode, color space, premultiplication, mipmaps, filtering,
+  and texture budget. Add a minimal regression scene.
+- Fix the observed AGB mismatch: CPU sampling converts sRGB before filtering,
+  the GPU shader filters before converting and requests LOD 0 even when mipmaps
+  exist. Verify premultiplication in Blend.
+- Do not touch PBR yet: transparency must be correct and deterministic first.
+
+**Acceptance:** transparent PNG plane, Mask cube, and Blend GLB look correct in
+Play and headless capture; opaque materials do not change appearance.
+
+#### 0.12.5-beta — PBR/IBL base
+
+Goal: credible metallic/rough materials and environment light without rewriting
+the whole renderer.
+
+- [x] GGX BRDF for base color, roughness, metallic, and normal map.
+- [x] IBL with sky/probe; consistent exposure and tonemap.
+- Explicit fallback when a probe or material is incomplete.
+- Measure per-frame cost and texture budget; never degrade silently.
+
+**Acceptance:** calibration scene with metal, plastic, wood, and floor; same
+camera/quality as the editor; p50/p95/p99 evidence and before/after capture.
+
+#### 0.12.5-rc — Glass, interiors, and post
+
+Goal: resolve the plastic/tinted glass look and flat interior lighting.
+
+- [ ] Thin glass has environment refraction, reflections and tint. Authored
+  thickness and IOR remain open.
+- [x] Lightmaps, interior probes, SSAO, contact filtering and grouped lights.
+- [ ] HDR post: bloom, color grading and antialiasing implemented. Verify the frame budget in the reference scene.
+- [x] Fallback to alpha tint when GPU/quality cannot support transmission.
+
+**Acceptance:** facade and entrance with legible glass, interior depth, no cyan
+veil; captures and frame time on the real scene.
+
+#### Parallel track — Characters
+
+CPU skinning exists, but it is not a production character pipeline.
+
+- Complete skin import with materials/textures (`place_rig` currently assigns
+  mesh and binding but does not transfer GLTF materials/textures).
+- GPU skinning or skin instancing for many poses; the current cache is 8
+  models/16 poses.
+- Animation graph, blend trees, root motion, two-bone/FABRIK IK, and facial.
+- Character LOD: full skin near, primitive rig/native billboard far. The
+  game's primitive rig is the current fallback.
+
+**Acceptance:** 25 NPCs in the store within the target frame budget; no
+`SkinCache` thrash; no severe popping at LOD transitions.
+
+### Dependencies
+
+1. Alpha/material and PNG first: otherwise PBR and glass inherit artifacts.
+2. PBR/IBL before glass: refraction needs a stable environment and tonemap.
+3. Lights/GI before post: bloom does not fix flat lighting.
+4. Scalability before splitting the static store or multiplying props.
+5. Characters in parallel, but LOD/instancing depends on scalability.
+
+### Non-goals of this pass
+
+- Do not split the static store or rebuild the atlas.
+- Do not add PBR/IBL/GI/refraction/post in 0.12.4.
+- Do not replace the renderer or create a second presentation path.
+- Do not degrade quality silently to improve a metric.
+
+### Mandatory evidence
+
+- Real before/after captures, not only receipts.
+- `raf perf`/benchmark on the same scene, quality, and target FPS.
+- p50/p95/p99, CPU/GPU, draw calls, uploads, scene/UI rebuilds.
+- Alpha regression and skin-cache regression tests.
+- Explicit report of what was left out and why.
+
+
 ## Release policy: 0.12.x is internal stabilization
 
 The current stabilization line does **not** produce a public tag, GitHub
@@ -979,25 +1106,24 @@ not photorealistic rendering; it is a coherent, well-lit, stable presentation:
 correct color, good materials, readable shadows, clean post-processing and
 consistent 2D lighting.
 
-Current baseline: Material v2 (albedo, metallic/roughness, normal, emissive, AO
-and tiling), one directional Sun with an optional single shadow map,
-ambient/gradient sky and up to 16 local point/spot lights without shadows.
-GGX/IBL, HDR post-processing, cascades, SSAO, bloom, anti-aliasing and a
-dedicated 2D lighting workflow are not part of the active path yet.
+Current baseline: Material v2, enhanced GGX, sky/probe lighting, HDR post,
+optional Sun cascades and budgeted local shadows. Vulkan and DX12 have
+SSAO, bloom, anti-aliasing and depth-based fog. See [graphics quality](GRAPHICS_QUALITY.md)
+for backend limits.
 
-Suggested order: HDR/tonemapping and GGX/IBL first, then shadows, then
-post-processing, then the 2D gate; material parity and reference fixtures land
-with each step instead of at the end.
+Remaining release work includes backend parity, 2D integration and visual
+evidence for material import and rendering.
 
 ### Visual quality gate (2D and 3D)
 
-- [ ] HDR scene pipeline: linear lighting, exposure, tonemapping, color grading
-  and consistent sRGB output on every GPU backend and on CPU recovery.
-- [ ] Physically based GGX shading for Sun, ambient and local lights, with
-  image-based lighting sampled from the authored sky.
-- [ ] Sun shadows with cascades and stable filtering, plus local point/spot
-  shadows; preserve the authored cast/receive controls.
-- [ ] Ambient occlusion (SSAO/GTAO), bloom for emissive surfaces,
+- [ ] HDR scene pipeline: linear lighting, exposure, tonemapping and grading
+  run on Vulkan and DX12. Consistent sRGB output across all GPU backends and
+  CPU recovery remains unverified.
+- [x] Enhanced GGX for Sun and local lights, with ambient lighting and
+  approximate IBL from the authored sky and optional local probes.
+- [x] Stable Sun shadows with an optional near cascade on Vulkan, authored
+  cast/receive controls and a local atlas for four spots or one point light.
+- [x] Ambient occlusion (SSAO), bloom for emissive surfaces,
   anti-aliasing and basic atmospheric fog/volumetrics.
 - [ ] 2D presentation gate: the orthographic path uses the same HDR pipeline
   plus 2D point/spot lights, normal maps, emissive/bloom, sorting layers and a
@@ -1036,9 +1162,9 @@ with each step instead of at the end.
   artifacts are not the final installer.
 - [ ] Website and community resources; contribution guidelines, security policy
   and issue templates finalized.
-- [ ] The TEMP post-0.12 ledger at the top of this file remains the debt record.
-  Items required by this gate (packaging, community files, performance
-  evidence) move here; the rest can land after 1.0.
+- [ ] The open debt ledger at the top of this file remains the record for
+  post-0.12 follow-ups. Items required by this gate (packaging, community
+  files, performance evidence) move here; the rest can land after 1.0.
 - [ ] Idea (not committed, user-authored flow): project templates and
   launcher-style sessions. A project can define a menu session selected by
   `startup_session` that presents a UI (or a 2D scene) and transitions into a

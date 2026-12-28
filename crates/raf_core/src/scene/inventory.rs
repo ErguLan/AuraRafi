@@ -296,10 +296,6 @@ impl Default for Slot {
     }
 }
 
-fn default_slot_capacity() -> u32 {
-    1
-}
-
 impl Slot {
     /// Empty generic slot holding at most `capacity` units.
     pub fn new(kind: impl Into<String>, capacity: u32) -> Self {

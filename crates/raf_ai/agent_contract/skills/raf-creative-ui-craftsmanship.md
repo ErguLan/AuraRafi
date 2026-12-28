@@ -1,5 +1,7 @@
 # Native UI craftsmanship
 
+Use the full design and inspection tool set needed for the complete interface; no harness turn, tool-count or result-size ceiling applies by default. Request `detail="full"` or `scene_inspect` when exact properties matter.
+
 Use this skill when the task mentions HUD, menus, panels, overlays or interface.
 
 - Design on an 8 px grid: body 13/20, titles 15/22, meta 11/14, weights

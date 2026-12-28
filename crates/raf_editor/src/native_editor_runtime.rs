@@ -1366,15 +1366,30 @@ impl NativeEditorRuntime {
         input: &InputSnapshot,
         scene: &mut SceneGraph,
     ) -> NativeViewportUpdate {
-        let canvas = self.layout.canvas;
+        self.update_scene_input_in(input, scene, self.layout.canvas, true)
+    }
+
+    /// Feeds viewport input for a scene hosted in `canvas`. Electronics PCB 3D
+    /// uses this without writing Game scene history.
+    pub fn update_scene_input_in(
+        &mut self,
+        input: &InputSnapshot,
+        scene: &mut SceneGraph,
+        canvas: crate::editor_layout::EditorRect,
+        record_game_history: bool,
+    ) -> NativeViewportUpdate {
         let update = self.game_viewport.process_input(
             input,
             &mut self.input_router,
             ViewportInputRect::new(canvas.x, canvas.y, canvas.width, canvas.height),
             scene,
         );
-        if let Some(before) = self.game_viewport.take_completed_scene_edit_snapshot() {
-            self.history.record_if_changed(before, scene);
+        if record_game_history {
+            if let Some(before) = self.game_viewport.take_completed_scene_edit_snapshot() {
+                self.history.record_if_changed(before, scene);
+            }
+        } else {
+            let _ = self.game_viewport.take_completed_scene_edit_snapshot();
         }
         if update.scene_changed {
             self.cached_game_canvas = None;
@@ -1707,6 +1722,14 @@ impl NativeEditorRuntime {
         self.active_frame.is_some()
     }
 
+    pub(crate) fn preview_graphics(&mut self, env: Option<&raf_core::environment::EnvironmentSettings>) {
+        if self.game_viewport.studio_environment.as_ref() != env {
+            self.game_viewport.studio_environment=env.cloned();
+            self.cached_game_canvas=None;
+            self.graphics.request_frame(FrameInvalidation::EXPLICIT);
+        }
+    }
+
     pub fn render_game_canvas(
         &mut self,
         scene: &SceneGraph,
@@ -1715,10 +1738,21 @@ impl NativeEditorRuntime {
         self.active_frame?;
         self.graphics
             .activate_surface(GraphicsSurfaceKind::SceneViewport);
-        let canvas_target = self
-            .layout
-            .canvas
-            .to_physical(self.scale_factor, self.target_size);
+        self.render_scene_canvas_in(scene, preview, self.layout.canvas)
+    }
+
+    /// Renders a scene into an arbitrary editor rectangle. Electronics reuses
+    /// this path for the PCB 3D viewport without changing the Game canvas.
+    pub fn render_scene_canvas_in(
+        &mut self,
+        scene: &SceneGraph,
+        preview: Option<&SceneGraph>,
+        canvas: crate::editor_layout::EditorRect,
+    ) -> Option<EditorCanvasLayer> {
+        self.active_frame?;
+        self.graphics
+            .activate_surface(GraphicsSurfaceKind::SceneViewport);
+        let canvas_target = canvas.to_physical(self.scale_factor, self.target_size);
         if canvas_target.width == 0 || canvas_target.height == 0 {
             return None;
         }
@@ -1749,7 +1783,7 @@ impl NativeEditorRuntime {
         self.canvas_renders = self.canvas_renders.saturating_add(1);
         self.scene_rendered_this_frame = true;
         self.game_viewport.set_camera_helper_pixel_scale(
-            source_size[0] as f32 / self.layout.canvas.width.max(1.0),
+            source_size[0] as f32 / canvas.width.max(1.0),
         );
         let (navigation_static, navigation_agents) = self.navigation.overlay_lines();
         self.game_viewport
