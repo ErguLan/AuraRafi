@@ -92,6 +92,7 @@ pub fn classify_command_risk(definition: &CapabilityDefinition, raw_name: &str) 
     if name.starts_with("game.")
         || name.starts_with("lighting.")
         || name.starts_with("billboard.")
+        || name.starts_with("inventory.")
         || matches!(
             name.as_str(),
             "game.delete" | "undo" | "redo" | "transaction.undo"

@@ -30,17 +30,23 @@ fn resolve_edges(fragment_position: vec4<f32>) -> vec4<f32> {
 
     let local_min = min(center_luma, min(min(north_luma, south_luma), min(west_luma, east_luma)));
     let local_max = max(center_luma, max(max(north_luma, south_luma), max(west_luma, east_luma)));
-    let contrast = local_max - local_min;
-
-    let gradient_x = abs(east_luma - west_luma);
-    let gradient_y = abs(south_luma - north_luma);
+    // Preserve fine detail in bright areas. Also catch boundaries between
+    // saturated surfaces with similar luminance without a second pass.
+    let chroma_x = abs(east.rgb-west.rgb);
+    let chroma_y = abs(south.rgb-north.rgb);
+    let chroma = max(chroma_x, chroma_y);
+    let contrast = max(local_max - local_min, 0.35*max(chroma.r,max(chroma.g,chroma.b)));
+    let floor_value = max(CONTRAST_FLOOR, local_max*0.045);
+    if contrast <= floor_value { return center; }
+    let gradient_x = max(abs(east_luma-west_luma),0.35*max(chroma_x.r,max(chroma_x.g,chroma_x.b)));
+    let gradient_y = max(abs(south_luma-north_luma),0.35*max(chroma_y.r,max(chroma_y.g,chroma_y.b)));
     let gradient_sum = gradient_x + gradient_y;
     var corner_measure = 0.0;
     if gradient_sum > 0.0 {
         corner_measure = clamp(2.0 * min(gradient_x, gradient_y) / gradient_sum, 0.0, 1.0);
     }
     let contrast_weight = clamp(
-        (contrast - CONTRAST_FLOOR) / (CONTRAST_FULL_STRENGTH - CONTRAST_FLOOR),
+        (contrast - floor_value) / max(CONTRAST_FULL_STRENGTH - floor_value, floor_value),
         0.0,
         1.0,
     );
@@ -50,7 +56,7 @@ fn resolve_edges(fragment_position: vec4<f32>) -> vec4<f32> {
     // Reconstruct along the edge tangent and suppress bleeding across it.
     let along_x = gradient_y / max(gradient_sum, 0.00001);
     let axial = mix((north.rgb + south.rgb) * 0.5, (west.rgb + east.rgb) * 0.5, along_x);
-    let slope = select(-1, 1, (east_luma - west_luma) * (south_luma - north_luma) < 0.0);
+    let slope = select(-1, 1, dot(east.rgb-west.rgb,south.rgb-north.rgb) < 0.0);
     let offset = vec2<i32>(1, slope);
     let a = textureLoad(source_texture, clamp(center_coordinate - offset, vec2<i32>(0), last_coordinate), 0);
     let b = textureLoad(source_texture, clamp(center_coordinate + offset, vec2<i32>(0), last_coordinate), 0);

@@ -71,9 +71,11 @@ pub(super) fn push_screen_triangle(
     points: [[f32; 2]; 3],
     color: [u8; 4],
 ) {
-    frame
-        .commands
-        .draw_screen_triangle(BasicScreenTriangle { points, color });
+    frame.commands.draw_screen_triangle(BasicScreenTriangle {
+        coverage: Default::default(),
+        points,
+        color,
+    });
 }
 
 pub(super) fn append_terrain_brush(
@@ -134,21 +136,7 @@ pub(super) fn push_screen_line(
     color: [u8; 4],
     width: f32,
 ) {
-    let dx = end[0] - start[0];
-    let dy = end[1] - start[1];
-    let length = (dx * dx + dy * dy).sqrt();
-    if !length.is_finite() || length < 0.5 {
-        return;
-    }
-    let half = (width * 0.5).max(0.35);
-    let nx = -dy / length * half;
-    let ny = dx / length * half;
-    let a = [start[0] + nx, start[1] + ny];
-    let b = [end[0] + nx, end[1] + ny];
-    let c = [end[0] - nx, end[1] - ny];
-    let d = [start[0] - nx, start[1] - ny];
-    push_screen_triangle(frame, [a, b, c], color);
-    push_screen_triangle(frame, [a, c, d], color);
+    raf_render::gizmo_visual::append_screen_line(&mut frame.commands, start, end, width, color);
 }
 
 /// Identity of the editor terrain preview: the project root plus every terrain

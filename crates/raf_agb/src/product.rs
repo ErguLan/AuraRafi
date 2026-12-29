@@ -114,6 +114,10 @@ impl<B: Backend> ProductDevice<B> {
         })
     }
 
+    pub fn scene_samples(&self) -> u32 {
+        self.device.scene_samples()
+    }
+
     pub fn configure(&mut self, extent: [u32; 2], output: Output) -> Result<()> {
         self.device.configure(extent, output)
     }

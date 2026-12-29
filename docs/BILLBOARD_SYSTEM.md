@@ -1,4 +1,4 @@
-# Billboard System (v1)
+# Billboard System (v1.1)
 
 Billboards are data-driven camera-facing cards that live in the scene and are
 backed by portable project assets. Authoring, Inspector controls, commands,
@@ -29,6 +29,14 @@ tree:
 | `alpha_cutoff` | `0.5` | `[0, 1]` |
 | `double_sided` | `true` | boolean |
 | `lit` | `false` | boolean; unlit cards keep their texture color |
+| `flip_x` / `flip_y` | `false` | mirror the card UVs |
+| `atlas_columns` / `atlas_rows` | `1` | flipbook grid, `1..=64` |
+| `atlas_fps` | `0` | `0` holds `atlas_frame`; otherwise `0..=120` |
+| `atlas_loop` | `true` | loop or hold the last frame |
+| `atlas_frame` | `0` | still or starting frame |
+| `sorting_layer` / `sorting_order` | `0` | transparent draw order |
+| `depth_test` / `depth_write` | `true` | depth participation |
+| `casts_shadows` | `false` | opt-in card shadows |
 | `content_hash` | derived | optional printable ASCII, refreshed on normalize |
 
 The document wraps the asset with `format_version = 1` and optional authoring
@@ -44,6 +52,7 @@ ranges are rejected without writing.
   never reads project files in the frame path.
 - `visible`: per-instance visibility; hiding never edits the shared asset.
 - `tint`: multiplicative RGBA instance tint (white is identity).
+- `frame`, `sorting_layer`, `sorting_order`: optional instance overrides.
 
 The node primitive is not used for a billboard entity's presentation. The
 billboard component owns the card mesh, material, size and pivot; the authored
@@ -70,11 +79,12 @@ Billboards reuse `ApiGraphicBasic` and Material v2:
 - Selection outlines draw the billboard card perimeter through the shared
   cached overlay path.
 
-Not in v1 (tracked in `docs/ROADMAP.md`): flipping, atlas/flipbook animation,
-per-billboard sorting layer/order, depth-test/write toggles and billboard shadow
-casting. Billboards are intentionally excluded from directional and local
-shadow caster passes; `casts_shadows` remains an authored property of the node
-for other components.
+Flipbook UVs, instance frame overrides, sorting layer/order and optional card
+shadows are part of v1.1. Offscreen viewport capture prewarms scene textures
+before the first frame so cards are not frozen on the ingress placeholder.
+`depth_write = false` moves the card into the ordered transparent queue.
+`depth_test = false` is stored and validated; mesh draws still participate in
+the current depth pipeline until a product instance flag is added.
 
 ## Assets catalog and placement
 
@@ -117,9 +127,11 @@ All commands are listed in `assets/commands/catalog.json`, documented in
   `.rafbillboard` document and propagate the new snapshot to every scene
   instance referencing that asset.
 - The Add Component picker lists project `.rafbillboard` assets.
-- Rhai exposes `billboard_set_visible(handle, bool)`,
-  `billboard_set_tint(handle, [r,g,b,a])`, the `billboard::` module equivalents,
-  and `get_property`/`set_property` keys `billboard.visible` and `billboard.tint`.
+- Rhai exposes `billboard_set_visible`, `billboard_set_tint`,
+  `billboard_set_frame`, `billboard_clear_frame`, `billboard_set_sorting`,
+  `billboard_set_texture`, the `billboard::` module equivalents, and
+  `get_property`/`set_property` keys `billboard.visible`, `billboard.tint`,
+  `billboard.frame`, `billboard.sorting_layer` and `billboard.sorting_order`.
 
 ## Verification boundary
 

@@ -176,6 +176,58 @@ pub(super) fn string_arg(command: &ParsedCommand, names: &[&str]) -> Option<Stri
     None
 }
 
+/// Resolves a terrain X/Z pair.
+///
+/// `space=local` (default) treats the values as terrain-local meters.
+/// `space=world` converts through the Terrain Root transform. Bounded worlds
+/// reject points outside `0..=size_m` instead of sampling a different corner.
+pub(super) fn resolve_terrain_xz(
+    command: &ParsedCommand,
+    world: &TerrainWorld,
+    scene: Option<&SceneGraph>,
+    x: f32,
+    z: f32,
+) -> Result<(f32, f32, &'static str), String> {
+    if !x.is_finite() || !z.is_finite() {
+        return Err("Terrain coordinates must be finite.".to_string());
+    }
+    let space = string_arg(command, &["space", "coords", "coordinate_space"])
+        .unwrap_or_else(|| "local".to_string())
+        .to_ascii_lowercase();
+    let (local_x, local_z, space_label) = match space.as_str() {
+        "local" | "terrain" => (x, z, "local"),
+        "world" => {
+            let scene = scene.ok_or_else(|| {
+                "space=world needs the live scene so the Terrain Root transform is known."
+                    .to_string()
+            })?;
+            let root = world.root.ok_or_else(|| {
+                "space=world needs a Terrain Root node in the current scene.".to_string()
+            })?;
+            let inverse = scene.world_matrix(root).inverse();
+            let local = inverse.transform_point3(glam::Vec3::new(x, 0.0, z));
+            if !local.is_finite() {
+                return Err("World terrain coordinates could not be transformed.".to_string());
+            }
+            (local.x, local.z, "world")
+        }
+        other => {
+            return Err(format!(
+                "Unknown terrain coordinate space '{other}'. Use space=local or space=world."
+            ))
+        }
+    };
+    if !world.manifest.is_endless() {
+        let size = world.manifest.size_m;
+        if local_x < 0.0 || local_z < 0.0 || local_x > size || local_z > size {
+            return Err(format!(
+                "Terrain point ({x}, {z}) in {space_label} space resolves to local ({local_x:.3}, {local_z:.3}), outside 0..={size}."
+            ));
+        }
+    }
+    Ok((local_x, local_z, space_label))
+}
+
 pub(super) fn required_f32(command: &ParsedCommand, names: &[&str]) -> Result<f32, String> {
     f32_arg(command, names)?.ok_or_else(|| format!("{} is required.", names[0]))
 }

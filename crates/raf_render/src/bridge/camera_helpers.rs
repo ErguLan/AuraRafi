@@ -6,7 +6,6 @@ use glam::{Mat4, Vec3};
 use raf_core::runtime_config::GameCamera;
 use raf_core::scene::{SceneGraph, SceneNodeId};
 
-use crate::api_graphic_basic::command_list::BasicScreenTriangle;
 use crate::gizmo_visual::append_screen_line;
 use crate::math::transform::project_point;
 use crate::scene_renderer::SceneRenderFrame;
@@ -22,9 +21,6 @@ const SVG_STROKE_RATIO: f32 = 3.8 / 64.0;
 const MIN_CORE_PX: f32 = 2.4;
 const MIN_OUTLINE_PX: f32 = 5.0;
 const MIN_GLYPH_PX: f32 = 32.0;
-/// Screen-space triangles of one round cap disc. Twelve keeps the silhouette
-/// round at the largest glyph while staying trivial to batch.
-const CAP_TRIANGLES: usize = 12;
 const OUTLINE: [u8; 4] = [12, 17, 23, 255];
 const NORMAL: [u8; 4] = [235, 241, 248, 255];
 const SELECTED: [u8; 4] = [255, 160, 40, 255];
@@ -33,7 +29,6 @@ type Segment = [[f32; 2]; 2];
 #[derive(Default)]
 struct SvgOutline {
     segments: Vec<Segment>,
-    vertices: Vec<[f32; 2]>,
 }
 
 #[derive(Default)]
@@ -62,52 +57,9 @@ fn svg_outline() -> &'static SvgOutline {
             outline
                 .segments
                 .extend(points.windows(2).map(|p| [p[0], p[1]]));
-            for point in points {
-                if !outline.vertices.iter().any(|known| *known == point) {
-                    outline.vertices.push(point);
-                }
-            }
         }
         outline
     })
-}
-
-/// Append a filled screen-space disc as a bounded triangle fan. Round caps
-/// and joins use it so strokes end softly instead of in square corners.
-fn append_screen_disc(
-    commands: &mut crate::api_graphic_basic::command_list::BasicCommandList,
-    center: [f32; 2],
-    radius: f32,
-    color: [u8; 4],
-) {
-    if !radius.is_finite() || radius <= 0.0 || !center.iter().all(|value| value.is_finite()) {
-        return;
-    }
-    let step = std::f32::consts::TAU / CAP_TRIANGLES as f32;
-    for index in 0..CAP_TRIANGLES {
-        let first = index as f32 * step;
-        let second = first + step;
-        commands.draw_screen_triangle(BasicScreenTriangle {
-            points: [
-                center,
-                [
-                    center[0] + radius * first.cos(),
-                    center[1] + radius * first.sin(),
-                ],
-                [
-                    center[0] + radius * second.cos(),
-                    center[1] + radius * second.sin(),
-                ],
-            ],
-            color,
-        });
-    }
-}
-
-/// Projects one world point into render-target pixels; points at or behind
-/// the eye contribute no screen-space cap.
-fn project_screen(point: Vec3, view_proj: &Mat4, size: [f32; 2]) -> Option<[f32; 2]> {
-    project_point(point, view_proj, size[0], size[1]).map(|(screen, _)| screen)
 }
 
 fn center(world: Mat4, view_proj: &Mat4, size: [f32; 2]) -> Option<([f32; 2], f32)> {
@@ -211,12 +163,6 @@ impl CameraHelperCache {
                         tint,
                     );
                 }
-                // Round joins and caps: every polyline vertex receives a disc
-                // of the stroke radius, so corners read rounded instead of
-                // squared at both the outline and core widths.
-                for vertex in &outline_data.vertices {
-                    append_screen_disc(&mut frame.commands, point(*vertex), width * 0.5, tint);
-                }
             }
         }
     }
@@ -249,20 +195,9 @@ fn append_direction(
     // for the stroke to stay solid instead of tearing into dashes.
     let core = (3.0 * scale).max(2.6);
     let outline = core + (2.8 * scale).max(2.6);
-    // Rounded caps and joints are screen-space discs over the projected
-    // endpoints; world lines themselves stay clipped by the shared near plane.
-    let view_proj = frame.view_proj;
-    let target_size = [frame.width as f32, frame.height as f32];
-    let caps: Vec<[f32; 2]> = [origin, tip, barbs[0], barbs[1]]
-        .into_iter()
-        .filter_map(|point| project_screen(point, &view_proj, target_size))
-        .collect();
     for (width, tint) in [(outline, OUTLINE), (core, color)] {
         for (a, b) in segments {
             frame.commands.draw_line(a, b, tint, width, true, 0.0);
-        }
-        for center in &caps {
-            append_screen_disc(&mut frame.commands, *center, width * 0.5, tint);
         }
     }
     if !selected || lens.validate().is_err() {

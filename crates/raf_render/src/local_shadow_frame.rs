@@ -1,7 +1,8 @@
-//! Bounded local shadows. Four spot views or one tetrahedral point light
-//! share one fixed depth atlas. No faces are allocated for unselected lights.
+//! Bounded local shadows. Sixteen spot views or up to four tetrahedral point
+//! lights share one fixed depth atlas. No faces are allocated for unselected
+//! lights.
 //!
-//! The atlas is a fixed 1024 squared depth image split into four 512 squared
+//! The atlas is a fixed 2048 squared depth image split into sixteen 512 squared
 //! tiles. Slot order is the deterministic priority order (influence, then
 //! node UUID), so the same authored scene always produces the same allocation.
 //! Selection is frame state and never part of the retained packet; only the
@@ -24,9 +25,11 @@ use crate::math::frustum::Frustum;
 use crate::shadow_frame::ShadowCaster;
 
 /// Maximum number of local shadow maps the atlas can hold.
-pub const MAX_LOCAL_SHADOW_LIGHTS: usize = 4;
+pub const MAX_LOCAL_SHADOW_LIGHTS: usize = 16;
 /// Side of the fixed atlas in texels.
-pub const LOCAL_SHADOW_ATLAS_SIDE: u32 = 1024;
+pub const LOCAL_SHADOW_ATLAS_SIDE: u32 = 2048;
+/// Tiles per atlas row.
+pub const LOCAL_SHADOW_TILE_GRID: u32 = 4;
 /// Side of one atlas tile in texels.
 pub const LOCAL_SHADOW_TILE_SIDE: u32 = 512;
 /// Bounded PCF taps used by the shader. The CPU recovery path uses one tap.
@@ -35,15 +38,15 @@ pub const LOCAL_SHADOW_PCF_TAPS: u32 = 4;
 pub const LOCAL_SHADOW_MAX_RANGE: f32 = 256.0;
 /// Hard bound on retained local shadow casters.
 pub const MAX_LOCAL_SHADOW_CASTERS: usize = 256;
-/// Hard bound on triangles submitted to all four atlas tiles.
-pub const MAX_LOCAL_SHADOW_TRIANGLES: usize = 24_000;
+/// Hard bound on triangles submitted to all sixteen atlas tiles.
+pub const MAX_LOCAL_SHADOW_TRIANGLES: usize = 96_000;
 /// Hard bound on unique caster mesh bytes.
-pub const MAX_LOCAL_SHADOW_MESH_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_LOCAL_SHADOW_MESH_BYTES: usize = 8 * 1024 * 1024;
 /// CPU recovery side per tile. Deliberately smaller than the GPU tile so a
 /// parity test never depends on a multi-megabyte CPU depth build.
 pub const CPU_LOCAL_SHADOW_TILE_SIDE: u32 = 128;
-/// CPU pixel tests across all four tiles before the recovery path bails out.
-pub const MAX_CPU_LOCAL_SHADOW_PIXEL_TESTS: usize = 1_048_576;
+/// CPU pixel tests across all sixteen tiles before the recovery path bails out.
+pub const MAX_CPU_LOCAL_SHADOW_PIXEL_TESTS: usize = 4_194_304;
 /// Maximum casters the CPU recovery copies from the retained caster list.
 pub const MAX_CPU_LOCAL_SHADOW_CASTERS: usize = 96;
 /// Base normalized depth bias. Slope adds at most 0.002 in the shader and CPU.
@@ -66,9 +69,13 @@ pub struct LocalShadowLight {
 }
 
 impl LocalShadowLight {
-    /// Tile origin in normalized atlas coordinates: a 2 x 2 grid.
+    /// Tile origin in normalized atlas coordinates: a 4 x 4 grid.
     pub fn tile_origin(slot: u32) -> [f32; 2] {
-        [(slot % 2) as f32 * 0.5, ((slot / 2) % 2) as f32 * 0.5]
+        let grid = LOCAL_SHADOW_TILE_GRID as f32;
+        [
+            (slot % LOCAL_SHADOW_TILE_GRID) as f32 / grid,
+            ((slot / LOCAL_SHADOW_TILE_GRID) % LOCAL_SHADOW_TILE_GRID) as f32 / grid,
+        ]
     }
 
     /// Clamps one atlas texel to the slot's tile. The shader applies the same
@@ -382,8 +389,8 @@ pub(crate) fn point_face(v: Vec3) -> u32 {
     slot as u32
 }
 
-/// Allocate a whole point-light atlas only if it wins the first slot.
-/// Otherwise keep the four strongest spot lights. UUID breaks ties.
+/// Pack shadowed lights into the atlas by influence. A point light consumes
+/// four tetrahedral tiles; a spot consumes one. UUID breaks ties.
 pub fn select_local_shadow_lights(
     scene: &SceneGraph,
     camera: Vec3,
@@ -459,19 +466,29 @@ pub fn select_local_shadow_lights(
             .total_cmp(&a.influence)
             .then_with(|| a.uuid.cmp(&b.uuid))
     });
-    if let Some(winner) = candidates.first().filter(|c| c.point) {
-        return point_faces(&winner.light);
+    let mut selected = Vec::new();
+    let mut slot = 0u32;
+    for candidate in candidates {
+        if candidate.point {
+            if slot + 4 > MAX_LOCAL_SHADOW_LIGHTS as u32 {
+                continue;
+            }
+            for mut face in point_faces(&candidate.light) {
+                face.slot = slot;
+                selected.push(face);
+                slot += 1;
+            }
+        } else if slot < MAX_LOCAL_SHADOW_LIGHTS as u32 {
+            let mut light = candidate.light;
+            light.slot = slot;
+            selected.push(light);
+            slot += 1;
+        }
+        if slot >= MAX_LOCAL_SHADOW_LIGHTS as u32 {
+            break;
+        }
     }
-    candidates
-        .into_iter()
-        .filter(|c| !c.point)
-        .take(MAX_LOCAL_SHADOW_LIGHTS)
-        .enumerate()
-        .map(|(slot, mut candidate)| {
-            candidate.light.slot = slot as u32;
-            candidate.light
-        })
-        .collect()
+    selected
 }
 
 /// Build the frame records and bounded CPU recovery casters.
@@ -633,14 +650,14 @@ mod local_shadow_tests {
     }
 
     #[test]
-    fn four_strongest_spots_receive_deterministic_slots() {
+    fn strongest_spots_receive_deterministic_slots() {
         let mut scene = SceneGraph::new();
         let mut expected = Vec::new();
-        for index in 0..8 {
+        for index in 0..20 {
             let id = spot(
                 &mut scene,
                 &format!("Spot {index}"),
-                Vec3::new(index as f32 - 3.5, 4.0, 0.0),
+                Vec3::new(index as f32 - 9.5, 4.0, 0.0),
                 10.0 + index as f32,
                 index >= 4,
             );
@@ -701,7 +718,7 @@ mod local_shadow_tests {
             }
             rects.push([x, y, width, height]);
         }
-        assert_eq!(rects.len(), 4);
+        assert_eq!(rects.len(), MAX_LOCAL_SHADOW_LIGHTS);
     }
 
     fn single_spot_frame(casts: bool) -> (LocalShadowFrame, Vec3, Vec3) {

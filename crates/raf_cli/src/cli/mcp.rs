@@ -313,6 +313,14 @@ pub(crate) fn mcp_command_is_mutation(name: &str) -> bool {
             | "billboard.update"
             | "billboard.attach"
             | "billboard.detach"
+            | "inventory.inspect"
+            | "inventory.item.attach"
+            | "inventory.item.remove"
+            | "inventory.container.attach"
+            | "inventory.container.remove"
+            | "inventory.add"
+            | "inventory.remove"
+            | "inventory.transfer"
     ) {
         return true;
     }
@@ -325,6 +333,10 @@ pub(crate) fn mcp_command_is_mutation(name: &str) -> bool {
                 | "terrain.raycast"
                 | "terrain.sample"
                 | "terrain.brush_preview"
+                | "terrain.stats"
+                | "terrain.cross_section"
+                | "terrain.sites"
+                | "terrain.map"
         );
     }
     if name.starts_with("electronics.") || name.starts_with("pcb.") {
@@ -862,6 +874,8 @@ fn handle_mcp_tool_call<H: McpCommandHost>(
         "raf_mesh_export" => Some("export"),
         "raf_mesh_bevel" => Some("bevel"),
         "raf_mesh_material" => Some("material"),
+        "raf_mesh_boolean" => Some("boolean"),
+        "raf_mesh_normal" => Some("normal"),
         "raf_material_create" => Some("create"),
         "raf_material_assign" => Some("assign"),
         "raf_sprite_create" => Some("sprite"),
@@ -872,6 +886,18 @@ fn handle_mcp_tool_call<H: McpCommandHost>(
     } {
         if let Some(object) = arguments.as_object_mut() {
             object.insert("action".into(), json!(action));
+        }
+    }
+    if name == "raf_mesh_uv" {
+        if let Some(object) = arguments.as_object_mut() {
+            let project = object
+                .get("project")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            object.insert(
+                "action".into(),
+                json!(if project { "project_uv" } else { "uv" }),
+            );
         }
     }
     if name == "raf_model_generate_external" {
@@ -1024,6 +1050,7 @@ fn finish_mcp_response<H: McpCommandHost>(
                 .unwrap_or_else(|| response.title.clone())),
         );
     }
+    let text = observation_text(&text, &response.data);
     let mut content = vec![json!({"type": "text", "text": text})];
     let mut image_uris = Vec::new();
     if let Some(uri) = response
@@ -1058,6 +1085,43 @@ fn finish_mcp_response<H: McpCommandHost>(
             "structuredContent": structured,
         }),
     )
+}
+
+fn observation_text(text: &str, data: &Value) -> String {
+    let mut lines = vec![text.to_string()];
+    if let Some(phase) = data.get("phase").and_then(Value::as_str) {
+        lines.push(format!("phase={phase}"));
+    }
+    if let Some(errors) = data.get("script_errors").and_then(Value::as_array) {
+        if errors.is_empty() {
+            lines.push("script_errors=0".to_string());
+        } else {
+            let first = errors
+                .first()
+                .and_then(Value::as_str)
+                .unwrap_or("script error");
+            lines.push(format!("script_errors={}: {first}", errors.len()));
+        }
+    }
+    if let Some(features) = data.get("features").and_then(Value::as_array) {
+        for feature in features.iter().take(8) {
+            let id = feature.get("id").and_then(Value::as_str).unwrap_or("feature");
+            let status = feature
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let active = feature.get("active").cloned().unwrap_or(Value::Null);
+            lines.push(format!("{id}: {status}, active={active}"));
+        }
+    }
+    if data.get("rule").and_then(Value::as_str).is_some()
+        || data.get("feature_rule").and_then(Value::as_str).is_some()
+    {
+        lines.push(
+            "A missing command is not proof that the engine feature is absent.".to_string(),
+        );
+    }
+    lines.join("\n")
 }
 
 fn env_non_empty(key: &str) -> Option<String> {
@@ -1755,9 +1819,11 @@ pub(super) fn mcp_tool_command(name: &str) -> Option<&'static str> {
         "raf_scene_outline" => Some("scene.outline"),
         "raf_scene_digest" => Some("scene.digest"),
         "raf_mesh_generate" | "raf_mesh_select" | "raf_mesh_export" | "raf_mesh_bevel"
-        | "raf_mesh_material" | "raf_mesh_enter" | "raf_mesh_inspect" | "raf_mesh_revert" => {
-            Some("game.mesh")
-        }
+        | "raf_mesh_material" | "raf_mesh_enter" | "raf_mesh_inspect" | "raf_mesh_revert"
+        | "raf_mesh_boolean" | "raf_mesh_uv" | "raf_mesh_normal" => Some("game.mesh"),
+        "raf_scene_cinematic" => Some("scene.cinematic"),
+        "raf_assembly_socket_set" => Some("assembly.socket.set"),
+        "raf_assembly_socket_attach" => Some("assembly.socket.attach"),
         "raf_material_create" | "raf_material_assign" | "raf_sprite_create" => {
             Some("game.material")
         }
@@ -1802,15 +1868,42 @@ pub(super) fn mcp_tool_command(name: &str) -> Option<&'static str> {
         "raf_billboard_detach" => Some("billboard.detach"),
         "raf_electronics_generate_circuit" => Some("electronics.generate_circuit"),
         "raf_terrain_create" => Some("terrain.create"),
+        "raf_terrain_world_create" => Some("terrain.world.create"),
+        "raf_terrain_world_resize" => Some("terrain.world.resize"),
+        "raf_terrain_root_create" => Some("terrain.root.create"),
+        "raf_terrain_root_update" => Some("terrain.root.update"),
+        "raf_terrain_root_remove" => Some("terrain.root.remove"),
+        "raf_terrain_root_migrate" => Some("terrain.root.migrate"),
         "raf_terrain_info" => Some("terrain.info"),
         "raf_terrain_sample" => Some("terrain.sample"),
         "raf_terrain_raycast" => Some("terrain.raycast"),
         "raf_terrain_sculpt" => Some("terrain.sculpt"),
         "raf_terrain_paint" => Some("terrain.paint"),
+        "raf_terrain_deform" => Some("terrain.deform"),
         "raf_terrain_clear" => Some("terrain.pages.clear"),
         "raf_terrain_road" => Some("terrain.road"),
+        "raf_terrain_bake" => Some("terrain.bake"),
+        "raf_terrain_debug" => Some("terrain.debug"),
         "raf_terrain_undo" => Some("terrain.undo"),
         "raf_terrain_redo" => Some("terrain.redo"),
+        "raf_terrain_region_create" => Some("terrain.region.create"),
+        "raf_terrain_region_update" => Some("terrain.region.update"),
+        "raf_terrain_region_split" => Some("terrain.region.split"),
+        "raf_terrain_region_merge" => Some("terrain.region.merge"),
+        "raf_terrain_region_resize" => Some("terrain.region.resize"),
+        "raf_terrain_region_move" => Some("terrain.region.move"),
+        "raf_terrain_region_duplicate" => Some("terrain.region.duplicate"),
+        "raf_terrain_region_remove" => Some("terrain.region.remove"),
+        "raf_terrain_region_select" => Some("terrain.region.select"),
+        "raf_terrain_region_grid" => Some("terrain.region.grid"),
+        "raf_terrain_region_generate" => Some("terrain.region.generate"),
+        "raf_terrain_brush_preview" => Some("terrain.brush_preview"),
+        "raf_terrain_stats" => Some("terrain.stats"),
+        "raf_terrain_cross_section" => Some("terrain.cross_section"),
+        "raf_terrain_sites" => Some("terrain.sites"),
+        "raf_terrain_map" => Some("terrain.map"),
+        "raf_terrain_recipe" => Some("terrain.recipe"),
+        "raf_terrain_apply_plan" => Some("terrain.apply_plan"),
         "raf_lighting_inspect" => Some("lighting.inspect"),
         "raf_lighting_set" => Some("lighting.set"),
         "raf_lighting_reset" => Some("lighting.reset"),
@@ -1847,6 +1940,7 @@ pub(super) fn mcp_tool_command(name: &str) -> Option<&'static str> {
         "raf_doctor" => Some("engine.doctor"),
         "raf_capabilities" => Some("capabilities.list"),
         "raf_capabilities_search" => Some("capabilities.search"),
+        "raf_engine_features" => Some("engine.features"),
         "raf_project_info" => Some("project.info"),
         "raf_project_open" => Some("project.open"),
         "raf_project_close" => Some("project.close"),
@@ -2000,8 +2094,13 @@ pub(super) fn mcp_tools(attached: bool) -> Vec<Value> {
         ),
         mcp_tool(
             "raf_capabilities_search",
-            "Search commands available in the current headless engine or attached project domain.",
+            "Search commands available in the current headless engine or attached project domain. The result also includes engine features, so a zero command hit is not proof that a renderer or runtime capability is missing.",
             json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}),
+        ),
+        mcp_tool(
+            "raf_engine_features",
+            "Report whether an engine feature is implemented, partial or absent, and whether the open project currently activates it. Use this before claiming that PBR, SSAO, GI, batching, mipmaps or another capability does not exist.",
+            json!({"type":"object","properties":{"query":{"type":"string"}}}),
         ),
         mcp_tool(
             "raf_project_info",
@@ -2015,7 +2114,7 @@ pub(super) fn mcp_tools(attached: bool) -> Vec<Value> {
         ),
         mcp_tool(
             "raf_project_open",
-            "Open a project directory in this headless session.",
+            "Open a project directory. An attached editor queues the live open; a headless session mounts the document.",
             json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
         ),
         mcp_tool(
@@ -2038,7 +2137,7 @@ pub(super) fn mcp_tools(attached: bool) -> Vec<Value> {
         ),
         mcp_tool(
             "raf_project_close",
-            "Close the mounted headless project session or detach the current project context. In an attached editor this requires confirm=true and never kills the application.",
+            "Close the mounted project. In an attached editor this saves the live document, returns to the hub, and requires confirm=true. It does not quit the application.",
             schema(Vec::new(), &[], true),
         ),
         mcp_tool(
@@ -2093,13 +2192,24 @@ pub(super) fn mcp_tools(attached: bool) -> Vec<Value> {
                     "type":"object","required":["path","equals"],"additionalProperties":false,
                     "properties":{"path":{"type":"string","description":"JSON Pointer into the runtime report."},"equals":{}}
                 }},
-                "out":{"type":"string"}
+                "out":{"type":"string"},
+                "session":{"type":"string","description":"Session id or name. Defaults to startup_session, then the active session."},
+                "timeout_seconds":{"type":"integer","minimum":30,"maximum":7200},
+                "detail":{"type":"string","enum":["full","compact"]},
+                "query":{"type":"string"},
+                "entity":{"type":"string"},
+                "entity_limit":{"type":"integer","minimum":1},
+                "variable_limit":{"type":"integer","minimum":1}
             }}),
         ),
         mcp_tool(
             "raf_runtime_state",
-            "Read fixed ticks, entity count, active camera, script errors, budget, camera readiness and the last headless report.",
-            json!({"type":"object","properties":{}}),
+            "Read live phase, script errors, budget, camera readiness and the last report. detail=full returns the stored observation; query filters entities and variables.",
+            json!({"type":"object","properties":{
+                "detail":{"type":"string","enum":["full","compact"]},
+                "query":{"type":"string"},
+                "entity":{"type":"string"}
+            }}),
         ),
         mcp_tool(
             "raf_runtime_play",
@@ -2306,6 +2416,7 @@ fn headless_mcp_tool_supported(name: &str) -> bool {
             | "raf_doctor"
             | "raf_capabilities"
             | "raf_capabilities_search"
+            | "raf_engine_features"
             | "raf_project_snapshot"
             | "raf_project_info"
             | "raf_project_open"
@@ -2364,15 +2475,42 @@ mod tests {
         ));
         for (tool, command) in [
             ("raf_terrain_create", "terrain.create"),
+            ("raf_terrain_world_create", "terrain.world.create"),
+            ("raf_terrain_world_resize", "terrain.world.resize"),
+            ("raf_terrain_root_create", "terrain.root.create"),
+            ("raf_terrain_root_update", "terrain.root.update"),
+            ("raf_terrain_root_remove", "terrain.root.remove"),
+            ("raf_terrain_root_migrate", "terrain.root.migrate"),
             ("raf_terrain_info", "terrain.info"),
             ("raf_terrain_sample", "terrain.sample"),
             ("raf_terrain_raycast", "terrain.raycast"),
             ("raf_terrain_sculpt", "terrain.sculpt"),
             ("raf_terrain_paint", "terrain.paint"),
+            ("raf_terrain_deform", "terrain.deform"),
             ("raf_terrain_clear", "terrain.pages.clear"),
             ("raf_terrain_road", "terrain.road"),
+            ("raf_terrain_bake", "terrain.bake"),
+            ("raf_terrain_debug", "terrain.debug"),
             ("raf_terrain_undo", "terrain.undo"),
             ("raf_terrain_redo", "terrain.redo"),
+            ("raf_terrain_region_create", "terrain.region.create"),
+            ("raf_terrain_region_update", "terrain.region.update"),
+            ("raf_terrain_region_split", "terrain.region.split"),
+            ("raf_terrain_region_merge", "terrain.region.merge"),
+            ("raf_terrain_region_resize", "terrain.region.resize"),
+            ("raf_terrain_region_move", "terrain.region.move"),
+            ("raf_terrain_region_duplicate", "terrain.region.duplicate"),
+            ("raf_terrain_region_remove", "terrain.region.remove"),
+            ("raf_terrain_region_select", "terrain.region.select"),
+            ("raf_terrain_region_grid", "terrain.region.grid"),
+            ("raf_terrain_region_generate", "terrain.region.generate"),
+            ("raf_terrain_brush_preview", "terrain.brush_preview"),
+            ("raf_terrain_stats", "terrain.stats"),
+            ("raf_terrain_cross_section", "terrain.cross_section"),
+            ("raf_terrain_sites", "terrain.sites"),
+            ("raf_terrain_map", "terrain.map"),
+            ("raf_terrain_recipe", "terrain.recipe"),
+            ("raf_terrain_apply_plan", "terrain.apply_plan"),
         ] {
             assert_eq!(mcp_tool_command(tool), Some(command), "{tool}");
         }
@@ -2385,6 +2523,53 @@ mod tests {
         assert!(!super::mcp_command_is_mutation("pcb.view3d.describe"));
         assert!(super::mcp_command_is_mutation("terrain.sculpt"));
         assert!(super::mcp_command_is_mutation("terrain.pages.clear"));
+        assert!(super::mcp_command_is_mutation("terrain.recipe"));
         assert!(!super::mcp_command_is_mutation("terrain.sample"));
+    }
+
+    #[test]
+    fn every_terrain_mcp_tool_maps_to_a_catalog_command() {
+        let tools = super::mcp_tools(true);
+        let terrain_tools = tools
+            .iter()
+            .filter_map(|tool| {
+                let name = tool["name"].as_str()?;
+                name.starts_with("raf_terrain_").then_some((name, tool))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(terrain_tools.len(), 37);
+        for (name, tool) in &terrain_tools {
+            let command = mcp_tool_command(name)
+                .unwrap_or_else(|| panic!("missing terrain mapping for {name}"));
+            assert!(command.starts_with("terrain."), "{name} -> {command}");
+            let read_only = matches!(
+                command,
+                "terrain.info"
+                    | "terrain.debug"
+                    | "terrain.region.select"
+                    | "terrain.raycast"
+                    | "terrain.sample"
+                    | "terrain.brush_preview"
+                    | "terrain.stats"
+                    | "terrain.cross_section"
+                    | "terrain.sites"
+                    | "terrain.map"
+            );
+            assert_eq!(
+                tool["annotations"]["readOnlyHint"],
+                serde_json::json!(read_only),
+                "{name} ({command}) readOnlyHint"
+            );
+            assert_eq!(
+                super::mcp_command_is_mutation(command),
+                !read_only,
+                "{command} mutation classification"
+            );
+            assert_eq!(
+                tool["inputSchema"]["properties"]["confirm"].is_object(),
+                !read_only,
+                "{name} confirm control"
+            );
+        }
     }
 }

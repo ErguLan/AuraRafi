@@ -31,6 +31,10 @@ fn finite_position(position: [f64; 3]) -> ScriptResult<[f32; 3]> {
 
 impl ScriptContext<'_> {
     /// Queue a spatial stimulus for the RafMind runtime.
+    ///
+    /// A radius of `0.0` means no explicit delivery radius; the runtime then
+    /// falls back to each agent's `hearing_radius`. Positive radii cap
+    /// delivery, and sound/alarm stimuli stay capped by `hearing_radius`.
     pub fn emit_mind_stimulus(
         &mut self,
         kind: &str,
@@ -63,6 +67,9 @@ impl ScriptContext<'_> {
     }
 
     /// Queue a sound stimulus for the RafMind runtime.
+    ///
+    /// Queues kind `"sound"` with `loudness` as strength and radius `0.0`,
+    /// which lets every agent within its own `hearing_radius` hear it.
     pub fn emit_mind_noise(&mut self, position: [f64; 3], loudness: f64) -> ScriptResult<()> {
         let position = finite_position(position)?;
         let strength = finite_f32(loudness, "mind noise loudness must be finite")?;
@@ -128,5 +135,88 @@ impl NodeHandle {
             state.insert(variable.name.clone(), value);
         }
         Ok(state)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host_api::ScriptEventQueue;
+    use crate::view::RuntimeViewState;
+    use crate::{AudioCommandQueue, InputSnapshot, TimeInfo};
+    use raf_core::scene::SceneGraph;
+
+    fn context(scene: &mut SceneGraph, run: impl FnOnce(&mut ScriptContext<'_>)) {
+        let mut view = RuntimeViewState::default();
+        let input = InputSnapshot::default();
+        let mut audio = AudioCommandQueue::default();
+        let mut events = ScriptEventQueue::default();
+        run(&mut ScriptContext {
+            scene,
+            view: &mut view,
+            input: &input,
+            audio: &mut audio,
+            events: &mut events,
+            time: TimeInfo::default(),
+            instance_id: 1,
+            owner: None,
+            behavior_source: None,
+            entity_limit: 16,
+            cancellation: None,
+            deadline: None,
+            navigation: None,
+        });
+    }
+
+    #[test]
+    fn emit_mind_noise_queues_sound_with_zero_radius_for_hearing_limit() {
+        let mut scene = SceneGraph::new();
+        context(&mut scene, |ctx| {
+            ctx.emit_mind_noise([1.0, 2.0, 3.0], 0.75).unwrap();
+            assert_eq!(
+                ctx.view.mind_commands,
+                vec![MindCommand::EmitStimulus {
+                    kind: "sound".to_string(),
+                    strength: 0.75,
+                    position: [1.0, 2.0, 3.0],
+                    source: None,
+                    radius: 0.0,
+                }]
+            );
+        });
+    }
+
+    #[test]
+    fn emit_mind_stimulus_preserves_explicit_radius_and_validates() {
+        let mut scene = SceneGraph::new();
+        context(&mut scene, |ctx| {
+            ctx.emit_mind_stimulus("alarm", [0.0, 1.0, -2.0], 0.5, 4.0)
+                .unwrap();
+            ctx.emit_mind_stimulus("visual", [0.0, 1.0, 0.0], 0.25, 0.0)
+                .unwrap();
+            assert_eq!(
+                ctx.view.mind_commands,
+                vec![
+                    MindCommand::EmitStimulus {
+                        kind: "alarm".to_string(),
+                        strength: 0.5,
+                        position: [0.0, 1.0, -2.0],
+                        source: None,
+                        radius: 4.0,
+                    },
+                    MindCommand::EmitStimulus {
+                        kind: "visual".to_string(),
+                        strength: 0.25,
+                        position: [0.0, 1.0, 0.0],
+                        source: None,
+                        radius: 0.0,
+                    },
+                ]
+            );
+            assert!(ctx
+                .emit_mind_stimulus("sound", [0.0, 0.0, 0.0], 1.0, -0.5)
+                .is_err());
+            assert!(ctx.emit_mind_noise([0.0, 0.0, f64::INFINITY], 1.0).is_err());
+        });
     }
 }

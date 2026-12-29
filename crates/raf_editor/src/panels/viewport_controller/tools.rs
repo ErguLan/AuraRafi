@@ -128,18 +128,33 @@ impl NativeGameViewportController {
             self.edit_notice = true;
             return false;
         }
-        if node.mesh_asset.is_some() && node.editable_mesh.is_none() {
-            self.mesh_status =
-                Some("Imported meshes are not editable yet; convert or use a primitive.".into());
-            self.edit_notice = true;
-            return false;
-        }
         let primitive = node.primitive;
+        let imported = node.mesh_asset.is_some() && node.editable_mesh.is_none();
         self.mesh_entry_snapshot = Some(scene.clone());
         let mut changed = false;
         if node.editable_mesh.is_none() {
-            let mut data =
-                raf_render::editable::EditableMesh::from_primitive(primitive).to_scene_data();
+            let data = if imported {
+                let Some(root) = self.project_root.clone() else {
+                    self.mesh_status =
+                        Some("Open a project before editing an imported mesh.".into());
+                    self.edit_notice = true;
+                    return false;
+                };
+                let _guard = crate::commands::game::bind_project_root(Some(root));
+                match crate::commands::game::copy_imported_editable_mesh(
+                    scene.get(id).expect("live"),
+                ) {
+                    Ok(data) => data,
+                    Err(error) => {
+                        self.mesh_status = Some(error);
+                        self.edit_notice = true;
+                        return false;
+                    }
+                }
+            } else {
+                raf_render::editable::EditableMesh::from_primitive(primitive).to_scene_data()
+            };
+            let mut data = data;
             data.touch();
             if let Some(node) = scene.get_mut(id) {
                 node.editable_mesh = Some(data);

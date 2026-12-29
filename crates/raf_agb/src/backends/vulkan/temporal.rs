@@ -65,7 +65,7 @@ impl History {
             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .old_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
             .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-            .src_access_mask(A::DEPTH_STENCIL_ATTACHMENT_WRITE)
+            .src_access_mask(A::DEPTH_STENCIL_ATTACHMENT_WRITE | A::COLOR_ATTACHMENT_WRITE)
             .dst_access_mask(A::SHADER_READ);
         let memory = vk::MemoryBarrier::default()
             .src_access_mask(A::SHADER_WRITE)
@@ -73,7 +73,10 @@ impl History {
         unsafe {
             self.gpu.device.cmd_pipeline_barrier(
                 cmd,
-                S::EARLY_FRAGMENT_TESTS | S::LATE_FRAGMENT_TESTS | S::FRAGMENT_SHADER,
+                S::EARLY_FRAGMENT_TESTS
+                    | S::LATE_FRAGMENT_TESTS
+                    | S::COLOR_ATTACHMENT_OUTPUT
+                    | S::FRAGMENT_SHADER,
                 S::FRAGMENT_SHADER,
                 vk::DependencyFlags::empty(),
                 &[memory],

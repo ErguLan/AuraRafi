@@ -92,16 +92,16 @@ struct BakedSample {
 @group(0) @binding(23) var terrain_layer_2: texture_2d<f32>;
 @group(0) @binding(24) var terrain_layer_3: texture_2d<f32>;
 
-// Bounded local spot-light shadow atlas. The four 512 squared tiles live in a
-// fixed 1024 squared depth image. Integer textureLoad fetches intentionally
+// Bounded local spot-light shadow atlas. Sixteen 512 squared tiles live in a
+// fixed 2048 squared depth image. Integer textureLoad fetches intentionally
 // replace sampler state: the GPU PCF and the CPU one-tap recovery then share
 // one texel rule on every executor, and no comparison sampler is required.
-// Binding 26 is the fixed record table (header plus four 8-vec4 records).
+// Binding 26 is the fixed record table (header plus sixteen 8-vec4 records).
 @group(0) @binding(25) var local_shadow_atlas: texture_depth_2d;
 @group(0) @binding(26) var<storage, read> local_shadow_records: array<vec4<f32>>;
 
 const TERRAIN_LAYER_FLAG: u32 = 256u;
-const LOCAL_SHADOW_MAX_LIGHTS: u32 = 4u;
+const LOCAL_SHADOW_MAX_LIGHTS: u32 = 16u;
 const LOCAL_SHADOW_VECS_PER_LIGHT: u32 = 8u;
 const LOCAL_SHADOW_PCF_TAPS: u32 = 4u;
 
@@ -782,7 +782,7 @@ fn clustered_lights(n: vec3<f32>, world_position: vec3<f32>, two_sided: bool, su
 
 fn scene_paint(vertex: Vertex) -> Paint {
     if (vertex.raster_kind & 255u) != 0u {
-        return world_line(vertex);
+        return world_line(vertex, false);
     }
     let model = mat4x4<f32>(vertex.model_x, vertex.model_y, vertex.model_z, vertex.model_w);
     let world = model * vec4<f32>(vertex.position, 1.0);
@@ -851,8 +851,166 @@ fn sky_ray(ndc: vec2<f32>) -> vec3<f32> {
     return forward + right * (ndc.x / dot(right, right)) + up * (ndc.y / dot(up, up));
 }
 
+// Analytic coverage reuses the overlay-only fields of Paint. The scene and
+// text paths keep the same ABI, texture group and retained packet format.
+const AA_PANEL: u32 = 0x10000u;
+const AA_STROKE: u32 = 0x20000u;
+const AA_WORLD: u32 = 0x40000u;
+const AA_TRIANGLE: u32 = 0x80000u;
+
+fn analytic_paint(v: Vertex) -> Paint {
+    let size = frame.viewport.zw;
+    var out = normal_paint(vec4<f32>(v.position.xy,0.,1.),v.uv,v.rgba,
+        vec3<f32>(0.),vec3<f32>(0.),vec2<f32>(0.),0u,AA_PANEL,vec4<f32>(0.));
+    out.ray = vec3<f32>((v.position.xy*vec2<f32>(0.5,-0.5)+0.5)*size,0.);
+    out.horizon = vec4<f32>(v.normal.xy*size,v.uv1*size);
+    out.ground = v.layers*size.x;
+    out.uv1.x = (-v.normal.z-2.)*size.y/size.x;
+    if v.normal.z == -1. {
+        out.flags = AA_STROKE;
+        out.ground = vec4<f32>(v.layers.xy*size*0.5,v.layers.zw*size);
+    }
+    if v.raster_kind == 4u {
+        out.atmosphere = v.model_x * size.yxyx;
+        out.stars = v.model_y;
+        out.zenith = v.model_z * size.xyxy;
+        out.layers = v.model_w*size.x;
+        out.uv1.y = v.tint.x*size.y/size.x;
+        out.normal.x = max(v.tint.y*size.x,v.tint.z*size.y);
+    }
+    return out;
+}
+
+// Elliptical corner distance in physical pixels. Straight spans need no
+// normalization; asymmetric corners can extend beyond the box midpoint.
+fn rounded_px(p:vec2<f32>,box_px:vec4<f32>,rx:vec4<f32>,aspect:f32,inset:vec4<f32>)->f32 {
+    let edges=vec4<f32>(p-box_px.xy,box_px.zw-p);
+    let straight=-min(min(edges.x,edges.z),min(edges.y,edges.w));
+    // A large panel usually shades its flat interior. Skip corner math there.
+    let largest=max(max(rx.x,rx.y),max(rx.z,rx.w));
+    if -straight>=largest*max(aspect,1.) { return straight; }
+    let x=max(rx-inset.wyyw,vec4<f32>(0.));
+    let y=max(rx*aspect-inset.xxzz,vec4<f32>(0.));
+    let a=x-edges.xzzx;
+    let b=y-edges.yyww;
+    let corners=min(a,b);
+    if all(corners<=vec4<f32>(0.)) { return straight; }
+    let idx=select(select(3u,2u,corners.z>0.),select(1u,0u,corners.x>0.),max(corners.x,corners.y)>0.);
+    let r=vec2<f32>(x[idx],y[idx]);
+    if min(r.x,r.y)<0.0001 {return straight;}
+    let q=vec2<f32>(a[idx],b[idx]);
+    if abs(r.x-r.y)<0.001 {return length(q)-r.x;}
+    let n=q/r;
+    let len=length(n);
+    return (len-1.)*len/max(length(n/r),0.00001);
+}
+
+fn segment_px(p:vec2<f32>,a:vec2<f32>,b:vec2<f32>)->f32 {
+    let v=b-a;
+    let t=clamp(dot(p-a,v)/max(dot(v,v),0.000001),0.,1.);
+    return length(p-a-t*v);
+}
+
+fn analytic_color(input:Paint,base:vec4<f32>)->vec4<f32>{
+    let p=input.ray.xy;
+    let box_px=input.horizon;
+    let zero=vec4<f32>(0.);
+    var clip=1.;
+    if input.uv1.y>0. {
+        clip=clamp(0.5-rounded_px(p,input.zenith,input.layers,input.uv1.y,zero),0.,1.);
+    }
+    if input.flags==AA_STROKE {
+        let r=max(input.ground.xy,vec2<f32>(0.00001));
+        let q=p/r;
+        let b=box_px.zw/r;
+        var d=segment_px(q,box_px.xy/r,b);
+        if any(input.ground.zw!=box_px.zw) {d=min(d,segment_px(q,b,input.ground.zw/r));}
+        let radius=min(r.x,r.y);
+        let coverage=clamp(0.5+(1.-d)*radius,0.,min(1.,2.*radius));
+        return vec4<f32>(base.rgb,base.a*min(coverage,clip));
+    }
+    let dist=rounded_px(p,box_px,input.ground,input.uv1.x,zero);
+    let softness=max(1.,input.normal.x);
+    var outer=clamp(0.5-dist/softness,0.,1.);
+    if softness>1. {outer=outer*outer*(3.-2.*outer);}
+    outer=min(outer,clip);
+    let widths=input.atmosphere;
+    if all(widths==zero) {return vec4<f32>(base.rgb,base.a*outer);}
+    let inner=box_px+vec4<f32>(widths.wx,-widths.yz);
+    var fill=0.;
+    if all(inner.zw>inner.xy) {
+        fill=clamp(0.5-rounded_px(p,inner,input.ground,input.uv1.x,widths),0.,outer);
+    }
+    let fa=fill*base.a;
+    let ba=(outer-fill)*input.stars.a;
+    return vec4<f32>((base.rgb*fa+input.stars.rgb*ba)/max(fa+ba,0.000001),fa+ba);
+}
+
+fn world_coverage(input:Paint)->f32 {
+    // Undo perspective interpolation after projecting endpoints to pixels.
+    let p=input.ray.xy*input.position.w;
+    let d=segment_px(p,input.horizon.xy,input.horizon.zw);
+    let r=input.ground.x;
+    return clamp(r+0.5-d,0.,min(1.,2.*r));
+}
+
+// Render editor controls at the physical canvas density. No post filter
+// or exposure is applied to these pixels. Positions stay local to the viewport.
+fn screen_tool(v: Vertex)->Paint {
+    let size=frame.viewport.xy;
+    let a=v.normal.xy*size;
+    let b=v.uv1*size;
+    var out=normal_paint(vec4<f32>(0.),vec2<f32>(0.5),vec4<f32>(linear_to_srgb(v.rgba.rgb),v.rgba.a),
+        vec3<f32>(0.),vec3<f32>(0.),vec2<f32>(0.),0u,AA_STROKE,vec4<f32>(0.));
+    var p=vec2<f32>(0.);
+    out.horizon=vec4<f32>(a,b);
+    if v.normal.z==5. {
+        let radius=v.layers.xy*size;
+        let delta=b-a;
+        var axis=vec2<f32>(1.,0.);
+        if dot(delta,delta)>0.000001 {axis=normalize(delta);}
+        let offset=axis*v.uv.x+vec2<f32>(-axis.y,axis.x)*v.uv.y;
+        p=select(a,b,v.uv.x>0.)+offset*(radius+0.75);
+        out.ground=vec4<f32>(radius,b);
+    } else {
+        let c=v.layers.xy*size;
+        let lengths=vec3<f32>(length(c-b),length(a-c),length(b-a));
+        let perimeter=max(0.00001,dot(lengths,vec3<f32>(1.)));
+        let center=(lengths.x*a+lengths.y*b+lengths.z*c)/perimeter;
+        let signed_area=dot(b-a,vec2<f32>(c.y-a.y,a.x-c.x));
+        let corner=(v.position.xy*vec2<f32>(0.5,-0.5)+0.5)*size;
+        p=corner+(corner-center)*min(4.,0.75*perimeter/max(abs(signed_area),0.0001));
+        out.ground=vec4<f32>(c,sign(signed_area),0.);
+        out.flags=AA_TRIANGLE;
+    }
+    out.ray=vec3<f32>(p,0.);
+    out.position=vec4<f32>((p/size-0.5)*vec2<f32>(2.,-2.),0.,1.);
+    return out;
+}
+
+fn signed_edge(p:vec2<f32>,a:vec2<f32>,b:vec2<f32>)->f32{
+    let v=b-a;
+    return dot(p-a,vec2<f32>(-v.y,v.x))*inverseSqrt(max(dot(v,v),0.000001));
+}
+
+fn arrow_color(input:Paint)->vec4<f32>{
+    let p=input.ray.xy;
+    let a=input.horizon.xy;
+    let b=input.horizon.zw;
+    let c=input.ground.xy;
+    let distances=input.ground.z*vec3<f32>(signed_edge(p,a,b),signed_edge(p,b,c),signed_edge(p,c,a));
+    let coverage=clamp(0.5+min(distances.x,min(distances.y,distances.z)),0.,1.);
+    return vec4<f32>(input.rgba.rgb,input.rgba.a*coverage);
+}
+
 @vertex
 fn overlay(vertex: Vertex) -> Paint {
+    if vertex.raster_kind==0u && (vertex.normal.z==5. || vertex.normal.z==6.) {
+        return screen_tool(vertex);
+    }
+    if (vertex.raster_kind == 0u || vertex.raster_kind == 4u) && vertex.normal.z <= -1. {
+        return analytic_paint(vertex);
+    }
     if vertex.raster_kind == 3u {
         return Paint(vec4<f32>(vertex.position, 1.0), vertex.uv, vertex.rgba,
             sky_ray(vertex.position.xy), vertex.model_x, vertex.model_y, vertex.model_z,
@@ -860,13 +1018,13 @@ fn overlay(vertex: Vertex) -> Paint {
             vertex.layers);
     }
     if vertex.raster_kind != 0u {
-        return world_line(vertex);
+        return world_line(vertex, true);
     }
     return normal_paint(vec4<f32>(vertex.position, 1.0), vertex.uv, vertex.rgba,
         vec3<f32>(0.0), vec3<f32>(0.0), vertex.uv1, 0u, 0u, vec4<f32>(0.0));
 }
 
-fn world_line(vertex: Vertex) -> Paint {
+fn world_line(vertex: Vertex, display: bool) -> Paint {
     var p = vertex.position;
     var q = vertex.normal;
     var color = vertex.rgba;
@@ -878,6 +1036,14 @@ fn world_line(vertex: Vertex) -> Paint {
     }
     var a = frame.view_projection * vec4<f32>(p, 1.0);
     var b = frame.view_projection * vec4<f32>(q, 1.0);
+    if display {
+        if frame.eye.w > 0.0 {
+            let code = u32(frame.eye.w);
+            let jitter = (vec2<f32>(f32(code & 7u), f32(code >> 3u))-4.)*0.25/frame.viewport.xy;
+            a -= vec4<f32>(jitter*a.w,0.,0.);
+            b -= vec4<f32>(jitter*b.w,0.,0.);
+        }
+    }
     let plane_a = min(a.z, a.w - 0.00001);
     let plane_b = min(b.z, b.w - 0.00001);
     if plane_a < 0.0 && plane_b < 0.0 {
@@ -892,14 +1058,22 @@ fn world_line(vertex: Vertex) -> Paint {
     }
     let delta = (b.xy / max(b.w, 0.00001) - a.xy / max(a.w, 0.00001)) * frame.viewport.xy;
     let side = vec2<f32>(-delta.y, delta.x) * inverseSqrt(max(dot(delta, delta), 0.000001));
-    let offset = side * vertex.uv.x / frame.viewport.xy * a.w;
+    let radius = abs(vertex.uv.x)*0.5;
+    let span = 2.*(radius+0.75);
+    let along = vec2<f32>(side.y,-side.x);
+    let offset = (side*sign(vertex.uv.x)-along)*span/frame.viewport.xy*a.w;
     let z = max(a.z - vertex.uv.y * a.w, 0.0);
     if vertex.raster_kind == 2u {
         let distance = length((p.xz + q.xz) * 0.5 - frame.eye.xz);
         color.a *= 1.0 - smoothstep(vertex.tint.y * 0.65, vertex.tint.y, distance);
     }
-    return normal_paint(vec4<f32>(a.xy + offset, z, a.w), vec2<f32>(0.5), color,
-        vec3<f32>(0.0), vec3<f32>(0.0), vertex.uv1, 0u, 0u, vec4<f32>(0.0));
+    var out = normal_paint(vec4<f32>(a.xy + offset, z, a.w), vec2<f32>(0.5), color,
+        vec3<f32>(0.0), vec3<f32>(0.0), vertex.uv1, 0u, AA_WORLD, vec4<f32>(0.0));
+    let scale=frame.viewport.xy*0.5;
+    out.ray=vec3<f32>((a.xy+offset)*scale,0.);
+    out.horizon=vec4<f32>(a.xy/a.w*scale,b.xy/b.w*scale);
+    out.ground.x=radius;
+    return out;
 }
 
 fn star_hash(seed: u32) -> f32 {
@@ -1094,6 +1268,8 @@ fn shade_material_linear(input: Paint, sun_visibility: f32) -> vec4<f32> {
     let dy = dpdy(input.uv);
     let world_dx = dpdx(input.world);
     let world_dy = dpdy(input.world);
+    let nx = dpdx(input.normal);
+    let ny = dpdy(input.normal);
     let ao_dx = dpdx(ao_uv);
     let ao_dy = dpdy(ao_uv);
     let base_sample = textureSampleGrad(color_texture, color_sampler, uv, dx * tiling, dy * tiling);
@@ -1142,7 +1318,8 @@ fn shade_material_linear(input: Paint, sun_visibility: f32) -> vec4<f32> {
     if alpha_mode > 0.5 && alpha_mode < 1.5 && sampled_alpha < material.params.z {
         discard;
     }
-    var normal_variance = 0.0;
+    // Limit subpixel specular sparkle on curved geometry, even without a map.
+    var normal_variance = min(0.04,0.125*(dot(nx,nx)+dot(ny,ny)));
     var tangent_normal = vec3<f32>(0.0, 0.0, 1.0);
     if (texture_flags & 2u) != 0u {
         let mapped = textureSampleGrad(normal_texture, color_sampler, uv, dx * tiling, dy * tiling).xyz * 2.0 - vec3<f32>(1.0);
@@ -1150,7 +1327,7 @@ fn shade_material_linear(input: Paint, sun_visibility: f32) -> vec4<f32> {
         let magnitude = abs(normal_scale);
         // Filtering divergent normals shortens the vector. Widen small
         // highlights with that lost variance, using the same texture fetch.
-        normal_variance = 0.18 * clamp(1.0 - dot(mapped, mapped), 0.0, 1.0) * min(magnitude * magnitude, 1.0);
+        normal_variance += 0.18 * clamp(1.0 - dot(mapped, mapped), 0.0, 1.0) * min(magnitude * magnitude, 1.0);
         let green_sign = select(1.0, -1.0, normal_scale < 0.0);
         tangent_normal = normalize(vec3<f32>(
             mapped.x * magnitude,
@@ -1284,6 +1461,13 @@ fn shade_material_linear(input: Paint, sun_visibility: f32) -> vec4<f32> {
 
 @fragment
 fn paint(input: Paint) -> @location(0) vec4<f32> {
+    if input.flags == AA_TRIANGLE {return arrow_color(input);}
+    if input.flags == AA_WORLD {
+        return vec4<f32>(linear_to_srgb(input.rgba.rgb),input.rgba.a*world_coverage(input));
+    }
+    if input.flags == AA_PANEL || input.flags == AA_STROKE {
+        return analytic_color(input,textureSample(color_texture,color_sampler,input.uv)*input.rgba);
+    }
     if input.zenith.a > 0.5 { return shade_sky(input); }
     if (input.material & 255u) > 0u { return shade_material(input); }
     return textureSample(color_texture, color_sampler, input.uv) * input.rgba;
@@ -1294,6 +1478,13 @@ fn paint(input: Paint) -> @location(0) vec4<f32> {
 /// before the shared tonemap re-encodes it exactly once.
 @fragment
 fn paint_linear(input: Paint) -> @location(0) vec4<f32> {
+    if input.flags == AA_TRIANGLE {return arrow_color(input);}
+    if input.flags == AA_WORLD {
+        return vec4<f32>(input.rgba.rgb,input.rgba.a*world_coverage(input));
+    }
+    if input.flags == AA_PANEL || input.flags == AA_STROKE {
+        return analytic_color(input,textureSample(color_texture,color_sampler,input.uv)*input.rgba);
+    }
     if input.zenith.a > 0.5 {
         return vec4<f32>(shade_sky_linear(input), 1.0);
     }

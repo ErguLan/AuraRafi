@@ -8,17 +8,30 @@ use crate::commands::output::CommandLevel;
 
 #[test]
 fn modeling_world_program_compiles_and_applies_mesh_recipes() {
-    let _guard=bind_project_root(None);
+    let _guard = bind_project_root(None);
     let compiled=super::compile::compile_world_program(&serde_json::json!({"operations":[{"op":"mesh","name":"TurnedBottle","key":"props.bottle","recipe":{"type":"revolve","profile":[[0.3,0],[0.3,1],[0.1,1.3]],"segments":16}}]})).unwrap();
-    assert_eq!(compiled.entities.len(),1);
+    assert_eq!(compiled.entities.len(), 1);
     assert!(compiled.entities[0]["mesh_recipe"].is_object());
-    let mut scene=SceneGraph::new();let mut selection=SceneSelectionState::default();
-    let mut viewport=HeadlessGameViewportPort::default();
-    let mut ctx=GameCommandContext{scene:&mut scene,selection:&mut selection,viewport:&mut viewport};
-    let command=parsed_command_from_params("game.build",serde_json::json!({"entities":compiled.entities}));
-    let output=execute("game.build",&command,&mut ctx);
-    assert!(output.changed,"{:?}",output.lines);
-    let node=ctx.scene.iter().find(|(_,n)|n.name=="TurnedBottle").map(|(_,n)|n).unwrap();
+    let mut scene = SceneGraph::new();
+    let mut selection = SceneSelectionState::default();
+    let mut viewport = HeadlessGameViewportPort::default();
+    let mut ctx = GameCommandContext {
+        scene: &mut scene,
+        selection: &mut selection,
+        viewport: &mut viewport,
+    };
+    let command = parsed_command_from_params(
+        "game.build",
+        serde_json::json!({"entities":compiled.entities}),
+    );
+    let output = execute("game.build", &command, &mut ctx);
+    assert!(output.changed, "{:?}", output.lines);
+    let node = ctx
+        .scene
+        .iter()
+        .find(|(_, n)| n.name == "TurnedBottle")
+        .map(|(_, n)| n)
+        .unwrap();
     assert!(node.editable_mesh.as_ref().unwrap().recipe.is_some());
 }
 

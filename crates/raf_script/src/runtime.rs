@@ -69,10 +69,31 @@ pub struct ScriptRuntimeLog {
     pub message: String,
 }
 
+/// One measured hook call for profiling. Paths are project-relative script
+/// keys; timings are wall-clock durations of the host call.
+#[derive(Debug, Clone)]
+pub struct ScriptTiming {
+    pub path: String,
+    pub hook: String,
+    pub owner: SceneNodeId,
+    pub success: bool,
+    pub duration_ms: f64,
+}
+/// Cumulative per-script/hook profile since the runtime started.
+#[derive(Debug, Clone)]
+pub struct ScriptProfileEntry {
+    pub path: String,
+    pub hook: String,
+    pub calls: u64,
+    pub total_ms: f64,
+    pub max_ms: f64,
+}
 #[derive(Debug, Clone, Default)]
 pub struct ScriptRuntimeReport {
     /// Legacy formatted lines. New consumers read `log_entries`.
     pub logs: Vec<String>,
+    /// Per-call hook timings (bounded). */
+    pub timings: Vec<ScriptTiming>,
     /// Structured, severity-aware script output.
     pub log_entries: Vec<ScriptRuntimeLog>,
     pub errors: Vec<String>,
@@ -88,7 +109,22 @@ impl ScriptRuntimeReport {
         hook: &str,
         result: ExecutionResult,
     ) -> bool {
+        let mut scratch = None;
+        self.push_execution_dedup(path, owner, hook, result, &mut scratch)
+    }
+    /// Runtime errors and timeouts are recoverable: the binding keeps running
+    /// on later ticks. Repeated identical errors are reported once until the
+    /// binding succeeds again, so a per-tick failure cannot flood the console.
+    fn push_execution_dedup(
+        &mut self,
+        path: &str,
+        owner: SceneNodeId,
+        hook: &str,
+        result: ExecutionResult,
+        last_error: &mut Option<String>,
+    ) -> bool {
         let success = result.success;
+        let first_error = if success { None } else { result.errors.first().cloned() };
         let owner_label = if owner.0 == usize::MAX {
             "session graph".to_string()
         } else {
@@ -107,8 +143,28 @@ impl ScriptRuntimeReport {
                 });
             }
         }
-        for error in result.errors {
-            self.error(path, format!("{owner_label} / {hook}: {error}"));
+        // Dedup state is keyed by hook: scripts without on_fixed_update or
+        // on_late_update still succeed for those no-op hooks and must not clear
+        // a persistent on_update failure every tick.
+        let key = first_error
+            .as_ref()
+            .map(|error| format!("{hook}\u{1f}{error}"));
+        let repeated = key.is_some() && *last_error == key;
+        if !repeated {
+            for error in result.errors {
+                self.error(path, format!("{owner_label} / {hook}: {error}"));
+            }
+        }
+        if success {
+            let prefix = format!("{hook}\u{1f}");
+            if last_error
+                .as_deref()
+                .is_some_and(|value| value.starts_with(&prefix))
+            {
+                *last_error = None;
+            }
+        } else if key.is_some() {
+            *last_error = key;
         }
         success
     }
@@ -139,6 +195,12 @@ impl ScriptRuntimeReport {
                 .into_iter()
                 .take(REPORT_LIMIT.saturating_sub(self.errors.len())),
         );
+        self.timings.extend(
+            other
+                .timings
+                .into_iter()
+                .take(REPORT_LIMIT.saturating_sub(self.timings.len())),
+        );
     }
 }
 #[derive(Debug, Clone)]
@@ -160,6 +222,8 @@ struct RhaiScriptBinding {
     disabled: bool,
     destroyed: bool,
     schedule: schedule::UpdateSchedule,
+    /// Last reported runtime failure; cleared on the next successful hook.
+    last_error: Option<String>,
 }
 pub struct RhaiScriptRuntime {
     pub view: crate::view::RuntimeViewState,
@@ -177,6 +241,8 @@ pub struct RhaiScriptRuntime {
     project_root: Option<PathBuf>,
     /// Optional host navigation shared by every hook invocation.
     navigation: Option<Arc<dyn NavigationHost + Send + Sync>>,
+    /// Cumulative per-(path, hook) wall-clock profile.
+    profile: std::collections::BTreeMap<(String, String), (u64, f64, f64)>,
 }
 impl RhaiScriptRuntime {
     pub fn load_from_scene(
@@ -219,6 +285,7 @@ impl RhaiScriptRuntime {
             tick_deadline: None,
             project_root: root.map(Path::to_path_buf),
             navigation: None,
+            profile: std::collections::BTreeMap::new(),
         };
         runtime.view.project_root = runtime.project_root.clone();
         let mut report = ScriptRuntimeReport::default();
@@ -307,6 +374,7 @@ impl RhaiScriptRuntime {
                             disabled: false,
                             destroyed: false,
                             schedule: schedule::UpdateSchedule::default(),
+                            last_error: None,
                         });
                         runtime.timestamps.insert(file.clone(), modified(&file));
                         report.loaded_scripts += 1;
@@ -361,6 +429,7 @@ impl RhaiScriptRuntime {
                     disabled: false,
                     destroyed: false,
                     schedule: schedule::UpdateSchedule::default(),
+                            last_error: None,
                 });
                 report.loaded_scripts = 1;
                 report.compiled_files = 1;
@@ -398,7 +467,7 @@ impl RhaiScriptRuntime {
         }
         self.elapsed += dt;
         self.tick_deadline =
-            Some(Instant::now() + Duration::from_millis(self.options.max_time_ms.clamp(1, 100)));
+            Some(Instant::now() + Duration::from_millis(self.options.max_time_ms.clamp(1, 1000)));
         self.run(scene, input, "on_update", dt)
     }
     pub fn fixed_update(
@@ -449,6 +518,70 @@ impl RhaiScriptRuntime {
         self.audio.drain()
     }
 
+    /// Cumulative profile of every hook executed since start.
+    pub fn profile_snapshot(&self) -> Vec<ScriptProfileEntry> {
+        self.profile
+            .iter()
+            .map(|((path, hook), (calls, total, max))| ScriptProfileEntry {
+                path: path.clone(),
+                hook: hook.clone(),
+                calls: *calls,
+                total_ms: *total,
+                max_ms: *max,
+            })
+            .collect()
+    }
+    fn record_timing(
+        &mut self,
+        report: &mut ScriptRuntimeReport,
+        path: &str,
+        hook: &str,
+        owner: SceneNodeId,
+        success: bool,
+        elapsed: Duration,
+    ) {
+        let ms = elapsed.as_secs_f64() * 1000.0;
+        if report.timings.len() < 256 {
+            report.timings.push(ScriptTiming {
+                path: path.to_string(),
+                hook: hook.to_string(),
+                owner,
+                success,
+                duration_ms: ms,
+            });
+        }
+        let entry = self
+            .profile
+            .entry((path.to_string(), hook.to_string()))
+            .or_insert((0, 0.0, 0.0));
+        entry.0 = entry.0.saturating_add(1);
+        entry.1 += ms;
+        if ms > entry.2 {
+            entry.2 = ms;
+        }
+    }
+    /// Moves due timers into the event queue. Timers keep running even when a
+    /// script fails; they are capped by the queue budget.
+    fn release_due_timers(&mut self) {
+        if self.events.timers.is_empty() {
+            return;
+        }
+        let now = f64::from(self.elapsed);
+        let mut pending = Vec::new();
+        let timers = std::mem::take(&mut self.events.timers);
+        for timer in timers {
+            if timer.at_seconds <= now && self.events.events.len() < 256 {
+                self.events.events.push(crate::host_api::ScriptEvent {
+                    name: timer.name,
+                    target: None,
+                    value: timer.value,
+                });
+            } else {
+                pending.push(timer);
+            }
+        }
+        self.events.timers = pending;
+    }
     fn run(
         &mut self,
         scene: &mut SceneGraph,
@@ -457,6 +590,7 @@ impl RhaiScriptRuntime {
         dt: f32,
     ) -> ScriptRuntimeReport {
         let mut report = ScriptRuntimeReport::default();
+        let mut timings: Vec<(String, String, SceneNodeId, bool, Duration)> = Vec::new();
         let cleanup = hook == "on_destroy";
         let indices: Vec<usize> = if cleanup {
             (0..self.bindings.len()).rev().collect()
@@ -495,7 +629,7 @@ impl RhaiScriptRuntime {
             };
             // Per-attachment budget: one heavy script must not starve the rest.
             let deadline =
-                Instant::now() + Duration::from_millis(self.options.max_time_ms.clamp(1, 100));
+                Instant::now() + Duration::from_millis(self.options.max_time_ms.clamp(1, 1000));
             let mut ctx = ScriptContext {
                 view: &mut self.view,
                 scene,
@@ -519,23 +653,31 @@ impl RhaiScriptRuntime {
                 navigation: self.navigation.clone(),
             };
             if hook == "on_start" && !binding.started {
+                let started = Instant::now();
                 let initialized = rhai_backend::initialize_scope(
                     &self.engine,
                     &binding.compiled,
                     &mut ctx,
                     &mut binding.scope,
                 );
-                if !report.push_execution(
+                let init_ok = report.push_execution_dedup(
                     &binding.path,
                     binding.owner,
                     "initialization",
                     initialized,
-                ) {
-                    binding.disabled = true;
+                    &mut binding.last_error,
+                );
+                let path = binding.path.clone();
+                let owner = binding.owner;
+                binding.started = true;
+                timings.push((path, "initialization".to_string(), owner, init_ok, started.elapsed()));
+                if !init_ok {
+                    // A failed initializer must not freeze the rest of the world:
+                    // keep the binding alive so later hooks can still run.
                     continue;
                 }
-                binding.started = true;
             }
+            let hook_started = Instant::now();
             let result = rhai_backend::call_hook(
                 &self.engine,
                 &binding.compiled,
@@ -544,12 +686,16 @@ impl RhaiScriptRuntime {
                 hook,
                 dt,
             );
-            if !report.push_execution(&binding.path, binding.owner, hook, result) {
-                binding.disabled = true;
-            }
+            let path = binding.path.clone();
+            let owner = binding.owner;
+            let ok = report.push_execution_dedup(&path, owner, hook, result, &mut binding.last_error);
+            timings.push((path, hook.to_string(), owner, ok, hook_started.elapsed()));
             if cleanup {
                 binding.destroyed = true;
             }
+        }
+        for (path, hook_name, owner, ok, elapsed) in timings {
+            self.record_timing(&mut report, &path, &hook_name, owner, ok, elapsed);
         }
         report
     }
@@ -577,8 +723,10 @@ impl RhaiScriptRuntime {
         input: &InputSnapshot,
         dt: f32,
     ) -> ScriptRuntimeReport {
+        self.release_due_timers();
         let events = std::mem::take(&mut self.events.events);
         let mut report = ScriptRuntimeReport::default();
+        let mut timings: Vec<(String, String, SceneNodeId, bool, Duration)> = Vec::new();
         for event in events {
             for binding in &mut self.bindings {
                 if !binding.compiled.has_on_event
@@ -601,7 +749,7 @@ impl RhaiScriptRuntime {
                     }
                 }
                 let deadline =
-                    Instant::now() + Duration::from_millis(self.options.max_time_ms.clamp(1, 100));
+                    Instant::now() + Duration::from_millis(self.options.max_time_ms.clamp(1, 1000));
                 let mut ctx = ScriptContext {
                     view: &mut self.view,
                     scene,
@@ -626,6 +774,7 @@ impl RhaiScriptRuntime {
                 {
                     continue;
                 }
+                let hook_started = Instant::now();
                 let result = rhai_backend::call_event(
                     &self.engine,
                     &binding.compiled,
@@ -634,10 +783,20 @@ impl RhaiScriptRuntime {
                     &event.name,
                     event.value.clone(),
                 );
-                if !report.push_execution(&binding.path, binding.owner, "on_event", result) {
-                    binding.disabled = true;
-                }
+                let path = binding.path.clone();
+                let owner = binding.owner;
+                let ok = report.push_execution_dedup(
+                    &path,
+                    owner,
+                    "on_event",
+                    result,
+                    &mut binding.last_error,
+                );
+                timings.push((path, "on_event".to_string(), owner, ok, hook_started.elapsed()));
             }
+        }
+        for (path, hook_name, owner, ok, elapsed) in timings {
+            self.record_timing(&mut report, &path, &hook_name, owner, ok, elapsed);
         }
         report
     }

@@ -217,6 +217,8 @@ fn builtin_archetype_parts(name: &str) -> Option<Vec<Value>> {
             serde_json::json!({"kind":"cylinder","name":"base","transform":{"position":[0,0.1,0],"scale":[0.9,0.2,0.9]},"color_rgba":[46,156,118,255],"tags":["gameplay.checkpoint"]}),
             serde_json::json!({"kind":"capsule","name":"marker","transform":{"position":[0,1.1,0],"scale":[0.6,1.1,0.6]},"color_rgba":[74,214,164,255],"tags":["gameplay.checkpoint"]}),
         ],
+        "vehicle.pickup" | "pickup" | "camioneta" => pickup_parts(),
+        "rail.carriage" | "carriage" | "vagon" => carriage_parts(),
         "car" | "vehiculo" | "auto" => vec![
             serde_json::json!({"kind":"cube","name":"body","transform":{"position":[0,0.55,0],"scale":[1.9,0.55,4.0]},"color_rgba":[168,52,44,255],"tags":["vehicle.car"]}),
             serde_json::json!({"kind":"cube","name":"cabin","transform":{"position":[0,1.02,-0.1],"scale":[1.7,0.5,2.0]},"color_rgba":[74,88,102,255],"tags":["vehicle.car"]}),
@@ -237,6 +239,112 @@ fn builtin_archetype_parts(name: &str) -> Option<Vec<Value>> {
         _ => return None,
     };
     Some(parts)
+}
+
+fn pickup_parts() -> Vec<Value> {
+    vec![
+        serde_json::json!({
+            "kind":"empty","name":"body",
+            "mesh_recipe":{"type":"rounded_box","size":[1.92,0.62,4.35],"radius":0.08,"segments":4},
+            "transform":{"position":[0.0,0.58,0.0]},
+            "color_rgba":[168,42,36,255],
+            "tags":["vehicle.pickup","socket.chassis"]
+        }),
+        serde_json::json!({
+            "kind":"empty","name":"cabin",
+            "mesh_recipe":{"type":"extrude","profile":[[-0.82,-0.95],[0.82,-0.95],[0.82,0.55],[-0.82,0.55]],"depth":0.72,"caps":true,"holes":[[[-0.62,-0.72],[0.62,-0.72],[0.62,0.32],[-0.62,0.32]]]},
+            "transform":{"position":[0.0,1.18,0.55]},
+            "color_rgba":[58,72,86,255],
+            "tags":["vehicle.pickup","socket.cabin"]
+        }),
+        serde_json::json!({
+            "kind":"empty","name":"bed",
+            "mesh_recipe":{"type":"extrude","profile":[[-0.86,-1.15],[0.86,-1.15],[0.86,1.15],[-0.86,1.15]],"depth":0.42,"caps":true,"holes":[[[-0.7,-0.98],[0.7,-0.98],[0.7,0.98],[-0.7,0.98]]]},
+            "transform":{"position":[0.0,0.92,-1.15]},
+            "color_rgba":[92,38,34,255],
+            "tags":["vehicle.pickup"]
+        }),
+        serde_json::json!({
+            "kind":"empty","name":"wheel_fl",
+            "mesh_recipe":{"type":"revolve","profile":[[0.0,-0.12],[0.32,-0.06],[0.32,0.06],[0.0,0.12]],"segments":20,"caps":true},
+            "transform":{"position":[-0.98,0.34,1.35],"rotation_deg":[0.0,0.0,90.0]},
+            "color_rgba":[28,28,30,255],
+            "tags":["vehicle.pickup","socket.wheel"]
+        }),
+        serde_json::json!({
+            "kind":"empty","name":"wheel_fr",
+            "mesh_recipe":{"type":"revolve","profile":[[0.0,-0.12],[0.32,-0.06],[0.32,0.06],[0.0,0.12]],"segments":20,"caps":true},
+            "transform":{"position":[0.98,0.34,1.35],"rotation_deg":[0.0,0.0,90.0]},
+            "color_rgba":[28,28,30,255],
+            "tags":["vehicle.pickup","socket.wheel"]
+        }),
+        serde_json::json!({
+            "kind":"empty","name":"wheel_rl",
+            "mesh_recipe":{"type":"revolve","profile":[[0.0,-0.12],[0.32,-0.06],[0.32,0.06],[0.0,0.12]],"segments":20,"caps":true},
+            "transform":{"position":[-0.98,0.34,-1.35],"rotation_deg":[0.0,0.0,90.0]},
+            "color_rgba":[28,28,30,255],
+            "tags":["vehicle.pickup","socket.wheel"]
+        }),
+        serde_json::json!({
+            "kind":"empty","name":"wheel_rr",
+            "mesh_recipe":{"type":"revolve","profile":[[0.0,-0.12],[0.32,-0.06],[0.32,0.06],[0.0,0.12]],"segments":20,"caps":true},
+            "transform":{"position":[0.98,0.34,-1.35],"rotation_deg":[0.0,0.0,90.0]},
+            "color_rgba":[28,28,30,255],
+            "tags":["vehicle.pickup","socket.wheel"]
+        }),
+        serde_json::json!({
+            "kind":"empty","name":"lamp_l",
+            "mesh_recipe":{"type":"rounded_box","size":[0.28,0.14,0.08],"radius":0.03,"segments":3},
+            "transform":{"position":[-0.62,0.62,2.16]},
+            "color_rgba":[255,236,180,255],
+            "tags":["vehicle.pickup","socket.lamp"]
+        }),
+        serde_json::json!({
+            "kind":"empty","name":"lamp_r",
+            "mesh_recipe":{"type":"rounded_box","size":[0.28,0.14,0.08],"radius":0.03,"segments":3},
+            "transform":{"position":[0.62,0.62,2.16]},
+            "color_rgba":[255,236,180,255],
+            "tags":["vehicle.pickup","socket.lamp"]
+        }),
+    ]
+}
+
+fn carriage_parts() -> Vec<Value> {
+    vec![
+        serde_json::json!({
+            "kind":"empty","name":"hull",
+            "mesh_recipe":{"type":"rounded_box","size":[2.6,2.2,8.4],"radius":0.12,"segments":4},
+            "transform":{"position":[0.0,1.7,0.0]},
+            "color_rgba":[148,36,42,255],
+            "tags":["rail.carriage"]
+        }),
+        serde_json::json!({
+            "kind":"empty","name":"roof",
+            "mesh_recipe":{"type":"rounded_box","size":[2.7,0.18,8.5],"radius":0.06,"segments":3},
+            "transform":{"position":[0.0,2.86,0.0]},
+            "color_rgba":[92,28,32,255],
+            "tags":["rail.carriage"]
+        }),
+        serde_json::json!({
+            "kind":"empty","name":"window_band",
+            "mesh_recipe":{"type":"extrude","profile":[[-1.22,-3.6],[1.22,-3.6],[1.22,3.6],[-1.22,3.6]],"depth":0.08,"caps":true,"holes":[[[-0.95,-3.2],[-0.15,-3.2],[-0.15,-2.2],[-0.95,-2.2]],[[0.15,-3.2],[0.95,-3.2],[0.95,-2.2],[0.15,-2.2]]]},
+            "transform":{"position":[0.0,1.85,0.0]},
+            "color_rgba":[168,196,214,180],
+            "tags":["rail.carriage"]
+        }),
+        serde_json::json!({
+            "kind":"empty","name":"rail_l",
+            "mesh_recipe":{"type":"sweep","profile":[[-0.04,-0.04],[0.04,-0.04],[0.04,0.04],[-0.04,0.04]],"path":[[-0.72,0.18,-4.4],[-0.72,0.18,4.4]],"caps":true,"spline":false,"samples":8},
+            "color_rgba":[48,48,52,255],
+            "tags":["rail.carriage","socket.rail"]
+        }),
+        serde_json::json!({
+            "kind":"empty","name":"rail_r",
+            "mesh_recipe":{"type":"sweep","profile":[[-0.04,-0.04],[0.04,-0.04],[0.04,0.04],[-0.04,0.04]],"path":[[0.72,0.18,-4.4],[0.72,0.18,4.4]],"caps":true,"spline":false,"samples":8},
+            "color_rgba":[48,48,52,255],
+            "tags":["rail.carriage","socket.rail"]
+        }),
+    ]
 }
 
 pub(super) fn archetype_parts(
@@ -271,9 +379,19 @@ pub(super) fn archetype_parts(
             "Unknown archetype '{name}'. Declare it in program.archetypes or use a built-in kit."
         )
     })?;
-    // Built-ins are layout aids, not detailed final assets. Preserve this
-    // distinction in scene observations and subsequent quality decisions.
-    Ok((parts, vec!["quality.blockout".into()]))
+    let tag = if is_detail_kit(name) {
+        "quality.detail"
+    } else {
+        "quality.blockout"
+    };
+    Ok((parts, vec![tag.into()]))
+}
+
+fn is_detail_kit(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "vehicle.pickup" | "pickup" | "camioneta" | "rail.carriage" | "carriage" | "vagon"
+    )
 }
 
 pub(super) fn archetype_text(value: Option<&Value>, label: &str) -> Result<String, String> {

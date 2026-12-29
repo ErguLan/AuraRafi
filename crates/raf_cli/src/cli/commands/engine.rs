@@ -183,7 +183,16 @@ impl HeadlessEngine {
             request.id,
             "Capabilities",
             vec![format!("{} capabilities matched.", capabilities.len())],
-            json!({"version": self.catalog.version, "capabilities": capabilities}),
+            {
+                let features = raf_core::engine_features::inventory_json(query, None);
+                json!({
+                    "version": self.catalog.version,
+                    "capabilities": capabilities,
+                    "features": features["features"],
+                    "feature_rule": features["rule"],
+                    "limits": features["limits"],
+                })
+            },
             false,
             None,
         )
@@ -1028,6 +1037,21 @@ impl CommandEndpoint for HeadlessEngine {
                 &request,
                 string_param(&request.params, "query").unwrap_or(""),
             ),
+            "engine.features" => {
+                let query = string_param(&request.params, "query").unwrap_or("");
+                let features = raf_core::engine_features::inventory_json(query, None);
+                let count = features["returned"].as_u64().unwrap_or_default();
+                self.response(
+                    request.id,
+                    "Engine features",
+                    vec![format!(
+                        "{count} engine feature(s). A missing command is not a missing feature."
+                    )],
+                    features,
+                    false,
+                    None,
+                )
+            }
             "script.api.catalog" | "script.api_catalog" => {
                 let catalog = script_api_catalog::search(
                     string_param(&request.params, "query"),

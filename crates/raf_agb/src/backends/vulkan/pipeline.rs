@@ -149,6 +149,8 @@ impl Bindings {
                         .min_filter(vk::Filter::LINEAR)
                         .mag_filter(vk::Filter::LINEAR)
                         .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
+                        .anisotropy_enable(gpu.anisotropy)
+                        .max_anisotropy(if gpu.anisotropy { 8.0 } else { 1.0 })
                         .max_lod(16.0)
                         .address_mode_u(vk::SamplerAddressMode::REPEAT)
                         .address_mode_v(vk::SamplerAddressMode::REPEAT),
@@ -365,6 +367,7 @@ pub(super) struct Pipelines {
     /// Scene attachment format. `Rgba16Float` in the HDR path.
     pub scene_format: vk::Format,
     pub render_pass: vk::RenderPass,
+    pub samples: vk::SampleCountFlags,
     /// Color-only load pass used for overlays after the tonemap.
     pub color_pass: vk::RenderPass,
     pub bindings: Rc<Bindings>,
@@ -379,18 +382,24 @@ pub(super) struct Pipelines {
 }
 
 impl Pipelines {
-    pub fn new(gpu: &Rc<Gpu>, format: vk::Format, hdr: bool) -> Result<Self> {
+    pub fn new(gpu: &Rc<Gpu>, format: vk::Format, hdr: bool, scene_samples: u32) -> Result<Self> {
         let bindings = Bindings::new(gpu)?;
         let scene_format = if hdr {
             vk::Format::R16G16B16A16_SFLOAT
         } else {
             format
         };
-        let render_pass = create_render_pass(&gpu.device, scene_format, false)?;
+        let samples = vk::SampleCountFlags::from_raw(scene_samples);
+        let render_pass = if scene_samples > 1 {
+            super::msaa::render_pass(&gpu.device, scene_format, samples)?
+        } else {
+            create_render_pass(&gpu.device, scene_format, false)?
+        };
         let color_pass = create_color_pass(&gpu.device, format)?;
         let mut pipelines = Self {
             gpu: Rc::clone(gpu),
             render_pass,
+            samples,
             color_pass,
             bindings,
             format,
@@ -558,6 +567,7 @@ impl Pipelines {
         cmd: vk::CommandBuffer,
         framebuffer: vk::Framebuffer,
         extent: vk::Extent2D,
+        scene: ViewportRect,
         layers: &[Layer<'_, Resident>],
     ) {
         let rect = vk::Rect2D {
@@ -576,11 +586,12 @@ impl Pipelines {
             );
             device.cmd_set_viewport(cmd, 0, &[viewport(full)]);
             device.cmd_set_scissor(cmd, 0, &[scissor(full)]);
+            let mut in_canvas = false;
             for layer in layers {
                 let resident = layer.resident;
                 let scene_end = resident
                     .batches
-                    .partition_point(|batch| batch.mode.is_scene());
+                    .partition_point(|batch| batch.mode.before_resolve());
                 let batches = &resident.batches[scene_end..];
                 if batches.is_empty() {
                     continue;
@@ -589,6 +600,12 @@ impl Pipelines {
                 device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, self.overlay);
                 let mut texture = u32::MAX;
                 for batch in batches {
+                    if in_canvas != batch.mode.is_scene() {
+                        in_canvas = batch.mode.is_scene();
+                        let region = if in_canvas { scene } else { full };
+                        device.cmd_set_viewport(cmd, 0, &[viewport(region)]);
+                        device.cmd_set_scissor(cmd, 0, &[scissor(region)]);
+                    }
                     if batch.texture_group != texture {
                         texture = batch.texture_group;
                         let set = (texture as usize)
@@ -706,8 +723,13 @@ impl Pipelines {
             .cull_mode(target.cull)
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .line_width(1.);
-        let samples = vk::PipelineMultisampleStateCreateInfo::default()
-            .rasterization_samples(vk::SampleCountFlags::TYPE_1);
+        let samples = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(
+            if target.pass == self.render_pass {
+                self.samples
+            } else {
+                vk::SampleCountFlags::TYPE_1
+            },
+        );
         let depth_state = vk::PipelineDepthStencilStateCreateInfo::default()
             .depth_test_enable(target.depth_test)
             .depth_write_enable(target.depth_write)
@@ -829,7 +851,7 @@ impl Pipelines {
                     let resident = layer.resident;
                     let scene_end = resident
                         .batches
-                        .partition_point(|batch| batch.mode.is_scene());
+                        .partition_point(|batch| batch.mode.before_resolve());
                     let batches = match pass {
                         0 => &resident.batches[..scene_end],
                         _ => &resident.batches[scene_end..],
@@ -855,9 +877,9 @@ impl Pipelines {
                                         self.scene_transparent_two_sided
                                     }
                                     DrawMode::DepthReadOnly => self.read_depth,
-                                    DrawMode::Overlay | DrawMode::SceneNoDepth => {
-                                        self.scene_overlay
-                                    }
+                                    DrawMode::Overlay
+                                    | DrawMode::ViewportOverlay
+                                    | DrawMode::SceneNoDepth => self.scene_overlay,
                                 });
                             device.cmd_bind_pipeline(
                                 cmd,
@@ -1140,6 +1162,7 @@ mod tests {
     fn baked_scene_shader_lowers_to_spirv() {
         let (module, info) = crate::backends::shaders::source().expect("scene WGSL must parse");
         for (entry, stage) in [
+            ("overlay", naga::ShaderStage::Vertex),
             ("scene_linear", naga::ShaderStage::Vertex),
             ("paint_linear", naga::ShaderStage::Fragment),
             ("scene", naga::ShaderStage::Vertex),

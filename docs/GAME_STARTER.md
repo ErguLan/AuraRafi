@@ -5,8 +5,11 @@ new Game shows Quick start in the lower left of the scene viewport. The panel
 is scoped to that session. Existing projects and Electronics skip it. The
 character settings page exposes camera, movement, jump and respawn choices.
 Closing asks for confirmation. Leaving preserves the current scene.
-Main also offers two optional toggles, off by default: dynamic physics props
-and a RafMind NPC. Both are generic recipes; they do not assume a specific game.
+Main also offers optional toggles, off by default: dynamic physics props, a
+RafMind NPC and a field satchel. The satchel attaches an eight-slot container
+to Stick, seeds a field kit and canteen, mounts a quiet loadout rail, and opens
+the satchel panel with `I`. These recipes stay generic and do not assume a
+specific game.
 
 Apply stages a copy of the live document, preserving edits made since opening,
 then commits through scene history. Project settings and newly generated
@@ -129,7 +132,7 @@ defaults when a variable is absent. The starter menu stays compact.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `fall_mode` | `physical` | `physical` enables bracing and the particle ragdoll. `balance` only braces. `off` keeps the original jump pose. |
+| `fall_mode` | `balance` | Controlled falls brace in the air and flex the legs on impact. Quick start > Character options > Ragdoll on hard falls enables `physical`. `off` keeps the original jump pose. |
 | `fall_height` | 2.4 m | Vertical drop below takeoff or last stable support. |
 | `fall_impact` | 6.2 m/s | Minimum peak downward speed in addition to the drop threshold. |
 | `get_up_seconds` | 1.35 s | Time on stable ground before full control returns. |

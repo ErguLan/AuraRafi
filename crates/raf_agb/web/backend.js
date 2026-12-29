@@ -322,7 +322,7 @@ class BrowserGpu {
     const hdr = this.hdr && this.hdrView && this.tonemapPipeline;
     let sceneEnd = resident.draws.length;
     for (let index = 0; index < resident.draws.length; index += DRAW_WORDS) {
-      if (resident.draws[index + 7] === 0) { sceneEnd = index; break; }
+      if (resident.draws[index + 7] !== 1) { sceneEnd = index; break; }
     }
     const record = (render, start, end, hdrScene) => {
       render.setVertexBuffer(0, resident.vertices);

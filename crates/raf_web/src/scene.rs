@@ -305,7 +305,7 @@ impl DemoScene {
             &[],
             BACKGROUND,
             SCENE_LIGHT_DIRECTION,
-            self.options,
+            self.options.clone(),
             None,
         )
     }

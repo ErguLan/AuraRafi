@@ -147,6 +147,7 @@ pub(crate) fn project_capabilities(project_type: ProjectType) -> Vec<String> {
         "scene.verify".to_string(),
         "capabilities.list".to_string(),
         "capabilities.search".to_string(),
+        "engine.features".to_string(),
         "project.info".to_string(),
         "project.save".to_string(),
         "project.settings.set".to_string(),

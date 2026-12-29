@@ -22,7 +22,7 @@
   "animate": true,
   "wind_x": 0,
   "wind_z": 0,
-  "fall_mode": "physical",
+  "fall_mode": "balance",
   "fall_height": 2.4,
   "fall_impact": 6.2,
   "get_up_seconds": 1.35,

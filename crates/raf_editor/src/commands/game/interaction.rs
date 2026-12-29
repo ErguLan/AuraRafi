@@ -17,10 +17,12 @@ fn player_node(ctx: &GameCommandContext<'_>) -> Option<SceneNodeId> {
         .selected_node
         .filter(|id| ctx.scene.is_valid_node(*id));
     if let Some(id) = selected {
-        let is_player = ctx
-            .scene
-            .get(id)
-            .is_some_and(|node| matches!(node.get_variable("starter_player"), Some(raf_core::scene::VariableValue::Bool(true))));
+        let is_player = ctx.scene.get(id).is_some_and(|node| {
+            matches!(
+                node.get_variable("starter_player"),
+                Some(raf_core::scene::VariableValue::Bool(true))
+            )
+        });
         if is_player {
             return Some(id);
         }
@@ -28,7 +30,10 @@ fn player_node(ctx: &GameCommandContext<'_>) -> Option<SceneNodeId> {
     ctx.scene
         .iter()
         .find(|(_, node)| {
-            matches!(node.get_variable("starter_player"), Some(raf_core::scene::VariableValue::Bool(true)))
+            matches!(
+                node.get_variable("starter_player"),
+                Some(raf_core::scene::VariableValue::Bool(true))
+            )
         })
         .map(|(id, _)| id)
 }
@@ -55,7 +60,11 @@ pub(super) fn configure_interaction(
         let extra_keys = text_argument(command, "extra_keys");
         let key = text_argument(command, "key");
         let extra_key = text_argument(command, "extra_key");
-        if mode.is_none() && max.is_none() && extra_keys.is_none() && key.is_none() && extra_key.is_none()
+        if mode.is_none()
+            && max.is_none()
+            && extra_keys.is_none()
+            && key.is_none()
+            && extra_key.is_none()
         {
             return Err(
                 "Provide mode, max, extra_keys, key or extra_key to configure interaction.".into(),
@@ -82,7 +91,10 @@ pub(super) fn configure_interaction(
                 if !(1.0..=8.0).contains(&max) {
                     return Err("max must be between 1 and 8.".into());
                 }
-                node.set_variable("interaction_max", raf_core::scene::VariableValue::Number(max));
+                node.set_variable(
+                    "interaction_max",
+                    raf_core::scene::VariableValue::Number(max),
+                );
                 changed.push(format!("interaction_max: {}", max as u32));
             }
             if let Some(keys) = extra_keys {
@@ -106,10 +118,7 @@ pub(super) fn configure_interaction(
         if key.is_some() || extra_key.is_some() {
             let target =
                 resolve_target(command, ctx.scene, ctx.selection).ok_or("Target not found.")?;
-            let node = ctx
-                .scene
-                .get_mut(target)
-                .ok_or("Target not found.")?;
+            let node = ctx.scene.get_mut(target).ok_or("Target not found.")?;
             if let Some(key) = key {
                 let key = key.trim().to_ascii_lowercase();
                 if !valid_key(&key) {

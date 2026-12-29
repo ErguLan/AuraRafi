@@ -3,6 +3,7 @@ mod context;
 mod filter;
 mod local_shadow;
 mod memory;
+mod msaa;
 mod patch;
 mod pipeline;
 pub mod ray_bake;
@@ -403,6 +404,10 @@ impl Backend for Vulkan {
         self.local_shadow_atlas.bytes()
     }
 
+    fn scene_samples(&self, extent: [u32; 2], extra: u64) -> u32 {
+        msaa::samples(&self.gpu, extent, extra)
+    }
+
     fn supports_hdr_output(&self) -> bool {
         self.gpu.supports_hdr_color(vk::Format::R16G16B16A16_SFLOAT)
     }
@@ -451,12 +456,23 @@ impl Backend for Vulkan {
             ));
         }
         if self.pipelines.is_none() {
-            self.pipelines = Some(Pipelines::new(&self.gpu, format, plan.hdr)?);
+            self.pipelines = Some(Pipelines::new(
+                &self.gpu,
+                format,
+                plan.hdr,
+                plan.scene_samples,
+            )?);
         } else if self.pipelines.as_ref().is_some_and(|pipeline| {
             (pipeline.scene_format == vk::Format::R16G16B16A16_SFLOAT) != plan.hdr
+                || pipeline.samples.as_raw() != plan.scene_samples
         }) {
             self.pipelines = None;
-            self.pipelines = Some(Pipelines::new(&self.gpu, format, plan.hdr)?);
+            self.pipelines = Some(Pipelines::new(
+                &self.gpu,
+                format,
+                plan.hdr,
+                plan.scene_samples,
+            )?);
         }
         let pipelines = self.pipelines.as_ref().unwrap();
         if self.baked.is_none() {
@@ -799,7 +815,9 @@ impl Backend for Vulkan {
             let skipped = if layer.scene {
                 { let view = frame.viewport_rect(plan.extent); resident.visibility.update(&frame.view_projection, view.width.min(view.height)) }
             } else {
-                resident.batches.partition_point(|b| b.mode.is_scene()) as u32
+                resident
+                    .batches
+                    .partition_point(|b| b.mode.before_resolve()) as u32
             };
             draws = draws.saturating_add((resident.batches.len() as u32).saturating_sub(skipped));
         }
@@ -916,8 +934,11 @@ impl Backend for Vulkan {
         let mut history_pass = None;
         if let Some(h) = history {
             h.prepare(frame, plan.extent, &mut uniforms);
-            if h.temporal { temporal_bytes = h.banks.size; }
-            history_pass = Some(h.pass);
+            if h.temporal {
+                temporal_bytes = h.banks.size;
+            }
+            // MSAA stores resolved depth in its own subpass.
+            history_pass = (plan.scene_samples == 1).then_some(h.pass);
         }
         let changed = self.last_camera != Some(uniforms);
         if changed {
@@ -971,6 +992,7 @@ impl Backend for Vulkan {
                     cmd,
                     target.overlay_framebuffer(index),
                     target.extent,
+                    frame.viewport_rect(plan.extent),
                     layers,
                 );
             } else {

@@ -7,7 +7,6 @@ pub(super) fn list_terrain_assets(root: &Path) -> Result<CommandOutput, String> 
     } else {
         assets
             .iter()
-            .take(16)
             .map(|asset| format!("  {asset}"))
             .collect()
     };

@@ -154,9 +154,20 @@ pub struct ScriptEvent {
     pub target: Option<NodeHandle>,
     pub value: ScriptValue,
 }
+#[derive(Debug, Clone)]
+pub struct ScriptTimer {
+    /// Runtime elapsed seconds (simulation time) at which the event fires.
+    pub at_seconds: f64,
+    pub name: String,
+    pub value: ScriptValue,
+}
 #[derive(Debug, Clone, Default)]
 pub struct ScriptEventQueue {
     pub events: Vec<ScriptEvent>,
+    /// Delayed events scheduled by scripts; released at the next fixed dispatch.
+    pub timers: Vec<ScriptTimer>,
+    /// Shared per-runtime state readable and writable from helper functions.
+    pub state: std::collections::BTreeMap<String, ScriptValue>,
 }
 
 /// A single audio command emitted by a script.
@@ -361,6 +372,60 @@ impl<'a> ScriptContext<'a> {
             value,
         });
         Ok(())
+    }
+    /// Schedules a delayed event (the Rhai helper 'after'). Fires on the next
+    /// fixed dispatch once runtime elapsed time reaches delay seconds.
+    pub fn schedule_after(
+        &mut self,
+        delay: f64,
+        name: &str,
+        value: ScriptValue,
+    ) -> ScriptResult<()> {
+        if self.events.timers.len() >= 256 || name.is_empty() || name.len() > 128 {
+            return Err(crate::ScriptError::InvalidArgument(
+                "timer queue budget exceeded or invalid event name".into(),
+            ));
+        }
+        if !delay.is_finite() || !(0.0..=3600.0).contains(&delay) {
+            return Err(crate::ScriptError::InvalidArgument(
+                "timer delay must be finite and between 0 and 3600 seconds".into(),
+            ));
+        }
+        value.validate_event_payload()?;
+        self.events.timers.push(ScriptTimer {
+            at_seconds: f64::from(self.time.elapsed) + delay,
+            name: name.into(),
+            value,
+        });
+        Ok(())
+    }
+    /// Writes a bounded value into the shared runtime state store.
+    pub fn state_set(&mut self, key: &str, value: ScriptValue) -> ScriptResult<()> {
+        if key.is_empty() || key.len() > 128 {
+            return Err(crate::ScriptError::InvalidArgument(
+                "state key must be 1..=128 bytes".into(),
+            ));
+        }
+        value.validate_event_payload()?;
+        if !self.events.state.contains_key(key) && self.events.state.len() >= 256 {
+            return Err(crate::ScriptError::InvalidArgument(
+                "shared state store exceeds 256 keys".into(),
+            ));
+        }
+        self.events.state.insert(key.to_string(), value);
+        Ok(())
+    }
+    /// Reads a value from the shared runtime state store.
+    pub fn state_get(&self, key: &str) -> Option<&ScriptValue> {
+        self.events.state.get(key)
+    }
+    /// Returns whether the shared state store contains the key.
+    pub fn state_has(&self, key: &str) -> bool {
+        self.events.state.contains_key(key)
+    }
+    /// Removes one shared state key and reports whether it existed.
+    pub fn state_remove(&mut self, key: &str) -> bool {
+        self.events.state.remove(key).is_some()
     }
     /// Navigation host available to this hook, when the host attached one.
     pub fn navigation(

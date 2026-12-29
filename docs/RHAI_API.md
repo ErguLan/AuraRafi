@@ -71,6 +71,10 @@ radianes. `set_color` y `set_color_rgb` aceptan canales enteros de 0 a 255.
   shows or hides one billboard component without editing its shared asset.
 - `billboard_set_tint(entity, [r, g, b, a])` / `billboard::set_tint(entity, tint)`:
   sets the multiplicative RGBA instance tint (channels 0..255).
+- `billboard_set_frame(entity, frame)` holds one atlas frame;
+  `billboard_clear_frame(entity)` resumes the asset clock.
+- `billboard_set_sorting(entity, layer, order)` overrides instance draw order.
+- `billboard_set_texture(entity, texture)` replaces the resolved instance texture.
 - `get_property(entity, "billboard.visible")` returns the instance flag or `()`.
 - `get_property(entity, "billboard.asset")` returns the project-relative
   `.rafbillboard` path or `()`.
@@ -203,3 +207,49 @@ fn on_start() {
 }
 ```
 
+## Script runtime resilience, shared state, timers and limits
+
+Rhai limits are no longer tuned for toy snippets: 8192 variables, 512 functions,
+64 call levels, 128 expression depth, 64 KiB strings, 65536-element arrays,
+4096-entry maps and a 1000 ms per-hook wall-time ceiling. Runtime errors and
+wall-time overruns are logged once per distinct failure and the script keeps
+running on later ticks; they never pause the world or disable sibling scripts.
+The default runtime error policy is `DisableScript` (log and continue).
+
+Shared per-runtime state is reachable from helper functions (which cannot see
+script variables): `state_set(key, value)`, `state_get(key[, fallback])`,
+`state_has(key)`, `state_remove(key)`. Keys are 1..=128 bytes, values use the
+event payload bounds and the store holds at most 256 keys per runtime.
+
+Delayed events: `after(delay_seconds, name, value)` schedules an event that is
+delivered to `on_event` on the next fixed dispatch once simulation elapsed time
+reaches the delay (0..=3600 s, 256 pending timers). `emit_event(name, value)` and
+`send_event(entity, name, value)` remain immediate queued events.
+
+```rhai
+fn on_event(name, value) {
+    if name == "interaction" {
+        log(value.name + " -> " + value.action + " (" + value.kind + ")");
+        after(1.0, "cooldown_done", #{ target: value.target });
+    }
+    if name == "cooldown_done" {
+        state_set("ready", true);
+    }
+}
+fn on_update(dt) {
+    if !state_has("ready") { state_set("ready", false); }
+}
+```
+
+## Interaction events
+
+When the native proximity interactor applies an action, the runtime emits the
+`interaction` event (delivered to `on_event` on the next fixed dispatch) with a
+record payload: `actor` (UUID string), `target` (UUID string), `target_id`
+(number), `kind`, `name`, `action`, `slot`, `activated` (bool) and `count`
+(number). Scripts no longer need to poll the target's `action_time`.
+
+## Physics vector overloads
+
+`set_velocity`, `add_velocity` and `apply_impulse` accept both `[x, y, z]` and
+three scalar arguments `(x, y, z)`.

@@ -515,7 +515,7 @@ fn frame_reports_the_full_target_viewport_by_default() {
     let state = probe.state();
     let frame = state.frame.clone().expect("frame submitted");
     assert_eq!(frame.viewport, [0., 0., 1., 1.]);
-    assert_eq!(frame.uniforms([64, 32]).viewport, [64., 32., 0., 0.]);
+    assert_eq!(frame.uniforms([64, 32]).viewport, [64., 32., 64., 32.]);
     assert_eq!(frame.viewport_rect([64, 32]).pixels, [0, 0, 64, 32]);
 }
 
@@ -531,7 +531,10 @@ fn scene_viewport_reports_its_pixel_size_and_keeps_paint_full_target() {
     let state = probe.state();
     let frame = state.frame.clone().expect("frame submitted");
     assert_eq!(frame.viewport, [0.25, 0.1, 0.5, 0.6]);
-    assert_eq!(frame.uniforms([1600, 900]).viewport, [800., 540., 0., 0.]);
+    assert_eq!(
+        frame.uniforms([1600, 900]).viewport,
+        [800., 540., 1600., 900.]
+    );
     let scene = frame.viewport_rect([1600, 900]);
     assert_eq!(scene.pixels, [400, 90, 800, 540]);
     assert_eq!(
@@ -539,6 +542,32 @@ fn scene_viewport_reports_its_pixel_size_and_keeps_paint_full_target() {
         crate::device::ViewportRect::full([1600, 900])
     );
     assert_eq!(state.modes, [DrawMode::Scene, DrawMode::Overlay]);
+}
+
+#[test]
+fn scene_viewport_reports_tools_after_resolve_without_reordering_cad() {
+    let mut input = packet();
+    let line = Line {
+        start: [-0.9, 0.9, 0.5],
+        end: [0.9, -0.4, 0.5],
+        rgba: [1.; 4],
+        width_px: 2.,
+        no_depth_test: true,
+        depth_bias: 0.,
+    };
+    input.commands.insert(1, Command::DrawLine(line));
+    input.commands.push(Command::DrawLine(line));
+    let (mut device, probe) = open_probe([1600, 900]);
+    let handle = device.prepare(PacketKey(22), 1, || input).unwrap();
+    device.draw(handle, &FrameUniforms::default()).unwrap();
+    assert_eq!(
+        probe.state().modes,
+        [
+            DrawMode::SceneNoDepth,
+            DrawMode::Scene,
+            DrawMode::ViewportOverlay
+        ]
+    );
 }
 
 #[test]

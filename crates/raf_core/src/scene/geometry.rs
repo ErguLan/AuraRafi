@@ -147,6 +147,11 @@ pub fn node_pivot_offset(node: &SceneNode) -> Vec3 {
     if node.billboard.is_some() {
         return Vec3::ZERO;
     }
+    // Authored editable meshes keep their local origin under Center. Recentering
+    // each part on its own bounds would pull glass, bumpers and body apart.
+    if node.editable_mesh.is_some() && node.pivot == PivotMode::Center {
+        return Vec3::ZERO;
+    }
     // An editable override retains its imported source origin for Center.
     if node.mesh_asset.is_some() && node.pivot == PivotMode::Center {
         return Vec3::ZERO;
@@ -338,5 +343,23 @@ mod tests {
         let (min, max) = node_geometry_bounds(&scene, node).unwrap();
         assert!((min - Vec3::new(-1.0, 0.0, -3.0)).length() < 1e-5);
         assert!((max - Vec3::new(1.0, 4.0, 3.0)).length() < 1e-5);
+    }
+
+    #[test]
+    fn editable_center_pivot_preserves_authored_coordinates() {
+        let mut scene = SceneGraph::new();
+        let node = scene.add_root("Glass");
+        let mesh = crate::scene::EditableMeshData::new(
+            vec![[0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [0.0, 2.0, 0.0]],
+            vec![0, 1, 2],
+        )
+        .expect("triangle");
+        let node_ref = scene.get_mut(node).unwrap();
+        node_ref.editable_mesh = Some(mesh);
+        node_ref.pivot = PivotMode::Center;
+        assert_eq!(node_pivot_offset(scene.get(node).unwrap()), Vec3::ZERO);
+        let (min, max) = node_geometry_bounds(&scene, node).unwrap();
+        assert!((min.y - 1.0).abs() < 1e-5);
+        assert!((max.y - 2.0).abs() < 1e-5);
     }
 }

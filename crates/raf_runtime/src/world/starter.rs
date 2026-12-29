@@ -78,6 +78,22 @@ pub(super) struct Gameplay {
     steer: f32,
     /// Target and action slot armed by the current input.
     trigger_target: Option<(Id, usize)>,
+    /// Interactions fired this tick; drained by the runtime world and emitted
+    /// to scripts as the "interaction" event with a payload record.
+    pub(super) interactions: Vec<InteractionFired>,
+}
+/// One native proximity interaction that fired during a tick.
+#[derive(Debug, Clone)]
+pub(super) struct InteractionFired {
+    pub actor: Uuid,
+    pub target: Uuid,
+    pub target_id: usize,
+    pub kind: String,
+    pub name: String,
+    pub action: String,
+    pub slot: usize,
+    pub activated: bool,
+    pub count: f32,
 }
 impl Gameplay {
     pub(super) fn new(s: &SceneGraph) -> Self {
@@ -495,11 +511,40 @@ mod tests {
     use super::*;
     use raf_core::project::starter::{bind, Starter};
     #[test]
-    fn starter_physical_fall_recovers_and_normal_jump_stays_controlled() {
+    fn starter_default_landing_braces_and_recovers_without_ragdoll() {
         let mut scene = SceneGraph::new();
         let id = Starter::suggested()
             .spawn(&mut scene, "Test", Vec3::Y * 5.)
             .unwrap();
+        let n = scene.get_mut(id).unwrap();
+        assert_eq!(text(n, "fall_mode", ""), "balance");
+        n.character_controller.as_mut().unwrap().state.up = Vec3::Y;
+        let mut fall = fall::Fall::default();
+        let mut peak = 0_f32;
+        for step in 0..125 {
+            let time = step as f32 / 60.;
+            let y = (5. - 4.905 * time * time).max(1.);
+            n.character_controller.as_mut().unwrap().state.grounded = y == 1.;
+            n.rigid_body.velocity.y = if y == 1. { 0. } else { -9.81 * time };
+            fall.update(n, Vec3::Y * y, 1. / 60.);
+            assert!(!fall.active());
+            if step == 50 {
+                assert!(fall.brace > 0.85);
+            }
+            peak = peak.max(fall.compression);
+        }
+        assert!(peak > 0.17 && fall.compression < 0.002);
+    }
+
+    #[test]
+    fn starter_physical_fall_recovers_and_normal_jump_stays_controlled() {
+        let mut scene = SceneGraph::new();
+        let id = Starter {
+            ragdoll: true,
+            ..Starter::suggested()
+        }
+        .spawn(&mut scene, "Test", Vec3::Y * 5.)
+        .unwrap();
         let floor = scene.add_root_with_primitive("floor", raf_core::scene::Primitive::Cube);
         let n = scene.get_mut(floor).unwrap();
         n.position = Vec3::NEG_Y * 0.5;

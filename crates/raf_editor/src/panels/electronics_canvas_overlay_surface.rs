@@ -748,7 +748,7 @@ fn build_minimap_chrome(
         UiRect::new(
             0.0,
             0.0,
-            (local_panel.width - 32.0).max(1.0),
+            (local_panel.width - 36.0).max(1.0),
             local_panel.height,
         ),
     );
@@ -771,9 +771,9 @@ fn build_minimap_chrome(
         .with_child(
             UiNode::new("electronics.canvas.minimap.toggle", UiNodeKind::Button)
                 .with_layout(UiLayout::absolute(UiRect::new(
-                    (local_panel.width - 32.0).max(0.0),
+                    (local_panel.width - 36.0).max(0.0),
                     0.0,
-                    32.0,
+                    36.0,
                     HEADER_HEIGHT,
                 )))
                 .with_icon(UiIcon::new(if editor.minimap_collapsed() {
@@ -809,7 +809,7 @@ fn build_minimap_chrome(
             text: tokens.text,
             border_width: ELECTRONICS_BORDER_WIDTH,
             radius: ELECTRONICS_CORNER_RADIUS,
-            opacity: 0.98,
+            opacity: 0.94,
         })
         // The overview describes the active surface, so the schematic panel never
         // claims to be a board and the board panel never claims to be schematic.
@@ -850,8 +850,8 @@ fn build_minimap_chrome(
                 )
                 .with_style(UiStyle {
                     fill: [0, 0, 0, 0],
-                    border: with_alpha(tokens.text_muted, 160),
-                    border_width: 1.0,
+                    border: tokens.accent,
+                    border_width: 1.5,
                     radius: 0.0,
                     text: tokens.text,
                     opacity: 1.0,
@@ -1107,7 +1107,7 @@ mod tests {
             .children
             .iter()
             .any(|child| child.id == "electronics.canvas.minimap.empty"));
-        assert!(panel.layout.rect.unwrap().width <= 184.0);
+        assert!(panel.layout.rect.unwrap().width <= 216.0);
         let panel_rect = panel.layout.rect.expect("panel rect");
         let header_rect = panel.children[0].layout.rect.expect("header rect");
         assert_eq!(

@@ -102,6 +102,7 @@ fn launch_headless(arguments: &[String]) -> Result<(), String> {
     let mut input_script: Option<PathBuf> = None;
     let mut report_path: Option<PathBuf> = None;
     let mut fixed_hz = defaults.fixed_hz;
+    let mut observation = raf_player::observation::ObservationQuery::default();
     let mut index = 0;
     while index < arguments.len() {
         let option = arguments[index].as_str();
@@ -129,6 +130,18 @@ fn launch_headless(arguments: &[String]) -> Result<(), String> {
             "--input" => input_script = Some(PathBuf::from(value.as_str())),
             "--report" => report_path = Some(PathBuf::from(value.as_str())),
             "--fixed-hz" => fixed_hz = parse_u32(value, "--fixed-hz")?,
+            "--observe-detail" => {
+                observation.compact = value.eq_ignore_ascii_case("compact");
+            }
+            "--observe-query" => {
+                observation.query = Some(value.to_string());
+            }
+            "--entity-limit" => {
+                observation.entity_limit = Some(parse_u32(value, "--entity-limit")? as usize);
+            }
+            "--variable-limit" => {
+                observation.variable_limit = Some(parse_u32(value, "--variable-limit")? as usize);
+            }
             _ => return Err(format!("unknown option {option}\n{}", usage())),
         }
         index += 2;
@@ -154,6 +167,7 @@ fn launch_headless(arguments: &[String]) -> Result<(), String> {
             input_script,
             report_path,
             fixed_hz,
+            observation,
         },
     )
 }
@@ -266,7 +280,7 @@ fn parse_size(value: &str) -> Result<[u32; 2], String> {
 }
 
 fn usage() -> String {
-    "Usage:\n  aurarafi-player --version\n  aurarafi-player --manifest <runtime.ron>\n  aurarafi-player --runtime <launch-json>\n  aurarafi-player --headless --manifest <runtime.ron> [--frames N] [--size WxH] [--out DIR] [--input FILE] [--report FILE] [--fixed-hz N]\n  aurarafi-player --stream ADDR:PORT --manifest <runtime.ron> [--stream-token UUID] [--size WxH] [--stream-fps N] [--stream-max-frames N] [--idle-timeout SECONDS] [--fixed-hz N] [--report FILE]".into()
+    "Usage:\n  aurarafi-player --version\n  aurarafi-player --manifest <runtime.ron>\n  aurarafi-player --runtime <launch-json>\n  aurarafi-player --headless --manifest <runtime.ron> [--frames N] [--size WxH] [--out DIR] [--input FILE] [--report FILE] [--fixed-hz N] [--observe-detail full|compact] [--observe-query TEXT] [--entity-limit N] [--variable-limit N]\n  aurarafi-player --stream ADDR:PORT --manifest <runtime.ron> [--stream-token UUID] [--size WxH] [--stream-fps N] [--stream-max-frames N] [--idle-timeout SECONDS] [--fixed-hz N] [--report FILE]".into()
 }
 
 #[cfg(test)]

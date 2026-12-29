@@ -18,7 +18,9 @@ pub enum MindCommand {
         /// Optional emitting entity UUID.
         #[serde(default)]
         source: Option<Uuid>,
-        /// Delivery radius from `position`.
+        /// Delivery radius from `position`. Zero means no explicit radius:
+        /// delivery falls back to each agent's `hearing_radius`; positive
+        /// radii cap delivery, with sound/alarm still capped by hearing.
         radius: f32,
     },
     /// Force a specific action on one agent, bypassing utility and cooldown.

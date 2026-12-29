@@ -70,23 +70,44 @@ fn temporal_resolve(sample: vec4<f32>, position: vec4<f32>) -> vec4<f32> {
     if state.control.y != 0u && depth < 1.0 && prev.w > 0.0
         && all(old_uv >= vec2<f32>(0.0)) && all(old_uv < vec2<f32>(1.0))
         && all(xy >= vec2<f32>(0.0)) && all(xy < vec2<f32>(size)) {
-        let old = history[(1u-state.control.x)*count + u32(xy.y)*size.x + u32(xy.x)];
-        let dz = abs(bitcast<f32>(old.y) - ndc.z);
-        if dz < max(0.00002, 0.006 * (1.0 - depth)) {
-            let last = vec2<i32>(size) - vec2<i32>(1);
+        // Reproject pixel centers, not pixel corners. Reject disocclusions per
+        // tap before interpolation, including samples outside the scene rect.
+        let location = xy - vec2<f32>(0.5);
+        let base = vec2<i32>(floor(location));
+        let f = fract(location);
+        let first = max(vec2<i32>(state.viewport.xy), vec2<i32>(0));
+        let last = min(vec2<i32>(state.viewport.xy + state.viewport.zw),vec2<i32>(size)) - vec2<i32>(1);
+        let threshold = max(0.00002, 0.006 * (1.0 - depth));
+        var radiance = vec3<f32>(0.0);
+        var weight = 0.0;
+        for (var i = 0; i < 4; i++) {
+            let offset = vec2<i32>(i%2, i/2);
+            let point = base + offset;
+            let w = select(vec2<f32>(1.0)-f, f, offset == vec2<i32>(1));
+            let factor = w.x*w.y;
+            if factor > 0.0001 && all(point>=first) && all(point<=last) {
+                let old = history[(1u-state.control.x)*count + u32(point.y)*size.x + u32(point.x)];
+                let old_z = bitcast<f32>(old.y);
+                if old_z < 1.0 && abs(old_z-ndc.z) < threshold {
+                    radiance += history_color(old)*factor;
+                    weight += factor;
+                }
+            }
+        }
+        if weight > 0.001 {
             var low = color;
             var high = color;
             for (var i = 0; i < 4; i++) {
                 let offset = vec2<i32>(i%2, 1-i%2)*select(1,-1,i>1);
-                let neighbor = textureLoad(source_texture, clamp(pixel+offset, vec2<i32>(0), last), 0).rgb;
+                let neighbor = textureLoad(source_texture, clamp(pixel+offset, first, last), 0).rgb;
                 low = min(low,neighbor);
                 high = max(high,neighbor);
             }
-            let prior = history_color(old);
+            let prior = radiance / weight;
             let bounded = clamp(prior,low,high);
             let change = length(prior-color) / (0.15 + length(color));
             let response = 1.0 - smoothstep(0.1,0.85,change);
-            color = mix(color,bounded,0.72 * response);
+            color = mix(color,bounded,0.72 * response * weight);
         }
     }
     let scale = clamp(ceil(max(color.r,max(color.g,color.b))*255.0/16.0),1.0,255.0)/255.0;

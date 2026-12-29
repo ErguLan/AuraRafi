@@ -281,7 +281,7 @@ impl ShadowPass {
             DrawMode::SceneTwoSided => Some(self.scene_two_sided),
             DrawMode::SceneTransparent => Some(self.scene_transparent),
             DrawMode::SceneTransparentTwoSided => Some(self.scene_transparent_two_sided),
-            DrawMode::Overlay | DrawMode::DepthReadOnly | DrawMode::SceneNoDepth => None,
+            DrawMode::Overlay | DrawMode::ViewportOverlay | DrawMode::DepthReadOnly | DrawMode::SceneNoDepth => None,
         }
     }
 

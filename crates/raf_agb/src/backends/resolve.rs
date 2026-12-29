@@ -57,6 +57,13 @@ impl ResolveState {
             0.,
         )) * m;
         uniforms.view_projection = vp.to_cols_array_2d();
+        // Exact signed eighth-pixel offsets in two biased 3-bit fields.
+        // The overlay vertex path cancels the camera phase after resolve.
+        uniforms.eye[3] = if temporal {
+            (x * 8. + 4.) + (y * 8. + 4.) * 8.
+        } else {
+            0.
+        };
         let effects = frame.screen_lighting;
         let inverse = vp.inverse();
         let previous = self

@@ -1,6 +1,6 @@
 //! Bounded local spot-light shadow atlas for the Vulkan executor.
 //!
-//! The atlas is one fixed 1024 squared depth image split into four 512 squared
+//! The atlas is one fixed 2048 squared depth image split into sixteen 512 squared
 //! viewports. The retained caster batches are drawn once per active slot with
 //! the slot-specific `local_shadow_depth_N` entry point, which reads its light
 //! matrix from the shared record table. Selection is frame state; the atlas is

@@ -96,6 +96,42 @@ pub(super) fn depth_image(
     )
 }
 
+/// Texture with an explicit mip-level count (1 for render targets, the full
+/// chain for sampled images that request mipmaps).
+pub(super) fn image_mips(
+    device: &ID3D12Device,
+    [w, h]: [u32; 2],
+    mips: u16,
+    format: DXGI_FORMAT,
+    flags: D3D12_RESOURCE_FLAGS,
+    state: D3D12_RESOURCE_STATES,
+) -> Result<ID3D12Resource> {
+    let desc = texture_with_mips([w, h], mips, format, flags);
+    create(device, D3D12_HEAP_TYPE_DEFAULT, desc, state, ptr::null())
+}
+
+pub(super) fn texture_with_mips(
+    [w, h]: [u32; 2],
+    mips: u16,
+    format: DXGI_FORMAT,
+    flags: D3D12_RESOURCE_FLAGS,
+) -> D3D12_RESOURCE_DESC {
+    D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Width: u64::from(w),
+        Height: h,
+        DepthOrArraySize: 1,
+        MipLevels: mips.max(1),
+        Format: format,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Flags: flags,
+        ..Default::default()
+    }
+}
+
 fn texture(
     [w, h]: [u32; 2],
     format: DXGI_FORMAT,
@@ -247,6 +283,22 @@ pub(super) unsafe fn copy_from_upload(
     layout: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
 ) {
     unsafe { copy_from_upload_at(list, image, staging, layout, [0, 0]) };
+}
+
+/// Copies one mip level (subresource index) from an upload buffer into a
+/// texture. Each subresource has its own placed footprint.
+pub(super) unsafe fn copy_subresource_from_upload(
+    list: &ID3D12GraphicsCommandList,
+    image: &ID3D12Resource,
+    staging: &ID3D12Resource,
+    layout: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    subresource: u32,
+) {
+    unsafe {
+        let mut destination = image_location(image);
+        destination.Anonymous.SubresourceIndex = subresource;
+        list.CopyTextureRegion(&destination, 0, 0, 0, &buffer_location(staging, layout), None);
+    }
 }
 
 pub(super) unsafe fn copy_from_upload_at(

@@ -1,6 +1,6 @@
 use raf_core::project::ProjectType;
 use raf_render::api_graphic_basic::ui_surface::{
-    UiAction, UiInputState, UiNodeKind, UiSurfaceSession,
+    UiAction, UiInputState, UiNodeKind, UiSurfaceFrame, UiSurfaceSession,
 };
 use raf_ui::UiIconId;
 use std::path::PathBuf;
@@ -431,6 +431,229 @@ fn hub_create_row_is_a_set_of_separate_pills() {
     assert!(submit.x >= agent.right() + 10.0);
     assert_eq!(location.width, 200.0);
     assert_eq!(submit.width, 132.0);
+}
+
+const HUB_EPSILON: f32 = 0.01;
+
+fn hub_rect_in_frame(frame: &UiSurfaceFrame, id: &str) -> raf_ui::UiRect {
+    frame
+        .layout_boxes
+        .iter()
+        .find(|layout| layout.id == id)
+        .unwrap_or_else(|| panic!("{id} box"))
+        .rect
+}
+
+fn assert_hub_create_track_geometry(
+    frame: &UiSurfaceFrame,
+    window_width: f32,
+    window_height: f32,
+    primary_id: &str,
+    controls: &[&str],
+    wrapped: bool,
+) {
+    let row = hub_rect_in_frame(frame, "hub.create-row");
+    let form = hub_rect_in_frame(frame, "hub.create-form");
+    let primary = hub_rect_in_frame(frame, primary_id);
+    let submit = hub_rect_in_frame(frame, "hub.create.submit");
+
+    assert!(
+        primary.width >= HUB_CREATE_PRIMARY_MIN_WIDTH - HUB_EPSILON,
+        "{primary_id} should retain a usable minimum width, got {}",
+        primary.width
+    );
+    for &id in controls {
+        let rect = hub_rect_in_frame(frame, id);
+        assert!(
+            rect.x >= row.x - HUB_EPSILON
+                && rect.right() <= row.right() + HUB_EPSILON
+                && rect.y >= row.y - HUB_EPSILON
+                && rect.bottom() <= row.bottom() + HUB_EPSILON,
+            "{id} must stay inside hub.create-row: {rect:?} vs {row:?}"
+        );
+        assert!(
+            rect.x >= form.x - HUB_EPSILON && rect.right() <= form.right() + HUB_EPSILON,
+            "{id} must stay inside hub.create-form horizontally"
+        );
+        assert!(
+            rect.x >= 0.0 && rect.right() <= window_width + HUB_EPSILON,
+            "{id} must stay inside the window width"
+        );
+        assert!(
+            rect.y >= 0.0 && rect.bottom() <= window_height + HUB_EPSILON,
+            "{id} must stay inside the window height"
+        );
+    }
+
+    for (index, &first) in controls.iter().enumerate() {
+        for &second in controls.iter().skip(index + 1) {
+            let a = hub_rect_in_frame(frame, first);
+            let b = hub_rect_in_frame(frame, second);
+            let overlaps = a.x < b.right() - HUB_EPSILON
+                && b.x < a.right() - HUB_EPSILON
+                && a.y < b.bottom() - HUB_EPSILON
+                && b.y < a.bottom() - HUB_EPSILON;
+            assert!(!overlaps, "{first} overlaps {second}");
+        }
+    }
+
+    let submit_box = frame
+        .layout_boxes
+        .iter()
+        .find(|layout| layout.id == "hub.create.submit")
+        .expect("submit box");
+    assert!(
+        submit_box.rect.x >= submit_box.clip_rect.x - HUB_EPSILON
+            && submit_box.rect.right() <= submit_box.clip_rect.right() + HUB_EPSILON
+            && submit_box.rect.y >= submit_box.clip_rect.y - HUB_EPSILON
+            && submit_box.rect.bottom() <= submit_box.clip_rect.bottom() + HUB_EPSILON,
+        "submit must not be clipped: {:?} outside {:?}",
+        submit_box.rect,
+        submit_box.clip_rect
+    );
+
+    if wrapped {
+        assert!(
+            submit.y >= primary.bottom() + HUB_EPSILON,
+            "submit should move to a lower wrapped row"
+        );
+        assert!(
+            row.height >= HUB_CREATE_ROW_HEIGHT * 2.0,
+            "wrapped create row must reserve room for two tracks, got {}",
+            row.height
+        );
+        assert!(
+            form.height >= row.height + HUB_CREATE_GAP + HUB_ADVANCED_TOGGLE_HEIGHT - HUB_EPSILON,
+            "create form must grow with the wrapped row"
+        );
+    } else {
+        assert!(
+            (row.height - HUB_CREATE_ROW_HEIGHT).abs() < HUB_EPSILON,
+            "single-line create row should keep its original height"
+        );
+        for &id in controls.iter().skip(1) {
+            let rect = hub_rect_in_frame(frame, id);
+            assert!(
+                (rect.y - primary.y).abs() < HUB_EPSILON
+                    && (rect.height - primary.height).abs() < HUB_EPSILON,
+                "{id} should stay aligned with {primary_id} on one row"
+            );
+        }
+        for pair in controls.windows(2) {
+            let left = hub_rect_in_frame(frame, pair[0]);
+            let right = hub_rect_in_frame(frame, pair[1]);
+            assert!(
+                right.x >= left.right() + 10.0,
+                "{} should follow {} with the row gap",
+                pair[1],
+                pair[0]
+            );
+        }
+    }
+}
+
+#[test]
+fn hub_create_controls_wrap_to_a_lower_row_on_narrow_windows() {
+    let frame =
+        build_hub_surface(StudioUiPalette::IndustrialDark).build_frame(900, 720, [8, 11, 15, 255]);
+    let controls = [
+        "hub.create.name-field",
+        "hub.create.type-picker",
+        "hub.create.location-row",
+        "hub.create.agent",
+        "hub.create.submit",
+    ];
+    assert_hub_create_track_geometry(
+        &frame,
+        900.0,
+        720.0,
+        "hub.create.name-field",
+        &controls,
+        true,
+    );
+
+    for (child_id, parent_id) in [
+        ("hub.create.name", "hub.create.name-field"),
+        ("hub.create.type-label", "hub.create.type-picker"),
+        ("hub.create.path", "hub.create.location-row"),
+        ("hub.create.agent-label", "hub.create.agent"),
+        ("hub.create.submit-label", "hub.create.submit"),
+        ("hub.create.submit-arrow", "hub.create.submit"),
+    ] {
+        let child = hub_rect_in_frame(&frame, child_id);
+        let parent = hub_rect_in_frame(&frame, parent_id);
+        assert!(
+            child.x >= parent.x - HUB_EPSILON
+                && child.right() <= parent.right() + HUB_EPSILON
+                && child.y >= parent.y - HUB_EPSILON
+                && child.bottom() <= parent.bottom() + HUB_EPSILON,
+            "{child_id} must stay inside {parent_id}"
+        );
+    }
+}
+
+#[test]
+fn hub_agent_create_controls_wrap_to_a_lower_row_on_narrow_windows() {
+    let model = HubSurfaceModel {
+        create_with_agent: true,
+        ..HubSurfaceModel::default()
+    };
+    let frame = build_hub_surface_with_model(StudioUiPalette::IndustrialDark, &model).build_frame(
+        800,
+        720,
+        [8, 11, 15, 255],
+    );
+    let controls = [
+        "hub.create.brief-field",
+        "hub.create.location-row",
+        "hub.create.agent",
+        "hub.create.submit",
+    ];
+    assert_hub_create_track_geometry(
+        &frame,
+        800.0,
+        720.0,
+        "hub.create.brief-field",
+        &controls,
+        true,
+    );
+    let brief_row = hub_rect_in_frame(&frame, "hub.create-row");
+    assert!(
+        brief_row.height >= HUB_CREATE_BRIEF_ROW_HEIGHT + 12.0 + HUB_CREATE_ROW_HEIGHT,
+        "agent create row should reserve the brief row plus the wrapped action row"
+    );
+}
+
+#[test]
+fn hub_create_controls_rejoin_one_row_when_width_allows() {
+    let frame = build_hub_surface(StudioUiPalette::IndustrialDark).build_frame(
+        1_280,
+        900,
+        [8, 11, 15, 255],
+    );
+    let controls = [
+        "hub.create.name-field",
+        "hub.create.type-picker",
+        "hub.create.location-row",
+        "hub.create.agent",
+        "hub.create.submit",
+    ];
+    assert_hub_create_track_geometry(
+        &frame,
+        1_280.0,
+        900.0,
+        "hub.create.name-field",
+        &controls,
+        false,
+    );
+    let name_field = hub_rect_in_frame(&frame, "hub.create.name-field");
+    assert!(name_field.width > 420.0);
+    let form = hub_rect_in_frame(&frame, "hub.create-form");
+    assert!(
+        (form.height - (HUB_CREATE_ROW_HEIGHT + HUB_CREATE_GAP + HUB_ADVANCED_TOGGLE_HEIGHT)).abs()
+            < HUB_EPSILON,
+        "wide create form should keep its original single-row height"
+    );
 }
 
 #[test]

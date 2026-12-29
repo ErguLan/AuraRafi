@@ -20,6 +20,7 @@ pub(crate) struct AttachedPollResult {
     pub document_saved: bool,
     pub project_settings_changed: bool,
     pub open_project: Option<PathBuf>,
+    pub close_project: bool,
     /// Session the application still has to mount in its live document.
     pub session_switch: Option<AttachedSessionSwitch>,
     /// Fingerprint of the final scene when this packet changed it. Computed

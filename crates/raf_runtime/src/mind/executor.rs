@@ -28,6 +28,14 @@ fn finished() -> StepOutcome {
     }
 }
 
+fn cancelled() -> StepOutcome {
+    StepOutcome {
+        completed: false,
+        consumed_dt: 0.0,
+        stop_action: true,
+    }
+}
+
 fn running(consumed_dt: f32) -> StepOutcome {
     StepOutcome {
         completed: false,
@@ -324,8 +332,9 @@ fn execute_step(
             timeout_seconds,
         } => {
             let target = focus_position(agent, scene);
-            if target.is_none() && agent.focus.is_some() {
+            if target.is_none() {
                 agent.focus = None;
+                return cancelled();
             }
             move_step(
                 active,
@@ -370,8 +379,9 @@ fn execute_step(
         }
         MindStepKind::FaceFocus => {
             let target = focus_position(agent, scene);
-            if target.is_none() && agent.focus.is_some() {
+            if target.is_none() {
                 agent.focus = None;
+                return cancelled();
             }
             face_step(
                 active,
@@ -411,25 +421,26 @@ fn execute_step(
                     }
                 })
             });
-            if let Some(focus_node) = focus_node {
-                let action_name = agent
-                    .actions
-                    .get(active.index)
-                    .map(|action| action.name.clone())
-                    .unwrap_or_default();
-                let actor = agent.entity;
-                if let Some(node) = scene.get_mut(focus_node) {
-                    apply_interaction(node, actor, &action_name);
-                }
-            } else if agent.focus.is_some() {
+            let Some(focus_node) = focus_node else {
                 agent.focus = None;
+                return cancelled();
+            };
+            let action_name = agent
+                .actions
+                .get(active.index)
+                .map(|action| action.name.clone())
+                .unwrap_or_default();
+            let actor = agent.entity;
+            if let Some(node) = scene.get_mut(focus_node) {
+                apply_interaction(node, actor, &action_name);
             }
             finished()
         }
         MindStepKind::LookAtFocus => {
             let target = focus_position(agent, scene);
-            if target.is_none() && agent.focus.is_some() {
+            if target.is_none() {
                 agent.focus = None;
+                return cancelled();
             }
             look_at_focus_step(
                 active,
@@ -452,8 +463,9 @@ fn execute_step(
             timeout_seconds,
         } => {
             let target = focus_position(agent, scene);
-            if target.is_none() && agent.focus.is_some() {
+            if target.is_none() {
                 agent.focus = None;
+                return cancelled();
             }
             follow_step(
                 active,
@@ -476,8 +488,65 @@ fn execute_step(
             arrival_distance,
             timeout_seconds,
         } => {
-            let target =
-                wander_target(agent, active, node_position, *radius, *arrival_distance);
+            let target = wander_target(agent, active, node_position, *radius, *arrival_distance);
+            move_step(
+                active,
+                scene,
+                agent.node,
+                node_position,
+                node_rotation,
+                Some(target),
+                *speed_scale,
+                *arrival_distance,
+                *timeout_seconds,
+                dt,
+                move_speed,
+                turn_speed,
+            )
+        }
+        MindStepKind::InvestigateStimulus {
+            speed_scale,
+            arrival_distance,
+            timeout_seconds,
+            fallback_radius,
+        } => {
+            let target = investigate_target(
+                agent,
+                active,
+                node_position,
+                *fallback_radius,
+                *arrival_distance,
+            );
+            move_step(
+                active,
+                scene,
+                agent.node,
+                node_position,
+                node_rotation,
+                Some(target),
+                *speed_scale,
+                *arrival_distance,
+                *timeout_seconds,
+                dt,
+                move_speed,
+                turn_speed,
+            )
+        }
+        MindStepKind::FleeStimulus {
+            distance,
+            speed_scale,
+            arrival_distance,
+            timeout_seconds,
+            fallback_radius,
+        } => {
+            let target = flee_target(
+                agent,
+                active,
+                node_position,
+                *distance,
+                *fallback_radius,
+                *arrival_distance,
+            );
             move_step(
                 active,
                 scene,
@@ -525,6 +594,58 @@ fn wander_seed(entity: Uuid, action_name: &str, step_index: usize, sequence: u64
     hash
 }
 
+fn seeded_wander_parameters(agent: &mut MindAgent, active: &ActiveAction) -> (f32, f32) {
+    agent.wander_sequence = agent.wander_sequence.wrapping_add(1);
+    let sequence = agent.wander_sequence;
+    let action_name = agent
+        .actions
+        .get(active.index)
+        .map(|action| action.name.as_str())
+        .unwrap_or("");
+    let seed = wander_seed(agent.entity, action_name, active.step_index, sequence);
+    let angle_bits = mix_u64(seed ^ 0x9e3779b97f4a7c15);
+    let distance_bits = mix_u64(seed ^ 0xd1b54a32d192ed03);
+    const DIRECTION_COUNT: u64 = 64;
+    let angle =
+        (angle_bits % DIRECTION_COUNT) as f32 / DIRECTION_COUNT as f32 * std::f32::consts::TAU;
+    let fraction = 0.35 + 0.65 * ((distance_bits % 1024) as f32 / 1023.0);
+    (angle, fraction)
+}
+
+fn deterministic_offset_target(
+    agent: &mut MindAgent,
+    active: &mut ActiveAction,
+    origin: Vec3,
+    radius: f32,
+    arrival_distance: f32,
+) -> Vec3 {
+    let radius = if radius.is_finite() {
+        radius.clamp(0.0, MAX_MIND_WANDER_RADIUS)
+    } else {
+        0.0
+    };
+    let arrival = if arrival_distance.is_finite() {
+        arrival_distance.max(0.0)
+    } else {
+        0.0
+    };
+    if !origin.is_finite() || radius <= 0.0 {
+        return origin;
+    }
+    let (angle, fraction) = seeded_wander_parameters(agent, active);
+    let distance = (radius * fraction).max(arrival.min(radius));
+    let candidate = Vec3::new(
+        origin.x + angle.cos() * distance,
+        origin.y,
+        origin.z + angle.sin() * distance,
+    );
+    if candidate.is_finite() {
+        candidate
+    } else {
+        origin
+    }
+}
+
 fn wander_target(
     agent: &mut MindAgent,
     active: &mut ActiveAction,
@@ -538,44 +659,77 @@ fn wander_target(
             return existing;
         }
     }
-    let radius = if radius.is_finite() {
-        radius.clamp(0.0, MAX_MIND_WANDER_RADIUS)
-    } else {
-        0.0
-    };
-    let arrival = if arrival_distance.is_finite() {
-        arrival_distance.max(0.0)
-    } else {
-        0.0
-    };
-    let target = if origin.is_finite() && radius > 0.0 {
-        agent.wander_sequence = agent.wander_sequence.wrapping_add(1);
-        let sequence = agent.wander_sequence;
-        let action_name = agent
-            .actions
-            .get(active.index)
-            .map(|action| action.name.as_str())
-            .unwrap_or("");
-        let seed = wander_seed(agent.entity, action_name, active.step_index, sequence);
-        let angle_bits = mix_u64(seed ^ 0x9e3779b97f4a7c15);
-        let distance_bits = mix_u64(seed ^ 0xd1b54a32d192ed03);
-        const DIRECTION_COUNT: u64 = 64;
-        let angle = (angle_bits % DIRECTION_COUNT) as f32 / DIRECTION_COUNT as f32
-            * std::f32::consts::TAU;
-        let fraction = 0.35 + 0.65 * ((distance_bits % 1024) as f32 / 1023.0);
-        let distance = (radius * fraction).max(arrival.min(radius));
-        let candidate = Vec3::new(
-            origin.x + angle.cos() * distance,
-            origin.y,
-            origin.z + angle.sin() * distance,
-        );
-        if candidate.is_finite() {
-            candidate
-        } else {
-            origin
+    let target = deterministic_offset_target(agent, active, origin, radius, arrival_distance);
+    active.step_target = Some([target.x, target.y, target.z]);
+    target
+}
+
+fn investigate_target(
+    agent: &mut MindAgent,
+    active: &mut ActiveAction,
+    origin: Vec3,
+    fallback_radius: f32,
+    arrival_distance: f32,
+) -> Vec3 {
+    if let Some(position) = agent.last_noise {
+        let target = Vec3::from_array(position);
+        if target.is_finite() {
+            return target;
         }
+    }
+    if let Some(existing) = active.step_target {
+        let existing = Vec3::from_array(existing);
+        if existing.is_finite() {
+            return existing;
+        }
+    }
+    let target =
+        deterministic_offset_target(agent, active, origin, fallback_radius, arrival_distance);
+    active.step_target = Some([target.x, target.y, target.z]);
+    target
+}
+
+fn flee_target(
+    agent: &mut MindAgent,
+    active: &mut ActiveAction,
+    origin: Vec3,
+    distance: f32,
+    fallback_radius: f32,
+    arrival_distance: f32,
+) -> Vec3 {
+    if let Some(existing) = active.step_target {
+        let existing = Vec3::from_array(existing);
+        if existing.is_finite() {
+            return existing;
+        }
+    }
+    let max_distance = if distance.is_finite() {
+        distance.clamp(0.0, MAX_MIND_WANDER_RADIUS)
     } else {
+        0.0
+    };
+    let threat = agent.last_threat.and_then(|position| {
+        let threat = Vec3::from_array(position);
+        threat.is_finite().then_some(threat)
+    });
+    let target = if max_distance <= 0.0 || !origin.is_finite() {
         origin
+    } else if let Some(threat) = threat {
+        let delta = Vec3::new(origin.x - threat.x, 0.0, origin.z - threat.z);
+        let length = delta.length();
+        let direction = if length.is_finite() && length > 1.0e-4 {
+            delta / length
+        } else {
+            let (angle, _) = seeded_wander_parameters(agent, active);
+            Vec3::new(angle.cos(), 0.0, angle.sin())
+        };
+        Vec3::new(
+            origin.x + direction.x * max_distance,
+            origin.y,
+            origin.z + direction.z * max_distance,
+        )
+    } else {
+        deterministic_offset_target(agent, active, origin, fallback_radius, arrival_distance)
     };
     active.step_target = Some([target.x, target.y, target.z]);
     target

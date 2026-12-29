@@ -18,9 +18,7 @@ use uuid::Uuid;
 use super::disk::{read_baked_height_page, read_baked_layer_page, terrain_chunks_dir};
 use super::io::{height_page_path, layer_page_path};
 use super::manifest::TerrainManifest;
-use super::page::{
-    build_flat_height_page, TerrainHeightPage, TerrainLayerPage, TerrainPageError,
-};
+use super::page::{build_flat_height_page, TerrainHeightPage, TerrainLayerPage, TerrainPageError};
 use super::stream::TerrainPageKey;
 use super::TerrainPageDisk;
 
@@ -103,8 +101,8 @@ pub struct TerrainSampler {
     pages: BTreeMap<PageKey, Arc<TerrainHeightPage>>,
     layers: BTreeMap<PageKey, Option<Arc<TerrainLayerPage>>>,
     /// Chunk footprint of the active authored canvas (bounded region-model
-    /// worlds only). Mirrors `TerrainManifest::canvas_chunks`: a region joins
-    /// the canvas once it owns at least one page record.
+    /// worlds only). Mirrors `TerrainManifest::canvas_chunks`: only chunks
+    /// that already own a page record.
     flat_canvas_chunks: BTreeSet<ChunkCoord>,
 }
 
@@ -119,10 +117,7 @@ impl TerrainSampler {
     pub fn new(manifest: TerrainManifest, manifest_path: impl AsRef<Path>) -> Self {
         let manifest_path = manifest_path.as_ref().to_path_buf();
         let chunks_dir = terrain_chunks_dir(&manifest_path);
-        let flat_canvas_chunks = if !manifest.is_endless()
-            && !manifest.is_legacy_world()
-            && !manifest.procedural_surface
-        {
+        let flat_canvas_chunks = if !manifest.is_legacy_world() && !manifest.procedural_surface {
             manifest.canvas_chunks()
         } else {
             BTreeSet::new()
@@ -154,9 +149,7 @@ impl TerrainSampler {
     }
 
     pub fn is_flat_canvas(&self) -> bool {
-        !self.manifest.is_endless()
-            && !self.manifest.is_legacy_world()
-            && !self.manifest.procedural_surface
+        !self.manifest.is_legacy_world() && !self.manifest.procedural_surface
     }
 
     /// Visible region whose bounds cover a terrain-local point.
@@ -174,8 +167,8 @@ impl TerrainSampler {
             })
     }
 
-    /// Region that owns the active flat canvas at a point. Empty regions do
-    /// not contribute canvas until they own at least one page record, matching
+    /// Region that owns the active flat canvas at a point. A region
+    /// contributes only the chunks that already own a page record, matching
     /// the runtime streamer mask.
     fn flat_canvas_owner(&self, x: f32, z: f32) -> Option<TerrainRegionRecord> {
         let point_region = region_at(&self.manifest.regions, x, z).cloned();
@@ -186,9 +179,7 @@ impl TerrainSampler {
             .regions
             .iter()
             .filter(|region| {
-                region.visible
-                    && !region.pages.is_empty()
-                    && region.bounds.contains_point(x, z)
+                region.visible && !region.pages.is_empty() && region.bounds.contains_point(x, z)
             })
             .min_by(|left, right| {
                 left.bounds
@@ -205,15 +196,20 @@ impl TerrainSampler {
         self.is_flat_canvas() && self.flat_canvas_chunks.contains(&chunk)
     }
 
-    fn disk_page(&mut self, chunk: ChunkCoord, lod: u8) -> Result<Option<Arc<TerrainHeightPage>>, String> {
+    fn disk_page(
+        &mut self,
+        chunk: ChunkCoord,
+        lod: u8,
+    ) -> Result<Option<Arc<TerrainHeightPage>>, String> {
         let key = (chunk.x, chunk.z, lod);
         if !self.disk_checked.contains(&key) {
             self.disk_checked.insert(key);
             let path = height_page_path(&self.chunks_dir, chunk, lod);
             if path.is_file() {
-                let page = read_baked_height_page(&self.chunks_dir, chunk, lod).map_err(|error| {
-                    format!("Cannot read height page '{}': {error}", path.display())
-                })?;
+                let page =
+                    read_baked_height_page(&self.chunks_dir, chunk, lod).map_err(|error| {
+                        format!("Cannot read height page '{}': {error}", path.display())
+                    })?;
                 self.disk_heights.insert(key, Arc::new(page));
             }
         }
@@ -354,12 +350,7 @@ impl TerrainSampler {
                 self.manifest.max_lod()
             ));
         }
-        let chunk = ChunkCoord::from_world(
-            x,
-            z,
-            self.manifest.chunk_size_m,
-            [0.0, 0.0],
-        );
+        let chunk = ChunkCoord::from_world(x, z, self.manifest.chunk_size_m, [0.0, 0.0]);
         if !self.manifest.contains_chunk(chunk) {
             return Ok(None);
         }
@@ -463,7 +454,7 @@ impl TerrainSampler {
                     left.1
                         .partial_cmp(right.1)
                         .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| right.0.cmp(left.0))
+                        .then_with(|| right.0.cmp(&left.0))
                 })
                 .map(|(index, _)| index);
             (index, weights, layer_page.layer_count as usize)
@@ -494,7 +485,9 @@ impl TerrainSampler {
         lod: u8,
         source: TerrainSampleSource,
     ) -> Result<Option<f32>, String> {
-        Ok(self.sample(x, z, lod, source)?.map(|sample| sample.height_m))
+        Ok(self
+            .sample(x, z, lod, source)?
+            .map(|sample| sample.height_m))
     }
 
     /// World layer stack bound by the runtime renderer. Region stacks remain
@@ -502,7 +495,6 @@ impl TerrainSampler {
     pub fn layer_defs_at(&self, _x: f32, _z: f32) -> Vec<TerrainLayerDef> {
         self.manifest.layers.clone()
     }
-
 }
 
 /// Read one page from a temporary cache without holding it. Useful for batch

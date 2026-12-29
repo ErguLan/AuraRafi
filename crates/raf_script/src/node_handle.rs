@@ -391,6 +391,50 @@ impl NodeHandle {
         Ok(())
     }
 
+    /// Holds one atlas frame on this instance. `None` resumes the asset clock.
+    pub fn billboard_set_frame(
+        &self,
+        ctx: &mut ScriptContext<'_>,
+        frame: Option<u32>,
+    ) -> ScriptResult<()> {
+        let component = self.billboard_component_mut(ctx)?;
+        if let Some(frame) = frame {
+            let count = component.snapshot.atlas_frame_count();
+            if frame >= count {
+                return Err(ScriptError::InvalidArgument(format!(
+                    "billboard frame {frame} is outside 0..{count}"
+                )));
+            }
+        }
+        component.frame = frame;
+        Ok(())
+    }
+
+    /// Overrides instance draw order without editing the shared asset.
+    pub fn billboard_set_sorting(
+        &self,
+        ctx: &mut ScriptContext<'_>,
+        layer: i32,
+        order: i32,
+    ) -> ScriptResult<()> {
+        let component = self.billboard_component_mut(ctx)?;
+        component.sorting_layer = Some(layer);
+        component.sorting_order = Some(order);
+        Ok(())
+    }
+
+    /// Replaces the instance texture path on the resolved snapshot.
+    pub fn billboard_set_texture(
+        &self,
+        ctx: &mut ScriptContext<'_>,
+        texture: &str,
+    ) -> ScriptResult<()> {
+        raf_core::scene::billboard::validate_billboard_texture_reference(texture)
+            .map_err(ScriptError::InvalidArgument)?;
+        self.billboard_component_mut(ctx)?.snapshot.texture = texture.to_string();
+        Ok(())
+    }
+
     /// Get a custom property by key.
     pub fn get_property(&self, ctx: &ScriptContext<'_>, key: &str) -> ScriptResult<ScriptValue> {
         let node = ctx
@@ -549,9 +593,18 @@ impl NodeHandle {
             match (key, value) {
                 ("billboard.visible", ScriptValue::Bool(visible)) => component.visible = visible,
                 ("billboard.tint", ScriptValue::Color(tint)) => component.tint = tint,
+                ("billboard.frame", ScriptValue::Int(frame)) if frame >= 0 => {
+                    component.frame = Some(frame as u32);
+                }
+                ("billboard.sorting_layer", ScriptValue::Int(layer)) => {
+                    component.sorting_layer = Some(layer as i32);
+                }
+                ("billboard.sorting_order", ScriptValue::Int(order)) => {
+                    component.sorting_order = Some(order as i32);
+                }
                 _ => {
                     return Err(ScriptError::InvalidArgument(
-                        "billboard property requires visible:Bool or tint:Color".into(),
+                        "billboard property requires visible, tint, frame or sorting".into(),
                     ))
                 }
             }

@@ -41,8 +41,7 @@ fn lines_of(frame: &CadSurfaceFrame) -> Vec<BasicLine> {
         .iter()
         .filter_map(|command| match command {
             crate::api_graphic_basic::command_list::GraphicCommand::DrawLineBatch {
-                lines,
-                ..
+                lines, ..
             } => Some(lines.clone()),
             _ => None,
         })
@@ -57,9 +56,7 @@ fn mesh_colors(frame: &CadSurfaceFrame) -> Vec<[u8; 4]> {
         .commands()
         .iter()
         .flat_map(|command| match command {
-            crate::api_graphic_basic::command_list::GraphicCommand::DrawMesh {
-                color, ..
-            } => {
+            crate::api_graphic_basic::command_list::GraphicCommand::DrawMesh { color, .. } => {
                 vec![*color]
             }
             crate::api_graphic_basic::command_list::GraphicCommand::DrawMeshBatch {
@@ -81,7 +78,8 @@ fn manual_object(id: &str, kind: CadObjectKind, color: [u8; 4]) -> CadObject {
         rect: None,
         shape: CadShape::Rectangle,
         rotation_degrees: 0.0,
-        drill: None, stroke_width_world: None,
+        drill: None,
+        stroke_width_world: None,
         points: Vec::new(),
         line_paths: Vec::new(),
         label: None,
@@ -93,13 +91,21 @@ fn manual_object(id: &str, kind: CadObjectKind, color: [u8; 4]) -> CadObject {
 
 #[test]
 fn physical_conductor_width_tracks_camera_scale_and_dpi() {
-    let mut object=manual_object("trace",CadObjectKind::Trace,[255;4]);
-    object.stroke_width_world=Some(0.25);
-    for scale in [1.0,2.0] {
-        let options=CadSurfaceOptions{raster_scale:scale,..Default::default()};
-        let density=Density::new(&options,(1000.0*scale) as u32,(1000.0*scale) as u32,[0.0,10.0,0.0,10.0]);
-        let pixels=density.pixels(object_line_width(&object,&options,density));
-        assert!((pixels-25.0*scale).abs()<0.001);
+    let mut object = manual_object("trace", CadObjectKind::Trace, [255; 4]);
+    object.stroke_width_world = Some(0.25);
+    for scale in [1.0, 2.0] {
+        let options = CadSurfaceOptions {
+            raster_scale: scale,
+            ..Default::default()
+        };
+        let density = Density::new(
+            &options,
+            (1000.0 * scale) as u32,
+            (1000.0 * scale) as u32,
+            [0.0, 10.0, 0.0, 10.0],
+        );
+        let pixels = density.pixels(object_line_width(&object, &options, density));
+        assert!((pixels - 25.0 * scale).abs() < 0.001);
     }
 }
 
@@ -273,11 +279,17 @@ fn cad_surface_paints_compact_vector_schematic_symbols() {
         .filter(|line| line.color == [245, 245, 246, 255])
         .collect::<Vec<_>>();
 
-    assert!(symbol_lines.len() >= 3, "the resistor is rendered from model paths");
-    assert!(symbol_lines.iter().all(|line| {
-        (line.start.truncate() - Vec2::new(80.0, 60.0)).length() < 32.0
-            && (line.end.truncate() - Vec2::new(80.0, 60.0)).length() < 32.0
-    }), "symbol ink stays compact around the component center");
+    assert!(
+        symbol_lines.len() >= 3,
+        "the resistor is rendered from model paths"
+    );
+    assert!(
+        symbol_lines.iter().all(|line| {
+            (line.start.truncate() - Vec2::new(80.0, 60.0)).length() < 32.0
+                && (line.end.truncate() - Vec2::new(80.0, 60.0)).length() < 32.0
+        }),
+        "symbol ink stays compact around the component center"
+    );
 }
 
 #[test]
@@ -380,7 +392,7 @@ fn pcb_traces_paint_after_the_component_body_that_used_to_hide_them() {
             matches!(
                 command,
                 crate::api_graphic_basic::command_list::GraphicCommand::DrawMesh {
-                    color: [34, 34, 38, alpha],
+                    color: [42, 42, 46, alpha],
                     ..
                 } if *alpha == PCB_BODY_ALPHA
             )
@@ -427,10 +439,10 @@ fn pcb_component_bodies_are_no_longer_opaque_copper_lids() {
     let frame = build_cad_surface_frame(&scene, 320, 240, options_at(320, 240));
     assert!(mesh_colors(&frame)
         .iter()
-        .any(|color| *color == [34, 34, 38, PCB_BODY_ALPHA]));
+        .any(|color| *color == [42, 42, 46, PCB_BODY_ALPHA]));
     assert!(!mesh_colors(&frame)
         .iter()
-        .any(|color| *color == [34, 34, 38, 255]));
+        .any(|color| *color == [42, 42, 46, 255]));
 }
 
 #[test]
@@ -461,9 +473,17 @@ fn pcb_offscreen_renderer_captures_physical_pad_geometry() {
         .capture_last_scene_rgba()
         .expect("capture comes from the executed CAD renderer frame");
     assert_eq!((capture.width, capture.height), (840, 560));
-    let pixel = |x:usize,y:usize| &capture.rgba8[(y*840+x)*4..(y*840+x)*4+4];
-    assert_eq!(pixel(212,110), &[207,150,91,255], "The pad interior must be filled, not just an outline");
-    assert_eq!(pixel(148,110), &[10,10,11,255], "The plated bore remains a real gap");
+    let pixel = |x: usize, y: usize| &capture.rgba8[(y * 840 + x) * 4..(y * 840 + x) * 4 + 4];
+    assert_eq!(
+        pixel(212, 110),
+        &[207, 150, 91, 255],
+        "The pad interior must be filled, not just an outline"
+    );
+    assert_eq!(
+        pixel(148, 110),
+        &[10, 10, 11, 255],
+        "The plated bore remains a real gap"
+    );
     let non_background = capture
         .rgba8
         .chunks_exact(4)
@@ -494,9 +514,7 @@ fn net_highlight_emphasises_one_net_and_recedes_the_rest() {
     let focus_net = scene
         .objects
         .iter()
-        .find(|object| {
-            object.kind == CadObjectKind::Wire && object.net.as_deref() == Some("FOCUS")
-        })
+        .find(|object| object.kind == CadObjectKind::Wire && object.net.as_deref() == Some("FOCUS"))
         .and_then(|object| object.net_id)
         .expect("focus net id");
 
@@ -600,8 +618,7 @@ fn drc_marks_encode_severity_in_shape_not_only_color() {
         DrcShape::ErrorSquare
     );
 
-    let frame =
-        build_cad_surface_frame(&mark([220, 66, 58, 255]), 160, 120, options_at(160, 120));
+    let frame = build_cad_surface_frame(&mark([220, 66, 58, 255]), 160, 120, options_at(160, 120));
     assert!(!frame.frame.commands.commands().is_empty());
 }
 
@@ -655,7 +672,10 @@ fn net_labels_use_a_short_leader_without_painting_a_plate() {
                 && (line.start.truncate() - line.end.truncate()).length() <= 4.01
         })
         .count();
-    assert_eq!(leaders, 1, "a net with multiple wire segments gets one short leader");
+    assert_eq!(
+        leaders, 1,
+        "a net with multiple wire segments gets one short leader"
+    );
     assert!(!mesh_colors(&frame).iter().any(|color| color[3] == 40));
 
     let labels_hidden = build_cad_surface_frame(

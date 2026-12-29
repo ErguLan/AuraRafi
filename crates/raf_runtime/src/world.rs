@@ -1266,6 +1266,7 @@ impl RuntimeWorld {
                 fall_gravity,
             );
         }
+        self.emit_interaction_events();
         let impacts = if self.settings.enable_physics {
             self.physics.impacts()
         } else {
@@ -1377,6 +1378,65 @@ impl RuntimeWorld {
         self.status.elapsed_seconds = self.status.fixed_ticks as f64 * self.fixed_step();
         self.status.camera_ready = self.camera_pose().is_some();
         self.poll_services(0.0);
+    }
+    /// Cumulative per-script/hook timings collected since the runtime started.
+    pub fn script_profile(&self) -> Vec<raf_script::runtime::ScriptProfileEntry> {
+        self.scripts
+            .as_ref()
+            .map(|scripts| scripts.profile_snapshot())
+            .unwrap_or_default()
+    }
+    fn emit_interaction_events(&mut self) {
+        let mut fired = std::mem::take(&mut self.starter.interactions);
+        for controller in &mut self.other_players {
+            fired.append(&mut controller.interactions);
+        }
+        if fired.is_empty() {
+            return;
+        }
+        let Some(scripts) = &mut self.scripts else {
+            return;
+        };
+        let mut warnings = Vec::new();
+        for event in fired {
+            let mut record = std::collections::BTreeMap::new();
+            record.insert(
+                "actor".to_string(),
+                raf_script::ScriptValue::String(event.actor.to_string()),
+            );
+            record.insert(
+                "target".to_string(),
+                raf_script::ScriptValue::String(event.target.to_string()),
+            );
+            record.insert(
+                "target_id".to_string(),
+                raf_script::ScriptValue::Int(event.target_id as i64),
+            );
+            record.insert(
+                "kind".to_string(),
+                raf_script::ScriptValue::String(event.kind),
+            );
+            record.insert(
+                "name".to_string(),
+                raf_script::ScriptValue::String(event.name),
+            );
+            record.insert(
+                "action".to_string(),
+                raf_script::ScriptValue::String(event.action),
+            );
+            record.insert("slot".to_string(), raf_script::ScriptValue::Int(event.slot as i64));
+            record.insert(
+                "activated".to_string(),
+                raf_script::ScriptValue::Bool(event.activated),
+            );
+            record.insert("count".to_string(), raf_script::ScriptValue::Float(event.count));
+            if let Err(error) = scripts.emit_event("interaction", raf_script::ScriptValue::Record(record)) {
+                warnings.push(format!("interaction event: {error}"));
+            }
+        }
+        for warning in warnings {
+            self.note_warning(warning);
+        }
     }
     fn record(&mut self, report: ScriptRuntimeReport) -> bool {
         let failed = !report.errors.is_empty();

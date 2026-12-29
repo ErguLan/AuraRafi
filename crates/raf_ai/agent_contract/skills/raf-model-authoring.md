@@ -12,16 +12,18 @@ Build a recognizable, reusable object, not an entity-count demonstration.
    and stable references. Avoid decorative micro-cubes as a substitute for form.
 3. Use `mesh_generate` with `name` for a new mesh or `target` to replace editable
    geometry. Recipes use local meters:
-   - `extrude`: simple XY outline plus positive centered Z depth; concave simple
-     outlines are supported, holes/self-intersections are not.
+   - `extrude`: XY outline plus positive centered Z depth; concave outlines and
+     holes are supported, self-intersections are not.
    - `revolve`: `[radius,height]` points with nonnegative radius and strictly
      increasing height around Y. Useful for bottles, turned parts and knobs.
-   - `sweep`: a simple section along a non-reversing 3D polyline. Parallel
-     transport preserves frame continuity. It is not a spline or a collision
-     solver; inspect sharp bends and avoid self-intersection.
+   - `sweep`: a simple section along a non-reversing 3D polyline, or a
+     Catmull-Rom spline when `spline=true`. Inspect sharp bends.
    - `rounded_box`: size, radius <= half the smallest dimension and bounded
      corner segments. It creates a rounded solid, not an arbitrary mesh bevel.
-4. Inspect `mesh_edit action=inspect` before topology edits. Prefer `selector`
+4. Inspect `mesh_edit action=inspect topology=true` before topology edits. The
+   result is complete; there is no 64-vertex preview cap. Use `mesh_boolean`
+   for union, difference and intersect. Use `mesh_uv` / `mesh_normal` after
+   topology changes. Prefer `selector`
    by named group, local normal/angle and centroid bounds to memorized face
    indices. Re-evaluate after each topology edit. UVs/normals survive unchanged
    edits; topology changes invalidate stale attributes and use the established

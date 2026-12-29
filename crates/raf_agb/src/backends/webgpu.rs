@@ -263,7 +263,7 @@ impl Backend for WebGpu {
                     match batch.mode {
                         DrawMode::Scene => 0,
                         DrawMode::SceneTwoSided => 1,
-                        DrawMode::Overlay | DrawMode::SceneNoDepth => 2,
+                        DrawMode::Overlay | DrawMode::ViewportOverlay | DrawMode::SceneNoDepth => 2,
                         DrawMode::DepthReadOnly => 3,
                         DrawMode::SceneTransparent => 4,
                         DrawMode::SceneTransparentTwoSided => 5,
@@ -274,7 +274,11 @@ impl Backend for WebGpu {
                     batch.instances.start,
                     batch.instances.len() as u32,
                     u32::from(batch.indices.is_some()),
-                    u32::from(batch.mode.is_scene()),
+                    if batch.mode == DrawMode::ViewportOverlay {
+                        2
+                    } else {
+                        u32::from(batch.mode.is_scene())
+                    },
                 ]
             })
             .collect();

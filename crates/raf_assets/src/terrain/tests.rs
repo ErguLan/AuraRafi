@@ -892,7 +892,7 @@ fn empty_region_owns_no_pages_and_split_moves_ownership_without_duplication() {
 }
 
 #[test]
-fn empty_region_has_no_canvas_and_authored_region_covers_its_bounds() {
+fn empty_region_has_no_canvas_and_authored_pages_cover_only_their_chunks() {
     let mut manifest = sample_manifest();
     // A legacy world keeps streaming the whole grid.
     assert_eq!(manifest.canvas_chunks().len(), 4);

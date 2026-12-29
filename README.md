@@ -1,138 +1,150 @@
 [![CI](https://github.com/ErguLan/AuraRafi/actions/workflows/ci.yml/badge.svg)](https://github.com/ErguLan/AuraRafi/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE)
 
-# Rafi (Project)
+# AuraRafi
 
-Open-source hybrid engine for video games and electronic design.
+An open-source Rust engine for games, electronics and interactive worlds.
 
-Built in Rust for maximum performance and safety. Designed to run on low-end
-hardware while scaling up to high-end systems.
+AuraRafi brings game development (2D/3D), electronic design and agent tooling
+into one desktop editor with a shared native graphics runtime. It is built in
+Rust and runs on low-end hardware through a CPU software fallback while using
+GPU backends when available.
 
-This repository is in active development. Some systems are production-usable
-inside the editor today, while others are experimental or still have feature,
-acceptance, or performance work pending.
+[![Download / Releases](https://img.shields.io/badge/Download-Releases-2ea44f?style=for-the-badge&logo=github)](https://github.com/ErguLan/AuraRafi/releases)
+[![Getting Started](https://img.shields.io/badge/Getting%20Started-Docs-1f6feb?style=for-the-badge&logo=readthedocs&logoColor=white)](docs/GETTING_STARTED.md)
+[![Documentation](https://img.shields.io/badge/Documentation-Index-555555?style=for-the-badge&logo=gitbook&logoColor=white)](docs/README.md)
+[![Contributing](https://img.shields.io/badge/Contributing-Guide-f59e0b?style=for-the-badge&logo=github&logoColor=white)](docs/CONTRIBUTING.md)
 
-## Features
+> The repository is in active development. Some systems are production-usable
+> inside the editor today, while others are experimental or still have feature,
+> acceptance or performance work pending. The contracts and limits live in
+> [docs/README.md](docs/README.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
 
-- **Hybrid Engine**: Game development (2D/3D) and electronic design in one tool
-- **Performance Focused**: shared graphics runtime for Scene, Schematic, and PCB surfaces, using GPU hardware first when available and CPU software fallback for potato PCs
-- **Visual Scripting**: No-code node editor with graph validation; supported graphs compile to Rhai and run in the isolated local Play runtime
-- **Local Game Runtime**: manual Play/Pause/Step/Stop runs an isolated local game runtime with Rhai and supported Nodes flows; native-window acceptance and performance measurement remain separate gates. See [Local Runtime](docs/LOCAL_RUNTIME.md).
-- **Electronics Design**: Schematic editor, simulation, DRC, exports, synchronized PCB 2D workspace, and a PCB 3D viewport that reuses the Game scene renderer
-- **Modern Editor**: Dark/light themes, modular panels, intuitive layout
-- **AI Agent**: integrated contextual tool-calling with Inspect, Plan (sandboxed preview), and Active (apply) modes, plus structured verification
-- **Modular**: 19 workspace crates plus the main editor binary, with clean domain boundaries
-- **Multilingual**: English and Spanish support
-- **Tested Modules**: Inline Rust tests are distributed across core, render, electronics, nodes, and AI crates
-
-## Quick Start
+## Quick start: first game in five minutes
 
 ```bash
-# Install Rust
+# 1. Install Rust (stable)
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
-# Clone and build
+# 2. Clone and start the editor
 git clone https://github.com/ErguLan/AuraRafi.git
 cd AuraRafi
-cargo check -p raf_editor
-
-# Build the editor and its matching standalone Player together
-cargo build
-# Run the editor
-cargo run -p aura_rafi_editor
+cargo run --bin aura_rafi_editor
 ```
 
-If you are on Windows and use the GNU toolchain, see the Windows GNU/MinGW
-section in [Getting Started](docs/GETTING_STARTED.md) before running the editor.
+On Windows with the GNU toolchain, install MinGW and follow the Windows GNU
+section in [Getting Started](docs/GETTING_STARTED.md). From the Hub create a
+Game project, then use **Play** to launch the isolated local runtime. The
+[Local Runtime](docs/LOCAL_RUNTIME.md) and [Camera Runtime](docs/CAMERA_RUNTIME.md)
+docs describe controls, cameras and verification limits.
 
-What works today after launch:
+## What you can do today
 
-- Game projects open with the scene editor, hierarchy, properties, asset browser, and a scene viewport routed through the shared graphics runtime (GPU when available, CPU fallback retained).
-- Game projects also expose a native RafUI Nodes tab backed by `raf_nodes`; the active graph is loaded from and saved to the current session.
-- Manual Game Play launches an isolated local runtime in a separate or shared window. Rhai and supported Nodes flows use the same Host API; cameras are optional entity components. See [Local Runtime](docs/LOCAL_RUNTIME.md) and [Camera Runtime](docs/CAMERA_RUNTIME.md) for verification status and limits.
-- Electronics projects enter the shared native CAD canvas. Schematic and PCB
-  authoring, checks, DC simulation, footprints, manufacturing export and the
-  PCB 3D viewport are active in the editor.
-- Save/load, undo/redo, project persistence, DRC, DC simulation, SVG/BOM/netlist export, and localized UI are already integrated.
-- Some roadmap systems are intentionally present as prepared architecture and are documented as such in the changelog and architecture docs.
+- **Games 2D/3D:** scene editor, hierarchy, properties, asset browser, shared
+  Viewport through the graphics runtime, local Play/Pause/Step/Stop, visual
+  scripting with Nodes, and Rhai gameplay scripts.
+- **Electronics:** schematic capture, DC simulation, DRC/ERC, BOM/netlist/SVG
+  and fabrication exports, synchronized PCB authoring, and a PCB 3D viewport
+  that reuses the Game scene renderer.
+- **Agents and MCP:** the integrated AI Agent with contextual tools and the
+  `raf` CLI/MCP host share the same command kernel, including preview,
+  confirmation, revisions, idempotency and headless execution.
+- **Hardware:** serial links, sensors/actuators, ESP32/Arduino board profiles,
+  telemetry and an in-memory simulated transport for tests.
+- **Visual scripting:** a node graph editor with validation;
+  supported graphs compile to Rhai and run in the local runtime.
+- **Localization:** English and Spanish UI through
+  `raf_core::i18n::t()`.
 
-## Architecture
+## Demos and examples
 
-| Crate | Purpose |
-|-------|---------|
-| `raf_core` | ECS, scene graph, command bus, events, configuration |
-| `raf_render` | Shared graphics runtime for Scene/Schematic/PCB, CPU software fallback path, and prepared render abstraction/backends |
-| `raf_editor` | Native Winit editor UI with retained RafUI surfaces |
-| `raf_assets` | Asset importing, browsing, primitives |
-| `raf_electronics` | Schematic editor domain, simulation, DRC, export pipeline, synchronized PCB layout model |
-| `raf_nodes` | Visual node-based scripting, graph validation, executor |
-| `raf_ai` | AI agent interface, tool registry, director and mesh-generation infrastructure |
-| `raf_net` | Self-made cloud streaming transport: framing, token handshake, input and RGBA video frames |
-| `raf_player` | Standalone runtime host for windowed Play, `--headless` capture and `--stream` sessions |
-| `raf_web` | WebAssembly canvas host for the renderer core |
-| `raf_hardware` | Serial, sensors, actuators, robotics and ML-facing hardware models |
+- **Game runtime fixture:** [`examples/headless/project`](examples/headless/project)
+  with an input tape and Rhai gameplay probe used by the headless smoke tests.
+- **Electronics serial lab:** [`examples/electronics/raf_serial_lab`](examples/electronics/raf_serial_lab)
+  for ESP32/Arduino ADC telemetry and LED output experiments.
+- **Agent/MCP quick start:** [docs/CLI_MCP_QUICKSTART.md](docs/CLI_MCP_QUICKSTART.md).
+- **Electronics walk-through:** [docs/ELECTRONICS.md](docs/ELECTRONICS.md).
 
-Current implementation profile:
+## Performance
 
-- The active editor surfaces use a shared graphics runtime: GPU hardware first when available, CPU software fallback retained for low-end compatibility.
-- The local game runtime is implemented and connected to manual Play. It runs from an isolated scene snapshot; native-window acceptance and measured performance are tracked separately in [Local Runtime](docs/LOCAL_RUNTIME.md).
-- Headless rendering and one-client streaming are available through `aurarafi-player --headless` and `--stream`; the transport is self-made and documented in [Cloud Streaming](docs/CLOUD_STREAMING.md).
-- Electronics is currently the most end-to-end vertical: schematic, checks, simulation, export, PCB 2D sync and the PCB 3D viewport already live in the editor, unified under the same shared graphics runtime.
-- The repository favors modular staging: some systems are usable now, others are intentionally prepared without being wired into final runtime flows yet.
+Performance tooling and measurement contracts are documented in
+[docs/PERFORMANCE_TELEMETRY.md](docs/PERFORMANCE_TELEMETRY.md) and
+[docs/ROADMAP.md](docs/ROADMAP.md). AuraRafi exposes `raf perf` and benchmark
+commands for real measurements; reproducible stress tests, budgets and
+hardware comparisons are tracked in the roadmap rather than inferred from
+synthetic numbers.
+
+## Platform support
+
+| Platform | Status |
+| --- | --- |
+| Windows (GNU/MinGW) | Supported development target; see [Getting Started](docs/GETTING_STARTED.md). |
+| Linux | CI checks, tests and headless player smoke run on Ubuntu with Vulkan/Mesa. |
+| macOS | Core crate checks and tests run in CI; native editor bring-up is tracked in the roadmap. |
+| WebAssembly | `raf_web` is the canvas host for the renderer core and is checked in CI; it is not a full editor replacement. |
 
 ## Documentation
 
 - [Documentation index](docs/README.md) - Map of all canonical docs, skills, and status
-- [Architecture](docs/ARCHITECTURE.md) - Current crates, ownership laws, and main flows
-- [Architecture map](docs/ARCHITECTURE_MAP.md) - Detailed file/module connections, diagrams, and evidence matrix
-- [RafUI internals](docs/RAF_UI.md) - Retained data model, rendering boundary,
-  resource lifecycle, invalidation and current source map
-- [RafUI authoring](docs/RAF_UI_AUTHORING.md) - Rust panels, controls, events,
-  layout pitfalls and native integration
-- [Game interfaces](docs/GAME_UI.md) - Visual editing, interface assets,
-  game-only scripting and runtime presentations
-- [Programming in AuraRafi](docs/SCRIPTING_GUIDE.md) - Rhai, Inspector references,
-  cameras, reactions and reusable subtrees; explicit verification limits
-- [Scripting internals](docs/SCRIPTING_INTERNALS.md) - Runtime lifecycle, Host API,
-  source ownership and extension points for engine contributors
-- [Electronics](docs/ELECTRONICS.md) - Schematic, PCB, DRC/simulation,
-  fabrication export, reliability and limits
-- [Modding](docs/MODDING.md) - Complements, Rust electronics hooks, and prepared
-  compiled-language boundaries
-- [Getting Started](docs/GETTING_STARTED.md) - Installation (including Windows
-  GNU/MinGW), first steps, editor overview and shortcuts
+- [Getting Started](docs/GETTING_STARTED.md) - Installation, first steps, editor overview and shortcuts
+- [Architecture](docs/ARCHITECTURE.md) - Current crates, ownership rules and main flows
+- [Architecture map](docs/ARCHITECTURE_MAP.md) - Detailed file/module connections and evidence matrix
+- [RafUI internals](docs/RAF_UI.md) - Retained data model, rendering boundary, lifecycle and invalidation
+- [RafUI authoring](docs/RAF_UI_AUTHORING.md) - Rust panels, controls, events, layout pitfalls and native integration
+- [Game interfaces](docs/GAME_UI.md) - Visual editing, interface assets, game-only scripting and runtime presentations
+- [Programming in AuraRafi](docs/SCRIPTING_GUIDE.md) - Rhai, Inspector references, cameras, reactions and reusable subtrees
+- [Scripting internals](docs/SCRIPTING_INTERNALS.md) - Runtime lifecycle, Host API, source ownership and extension points
+- [Electronics](docs/ELECTRONICS.md) - Schematic, PCB, DRC/simulation, fabrication export, reliability and limits
+- [Modding](docs/MODDING.md) - Complements, Rust electronics hooks and prepared compiled-language boundaries
 - [Contributing](docs/CONTRIBUTING.md) - How to contribute
-- [Roadmap](docs/ROADMAP.md) - Stabilization policy, 1.0 visual/performance/product gates, and post-1.0 work
 - [Changelog](CHANGELOG.md) - Actual feature progression by version
-- [Studio Grade UI](.ai/STUDIO_GRADE_UI.md) - Visual defaults, reference handling,
-  and interface quality criteria
+- [Roadmap](docs/ROADMAP.md) - Stabilization policy, 1.0 visual/performance/product gates and post-1.0 work
 
-Documentation note:
+## Architecture
 
-- `README.md` gives a quick project-facing overview.
-- `docs/README.md` is the full documentation index and reading map.
-- `CHANGELOG.md` is the best source for what changed version by version.
-- `docs/ARCHITECTURE.md` and `docs/ARCHITECTURE_MAP.md` separate active systems from prepared infrastructure and map file ownership more precisely than this short README summary.
+| Crate | Purpose |
+| --- | --- |
+| `raf_core` | ECS, scene graph, command bus, events, configuration, terrain and mind data |
+| `raf_render` | Shared graphics runtime for Scene/Schematic/PCB, CPU software fallback and backend abstraction |
+| `raf_editor` | Native Winit editor UI with retained RafUI surfaces |
+| `raf_assets` | Asset importing, browsing, terrain assets and primitives |
+| `raf_electronics` | Schematic domain, circuit templates, simulation, DRC/ERC, export pipeline and PCB layout |
+| `raf_nodes` | Visual node-based scripting, graph validation and executor |
+| `raf_ai` | AI agent interface, tool registry and provider integration |
+| `raf_net` | Cloud streaming transport: framing, token handshake, input and RGBA video frames |
+| `raf_player` | Standalone runtime host for windowed Play, `--headless` capture and `--stream` sessions |
+| `raf_web` | WebAssembly canvas host for the renderer core |
+| `raf_hardware` | Serial, board profiles, sensors, actuators, robotics and ML-facing hardware models |
+
+## Topics
+
+`rust` · `electronics` · `esp32` · `simulation` · `mcp` · `robotics` · `visual-scripting` · `vulkan`
+
+## Contributing
+
+Read [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) and the repository
+[`AGENTS.md`](AGENTS.md) before opening a change. Keep changes focused, add
+regression tests where behavior changes, and keep English/Spanish locale keys
+in sync.
 
 ## Technology
 
-- **Language**: Rust (2021 edition)
-- **Rendering**: shared graphics runtime via `RenderRuntime` + `ApiGraphicBasic`, using native Vulkan/DX12/Metal on desktop and WebGPU in the browser, with CPU software fallback when no adapter is available
-- **UI**: RafUI retained surfaces under a native Winit host
-- **ECS**: hecs
-- **Math**: glam (SIMD-optimized)
-- **Serialization**: serde + RON
-- **Localization**: JSON dictionaries through `raf_core::i18n::t()`
-- **Testing Style**: Inline `#[test]` modules across workspace crates
+- **Language:** Rust (2021 edition)
+- **Rendering:** shared graphics runtime via `RenderRuntime` + `ApiGraphicBasic`,
+  using native Vulkan/DX12/Metal on desktop, WebGPU in the browser, and CPU
+  software fallback when no adapter is available
+- **UI:** RafUI retained surfaces under a native Winit host
+- **Math:** glam
+- **Serialization:** serde + RON
+- **Localization:** JSON dictionaries through `raf_core::i18n::t()`
+- **Testing Style:** inline `#[test]` modules across workspace crates
 
 ## License
 
 AuraRafi Core is open source under **MIT OR Apache-2.0**, at your option.
-The dual license covers the engine core, editor, tools, and repository
-documentation unless a path states otherwise. See [LICENSE](LICENSE),
-[LICENSE-MIT](LICENSE-MIT), and [LICENSE-APACHE](LICENSE-APACHE).
+See [LICENSE](LICENSE), [LICENSE-MIT](LICENSE-MIT) and
+[LICENSE-APACHE](LICENSE-APACHE).
 
 Games made with AuraRafi are separate works: their code, assets, story,
-characters, music, branding, and commercial terms remain with their authors
+characters, music, branding and commercial terms remain with their authors
 unless those authors explicitly publish them under another license.
-
-For the documentation reading map, start at [docs/README.md](docs/README.md) and [docs/ARCHITECTURE_MAP.md](docs/ARCHITECTURE_MAP.md).

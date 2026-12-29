@@ -42,6 +42,7 @@ impl CapabilityDefinition {
         name == "help"
             || name == "commands"
             || name == "describe"
+            || name == "engine.features"
             || name == "history"
             || name.ends_with(".info")
             || name.ends_with(".list")
@@ -179,7 +180,7 @@ pub fn agent_mount(name: &str) -> AgentMount {
         | "runtime.resume" | "runtime.pause" | "runtime.step" | "runtime.stop" => {
             return AgentMount::Special
         }
-        "help" | "commands" | "describe" => return AgentMount::Special,
+        "help" | "commands" | "describe" | "engine.features" => return AgentMount::Special,
         "ui.document.read" | "ui.document.create" | "ui.document.apply" | "ui.document.undo"
         | "undo" | "redo" => return AgentMount::Gateway,
         _ => {}
@@ -240,7 +241,7 @@ pub fn agent_mount(name: &str) -> AgentMount {
             "sprite.create" | "scene.visual_diff" | "scene.build" | "scene.reconcile"
                 | "scene.repair" | "scene.plan" | "scene.commit" | "scene.cancel"
                 | "scene.reparent" | "scene.snap" | "scene.recipe" | "scene.script"
-                | "game.visual_diff"
+                | "scene.cinematic" | "game.visual_diff"
         )
     {
         return AgentMount::Gateway;

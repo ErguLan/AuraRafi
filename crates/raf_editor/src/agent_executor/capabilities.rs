@@ -288,6 +288,25 @@ impl AgentToolExecutor<'_> {
             "runtime.state" => {
                 return Ok(self.execute_runtime_state());
             }
+            "engine.features" => {
+                let query = params
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let features = raf_core::engine_features::inventory_json(
+                    query,
+                    Some(self.scene.environment()),
+                );
+                let mut result = AgentToolResult::success(
+                    format!(
+                        "{} engine feature(s). A missing command is not a missing feature.",
+                        features["returned"].as_u64().unwrap_or(0)
+                    ),
+                    features,
+                );
+                result.revision = Some(self.ledger.revision());
+                return Ok(result);
+            }
             "runtime.probe" => {
                 return Ok(self.execute_runtime_probe(&params));
             }
@@ -760,6 +779,16 @@ impl AgentToolExecutor<'_> {
                 "enabled_count": enabled_count,
                 "mounted_count": mounted_count,
                 "suggestions": suggestions,
+                "features": raf_core::engine_features::search(&query)
+                    .into_iter()
+                    .map(|feature| serde_json::json!({
+                        "id": feature.id,
+                        "area": feature.area,
+                        "status": feature.status.as_str(),
+                        "summary": feature.summary,
+                    }))
+                    .collect::<Vec<_>>(),
+                "feature_rule": "A zero command match does not prove the engine feature is missing. Read features before reporting an absent capability.",
                 "filters": {
                     "kind": kind_filter,
                     "category": category_filter,

@@ -130,9 +130,9 @@ certifican la presentación de Metal ni la web.
   escena detrás del cristal se compone por alfa. No hay rayos de transmisión
   a través del espesor. Con horneado y espacio libre en el volumen de probes,
   la reflexión y refracción reciben una imagen local prefiltrada.
-- El atlas dinámico de 1024 × 1024 admite cuatro focos o una luz puntual.
-  Esta última usa cuatro proyecciones de 144° orientadas como un tetraedro.
-  Una puntual necesita el primer lugar por influencia para recibir el atlas.
+- El atlas dinámico de 2048 × 2048 admite dieciséis focos o hasta cuatro luces
+  puntuales. Cada puntual usa cuatro proyecciones de 144° orientadas como un
+  tetraedro y consume cuatro teselas. Las luces se empaquetan por influencia.
   Las demás luces siguen iluminando. El límite de alcance para participar es
   256 metros. La propiedad de luz es `casts_shadows`, apagada por defecto.
 - La resolución HDR de Vulkan y DX12 usa la profundidad de la escena antes de
@@ -161,6 +161,40 @@ certifican la presentación de Metal ni la web.
   superficies opacas. Equilibrada conserva la densidad física y Precisión
   eleva la densidad hasta 1.5 veces con un límite de 2 para el incremento.
   El HUD del proyecto conserva sus medidas.
+
+## AGB Native Antialiasing
+
+El compositor usa píxeles físicos del destino para RafUI y del rectángulo de
+escena para las herramientas. Una esquina redondeada normal usa un quad de
+seis vértices. El fragmento calcula la cobertura del relleno, el borde y el
+recorte en una sola mezcla. Los trazos tienen extremos redondos. Dos segmentos
+cortos contiguos con ancho, color y clip iguales pueden compartir una única
+cobertura. Los casos de bordes multicolor, elipses con distintas proporciones
+y recortes anidados que se cruzan conservan la ruta poligonal. Los cables de
+Nodes usan una curva cúbica retenida, subdividida según curvatura y densidad.
+
+En escena, `edge_filter` detecta contraste de luminancia y color. `temporal`
+reproyecta hasta cuatro muestras vecinas, descarta las que no coinciden en
+profundidad y limita el peso con la cobertura válida. Las herramientas finales
+sin prueba de profundidad y el HUD se componen después del filtro. Los dibujos
+intercalados con geometría, como las capas de una PCB, conservan su orden.
+El ajuste de resolución del mundo no modifica el atlas tipográfico.
+
+El MSAA opcional se solicita antes de crear el dispositivo con
+`RAF_AGB_MSAA=2` o `RAF_AGB_MSAA=4`. Se limita a la escena HDR de Vulkan 1.2
+con resolución de color y profundidad. Por defecto se usa una muestra. Se
+elige el mayor valor compatible que no exceda la solicitud ni la memoria
+libre ni la cuarta parte del presupuesto gráfico para los adjuntos extra.
+Usar `ProductDevice::scene_samples()` tras configurar o redimensionar para
+consultar el valor efectivo. Las dos imágenes temporales adicionales cuestan
+aproximadamente `12 × ancho × alto × muestras` bytes, aparte de alineación del
+driver. A 1920 × 1080 y 4× son unos 95 MiB. El modo de una muestra evita
+ambas imágenes. En equipos modestos conviene empezar por el filtro espacial.
+
+Las pruebas `native_aa_pixel_` de `raf_agb` son optativas y usan captura GPU
+sin ventana. Comprueban cobertura parcial a varias densidades, límites del
+viewport y estabilidad de las guías entre fases temporales. No sustituyen
+una medición de tiempo de presentación en una ventana real.
 
 ## Grupos de detalle
 

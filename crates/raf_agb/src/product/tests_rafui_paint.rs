@@ -1,7 +1,7 @@
 //! Focused geometry, coverage and DPI checks for the RafUI paint encoder.
 //!
-//! These tests inspect the CPU-produced overlay stream, which is the same data
-//! every native executor consumes. They do not claim native pixel appearance.
+//! The default tests inspect the shared overlay stream. Opt-in Vulkan tests
+//! check coverage in captured pixels without opening a window.
 
 use glam::Vec2;
 
@@ -142,33 +142,21 @@ fn per_corner_radii_and_per_side_borders_emit_exact_geometry() {
 }
 
 #[test]
-fn feather_uses_a_bounded_kernel_with_a_transparent_outer_edge() {
+fn feather_is_one_analytic_quad_with_bounded_halo() {
     let color = [0.3, 0.3, 0.3, 0.8];
     let workload = encode(ProductPacket {
-        textures: vec![white()],
         commands: vec![Command::StyledPaint {
             paint: Paint::Solid(quad([0.25, 0.25, 0.5, 0.5], color)),
             style: Box::new(PaintStyle::default().with_softness(0.02, 0.02)),
         }],
         ..ProductPacket::default()
     });
-
-    let mut alphas = Vec::new();
-    for vertex in &workload.vertices {
-        let point = normalized(vertex);
-        assert!(point.x >= 0.24 - 1e-4 && point.x <= 0.76 + 1e-4);
-        assert!(point.y >= 0.24 - 1e-4 && point.y <= 0.76 + 1e-4);
-        alphas.push(vertex.rgba[3]);
+    assert_eq!(workload.vertices.len(), 6);
+    assert_eq!(workload.instances[1].tint[1], 0.02);
+    let rect = bounds(&workload);
+    for (v, want) in rect.into_iter().zip([0.24, 0.24, 0.76, 0.76]) {
+        assert!((v - want).abs() < 0.0001);
     }
-    assert!(alphas.iter().any(|alpha| *alpha < 1e-5));
-    assert!(alphas.iter().any(|alpha| (*alpha - 0.8).abs() < 1e-5));
-    let bands = alphas
-        .iter()
-        .filter(|alpha| **alpha > 1e-5 && **alpha < 0.8 - 1e-5)
-        .count();
-    assert!(bands >= 3, "{bands}");
-    // Four kernel bands over at most 36 outline segments.
-    assert!(workload.vertices.len() / 3 <= 4 * 36 * 2 + 36);
 }
 
 #[test]
@@ -188,13 +176,9 @@ fn nested_rounded_clips_intersect_in_declared_order() {
         let point = normalized(vertex);
         assert!(point.x >= 0.3 - 1e-4 && point.x <= 0.7 + 1e-4);
         assert!(point.y >= 0.3 - 1e-4 && point.y <= 0.7 + 1e-4);
-        // Rounded corner: nothing may sit outside the innermost arc.
-        let center = Vec2::new(0.35, 0.35);
-        if point.x < 0.35 && point.y < 0.35 {
-            assert!(point.distance(center) >= 0.05 - 1e-3);
-        }
     }
 
+    assert_eq!(workload.instances[1].transform[3], [0.05; 4]);
     let too_deep = PaintStyle::default()
         .with_clips(std::iter::repeat(RoundedClip::uniform([0.1, 0.1, 0.8, 0.8], 0.)).take(9));
     let result = super::encode::encode(
@@ -496,43 +480,24 @@ fn dpi_fixture_keeps_stroke_width_radius_and_text_sharp() {
             ..ProductPacket::default()
         });
 
-        let stroke_thickness = with_color(&workload, stroke_color)
-            .map(|vertex| physical(vertex, output).y)
-            .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), value| {
-                (low.min(value), high.max(value))
-            });
-        assert!(
-            (stroke_thickness.1 - stroke_thickness.0 - STROKE * scale).abs() < 1e-3,
-            "{scale}: {stroke_thickness:?}"
-        );
-
-        // The top edge is one quad between the corners, so measure the ring
-        // against the fill instead of expecting a vertex in the middle of the
-        // straight edge. The fill starts exactly one border width below the
-        // outer edge.
-        let border_top = with_color(&workload, panel_border)
-            .map(|vertex| physical(vertex, output).y)
-            .fold(f32::INFINITY, f32::min);
-        let fill_top = with_color(&workload, panel_fill)
-            .map(|vertex| physical(vertex, output).y)
-            .fold(f32::INFINITY, f32::min);
-        assert!(
-            (fill_top - border_top - BORDER * scale).abs() < 1e-3,
-            "{scale}: border_top={border_top:?} fill_top={fill_top:?}"
-        );
-
-        // The outer radius stays physical: every painted vertex near the
-        // top-left corner sits on or inside the authored arc.
-        let center = Vec2::new((100. + RADIUS) * scale, (100. + RADIUS) * scale);
-        for vertex in &workload.vertices {
-            let point = physical(vertex, output);
-            if point.x < center.x && point.y < center.y && point.x > 100. * scale + 1e-3 {
-                assert!(
-                    point.distance(center) <= RADIUS * scale + 1e-3,
-                    "{scale}: {point:?} outside the corner arc"
-                );
-            }
+        // Coverage is evaluated inside a padded quad. Measure the payload
+        // consumed by the shader rather than the transparent guard band.
+        for v in with_color(&workload, stroke_color) {
+            assert_eq!(v.normal[2], -1.);
+            assert!((v.layer_weights[1] * output[1] as f32 - STROKE * scale).abs() < 1e-3);
         }
+        assert_eq!(with_color(&workload, stroke_color).count(), 6);
+        let border = workload
+            .instances
+            .iter()
+            .find(|i| i.raster_kind == 4 && i.transform[1] == panel_border)
+            .unwrap();
+        assert!((border.transform[0][0] * output[1] as f32 - BORDER * scale).abs() < 1e-3);
+        let panel_vertex = with_color(&workload, panel_fill).next().unwrap();
+        let rx = panel_vertex.layer_weights[0];
+        let ry = rx * (-2. - panel_vertex.normal[2]);
+        assert!((rx * output[0] as f32 - RADIUS * scale).abs() < 1e-3);
+        assert!((ry * output[1] as f32 - RADIUS * scale).abs() < 1e-3);
 
         // Text keeps one atlas texel per output pixel at every density.
         let text = with_color(&workload, text_color)
@@ -579,15 +544,12 @@ fn dpi_fixture_keeps_stroke_width_radius_and_text_sharp() {
             (high - Vec2::new(580., 430.) * scale).length() < 1e-3,
             "{scale}: {high:?}"
         );
-        let clip_corner = Vec2::new(524., 374.) * scale;
-        for point in &clipped {
-            if point.x < clip_corner.x && point.y < clip_corner.y {
-                assert!(
-                    point.distance(clip_corner) <= 4. * scale + 1e-3,
-                    "{scale}: {point:?} outside the clip arc"
-                );
-            }
-        }
+        let mask = workload
+            .instances
+            .iter()
+            .find(|i| i.raster_kind == 4 && i.tint[0] > 0.)
+            .unwrap();
+        assert!((mask.transform[3][0] * output[0] as f32 - 4. * scale).abs() < 1e-3);
     }
 }
 
@@ -649,4 +611,177 @@ fn text_atlas_patch_uploads_only_its_rectangle() {
         TexturePatch::new(0, [0, 0], [8, 8], &glyph[..16]).into_resource_patch([64, 16]),
         Err(Error::Invalid(_))
     ));
+}
+
+fn native_aa_packet() -> ProductPacket {
+    let mut commands = vec![Command::Clear([0., 0., 0., 1.])];
+    for x in [0.125, 0.625] {
+        commands.push(Command::StyledPaint {
+            paint: Paint::Solid(quad([x, 0.125, 0.25, 0.25], [1.; 4])),
+            style: Box::new(PaintStyle::rounded(0.0625)),
+        });
+    }
+    for (start, end) in [([0.125, 0.65], [0.21, 0.73]), ([0.21, 0.73], [0.36, 0.58])] {
+        commands.push(Command::Paint(Paint::Stroke(PaintStroke {
+            start,
+            end,
+            width: [0.045; 2],
+            clip: FULL,
+            color: [1.; 4],
+        })));
+    }
+    ProductPacket {
+        commands,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn native_aa_rounds_and_tick_share_single_batch() {
+    let w = encode(native_aa_packet());
+    assert_eq!(w.batches.len(), 1);
+    assert_eq!(w.vertices.len(), 18);
+    assert_eq!(w.instances.len(), 1);
+    assert_eq!(w.vertices[12].layer_weights[2..], [0.36, 0.58]);
+}
+
+#[cfg(all(feature = "vulkan", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn native_aa_pixel_coverage() {
+    verify_coverage(crate::backends::vulkan::Vulkan::headless().unwrap());
+}
+
+#[cfg(all(windows, feature = "dx12"))]
+#[test]
+#[ignore = "requires a Direct3D device"]
+fn native_aa_pixel_dx12_coverage() {
+    verify_coverage(crate::backends::dx12::Dx12::headless().unwrap());
+}
+
+#[cfg(any(
+    all(feature = "vulkan", not(target_arch = "wasm32")),
+    all(windows, feature = "dx12")
+))]
+fn verify_coverage(gpu: impl crate::Backend) {
+    let mut device = ProductDevice::new(gpu, GraphicsMemoryBudget::potato()).unwrap();
+    for side in [128, 160, 192, 256] {
+        device.configure([side, side], Output::Capture).unwrap();
+        eprintln!("{}: {}x MSAA", device.info().name, device.scene_samples());
+        let handle = device
+            .prepare(PacketKey(401), side as u64, || {
+                let mut packet = native_aa_packet();
+                let ring = PaintStyle::rounded(0.125)
+                    .with_border(PaintBorder::uniform([2. / side as f32; 4], [1.; 4]))
+                    .with_clip(RoundedClip::uniform([0.625, 0.5, 0.25, 0.25], 0.125));
+                packet.commands.push(Command::StyledPaint {
+                    paint: Paint::Solid(quad([0.625, 0.5, 0.25, 0.25], [0.; 4])),
+                    style: Box::new(ring),
+                });
+                packet
+            })
+            .unwrap();
+        let mut uniforms = FrameUniforms::default();
+        uniforms.viewport = [0.25, 0.25, 0.5, 0.5];
+        device.draw(handle, &uniforms).unwrap();
+        let rgba = device.capture().unwrap();
+        let pixel = |x: u32, y: u32| rgba[((y * side + x) * 4) as usize];
+        assert!(pixel(side / 4, side / 4) > 245);
+        assert!(pixel(side / 8, side / 8) < 8);
+        // Two physical pixels of ring at all densities, with an empty center.
+        let x = 3 * side / 4;
+        assert!(pixel(x, side / 2) > 240);
+        assert!(pixel(x, side / 2 + 1) > 240);
+        assert!(pixel(x, side / 2 + 2) < 12);
+        assert!(pixel(x, 5 * side / 8) < 8);
+        assert!(pixel(5 * side / 8, side / 2) < 8);
+        for (lo, hi) in [(side / 8, side * 3 / 8), (side / 2, side * 7 / 8)] {
+            let partial = (lo..hi)
+                .map(|y| {
+                    (0..side / 2)
+                        .filter(|&x| (5..250).contains(&pixel(x, y)))
+                        .count()
+                })
+                .sum::<usize>();
+            eprintln!("surface {side}, band {lo}..{hi}, partial pixels {partial}");
+            assert!(partial >= 6);
+        }
+    }
+}
+
+#[cfg(all(feature = "vulkan", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn native_aa_pixel_viewport() {
+    verify_viewport(crate::backends::vulkan::Vulkan::headless().unwrap());
+}
+
+#[cfg(all(windows, feature = "dx12"))]
+#[test]
+#[ignore = "requires a Direct3D device"]
+fn native_aa_pixel_dx12_viewport() {
+    verify_viewport(crate::backends::dx12::Dx12::headless().unwrap());
+}
+
+#[cfg(any(
+    all(feature = "vulkan", not(target_arch = "wasm32")),
+    all(windows, feature = "dx12")
+))]
+fn verify_viewport(gpu: impl crate::Backend) {
+    let mut device = ProductDevice::new(gpu, GraphicsMemoryBudget::potato()).unwrap();
+    let side = 160;
+    device.configure([side, side], Output::Capture).unwrap();
+    let handle = device
+        .prepare(PacketKey(402), 1, || ProductPacket {
+            commands: vec![
+                Command::Clear([0., 0., 0., 1.]),
+                Command::DrawLine(Line {
+                    start: [-0.9, 0.9, 0.5],
+                    end: [0.9, -0.4, 0.5],
+                    rgba: [1.; 4],
+                    width_px: 2.,
+                    no_depth_test: false,
+                    depth_bias: 0.,
+                }),
+                Command::DrawLine(Line {
+                    start: [-0.9, -0.6, 0.5],
+                    end: [0.9, -0.9, 0.5],
+                    rgba: [1.; 4],
+                    width_px: 1.5,
+                    no_depth_test: true,
+                    depth_bias: 0.,
+                }),
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+    let mut uniforms = FrameUniforms::default();
+    uniforms.viewport = [0.25, 0.25, 0.5, 0.5];
+    uniforms.scene_filter = true;
+    uniforms.temporal = true;
+    device.draw(handle, &uniforms).unwrap();
+    let first = device.capture().unwrap();
+    device.draw(handle, &uniforms).unwrap();
+    let rgba = device.capture().unwrap();
+    let mut partial = [0; 2];
+    for (index, p) in rgba.chunks_exact(4).enumerate() {
+        let (x, y) = (index % 160, index / 160);
+        if y >= 100 {
+            assert_eq!(first[index * 4], p[0], "temporal jitter moved an overlay");
+        }
+        if p[0] > 5 {
+            assert!(
+                (40..120).contains(&x) && (40..120).contains(&y),
+                "outside viewport {x},{y}"
+            );
+        }
+        if (5..245).contains(&p[0]) {
+            partial[usize::from(y >= 100)] += 1;
+        }
+    }
+    eprintln!(
+        "{}x MSAA, partially covered pixels by line {partial:?}",
+        device.scene_samples()
+    );
+    assert!(partial.into_iter().all(|count| count > 20));
 }

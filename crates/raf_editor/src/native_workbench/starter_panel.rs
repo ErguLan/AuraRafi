@@ -64,8 +64,10 @@ impl NativeGameWorkbench {
             "proximity" => d.proximity = !d.proximity,
             "physics_props" => d.physics_props = !d.physics_props,
             "ai_npc" => d.ai_npc = !d.ai_npc,
+            "inventory" => d.inventory = !d.inventory,
             "movement" => d.movement = !d.movement,
             "respawn" => d.respawn = !d.respawn,
+            "ragdoll" => d.ragdoll = !d.ragdoll,
 
             "options" => panel.page = Page::Settings,
             "camera" => panel.page = Page::Camera,
@@ -77,6 +79,7 @@ impl NativeGameWorkbench {
                     && !d.proximity
                     && !d.physics_props
                     && !d.ai_npc
+                    && !d.inventory
                     && d.world == 0 =>
             {
                 self.starter = None;
@@ -125,7 +128,11 @@ impl NativeGameWorkbench {
             .as_ref()
             .filter(|p| p.session == session)?
             .draft;
-        let objects = draft.player || draft.proximity || draft.physics_props || draft.ai_npc;
+        let objects = draft.player
+            || draft.proximity
+            || draft.physics_props
+            || draft.ai_npc
+            || draft.inventory;
         let world_changed = draft.world_needs_resize();
         // Graphics Studio owns its own history entry. Applying gameplay
         // later must not reapply a preset over custom lighting adjustments.
@@ -190,6 +197,14 @@ impl NativeGameWorkbench {
             }
         }
         runtime.record_scene_change(std::mem::replace(scene, next), scene);
+        if draft.inventory {
+            if let Err(error) = mount_satchel_interface(project) {
+                tracing::warn!(%error, "Could not mount starter satchel interface");
+            }
+        }
+        if world_changed {
+            runtime.game_viewport_mut().invalidate_terrain_preview();
+        }
         self.starter = None;
         self.toolbar_revision = self.toolbar_revision.wrapping_add(1);
         if objects || world_changed {
@@ -261,7 +276,7 @@ impl Panel {
             return studio.surface(palette, canvas);
         }
         let d = self.draft;
-        let has_selection = d.player || d.proximity || d.physics_props || d.ai_npc;
+        let has_selection = d.player || d.proximity || d.physics_props || d.ai_npc || d.inventory;
         let has_changes = has_selection || d.world != 0;
         let mut kit = raf_ui::components::UiComponents::for_palette(palette);
         kit.tokens.surface_alt = SURFACE;
@@ -289,10 +304,10 @@ impl Panel {
             match self.page {
                 Page::Main => (
                     "starter.title",
-                    390. + if d.player { 38. } else { 0. }
+                    428. + if d.player { 38. } else { 0. }
                         + if self.graphics.selected() { 38. } else { 0. },
                 ),
-                Page::Settings => ("starter.options", 288.),
+                Page::Settings => ("starter.options", 344.),
                 Page::Jump => ("starter.leap", 326.),
                 Page::Style => ("starter.pace", 212.),
                 Page::Camera => ("starter.cam", 288.),
@@ -409,6 +424,7 @@ impl Panel {
                         .with_child(toggle(w, "proximity", d.proximity, true))
                         .with_child(toggle(w, "physics_props", d.physics_props, true))
                         .with_child(toggle(w, "ai_npc", d.ai_npc, true))
+                        .with_child(toggle(w, "inventory", d.inventory, true))
                         .with_child(action(
                             w,
                             "apply",
@@ -423,7 +439,8 @@ impl Panel {
                 Page::Settings => {
                     root = root
                         .with_child(toggle(w, "movement", d.movement, false))
-                        .with_child(toggle(w, "respawn", d.respawn, false));
+                        .with_child(toggle(w, "respawn", d.respawn, false))
+                        .with_child(toggle(w, "ragdoll", d.ragdoll, true));
                     for (key, name, index) in [
                         ("camera", "starter.cam", d.camera),
                         ("style", "starter.pace", d.style),
@@ -532,4 +549,40 @@ fn quick_start_graphics_has_distinct_localized_targets() {
             }
         }
     }
+}
+
+fn mount_satchel_interface(project: &Project) -> Result<(), String> {
+    let sessions = raf_core::session::ProjectSessionRegistry::load_or_legacy(
+        &project.path,
+        project.project_type,
+    );
+    let session = sessions.active().ok_or("starter.session")?;
+    session
+        .ensure_storage(&project.path)
+        .map_err(|error| error.to_string())?;
+    let path = crate::ui_document_store::document_path(&project.path, &session.ui_document_file)?;
+    let mut document = if path.is_file() {
+        crate::ui_document_store::load(&path)?
+    } else {
+        raf_ui::UiDocument::blank("Satchel")
+    };
+    if document.mounts.is_empty() {
+        document.mounts.push(raf_ui::game_ui::UiMount::default());
+    }
+    if document.root.find("satchel_rail").is_none() {
+        let rail = UiNode::new("satchel_rail", UiNodeKind::Panel).with_child(
+            UiNode::new("satchel_hint", UiNodeKind::Label).with_text_value("I  satchel"),
+        );
+        let panel = UiNode::new("satchel_panel", UiNodeKind::Panel)
+            .with_child(
+                UiNode::new("satchel_title", UiNodeKind::Label).with_text_value("Field satchel"),
+            )
+            .with_child(UiNode::new("satchel_weight", UiNodeKind::Label).with_text_value("Load"))
+            .with_child(UiNode::new("satchel_slot_0", UiNodeKind::Label).with_text_value("01"))
+            .with_child(UiNode::new("satchel_slot_1", UiNodeKind::Label).with_text_value("02"))
+            .with_child(UiNode::new("satchel_slot_2", UiNodeKind::Label).with_text_value("03"))
+            .with_child(UiNode::new("satchel_slot_3", UiNodeKind::Label).with_text_value("04"));
+        document.root = document.root.with_child(rail).with_child(panel);
+    }
+    crate::ui_document_store::save(&path, &document)
 }

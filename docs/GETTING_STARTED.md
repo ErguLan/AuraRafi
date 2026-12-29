@@ -253,10 +253,10 @@ New Game projects start with a protected `Terrain` root and one empty
 `Terrain Region`. The empty region owns no pages and renders and collides as
 nothing, so a fresh project stays empty and cheap instead of showing an
 unrequested flat plane. Press `Ctrl+T` to enter Terrain Sculpt; the first
-brush stroke turns the authored region into one continuous flat canvas at the
-asset base height and writes page records only for the chunks it touches.
-Later strokes deform the ground under the brush instead of materializing
-isolated square slabs. Near a region edge the brush anchors to the nearest
+brush stroke writes page records for the chunks it touches and shows the flat
+canvas only on those chunks. Later strokes grow that authored area and deform
+the ground under the brush. A small edit does not materialize the rest of the
+region. Near a region edge the brush anchors to the nearest
 editable edge while its footprint still overlaps the canvas; beyond the terrain
 asset the cursor reports `Outside terrain`. To remove authored physical
 terrain without deleting the Terrain Root, run
@@ -266,13 +266,14 @@ can be undone with `terrain.undo`.
 
 The Game Quick Start panel includes a **World** row to choose `512 m`
 (default), `1024 m`, `2048 m` or **Endless** before applying the starter.
-Applying resizes the untouched project terrain; Endless switches the world to
-procedural streaming over signed chunk coordinates with optional authored
-regions. Recipes (`flat`, `hills`, `mountains`, `islands`, `valley`,
-`endless`) can be applied with `/terrain.recipe action=apply recipe=<id>` or
-`raf_terrain_recipe`; terrain tools also include `terrain.stats`,
-`terrain.cross_section`, `terrain.sites`, `terrain.map`,
-`terrain.region.grid`, `terrain.region.generate` and `terrain.apply_plan`.
+That row is only the editor limit and the maximum terrain extent. Applying
+resizes the untouched project world and writes no terrain pages. Endless only
+removes the finite edge; terrain still appears where it is authored. Recipes
+(`flat`, `hills`, `mountains`, `islands`, `valley`, `endless`) can be applied
+with `/terrain.recipe action=apply recipe=<id>` or `raf_terrain_recipe`;
+terrain tools also include `terrain.stats`, `terrain.cross_section`,
+`terrain.sites`, `terrain.map`, `terrain.region.grid`,
+`terrain.region.generate` and `terrain.apply_plan`.
 See [TERRAIN.md](TERRAIN.md) for the complete contract.
 
 ## Keyboard Shortcuts

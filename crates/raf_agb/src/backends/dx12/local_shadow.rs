@@ -1,6 +1,6 @@
 //! Bounded local spot-light shadow atlas for the Direct3D 12 executor.
 //!
-//! Mirrors the Vulkan atlas: one 1024 squared depth image with four 512
+//! Mirrors the Vulkan atlas: one 2048 squared depth image with sixteen 512
 //! squared viewports, one retained caster batch list and slot-specific vertex
 //! entries that read their light matrix from the shared record table.
 
@@ -86,7 +86,8 @@ impl LocalShadowPass {
             D3D12_RESOURCE_STATE_GENERIC_READ,
         )?;
         super::write(&records, |mapped| mapped.fill(0), RECORDS_BYTES)?;
-        let mut caster = [None, None, None, None];
+        let mut caster: [Option<ID3D12PipelineState>; crate::LOCAL_SHADOW_MAX_LIGHTS] =
+            std::array::from_fn(|_| None);
         if supports_depth {
             let source = ShaderSource::new(SHADOW_SOURCE, naga::back::hlsl::ShaderModel::V5_1)?;
             let formats = RasterFormats {

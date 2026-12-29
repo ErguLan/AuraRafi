@@ -63,10 +63,97 @@ fn simple_noun_prompts_still_expose_the_authoring_core_and_program_tools() {
             pack.dropped_tools
         );
         assert!(
-            pack.routes.len() == pack.tools.len(),
+            pack.tools
+                .iter()
+                .all(|tool| pack.routes.contains_key(&tool.function.name)),
             "prompt '{prompt}' routes must cover every advertised tool"
         );
+        assert!(
+            pack.routes.len() <= pack.tools.len() + 1,
+            "prompt '{prompt}' routes contain more than the hidden terrain_configure alias"
+        );
     }
+}
+
+#[test]
+fn terrain_tool_pack_exposes_all_catalog_commands_and_inspect_reads_only() {
+    let catalog = CommandCatalog::builtin();
+    let terrain_commands = catalog
+        .commands
+        .iter()
+        .filter(|command| command.name.starts_with("terrain."))
+        .collect::<Vec<_>>();
+    assert_eq!(terrain_commands.len(), 37);
+    let read_commands = [
+        "terrain.info",
+        "terrain.debug",
+        "terrain.brush_preview",
+        "terrain.sample",
+        "terrain.raycast",
+        "terrain.region.select",
+        "terrain.stats",
+        "terrain.cross_section",
+        "terrain.sites",
+        "terrain.map",
+    ];
+    let active = AgentToolExecutor::build_tool_pack(
+        &catalog,
+        Language::English,
+        Some(ProjectType::Game),
+        AgentMode::Active,
+        "terrain",
+    );
+    assert!(active.routes.contains_key("terrain_summary"));
+    assert!(active.routes.contains_key("world_streaming_configure"));
+    assert!(active.routes.contains_key("terrain_configure"));
+    assert!(
+        !active
+            .tools
+            .iter()
+            .any(|tool| tool.function.name == "terrain_configure"),
+        "terrain_configure is a hidden alias, not an advertised tool"
+    );
+    for command in &terrain_commands {
+        let name = command.name.replace('.', "_");
+        let route = active
+            .routes
+            .get(&name)
+            .unwrap_or_else(|| panic!("missing terrain tool route {name}"));
+        assert_eq!(route.command_name.as_deref(), Some(command.name.as_str()));
+        let expected = if read_commands.contains(&command.name.as_str()) {
+            AgentToolKind::Read
+        } else {
+            AgentToolKind::Mutation
+        };
+        assert_eq!(route.kind, expected, "{}", command.name);
+        assert!(
+            active.tools.iter().any(|tool| tool.function.name == name),
+            "missing advertised terrain tool {name}"
+        );
+    }
+    let inspect = AgentToolExecutor::build_tool_pack(
+        &catalog,
+        Language::English,
+        Some(ProjectType::Game),
+        AgentMode::Inspect,
+        "terrain",
+    );
+    assert!(inspect.routes.contains_key("terrain_summary"));
+    for command in &terrain_commands {
+        let name = command.name.replace('.', "_");
+        let entry = inspect.routes.get(&name);
+        if read_commands.contains(&command.name.as_str()) {
+            assert!(entry.is_some(), "inspect missing read terrain tool {name}");
+            assert_eq!(entry.unwrap().kind, AgentToolKind::Read);
+        } else {
+            assert!(
+                entry.is_none(),
+                "inspect exposed mutation terrain tool {name}"
+            );
+        }
+    }
+    assert!(!inspect.routes.contains_key("world_streaming_configure"));
+    assert!(!inspect.routes.contains_key("terrain_configure"));
 }
 
 #[test]

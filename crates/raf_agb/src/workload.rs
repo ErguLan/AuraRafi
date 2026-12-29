@@ -139,9 +139,14 @@ pub enum DrawMode {
     SceneTransparent,
     /// Alpha-blended geometry accepted for both windings.
     SceneTransparentTwoSided,
+    /// Unoccluded authoring strokes: scene viewport, after scene post-processing.
+    ViewportOverlay,
 }
 
 impl DrawMode {
+    pub fn before_resolve(self)->bool{
+        !matches!(self,Self::Overlay|Self::ViewportOverlay)
+    }
     /// Every mode except `Overlay` is clipped to the scene viewport. Only
     /// `Overlay` reaches the full target for editor chrome and RafUI paint.
     pub fn is_scene(self) -> bool {

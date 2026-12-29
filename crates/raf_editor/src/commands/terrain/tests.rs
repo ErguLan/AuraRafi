@@ -33,7 +33,7 @@ fn create_small_terrain(root: &Path) -> (String, TerrainManifest) {
 
 fn bake_all(root: &Path) {
     let output = execute(
-        &command("/terrain.bake path=terrain/test.rterrain layers=false"),
+        &command("/terrain.bake path=terrain/test.rterrain layers=false all_lods=true"),
         Some(root),
     );
     assert_eq!(

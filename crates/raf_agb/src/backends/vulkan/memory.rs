@@ -117,6 +117,26 @@ impl Image {
         aspect: vk::ImageAspectFlags,
         mip_levels: u32,
     ) -> Result<Self> {
+        Self::with_samples(
+            gpu,
+            [width, height],
+            format,
+            usage,
+            aspect,
+            mip_levels,
+            vk::SampleCountFlags::TYPE_1,
+        )
+    }
+
+    pub fn with_samples(
+        gpu: &Rc<Gpu>,
+        [width, height]: [u32; 2],
+        format: vk::Format,
+        usage: vk::ImageUsageFlags,
+        aspect: vk::ImageAspectFlags,
+        mip_levels: u32,
+        samples: vk::SampleCountFlags,
+    ) -> Result<Self> {
         let mip_levels = mip_levels.max(1);
         let info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
@@ -128,7 +148,7 @@ impl Image {
             })
             .mip_levels(mip_levels)
             .array_layers(1)
-            .samples(vk::SampleCountFlags::TYPE_1)
+            .samples(samples)
             .tiling(vk::ImageTiling::OPTIMAL)
             .usage(usage);
         let raw = unsafe { gpu.device.create_image(&info, None) }.map_err(vk_error)?;

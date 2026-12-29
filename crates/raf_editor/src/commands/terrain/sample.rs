@@ -61,11 +61,9 @@ pub(super) fn run_sample(
     scene: Option<&SceneGraph>,
 ) -> Result<CommandOutput, String> {
     let world = load_world(command, project_root, scene, false)?;
-    let x = required_f32(command, &["x", "center_x"])?;
-    let z = required_f32(command, &["z", "center_z"])?;
-    if !x.is_finite() || !z.is_finite() {
-        return Err("Sample position must be finite.".to_string());
-    }
+    let input_x = required_f32(command, &["x", "center_x"])?;
+    let input_z = required_f32(command, &["z", "center_z"])?;
+    let (x, z, space) = resolve_terrain_xz(command, &world, scene, input_x, input_z)?;
     let lod = lod_arg(command)?.unwrap_or(0);
     validate_lod(&world.manifest, lod)?;
     let source_raw = string_arg(command, &["source"]).unwrap_or_else(|| "auto".to_string());
@@ -111,6 +109,9 @@ pub(super) fn run_sample(
         "path": world.reference.as_str(),
         "x": x,
         "z": z,
+        "input_x": input_x,
+        "input_z": input_z,
+        "space": space,
         "lod": lod,
         "source": resolved_source,
         "requested_source": requested_source,
@@ -124,7 +125,7 @@ pub(super) fn run_sample(
     });
     let lines = vec![match accepted.as_ref() {
         Some(sample) => format!(
-            "Sampled terrain at ({x}, {z}) lod {lod}: {:.2} m via {} (slope {:.1} deg, {}).",
+            "Sampled terrain at local ({x}, {z}) from {space} ({input_x}, {input_z}) lod {lod}: {:.2} m via {} (slope {:.1} deg, {}).",
             sample.height_m,
             sample.source,
             sample.slope_degrees,

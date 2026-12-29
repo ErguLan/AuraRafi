@@ -50,9 +50,10 @@ headless core host is implemented.
 
 ## Authoring priorities
 
-Prefer `game.add`, `game.select`, `game.rename`, `game.duplicate`,
-`game.set_transform`, `game.move`, `game.rotate`, `game.scale`, and
-`game.delete` for deterministic scene edits. Use `session.*` for isolated
+Prefer assets, Assemblies, `game.mesh` recipes and booleans for recognizable
+objects. Use `game.add` only for blockout. Then use `game.select`,
+`game.rename`, `game.duplicate`, `game.set_transform`, `game.move`,
+`game.rotate`, `game.scale`, and `game.delete` for deterministic scene edits. Use `session.*` for isolated
 worlds and `project.save` for checkpoints. Use `script.create`,
 `script.attach`, `script.detach`, `script.list`, `script.validate`, and
 `script.compile_nodes` for editor-safe scripting. `script.run` is an editor

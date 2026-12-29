@@ -127,7 +127,7 @@
             },
             min_utility: 0.55,
             steps: [
-                (kind: wander(radius: 7.0, speed_scale: 1.5, arrival_distance: 0.8, timeout_seconds: 4.5)),
+                (kind: flee_stimulus(distance: 7.0, speed_scale: 1.5, arrival_distance: 0.8, timeout_seconds: 4.5, fallback_radius: 6.0)),
                 (kind: emit_event(name: "mind.alert", payload: "fleeing")),
                 (kind: wait(seconds: 0.2))
             ],
@@ -145,7 +145,7 @@
             },
             min_utility: 0.0,
             steps: [
-                (kind: wander(radius: 5.0, speed_scale: 0.9, arrival_distance: 0.6, timeout_seconds: 4.0)),
+                (kind: investigate_stimulus(speed_scale: 0.9, arrival_distance: 0.6, timeout_seconds: 4.0, fallback_radius: 5.0)),
                 (kind: wait(seconds: 0.4)),
                 (kind: emit_event(name: "mind.investigate", payload: "checked"))
             ],

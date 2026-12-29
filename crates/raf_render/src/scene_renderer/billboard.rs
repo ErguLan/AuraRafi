@@ -9,7 +9,10 @@ use raf_core::scene::billboard::BillboardAsset;
 use raf_core::scene::MaterialBillboardMode;
 
 use super::JobMaterial;
+use crate::geometry::primitives;
+use crate::geometry::MeshData;
 use crate::texture::linear_to_srgb;
+use std::sync::Arc;
 
 /// Material row for a billboard instance. Goes through MaterialAsset conversion
 /// so every renderer feature sees the same alpha, tint, facing and texture data.
@@ -83,6 +86,66 @@ pub(super) fn billboard_model(world: Mat4, camera_position: Vec3, asset: &Billbo
         (forward * scale.z).extend(0.0),
         origin.extend(1.0),
     )
+}
+
+/// Stable shadow transform for a billboard card. Camera facing is omitted so
+/// the retained shadow caster list does not rebuild when the view moves.
+pub(super) fn billboard_shadow_model(world: Mat4, asset: &BillboardAsset) -> Mat4 {
+    let finite_positive = |value: f32, fallback: f32| {
+        if value.is_finite() && value > 0.0 {
+            value
+        } else {
+            fallback
+        }
+    };
+    let scale = Vec3::new(
+        finite_positive(world.x_axis.length(), 1.0),
+        finite_positive(world.y_axis.length(), 1.0),
+        finite_positive(world.z_axis.length(), 1.0),
+    );
+    let width = finite_positive(asset.size[0], 1.0) * scale.x;
+    let height = finite_positive(asset.size[1], 1.0) * scale.y;
+    let pivot = [
+        if asset.pivot[0].is_finite() {
+            asset.pivot[0].clamp(0.0, 1.0)
+        } else {
+            0.5
+        },
+        if asset.pivot[1].is_finite() {
+            asset.pivot[1].clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+    ];
+    let origin = world.w_axis.truncate()
+        + world.x_axis.truncate().normalize_or_zero() * ((0.5 - pivot[0]) * width)
+        + world.y_axis.truncate().normalize_or_zero() * ((0.5 - pivot[1]) * height);
+    Mat4::from_cols(
+        (world.x_axis.truncate().normalize_or_zero() * width).extend(0.0),
+        (world.y_axis.truncate().normalize_or_zero() * height).extend(0.0),
+        (world.z_axis.truncate().normalize_or_zero() * scale.z).extend(0.0),
+        origin.extend(1.0),
+    )
+}
+
+/// Card mesh whose UVs address one atlas frame, including authored flips.
+pub(super) fn billboard_card_mesh(asset: &BillboardAsset, frame: u32) -> Arc<MeshData> {
+    let mut mesh = primitives::billboard_quad();
+    let [u0, v0, u1, v1] = asset.atlas_uv_rect(frame);
+    // The shared quad stores bottom-left, bottom-right, top-right, top-left.
+    let mapped = [[u0, v1], [u1, v1], [u1, v0], [u0, v0]];
+    for (uv, mapped_uv) in mesh.uvs.iter_mut().zip(mapped) {
+        *uv = mapped_uv;
+    }
+    for (uv, mapped_uv) in mesh.uv1s.iter_mut().zip(mapped) {
+        *uv = mapped_uv;
+    }
+    Arc::new(mesh)
+}
+
+/// True when the card needs a unique UV mesh instead of the shared unit quad.
+pub(super) fn billboard_needs_unique_uv(asset: &BillboardAsset) -> bool {
+    asset.flip_x || asset.flip_y || asset.atlas_columns > 1 || asset.atlas_rows > 1
 }
 
 #[cfg(test)]

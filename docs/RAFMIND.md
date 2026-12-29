@@ -102,10 +102,12 @@ MindStep {
 (kind: emit_event(name: "mind.observe", payload: "observed"))
 (kind: follow_focus(speed_scale: 1.1, follow_distance: 2.5, timeout_seconds: 3.0))
 (kind: wander(radius: 4.0, speed_scale: 0.6, arrival_distance: 0.4, timeout_seconds: 6.0))
+(kind: investigate_stimulus(speed_scale: 0.9, arrival_distance: 0.6, timeout_seconds: 4.0, fallback_radius: 5.0))
+(kind: flee_stimulus(distance: 7.0, speed_scale: 1.5, arrival_distance: 0.8, timeout_seconds: 4.5, fallback_radius: 7.0))
 (kind: stop)
 ```
 
-Optional numeric fields on variants use defaults when omitted. `Wander` defaults to `radius = 3.0`, `speed_scale = 1.0`, `arrival_distance = 0.25`, and `timeout_seconds = 0.0` (no timeout). `radius` must be finite and inside `0..=64`. JSON documents use externally tagged objects with the same snake_case variant names.
+Optional numeric fields on variants use defaults when omitted. `Wander` defaults to `radius = 3.0`, `speed_scale = 1.0`, `arrival_distance = 0.25`, and `timeout_seconds = 0.0` (no timeout). `InvestigateStimulus` and `FleeStimulus` default `fallback_radius = 4.0`; `FleeStimulus` defaults `distance = 6.0`. Radii and flee distance must be finite and inside `0..=64`. JSON documents use externally tagged objects with the same snake_case variant names.
 
 ### Commands and events
 
@@ -122,7 +124,7 @@ pub struct MindEvent {
 }
 ```
 
-`EmitStimulus` queues a stimulus for every active agent in range at command time. Sound and alarm stimuli additionally require the agent to be within `profile.hearing_radius`. `ClearStimuli` clears the pending inbox of one agent. `ForceAction` starts a named action immediately, bypassing utility, minimum utility, and cooldown; the forced action is protected from utility interruption until it finishes, stops, or fails.
+`EmitStimulus` queues a stimulus for active agents in range at command time. A `radius` of `0.0` means no explicit delivery radius: delivery uses each agent's `profile.hearing_radius`. A positive radius caps delivery, and sound/alarm stimuli are always capped by `hearing_radius`. `ClearStimuli` clears the pending inbox of one agent. `ForceAction` starts a named action immediately, bypassing utility, minimum utility, and cooldown; the forced action is protected from utility interruption until it finishes, stops, or fails.
 
 ## Asset loader (`raf_assets::mind_asset`)
 
@@ -169,9 +171,9 @@ For each active agent in deterministic scene order:
 Visual perception is intentionally lightweight and deterministic:
 
 - Candidate entities are nodes with a tag exactly equal to `profile.focus_tag`, excluding the agent itself and unnamed nodes.
-- The nearest candidate inside `vision_distance` and the horizontal field of view `vision_fov_degrees` becomes the focus. The forward axis follows the shared scene transform convention: yaw 0 looks toward -Z.
-- No physics raycast, occlusion, or lighting visibility is performed. The runtime uses authored node positions directly. Agents are expected to be authored as scene-level nodes.
-- When focus changes from none or a different entity, a `visual` appraisal stimulus is applied to the agent with a proximity strength derived from the distance inside `vision_distance`.
+- The nearest visible candidate inside `vision_distance` and the horizontal field of view `vision_fov_degrees` becomes the focus. The forward axis follows the shared scene transform convention: yaw 0 looks toward -Z.
+- Line of sight is checked against the world-space AABB of every other node with a non-trigger collider (the agent and candidate nodes themselves are ignored). A scene with no such colliders keeps the purely position/tag/FOV behavior. Lighting visibility and physics raycasts are still not used.
+- When focus changes from none or a different entity, a `visual` appraisal stimulus is applied to the agent with a proximity strength derived from the distance inside `vision_distance`. A focus that becomes occluded is cleared on the next refresh.
 
 ### Actions and generic execution
 
@@ -187,6 +189,8 @@ Visual perception is intentionally lightweight and deterministic:
   - `last_actor` Entity receives the agent UUID.
   Variables that do not exist on the focus are not created.
 - `Wander` picks a deterministic target inside `radius` around the agent's position at step start. The pick hashes the entity UUID, action name, step index, and a per-agent monotonic counter, uses a horizontal offset with the agent's current Y, and needs no focus or physics query. The target is stored on the active action until the step completes on arrival or timeout, and cleared on step or action changes. Movement uses the same speed, yaw turning, and `MoveToPoint` mechanics.
+- `InvestigateStimulus` moves toward the last remembered sound/alarm position; `FleeStimulus` moves directly away from the last remembered threat (alarm, sound, threat, danger, damage, attack, hit or hurt) position, bounded by `distance`. Without a remembered stimulus both use the same deterministic per-agent target within `fallback_radius`.
+- Focus-dependent steps (`MoveToFocus`, `FaceFocus`, `LookAtFocus`, `FollowFocus`, `InteractTarget`) cancel the active action when the focus is missing or invalid, so follow-up steps such as `EmitEvent` do not run without a valid recipient.
 - `EmitEvent` returns a `MindEvent { name, payload }` from `tick`.
 - `Stop` ends the active action immediately and applies its cooldown.
 - Completing or interrupting an action stores its `cooldown_seconds` under its action name. An action with zero steps completes immediately.

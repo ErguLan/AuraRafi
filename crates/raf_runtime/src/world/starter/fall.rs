@@ -8,6 +8,8 @@ use raf_core::scene::animation::{degrees, to_quat};
 pub(super) struct Fall {
     pub(super) incline: f32,
     pub(super) brace: f32,
+    pub(super) compression: f32,
+    compression_speed: f32,
     origin: Option<f32>,
     jumping: bool,
     peak_speed: f32,
@@ -29,7 +31,7 @@ impl Fall {
         let Some(c) = &n.character_controller else {
             return;
         };
-        let mode = text(n, "fall_mode", "physical");
+        let mode = text(n, "fall_mode", "balance");
         if mode == "off" || c.state.up.y < 0.9 {
             *self = Self::default();
             return;
@@ -39,6 +41,17 @@ impl Fall {
         let drop = (base - pos.y).max(0.);
         let threshold = value(n, "fall_height", 2.4).clamp(0.4, 100.);
         let impact = value(n, "fall_impact", 6.2).clamp(1., 80.);
+        // Critically damped response in metres. A hard landing loads the legs
+        // first, then restores posture without locking the movement controller.
+        if grounded && self.peak_speed > 1.5 && !self.active() {
+            let speed = (self.peak_speed - 1.5).max(0.);
+            self.compression_speed = (speed * 0.83).min(8.);
+        }
+        let rate = 11.0;
+        let decay = (-rate * dt).exp();
+        let slope = self.compression_speed + rate * self.compression;
+        self.compression = ((self.compression + slope * dt) * decay).clamp(0., 0.29);
+        self.compression_speed = (self.compression_speed - rate * slope * dt) * decay;
         if !grounded {
             self.peak_speed = self.peak_speed.max(-n.rigid_body.velocity.y);
         }

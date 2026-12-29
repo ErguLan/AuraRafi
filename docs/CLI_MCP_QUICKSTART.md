@@ -98,7 +98,9 @@ raf attach --project D:\Games\HorseDemo command runtime.capture --params '{"fram
 raf attach --project D:\Games\HorseDemo command runtime.state --json
 ```
 
-`runtime.capture` writes `frame_0000.png`... and `report.json` under
+`engine.features` answers whether a capability exists and whether this project
+has it active. `runtime.capture` accepts `session`, `timeout_seconds` and
+`detail=full`. `runtime.capture` writes `frame_0000.png`... and `report.json` under
 `.aura_rafi/agent_artifacts/runtime-<id>/`, and also updates
 `.aura_rafi/agent_artifacts/runtime-last.json` for `runtime.state`. It never
 starts a window and never writes runtime changes back into the scene.

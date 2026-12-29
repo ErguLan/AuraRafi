@@ -89,6 +89,7 @@ pub(super) fn encode(packet: ProductPacket, limit: u64) -> Result<Encoded> {
         pipeline: Pipeline::SCENE,
         overlay: false,
         line_instance: None,
+        last_mask: None,
         shadow_receiver: false,
         clear: [0., 0., 0., 1.],
         paint_scratch: styled_paint::PaintScratch::new(),
@@ -97,8 +98,41 @@ pub(super) fn encode(packet: ProductPacket, limit: u64) -> Result<Encoded> {
     for (index, slot) in mesh_slots.into_iter().enumerate() {
         encoder.mesh_slot(index as u32, slot)?;
     }
-    for (index, command) in commands.into_iter().enumerate() {
+    let mut commands = commands.into_iter().enumerate().peekable();
+    while let Some((index, command)) = commands.next() {
+        if let Command::Paint(crate::product::Paint::Stroke(first)) = &command {
+            if let Some((_, Command::Paint(crate::product::Paint::Stroke(next)))) = commands.peek()
+            {
+                if paint::can_join(first, next) {
+                    encoder.stroke_pair(*first, Some(next.end))?;
+                    commands.next();
+                    continue;
+                }
+            }
+        }
+        if let (
+            Command::StyledPaint { paint: crate::product::Paint::Stroke(a), style },
+            Some((_, Command::StyledPaint { paint: crate::product::Paint::Stroke(b), style: other })),
+        ) = (&command, commands.peek()) {
+            if style.gradient.is_none() && paint::can_join(a, b) && style == other
+                && encoder.joined_mark(*a, style, b.end)?
+            {
+                commands.next();
+                continue;
+            }
+        }
         encoder.command(index, command)?;
+    }
+    // Only a trailing run of tools may move past the scene resolve. A CAD
+    // board can interleave screen geometry, copper, pads and drills. Lifting
+    // earlier lines over later meshes would change the authored paint order.
+    let mut in_scene = false;
+    for batch in encoder.workload.batches.iter_mut().rev() {
+        if batch.mode.before_resolve() {
+            in_scene = true;
+        } else if in_scene && batch.mode == DrawMode::ViewportOverlay {
+            batch.mode = DrawMode::SceneNoDepth;
+        }
     }
     if encoder.workload.vertices.is_empty() {
         // A clear-only frame still needs valid vertex bindings on every API.
@@ -133,6 +167,7 @@ struct Encoder<'a> {
     pipeline: Pipeline,
     overlay: bool,
     line_instance: Option<u32>,
+    last_mask: Option<u32>,
     shadow_receiver: bool,
     clear: [f32; 4],
     paint_scratch: styled_paint::PaintScratch,
@@ -229,7 +264,7 @@ impl Encoder<'_> {
                 }
             }
             Command::DrawGrid(grid) => self.grid(grid)?,
-            Command::DrawSky(sky) => self.sky(sky)?,
+            Command::DrawSky(sky) => self.sky(index, sky)?,
             Command::SceneBackground(color) => self.scene_background(color)?,
             Command::DrawScreenTriangleBatch { vertices, material } => {
                 if self.pipeline != Pipeline::OVERLAY {
@@ -237,7 +272,7 @@ impl Encoder<'_> {
                         "screen triangles require the overlay pipeline",
                     ));
                 }
-                self.screen_triangles(vertices, material, DrawMode::SceneNoDepth)?;
+                self.screen_triangles(vertices, material, DrawMode::ViewportOverlay)?;
             }
             Command::Paint(paint) | Command::Cad { paint, .. } => self.paint(paint)?,
             Command::StyledPaint { paint, style } | Command::CadStyled { paint, style, .. } => {
@@ -280,7 +315,16 @@ impl Encoder<'_> {
                 return Err(Error::Invalid("screen triangle depth outside clip volume"));
             }
             multiply(&mut vertex.rgba, resolved.tint);
-            vertex.normal = [0.; 3];
+            if mode != DrawMode::ViewportOverlay
+                || !matches!(vertex.normal[2], 5.0 | 6.0)
+                || !vertex
+                    .uv1
+                    .iter()
+                    .chain(vertex.layer_weights.iter())
+                    .all(|v| v.is_finite())
+            {
+                vertex.normal = [0.; 3];
+            }
         }
         self.screen_batch(&vertices, resolved.group, mode)
     }
@@ -607,6 +651,16 @@ impl Encoder<'_> {
     }
 
     fn screen_batch(&mut self, vertices: &[Vertex], group: u32, mode: DrawMode) -> Result<()> {
+        self.screen_batch_with(vertices, group, mode, 0)
+    }
+
+    fn screen_batch_with(
+        &mut self,
+        vertices: &[Vertex],
+        group: u32,
+        mode: DrawMode,
+        instance: u32,
+    ) -> Result<()> {
         if vertices.is_empty() || vertices.len() % 3 != 0 {
             return Err(Error::Invalid("invalid overlay triangle list"));
         }
@@ -627,7 +681,7 @@ impl Encoder<'_> {
             mode,
             vertices,
             indices: None,
-            instances: 0..1,
+            instances: instance..instance + 1,
             texture,
             texture_group: group,
         })

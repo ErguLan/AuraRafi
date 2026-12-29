@@ -58,13 +58,15 @@ pub(super) fn run_info(
     let summary = describe_asset(root, &reference)?;
     let lines = vec![
         format!(
-            "{}: {} m, {}x{} chunks, {} LOD, {} layer(s)",
+            "{}: {} m [{}], {}x{} chunks, {} LOD, {} layer(s), flat_canvas={}",
             summary.reference,
             summary.size_m,
+            summary.extent.as_str(),
             summary.chunks_per_side,
             summary.chunks_per_side,
             summary.max_lod,
-            summary.layer_count
+            summary.layer_count,
+            summary.flat_canvas
         ),
         format!(
             "Pages: {} height, {} layer, {} bytes; missing {} height / {} layer",

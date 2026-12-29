@@ -32,6 +32,9 @@ pub(super) fn run_raycast(
     if !origin.iter().all(|value| value.is_finite()) {
         return Err("Raycast origin must be finite.".to_string());
     }
+    let (local_x, local_z, _space) =
+        resolve_terrain_xz(command, &world, scene, origin[0], origin[2])?;
+    let origin = [local_x, origin[1], local_z];
     let max_distance = f32_arg(command, &["max_distance", "distance"])?.unwrap_or(1024.0);
     if !max_distance.is_finite() || max_distance <= 0.0 || max_distance > 1_000_000.0 {
         return Err(

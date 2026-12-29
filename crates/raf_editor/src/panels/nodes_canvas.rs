@@ -208,18 +208,7 @@ pub fn build_connections(
         let dx = (p3[0] - p0[0]).abs().max(40.0 * zoom) * 0.5;
         let p1 = [p0[0] + dx, p0[1]];
         let p2 = [p3[0] - dx, p3[1]];
-        let mut mid_pt = [0.0, 0.0];
-
-        // RafUI has no line primitive, so a wire is painted as a brush run:
-        // small overlapping squares walked along the curve. Drawing each bezier
-        // segment as its bounding box instead is what produced the chain of
-        // blocks, because a diagonal segment is a filled rectangle, not a line.
-        //
-        // The brush is wider than the sample spacing even at the sample cap, so
-        // consecutive squares always fuse and never show a seam.
-        const WIRE_THICKNESS: f32 = 2.5;
-        const WIRE_SAMPLE_SPACING: f32 = 1.2;
-        const WIRE_MAX_SAMPLES: usize = 240;
+        let mid_pt = eval_bezier(p0, p1, p2, p3, 0.5);
 
         // Cheap bounds first: a wire outside the viewport costs nothing.
         let bounds_min_x = p0[0].min(p1[0]).min(p2[0]).min(p3[0]);
@@ -232,41 +221,12 @@ pub fn build_connections(
             && bounds_min_y <= viewport[1];
 
         if visible {
-            // Sample count follows the real curve length, so short hops stay
-            // cheap and long sweeps stay smooth.
-            let mut length = 0.0;
-            let mut previous = p0;
-            const PROBE: usize = 12;
-            for step in 1..=PROBE {
-                let point = eval_bezier(p0, p1, p2, p3, step as f32 / PROBE as f32);
-                length +=
-                    ((point[0] - previous[0]).powi(2) + (point[1] - previous[1]).powi(2)).sqrt();
-                previous = point;
-            }
-            let samples =
-                ((length / WIRE_SAMPLE_SPACING).ceil() as usize).clamp(6, WIRE_MAX_SAMPLES);
-            let half = WIRE_THICKNESS * 0.5;
-            for step in 0..=samples {
-                let t = step as f32 / samples as f32;
-                let point = eval_bezier(p0, p1, p2, p3, t);
-                // Overlap the brush by half so consecutive squares fuse.
-                result.push(quad(
-                    format!("nodes.connection.{id}.dot.{step}"),
-                    UiRect::new(
-                        point[0] - half,
-                        point[1] - half,
-                        WIRE_THICKNESS,
-                        WIRE_THICKNESS,
-                    ),
-                    color,
-                    Z_WIRE,
-                ));
-                if step == samples / 2 {
-                    mid_pt = point;
-                }
-            }
-        } else {
-            mid_pt = [(p0[0] + p3[0]) * 0.5, (p0[1] + p3[1]) * 0.5];
+            result.push(wire(
+                format!("nodes.connection.{id}.curve"),
+                [p0, p1, p2, p3],
+                color,
+                Z_WIRE,
+            ));
         }
 
         // Disconnect affordance. It sits on the wire, so it stays small and
@@ -332,34 +292,12 @@ pub fn build_connections(
                     ([p0[0] - dx, p0[1]], [p3[0] + dx, p3[1]])
                 };
 
-                // Same brush technique as the persisted wires: sample spacing
-                // stays under the brush thickness so the run has no seams.
-                const DRAG_THICKNESS: f32 = 2.5;
-                let mut length = 0.0;
-                let mut previous = p0;
-                const PROBE: usize = 8;
-                for step in 1..=PROBE {
-                    let point = eval_bezier(p0, p1, p2, p3, step as f32 / PROBE as f32);
-                    length += ((point[0] - previous[0]).powi(2) + (point[1] - previous[1]).powi(2))
-                        .sqrt();
-                    previous = point;
-                }
-                let samples = ((length / (DRAG_THICKNESS * 0.6)).ceil() as usize).clamp(6, 220);
-                let half = DRAG_THICKNESS * 0.5;
-                for step in 0..=samples {
-                    let point = eval_bezier(p0, p1, p2, p3, step as f32 / samples as f32);
-                    result.push(quad(
-                        format!("nodes.wire.drag.dot.{step}"),
-                        UiRect::new(
-                            point[0] - half,
-                            point[1] - half,
-                            DRAG_THICKNESS,
-                            DRAG_THICKNESS,
-                        ),
-                        color,
-                        Z_WIRE + 1,
-                    ));
-                }
+                result.push(wire(
+                    "nodes.wire.drag.curve".into(),
+                    [p0, p1, p2, p3],
+                    color,
+                    Z_WIRE + 1,
+                ));
 
                 // Glowing cursor tip
                 let tip_size = 12.0 * zoom.clamp(0.8, 1.2);
@@ -460,6 +398,23 @@ pub fn pin_color(data_type: PinDataType, accent: [u8; 4]) -> [u8; 4] {
         PinDataType::Vec3 => [249, 115, 22, 255],  // Vec3: bright coral/orange
         PinDataType::Any => accent,
     }
+}
+
+/// Keep one retained node per wire, independent of canvas zoom or DPI.
+fn wire(id: String, points: [[f32; 2]; 4], color: [u8; 4], z: i16) -> UiNode {
+    let bounds = |axis: usize| {
+        let values = points.map(|p| p[axis]);
+        let low = values.into_iter().fold(f32::INFINITY, f32::min) - 2.;
+        let high = values.into_iter().fold(f32::NEG_INFINITY, f32::max) + 2.;
+        (low, high - low)
+    };
+    let (x, w) = bounds(0);
+    let (y, h) = bounds(1);
+    let points = points.map(|[px, py]| [(px - x) / w, (py - y) / h]);
+    let mut node = quad(id, UiRect::new(x, y, w, h), [0; 4], z)
+        .with_control(raf_ui::UiControl::CubicStroke { points, width: 2.5 });
+    node.style.text = color;
+    node
 }
 
 fn quad(id: String, rect: UiRect, fill: [u8; 4], z_index: i16) -> UiNode {
@@ -574,12 +529,12 @@ mod tests {
             None,
         );
         assert!(
-            nodes.iter().any(|node| node.id.contains(".dot.")),
-            "a connected graph must emit a brush run"
+            nodes.iter().any(|node| node.id.ends_with(".curve")),
+            "a connected graph must emit a retained curve"
         );
         assert!(nodes
             .iter()
-            .filter(|node| node.id.contains(".dot."))
+            .filter(|node| node.id.ends_with(".curve"))
             .all(|node| { node.layout.z_index >= Z_WIRE }));
     }
 
@@ -627,9 +582,9 @@ mod tests {
             [400.0, 300.0],
             None,
         );
-        assert!(visible.iter().any(|node| node.id.contains(".dot.")));
+        assert!(visible.iter().any(|node| node.id.ends_with(".curve")));
         assert!(
-            !offscreen.iter().any(|node| node.id.contains(".dot.")),
+            !offscreen.iter().any(|node| node.id.ends_with(".curve")),
             "wires outside the viewport must not be painted"
         );
     }

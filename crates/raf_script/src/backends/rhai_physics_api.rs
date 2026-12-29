@@ -342,15 +342,33 @@ pub(super) fn register(engine: &mut Engine) {
         },
     );
     engine.register_fn(
+        "set_velocity",
+        |h: &mut NodeHandle, x: f64, y: f64, z: f64| -> RhaiResult<()> {
+            with_ctx(|ctx| h.set_velocity(ctx, glam::Vec3::new(x as f32, y as f32, z as f32)))
+        },
+    );
+    engine.register_fn(
         "add_velocity",
         |h: &mut NodeHandle, v: Array| -> RhaiResult<()> {
             with_ctx(|ctx| h.add_velocity(ctx, vector(v)?))
         },
     );
     engine.register_fn(
+        "add_velocity",
+        |h: &mut NodeHandle, x: f64, y: f64, z: f64| -> RhaiResult<()> {
+            with_ctx(|ctx| h.add_velocity(ctx, glam::Vec3::new(x as f32, y as f32, z as f32)))
+        },
+    );
+    engine.register_fn(
         "apply_impulse",
         |h: &mut NodeHandle, v: Array| -> RhaiResult<()> {
             with_ctx(|ctx| h.apply_impulse(ctx, vector(v)?))
+        },
+    );
+    engine.register_fn(
+        "apply_impulse",
+        |h: &mut NodeHandle, x: f64, y: f64, z: f64| -> RhaiResult<()> {
+            with_ctx(|ctx| h.apply_impulse(ctx, glam::Vec3::new(x as f32, y as f32, z as f32)))
         },
     );
     engine.register_fn(

@@ -31,10 +31,9 @@ use glam::{Mat4, Vec3};
 use raf_assets::terrain::NativeTerrainPageSource;
 use raf_assets::terrain::SyncTerrainPageSource;
 use raf_assets::terrain::{
-    build_flat_height_page, ChunkBounds, TerrainDiskConfig, TerrainDiskStats,
-    TerrainHeightPage, TerrainLayerPage,
-    TerrainManifest, TerrainPageData, TerrainPageDisk, TerrainPageKey, TerrainPageLoad,
-    TerrainPageLoader, TerrainPageSource, TerrainStreamEvent, TerrainStreamer,
+    build_flat_height_page, ChunkBounds, TerrainDiskConfig, TerrainDiskStats, TerrainHeightPage,
+    TerrainLayerPage, TerrainManifest, TerrainPageData, TerrainPageDisk, TerrainPageKey,
+    TerrainPageLoad, TerrainPageLoader, TerrainPageSource, TerrainStreamEvent, TerrainStreamer,
     TerrainStreamerConfig, TerrainStreamerStats,
 };
 use raf_core::scene::{SceneGraph, SceneNodeId};
@@ -353,37 +352,6 @@ impl RuntimeTerrainSet {
         }
     }
 
-    /// Enables the full canvas footprint of any inactive region touched by a
-    /// chunk list. Returns true when the streamer mask changed.
-    fn activate_canvas_for_chunks(&mut self, chunks: &[ChunkCoord]) -> bool {
-        if !self.loader.flat_missing_pages || self.region_canvas_chunks.is_empty() {
-            return false;
-        }
-        let mut activated = false;
-        for chunk in chunks {
-            for index in 0..self.region_canvas_chunks.len() {
-                if !self.region_canvas_chunks[index].1.contains(chunk) {
-                    continue;
-                }
-                let uuid = self.region_canvas_chunks[index].0;
-                if !self.active_canvas_regions.insert(uuid) {
-                    continue;
-                }
-                let region_chunks = self.region_canvas_chunks[index].1.clone();
-                if let Some(canvas) = self.canvas_chunks.as_mut() {
-                    canvas.extend(region_chunks);
-                    activated = true;
-                }
-            }
-        }
-        if activated {
-            if let Some(canvas) = self.canvas_chunks.clone() {
-                self.streamer.set_authored_chunks(Some(canvas));
-            }
-        }
-        activated
-    }
-
     /// Install authored height pages in the live preview.
     ///
     /// Resident layer weights are preserved. The render revision advances so
@@ -404,8 +372,8 @@ impl RuntimeTerrainSet {
             }
             for edit in edits {
                 // The first interactive page authored in an empty region turns
-                // that region's full canvas on immediately, before the queued
-                // manifest write reaches the next preview reload.
+                // that chunk on immediately, before the queued manifest write
+                // reaches the next preview reload.
                 node.activate_canvas_for_chunks(&[edit.chunk]);
                 let layers = edit
                     .layers
@@ -455,9 +423,9 @@ impl RuntimeTerrainSet {
             if !node_asset_matches(node, &reference) {
                 continue;
             }
-            // A synchronous paint or relief stamp can author the first page of
-            // an empty region; enable that region's full canvas so the surface
-            // continues past the touched chunks instead of showing one slab.
+            // A synchronous paint or relief stamp authors the touched chunks.
+            // Only those chunks join the canvas, so a small edit does not
+            // materialize the rest of the region.
             node.activate_canvas_for_chunks(chunks);
             for chunk in chunks {
                 // Paint rewrites layer weights. Height entries stay cached so a
@@ -1052,9 +1020,12 @@ struct RuntimeTerrainNode {
     collision: bool,
     layers: Vec<TerrainLayerDef>,
     auto_rules: Vec<TerrainAutoRule>,
-    /// Rendering/collision canvas mask. Authored regions cover every chunk of
-    /// their authored visible regions; `None` streams the whole grid.
+    /// Rendering/collision canvas mask. Authored regions cover only chunks
+    /// that already own a page record; `None` streams the whole grid.
     canvas_chunks: Option<BTreeSet<ChunkCoord>>,
+    /// Flat LOD0 pages used when an authored canvas chunk has no resident
+    /// page yet. Collision must match the visible flat canvas.
+    flat_collision: BTreeMap<ChunkCoord, Arc<TerrainHeightPage>>,
     /// Per-region canvas footprints for authored region worlds. Lets the live
     /// preview expand the canvas when the first interactive page is created in
     /// an empty region before a manifest reload reaches the preview.
@@ -1078,6 +1049,60 @@ struct RuntimeTerrainNode {
 }
 
 impl RuntimeTerrainNode {
+    /// Adds only the touched chunks to the authored canvas. Returns true when
+    /// the streamer mask changed.
+    fn activate_canvas_for_chunks(&mut self, chunks: &[ChunkCoord]) -> bool {
+        if !self.loader.flat_missing_pages || self.region_canvas_chunks.is_empty() {
+            return false;
+        }
+        let mut activated = false;
+        for chunk in chunks {
+            let Some(uuid) = self.region_canvas_chunks.iter().find_map(|(uuid, region_chunks)| {
+                region_chunks.contains(chunk).then_some(*uuid)
+            }) else {
+                continue;
+            };
+            self.active_canvas_regions.insert(uuid);
+            if let Some(canvas) = self.canvas_chunks.as_mut() {
+                if canvas.insert(*chunk) {
+                    activated = true;
+                }
+            }
+            self.ensure_flat_collision_page(*chunk);
+        }
+        if activated {
+            if let Some(canvas) = self.canvas_chunks.clone() {
+                self.streamer.set_authored_chunks(Some(canvas));
+            }
+        }
+        activated
+    }
+
+    fn ensure_flat_collision_page(&mut self, chunk: ChunkCoord) {
+        if !self.collision {
+            return;
+        }
+        let Some(canvas) = self.canvas_chunks.as_ref() else {
+            return;
+        };
+        if !canvas.contains(&chunk) || self.flat_collision.contains_key(&chunk) {
+            return;
+        }
+        let key = TerrainPageKey::new(chunk, 0);
+        if let Ok(page) = self.loader.build_height_page(key) {
+            self.flat_collision.insert(chunk, Arc::new(page));
+        }
+    }
+
+    fn seed_flat_collision(&mut self) {
+        let Some(canvas) = self.canvas_chunks.clone() else {
+            return;
+        };
+        for chunk in canvas {
+            self.ensure_flat_collision_page(chunk);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn load(
         node_id: SceneNodeId,
@@ -1137,14 +1162,14 @@ impl RuntimeTerrainNode {
         // height exaggeration change the generated surface, so those instances
         // must generate. Roads do not: an authored page is loaded unchanged
         // and the road cut is applied to the loaded copy by the loader.
-        let use_disk = component.seed == 0
-            && (component.height_exaggeration - 1.0).abs() <= 1.0e-6;
+        let use_disk = component.seed == 0 && (component.height_exaggeration - 1.0).abs() <= 1.0e-6;
         // Authored regions render a flat base canvas. A missing page must
         // resolve to that canvas instead of generating procedural mountains the
         // author never painted, even on an instance that overrides seed or
-        // exaggeration. Endless worlds always generate procedural fallback.
-        let flat_missing_pages =
-            !endless && !manifest.is_legacy_world() && !manifest.procedural_surface;
+        // exaggeration. Endless only removes the finite edge; generation stays
+        // behind legacy worlds and an explicit procedural surface.
+        let generates_surface = manifest.is_legacy_world() || manifest.procedural_surface;
+        let flat_missing_pages = !generates_surface;
         let disk = Arc::new(TerrainPageDisk::from_manifest(
             &manifest_path,
             TerrainDiskConfig::default(),
@@ -1189,13 +1214,12 @@ impl RuntimeTerrainNode {
             max_ring_radius,
             ..TerrainStreamerConfig::default()
         };
-        // Empty authored regions render and collide as nothing. Once a region
-        // owns at least one page record, its whole footprint streams as one
-        // continuous flat canvas: a missing page resolves to the flat
-        // authoring page in the loader, so a brush stroke changes the ground it
-        // touches instead of materializing isolated square slabs.
+        // Empty authored regions render and collide as nothing. A region
+        // contributes only the chunks that already own a page record, so a
+        // few authored pages never light the whole region footprint. Missing
+        // files inside those authored chunks resolve to the flat canvas.
         let (canvas_chunks, active_canvas_regions, region_canvas_chunks) =
-            if endless || manifest.is_legacy_world() || manifest.procedural_surface {
+            if generates_surface {
                 (None, BTreeSet::new(), Vec::new())
             } else {
                 let active = manifest
@@ -1216,47 +1240,51 @@ impl RuntimeTerrainNode {
         let mut streamer = TerrainStreamer::new(source, config, world_chunk_size)?;
         if endless {
             streamer.set_chunk_bounds(None);
-            streamer.set_authored_chunks(None);
+            streamer.set_authored_chunks(if generates_surface {
+                None
+            } else {
+                canvas_chunks.clone()
+            });
         } else {
             streamer.set_chunk_bounds(Some(ChunkBounds::square(chunks_per_side)));
             streamer.set_authored_chunks(canvas_chunks.clone());
         }
         streamer.set_origin(placement.origin);
-        Ok((
-            Self {
-                node_id,
-                uuid,
-                name,
-                component: component.clone(),
-                placement,
-                local_chunk_size_m: manifest.chunk_size_m,
-                world_chunk_size_m: world_chunk_size,
-                resolution_m: manifest.height_resolution_m,
-                chunks_per_side,
-                endless,
-                max_lod,
-                collision: manifest.collision && component.collision,
-                layers: manifest.layers.clone(),
-                auto_rules: manifest.auto_rules.clone(),
-                canvas_chunks,
-                region_canvas_chunks,
-                active_canvas_regions,
-                loader,
-                streamer,
-                critical: BTreeMap::new(),
-                render: BTreeMap::new(),
-                pending_critical: BTreeSet::new(),
-                focus_chunk: None,
-                spawn_critical_builds: 0,
-                pending_reported: None,
-                last_error: None,
-                roads_signature,
-                road_count,
-                render_roads,
-                stats: TerrainStreamerStats::default(),
-            },
-            messages,
-        ))
+        let mut node = Self {
+            node_id,
+            uuid,
+            name,
+            component: component.clone(),
+            placement,
+            local_chunk_size_m: manifest.chunk_size_m,
+            world_chunk_size_m: world_chunk_size,
+            resolution_m: manifest.height_resolution_m,
+            chunks_per_side,
+            endless,
+            max_lod,
+            collision: manifest.collision && component.collision,
+            layers: manifest.layers.clone(),
+            auto_rules: manifest.auto_rules.clone(),
+            canvas_chunks,
+            region_canvas_chunks,
+            active_canvas_regions,
+            flat_collision: BTreeMap::new(),
+            loader,
+            streamer,
+            critical: BTreeMap::new(),
+            render: BTreeMap::new(),
+            pending_critical: BTreeSet::new(),
+            focus_chunk: None,
+            spawn_critical_builds: 0,
+            pending_reported: None,
+            last_error: None,
+            roads_signature,
+            road_count,
+            render_roads,
+            stats: TerrainStreamerStats::default(),
+        };
+        node.seed_flat_collision();
+        Ok((node, messages))
     }
 
     fn placement_close(&self, placement: TerrainPlacement) -> bool {
@@ -1407,14 +1435,15 @@ impl RuntimeTerrainNode {
     }
 
     fn contains(&self, chunk: ChunkCoord) -> bool {
-        if self.endless {
-            return chunk.x.unsigned_abs() <= TERRAIN_ENDLESS_MAX_CHUNK_COORD as u32
-                && chunk.z.unsigned_abs() <= TERRAIN_ENDLESS_MAX_CHUNK_COORD as u32;
-        }
-        let inside = chunk.x >= 0
-            && chunk.z >= 0
-            && chunk.x < self.chunks_per_side as i32
-            && chunk.z < self.chunks_per_side as i32;
+        let inside = if self.endless {
+            chunk.x.unsigned_abs() <= TERRAIN_ENDLESS_MAX_CHUNK_COORD as u32
+                && chunk.z.unsigned_abs() <= TERRAIN_ENDLESS_MAX_CHUNK_COORD as u32
+        } else {
+            chunk.x >= 0
+                && chunk.z >= 0
+                && chunk.x < self.chunks_per_side as i32
+                && chunk.z < self.chunks_per_side as i32
+        };
         inside
             && self
                 .canvas_chunks
@@ -1602,7 +1631,7 @@ impl RuntimeTerrainNode {
     /// trusts. A miss is only treated as authoritative while it is populated;
     /// a cold node keeps the disk-backed query as the fallback.
     fn has_collision_pages(&self) -> bool {
-        !self.critical.is_empty()
+        !self.critical.is_empty() || !self.flat_collision.is_empty()
     }
 
     fn collision_page(&self, chunk: ChunkCoord) -> Option<&TerrainHeightPage> {
@@ -1617,6 +1646,15 @@ impl RuntimeTerrainNode {
                     .get(&chunk)
                     .filter(|page| page.height.lod == 0)
                     .map(|page| page.height.as_ref())
+            })
+            .or_else(|| {
+                let canvas = self
+                    .canvas_chunks
+                    .as_ref()
+                    .is_some_and(|chunks| chunks.contains(&chunk));
+                canvas
+                    .then(|| self.flat_collision.get(&chunk).map(|page| page.as_ref()))
+                    .flatten()
             })
     }
 

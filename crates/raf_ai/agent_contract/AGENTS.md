@@ -44,6 +44,8 @@ silently shrinking work.
   radians, time is seconds.
 - Prefer `scene_build`, `scene_patch`, `scene_program`, `scene_commit` for
   authored structure; use `scene_update` for surgical changes.
+- Do not finish a recognizable object as stacked primitives. Use assets,
+  Assemblies, mesh recipes, booleans and captures. `game.add` is blockout.
 - Prefer `script_write` + `script_validate` + `script_attach` for gameplay.
 - Use `viewport_capture` for authored composition and `runtime_capture` for
   simulation, with an input tape when the run must accept input. Runtime
@@ -73,8 +75,9 @@ task asks to prove, test, reproduce or debug gameplay.
 
 For detailed assets, inspect available models/Assemblies before selecting a
 construction route. Built-in world kits tagged `quality.blockout` are layout
-aids, not final detailed content. Prefer imported assets, reusable Assemblies or
-procedural mesh recipes over repeated micro-primitives. Use `mesh_generate` for
+aids, not final detailed content. Detail kits `vehicle.pickup` and
+`rail.carriage` use mesh recipes. Prefer imported assets, reusable Assemblies or
+procedural mesh recipes and booleans over repeated micro-primitives. Use `mesh_generate` for
 profile extrusion, revolution, sweeps and rounded solids; `mesh_select` resolves
 named regions and geometric filters on the current topology. Never describe
 rounded_box as a general-purpose bevel or a generated PNG as a 3D mesh.

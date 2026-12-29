@@ -100,6 +100,7 @@ pub(super) fn handle_command(
         if output.changed
             && (console_name.starts_with("game.")
                 || console_name.starts_with("billboard.")
+                || console_name.starts_with("inventory.")
                 || console_name == "particles.attach")
         {
             runtime.record_scene_change(before, scene);

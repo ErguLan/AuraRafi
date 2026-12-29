@@ -294,6 +294,42 @@ fn apply_asset_patch(
     if let Some(lit) = bool_arg(command, "lit") {
         asset.lit = lit;
     }
+    if let Some(flip_x) = bool_arg(command, "flip_x") {
+        asset.flip_x = flip_x;
+    }
+    if let Some(flip_y) = bool_arg(command, "flip_y") {
+        asset.flip_y = flip_y;
+    }
+    if let Some(columns) = f32_arg(command, &["atlas_columns", "columns"])? {
+        asset.atlas_columns = columns.round().clamp(1.0, 64.0) as u32;
+    }
+    if let Some(rows) = f32_arg(command, &["atlas_rows", "rows"])? {
+        asset.atlas_rows = rows.round().clamp(1.0, 64.0) as u32;
+    }
+    if let Some(fps) = f32_arg(command, &["atlas_fps", "fps"])? {
+        asset.atlas_fps = fps;
+    }
+    if let Some(atlas_loop) = bool_arg(command, "atlas_loop") {
+        asset.atlas_loop = atlas_loop;
+    }
+    if let Some(frame) = f32_arg(command, &["atlas_frame"])? {
+        asset.atlas_frame = frame.round().max(0.0) as u32;
+    }
+    if let Some(layer) = f32_arg(command, &["sorting_layer"])? {
+        asset.sorting_layer = layer.round() as i32;
+    }
+    if let Some(order) = f32_arg(command, &["sorting_order"])? {
+        asset.sorting_order = order.round() as i32;
+    }
+    if let Some(depth_test) = bool_arg(command, "depth_test") {
+        asset.depth_test = depth_test;
+    }
+    if let Some(depth_write) = bool_arg(command, "depth_write") {
+        asset.depth_write = depth_write;
+    }
+    if let Some(casts_shadows) = bool_arg(command, "casts_shadows") {
+        asset.casts_shadows = casts_shadows;
+    }
     Ok(())
 }
 
@@ -456,6 +492,15 @@ fn attach_billboard(
     component.snapshot = document.asset.clone();
     if let Some(visible) = bool_arg(command, "visible") {
         component.visible = visible;
+    }
+    if let Some(frame) = f32_arg(command, &["frame", "atlas_frame"])? {
+        component.frame = Some(frame.round().max(0.0) as u32);
+    }
+    if let Some(layer) = f32_arg(command, &["sorting_layer"])? {
+        component.sorting_layer = Some(layer.round() as i32);
+    }
+    if let Some(order) = f32_arg(command, &["sorting_order"])? {
+        component.sorting_order = Some(order.round() as i32);
     }
     let tint_value = if let Some(value) = command.structured_arg("color_tint") {
         Some(value.clone())

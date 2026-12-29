@@ -6,7 +6,7 @@ use super::Encoder;
 const SKY_KIND: u32 = 3;
 
 impl Encoder<'_> {
-    pub(super) fn sky(&mut self, sky: SkyBackdrop) -> Result<()> {
+    pub(super) fn sky(&mut self, command: usize, sky: SkyBackdrop) -> Result<()> {
         if !self.workload.batches.is_empty() {
             return Err(Error::Invalid("draw sky before scene geometry and paint"));
         }
@@ -58,6 +58,18 @@ impl Encoder<'_> {
             sky.ground,
             [sky.haze, sky.sun_disk_cos, sky.halo, sky.halo_cos],
         ];
+        // Sky colors, sun disk, halo, stars and clouds live in this single
+        // instance; frame patches can replace them without rebuilding the
+        // packet. The retained style keeps the sky raster kind and a neutral
+        // tint so a patched instance arrives with its exact payload.
+        self.instance_styles.insert(
+            command,
+            super::InstanceStyle {
+                raster_kind: SKY_KIND,
+                tint: [1.0; 4],
+            },
+        );
+        self.instance_ranges.insert(command, index..index + 1);
         self.batch(Batch {
             mode: DrawMode::SceneNoDepth,
             vertices,

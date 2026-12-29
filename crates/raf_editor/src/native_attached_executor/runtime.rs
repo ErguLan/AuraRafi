@@ -279,18 +279,24 @@ pub(super) fn execute_attached_runtime(
                 .as_deref()
                 .filter(|controller| controller.has_instances())
                 .and_then(NativeRuntimeController::selected_status);
-            let data = runtime_state_value(project, scene, status);
+            let data = runtime_state_value_with(project, scene, status, &request.params);
             let source = data.get("source").and_then(Value::as_str).unwrap_or("none");
             let fixed_ticks = data.get("fixed_ticks").and_then(Value::as_u64).unwrap_or(0);
             let camera_ready = data
                 .get("camera_ready")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let phase = data.get("phase").and_then(Value::as_str).unwrap_or("unknown");
+            let error_count = data
+                .get("script_errors")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .unwrap_or(0);
             metadata_response(
                 request.id,
                 "Runtime state",
                 vec![format!(
-                    "source={source}, fixed_ticks={fixed_ticks}, camera_ready={camera_ready}, entities={}.",
+                    "source={source}, phase={phase}, fixed_ticks={fixed_ticks}, camera_ready={camera_ready}, entities={}, script_errors={error_count}.",
                     data.get("entity_count").and_then(Value::as_u64).unwrap_or(0)
                 )],
                 data,
@@ -561,10 +567,7 @@ pub(super) fn run_headless_capture(
     std::fs::create_dir_all(&output_dir)
         .map_err(|error| format!("runtime capture directory: {error}"))?;
 
-    let session = match identity.session {
-        Some(session) => session.clone(),
-        None => runtime_capture_session(project)?,
-    };
+    let session = resolve_capture_session(project, identity.session, params)?;
     let presentation = session.presentation;
     if let Some(issue) = presentation.camera_issue(scene, &project.settings) {
         let mut message = issue.message(settings.language);
@@ -626,6 +629,13 @@ pub(super) fn run_headless_capture(
         .arg(&report_path)
         .arg("--fixed-hz")
         .arg(fixed_hz.to_string())
+        .arg("--observe-detail")
+        .arg(
+            params
+                .get("detail")
+                .and_then(Value::as_str)
+                .unwrap_or("full"),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::from(
             std::fs::File::create(&stdout_path)
@@ -638,6 +648,21 @@ pub(super) fn run_headless_capture(
     if let Some(input_path) = &input_path {
         command.arg("--input").arg(input_path);
     }
+    if let Some(query) = params
+        .get("query")
+        .or_else(|| params.get("entity"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        command.arg("--observe-query").arg(query);
+    }
+    if let Some(limit) = params.get("entity_limit").and_then(Value::as_u64) {
+        command.arg("--entity-limit").arg(limit.to_string());
+    }
+    if let Some(limit) = params.get("variable_limit").and_then(Value::as_u64) {
+        command.arg("--variable-limit").arg(limit.to_string());
+    }
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -647,7 +672,7 @@ pub(super) fn run_headless_capture(
         &mut command,
         &stdout_path,
         &stderr_path,
-        Duration::from_secs(120),
+        capture_timeout(params, frames)?,
         identity.cancelled,
     )?;
     if capture_cancelled(identity.cancelled) {
@@ -757,6 +782,102 @@ pub(super) fn run_headless_capture(
         last_frame_hash,
         label,
     })
+}
+
+fn resolve_capture_session(
+    project: &Project,
+    attached: Option<&ProjectSession>,
+    params: &Value,
+) -> Result<ProjectSession, String> {
+    let Some(requested) = params
+        .get("session")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return match attached {
+            Some(session) => Ok(session.clone()),
+            None => runtime_capture_session(project),
+        };
+    };
+    let registry = ProjectSessionRegistry::load_or_legacy(&project.path, project.project_type);
+    registry
+        .sessions
+        .iter()
+        .find(|session| {
+            session.name.eq_ignore_ascii_case(requested)
+                || session.id.0.to_string().eq_ignore_ascii_case(requested)
+        })
+        .cloned()
+        .ok_or_else(|| format!("runtime capture session '{requested}' was not found."))
+}
+
+fn capture_timeout(params: &Value, frames: u32) -> Result<Duration, String> {
+    if let Some(seconds) = params.get("timeout_seconds").and_then(Value::as_u64) {
+        if !(30..=7200).contains(&seconds) {
+            return Err("timeout_seconds must be between 30 and 7200.".to_string());
+        }
+        return Ok(Duration::from_secs(seconds));
+    }
+    let scaled = u64::from(frames).saturating_mul(2).max(120);
+    Ok(Duration::from_secs(scaled.min(7200)))
+}
+
+fn filter_gameplay_report(mut gameplay: Value, params: &Value) -> Value {
+    let Some(object) = gameplay.as_object_mut() else {
+        return gameplay;
+    };
+    let query = params
+        .get("query")
+        .or_else(|| params.get("entity"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_ascii_lowercase());
+    let detail = params
+        .get("detail")
+        .and_then(Value::as_str)
+        .unwrap_or("full");
+    if let Some(query) = query.as_deref() {
+        if let Some(entities) = object.get_mut("entities").and_then(Value::as_array_mut) {
+            entities.retain(|entity| {
+                entity
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| name.to_ascii_lowercase().contains(query))
+                    || entity
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .is_some_and(|label| label.to_ascii_lowercase().contains(query))
+            });
+        }
+        if let Some(variables) = object.get_mut("variables").and_then(Value::as_array_mut) {
+            variables.retain(|variable| {
+                variable
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| name.to_ascii_lowercase().contains(query))
+            });
+        }
+    }
+    if detail.eq_ignore_ascii_case("compact") {
+        if let Some(entities) = object.get_mut("entities").and_then(Value::as_array_mut) {
+            entities.truncate(32);
+        }
+        if let Some(variables) = object.get_mut("variables").and_then(Value::as_array_mut) {
+            variables.truncate(64);
+        }
+        object.insert("detail".to_string(), json!("compact"));
+    }
+    if object.get("entities_truncated").and_then(Value::as_bool) == Some(true)
+        && !detail.eq_ignore_ascii_case("compact")
+    {
+        object.insert(
+            "observation_note".to_string(),
+            json!("This stored report was captured with a compact sample. Recapture with detail=full to observe every entity and variable."),
+        );
+    }
+    gameplay
 }
 
 pub(super) fn runtime_capture_session(project: &Project) -> Result<ProjectSession, String> {
@@ -916,11 +1037,12 @@ pub(super) fn headless_player_executable() -> Result<PathBuf, String> {
         std::env::current_exe().map_err(|error| format!("resolve editor executable: {error}"))?;
     let player = resolve_player_executable(&editor);
     if player.kind == PlayerExecutableKind::Dedicated && player.path.is_file() {
+        let _ = crate::native_runtime_log::dedicated_player_is_older_than_editor(&editor, &player.path);
         Ok(player.path)
     } else {
         Err(format!(
-            "aurarafi-player was not found beside the editor ({}). Build the player binary or set AURARAFI_PLAYER.",
-            player.path.display()
+            "aurarafi-player was not found beside the editor ({}). Looked for aurarafi-player next to the editor, in the working directory and in target_gnu/debug|release. Build the player binary or set AURARAFI_PLAYER.",
+            editor.display()
         ))
     }
 }
@@ -1121,6 +1243,15 @@ pub(crate) fn runtime_state_value(
     scene: &SceneGraph,
     status: Option<&RuntimeStatus>,
 ) -> Value {
+    runtime_state_value_with(project, scene, status, &Value::Null)
+}
+
+pub(crate) fn runtime_state_value_with(
+    project: &Project,
+    scene: &SceneGraph,
+    status: Option<&RuntimeStatus>,
+    params: &Value,
+) -> Value {
     let last = read_last_runtime_report(project);
     let last_report = last
         .as_ref()
@@ -1176,7 +1307,10 @@ pub(crate) fn runtime_state_value(
     } else {
         "none"
     };
-    let gameplay = last_report.get("gameplay").cloned().unwrap_or(Value::Null);
+    let gameplay = filter_gameplay_report(
+        last_report.get("gameplay").cloned().unwrap_or(Value::Null),
+        params,
+    );
     json!({
         "ok": true,
         "source": source,

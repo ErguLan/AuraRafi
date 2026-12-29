@@ -1172,7 +1172,19 @@ impl SceneRenderer {
             };
 
             let mut custom_edges = editable.as_ref().map(|(_, _, edges)| Arc::clone(edges));
-            let custom_basic = if billboard_asset.is_some() {
+            let billboard_mesh = billboard_asset.and_then(|(asset, _)| {
+                let component = node.billboard.as_ref()?;
+                let frame = asset.resolved_frame(
+                    self.frame_clock.elapsed().as_secs_f32(),
+                    component.frame,
+                );
+                billboard::billboard_needs_unique_uv(asset)
+                    .then(|| billboard::billboard_card_mesh(asset, frame))
+            });
+            let custom_basic = if let Some(mesh) = billboard_mesh.as_ref() {
+                custom_edges = Some(Arc::new(primitives::extract_edges(mesh)));
+                Some(Arc::new(mesh_to_basic(mesh)))
+            } else if billboard_asset.is_some() {
                 custom_edges = Some(Arc::clone(&self.billboard_edges));
                 Some(Arc::clone(&self.billboard_basic_mesh))
             } else {
@@ -1201,10 +1213,12 @@ impl SceneRenderer {
             };
             let has_material = job_material.is_some();
             let transparent = if billboard_asset.is_some() {
-                job_material
-                    .as_ref()
-                    .is_some_and(|material| material.alpha_mode == MaterialAlphaMode::Blend)
-                    || base_color[3] < u8::MAX
+                // Camera-facing cards are inherently per-frame state: scripts
+                // swap their bubble textures and visibility while NPCs move.
+                // Keeping them in the ordered/dynamic packet lets the retained
+                // world packet patch transforms instead of rebuilding for
+                // every sprite change.
+                true
             } else if node.material.is_some() {
                 // Preserve MaterialAsset ordering, including its legacy base
                 // alpha behavior.
@@ -1244,9 +1258,27 @@ impl SceneRenderer {
                 base_color,
                 is_selected: self.selected_ids.contains(&id),
                 distance_squared: (center - camera_position).length_squared(),
-                is_transparent: transparent,
+                is_transparent: transparent
+                    || node.billboard.as_ref().is_some_and(|component| {
+                        !component.snapshot.depth_write || !component.snapshot.depth_test
+                    }),
                 base_color_texture,
                 material: job_material,
+                sorting_layer: node
+                    .billboard
+                    .as_ref()
+                    .map(|component| component.sorting_key().0)
+                    .unwrap_or(0),
+                sorting_order: node
+                    .billboard
+                    .as_ref()
+                    .map(|component| component.sorting_key().1)
+                    .unwrap_or(0),
+                depth_test: node
+                    .billboard
+                    .as_ref()
+                    .map(|component| component.snapshot.depth_test)
+                    .unwrap_or(true),
                 unlit: node.surface.unlit
                     || billboard_asset.is_some_and(|(asset, _)| !asset.lit),
                 // Authored topology has no canonical "outside": a face moved
@@ -1330,6 +1362,9 @@ impl SceneRenderer {
                     is_selected: self.selected_ids.contains(&node_id),
                     distance_squared: 0.0,
                     is_transparent: false,
+                    sorting_layer: 0,
+                    sorting_order: 0,
+                    depth_test: true,
                     base_color_texture: None,
                     material: None,
                     unlit: false,
@@ -1384,6 +1419,9 @@ impl SceneRenderer {
                     is_selected: self.selected_ids.contains(&node_id),
                     distance_squared: 0.0,
                     is_transparent: false,
+                    sorting_layer: 0,
+                    sorting_order: 0,
+                    depth_test: true,
                     base_color_texture: None,
                     material: None,
                     unlit: false,
@@ -1415,9 +1453,11 @@ impl SceneRenderer {
                 return a.is_transparent.cmp(&b.is_transparent);
             }
             if a.is_transparent {
-                return b
-                    .distance_squared
-                    .total_cmp(&a.distance_squared)
+                return a
+                    .sorting_layer
+                    .cmp(&b.sorting_layer)
+                    .then_with(|| a.sorting_order.cmp(&b.sorting_order))
+                    .then_with(|| b.distance_squared.total_cmp(&a.distance_squared))
                     .then_with(|| a.id.0.cmp(&b.id.0));
             }
             primitive_batch_key(a.primitive)
@@ -1508,9 +1548,14 @@ impl SceneRenderer {
                 || self.hlod.is_proxy(id)
                 || !node.casts_shadows
                 || node.terrain.is_some()
-                || node.billboard.is_some()
+                || (node.billboard.is_some()
+                    && !node
+                        .billboard
+                        .as_ref()
+                        .is_some_and(|component| component.snapshot.casts_shadows))
                 || node.color.a < 255
                 || (node.primitive == Primitive::Empty
+                    && node.billboard.is_none()
                     && node.mesh_asset.is_none()
                     && node.editable_mesh.is_none())
             {
@@ -1519,7 +1564,11 @@ impl SceneRenderer {
             let model = transforms
                 .world_matrix(id)
                 .unwrap_or_else(|| node.local_matrix());
-            let model = node_geometry_matrix(model, node);
+            let model = if let Some(component) = node.billboard.as_ref() {
+                billboard::billboard_shadow_model(model, &component.snapshot)
+            } else {
+                node_geometry_matrix(model, node)
+            };
             if !model.is_finite() {
                 continue;
             }
@@ -1550,6 +1599,8 @@ impl SceneRenderer {
                     return None;
                 }
                 Arc::new(mesh_to_basic(m))
+            } else if node.billboard.is_some() {
+                Arc::clone(&self.billboard_basic_mesh)
             } else if let Some((_, basic, _)) = editable {
                 basic
             } else {
@@ -1726,9 +1777,14 @@ impl SceneRenderer {
                 || self.hlod.is_proxy(id)
                 || !node.casts_shadows
                 || node.terrain.is_some()
-                || node.billboard.is_some()
+                || (node.billboard.is_some()
+                    && !node
+                        .billboard
+                        .as_ref()
+                        .is_some_and(|component| component.snapshot.casts_shadows))
                 || node.color.a < 255
                 || (node.primitive == Primitive::Empty
+                    && node.billboard.is_none()
                     && node.mesh_asset.is_none()
                     && node.editable_mesh.is_none())
             {
@@ -1737,7 +1793,11 @@ impl SceneRenderer {
             let model = transforms
                 .world_matrix(id)
                 .unwrap_or_else(|| node.local_matrix());
-            let model = node_geometry_matrix(model, node);
+            let model = if let Some(component) = node.billboard.as_ref() {
+                billboard::billboard_shadow_model(model, &component.snapshot)
+            } else {
+                node_geometry_matrix(model, node)
+            };
             if !model.is_finite() {
                 continue;
             }
@@ -1755,6 +1815,8 @@ impl SceneRenderer {
             }
             let mesh = if let Some((_, mesh)) = mesh_override.filter(|(i, _)| *i == id) {
                 Arc::new(mesh_to_basic(mesh))
+            } else if node.billboard.is_some() {
+                Arc::clone(&self.billboard_basic_mesh)
             } else if let Some((_, basic, _)) = editable {
                 basic
             } else {
@@ -2428,6 +2490,7 @@ impl SceneRenderer {
             if commands.shadows.is_some() {
                 commands.set_shadow_receiver(scene.get(job.id).is_some_and(|n| n.receives_shadows));
             }
+            let _authored_depth_test = job.depth_test;
             // Static nodes with a valid chart use their lightmap; every other
             // node (dynamic, skinned, editable, terrain, or chart-less) uses
             // the probe fallback. Baked lights are excluded from the dynamic
@@ -2535,6 +2598,9 @@ impl SceneRenderer {
         self.render_jobs.clear();
         self.stats = stats.clone();
 
+        // Keep particle sprites and transient overlays out of the retained
+        // world topology even when no transparent mesh job opened the range.
+        commands.ensure_ordered_draws();
         let particles_started = std::time::Instant::now();
         self.particles.update_and_draw(
             scene,
@@ -2909,11 +2975,24 @@ pub(crate) fn rasterize_basic_scene_frame(frame: &SceneRenderFrame, framebuffer:
             }
             GraphicCommand::DrawScreenTriangleBatch { triangles } => {
                 for triangle in triangles {
-                    rasterize_screen_triangle_no_depth(
-                        framebuffer,
-                        triangle.points,
-                        triangle.color,
-                    );
+                    use crate::api_graphic_basic::command_list::ScreenCoverage;
+                    match triangle.coverage {
+                        ScreenCoverage::Stroke { start, end, width, second } => {
+                            if !second {
+                                let [r, g, b, a] = triangle.color;
+                                rasterizer::rasterize_line_no_depth_width(
+                                    framebuffer, start[0], start[1], end[0], end[1],
+                                    r, g, b, a, width,
+                                );
+                            }
+                        }
+                        _ => rasterize_screen_triangle_no_depth(
+                            framebuffer,
+                            triangle.points,
+                            triangle.color,
+                            triangle.coverage == ScreenCoverage::Outline,
+                        ),
+                    }
                 }
             }
             GraphicCommand::DrawGrid { .. } => {}
@@ -2933,6 +3012,9 @@ struct RenderJob {
     is_selected: bool,
     distance_squared: f32,
     is_transparent: bool,
+    sorting_layer: i32,
+    sorting_order: i32,
+    depth_test: bool,
     base_color_texture: Option<Arc<str>>,
     material: Option<JobMaterial>,
     unlit: bool,
@@ -3874,7 +3956,7 @@ fn rasterize_world_line_command(
 
 /// Rasterize a renderer-owned 2D overlay without touching the scene depth
 /// buffer. This is the CPU counterpart of ApiGraphicBasic's overlay pipeline.
-fn rasterize_screen_triangle_no_depth(fb: &mut Framebuffer, points: [[f32; 2]; 3], color: [u8; 4]) {
+fn rasterize_screen_triangle_no_depth(fb: &mut Framebuffer, points: [[f32; 2]; 3], color: [u8; 4], analytic:bool) {
     let min_x = points
         .iter()
         .map(|point| point[0])
@@ -3912,6 +3994,15 @@ fn rasterize_screen_triangle_no_depth(fb: &mut Framebuffer, points: [[f32; 2]; 3
         return;
     }
 
+    let scale = if analytic {
+        [1, 2, 0].map(|i| {
+            let a = points[i];
+            let b = points[(i + 1) % 3];
+            area.signum() / (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-6)
+        })
+    } else {
+        [0.; 3]
+    };
     for y in min_y..max_y {
         for x in min_x..max_x {
             let point = [x as f32 + 0.5, y as f32 + 0.5];
@@ -3923,7 +4014,14 @@ fn rasterize_screen_triangle_no_depth(fb: &mut Framebuffer, points: [[f32; 2]; 3
             } else {
                 w0 <= 0.0 && w1 <= 0.0 && w2 <= 0.0
             };
-            if inside {
+            if analytic{
+                let edge = (w0 * scale[0]).min(w1 * scale[1]).min(w2 * scale[2]);
+                let coverage = (0.5 + edge).clamp(0., 1.);
+                if coverage > 0. {
+                    let alpha = (color[3] as f32 * coverage).round() as u8;
+                    fb.blend_pixel_no_depth(x, y, color[0], color[1], color[2], alpha);
+                }
+            }else if inside {
                 fb.blend_pixel_no_depth(x, y, color[0], color[1], color[2], color[3]);
             }
         }

@@ -646,4 +646,46 @@ crates/raf_editor/src/panels/
 | Presentation | CPU image upload only | GPU texture or CPU pixel upload |
 | UI toolkit in renderer | None | RafUI is composed by the native host |
 
+## Native executor texture and retained-packet notes — 2026-12-29
+
+- **Direct3D 12 mip chains**: sampled textures that request `mipmaps` (all
+  scene/world images; retained UI pages keep `mipmaps=false`) now upload a
+  CPU box-filtered chain alongside level 0, and the static anisotropic sampler
+  explicitly allows the full `MinLOD..MaxLOD` range. Before this pass the
+  DX12 executor created single-level images and the zero-initialized static
+  sampler clamped sampling to mip 0, so minified signage and price labels
+  aliased even on high-resolution textures.
+- **Retained packet patch diagnostics**: with `RAF_SCENE_PROFILE` set, a
+  rejected retained instance/mesh-slot patch logs binding counts and the
+  reason (topology mismatch, executor rejection, deferred patch) before the
+  compositor falls back to a full packet rebuild.
+- **Direct3D 12 layered composition**: the DX12 executor now implements
+  `supports_layers()` and `draw_layers()`, so windowed and headless
+  composition keep separate retained packets for the world scene, camera
+  sorted/transparent draws, editor overlays and retained UI. All layers are
+  recorded into one target acquisition and one submit; each packet binds its
+  own geometry and descriptor heap between batches. The world scene packet
+  patches instance and mesh-slot buffers in place, the dynamic ordered packet
+  rebuilds only when its order hash changes, and the UI packet rebuilds only
+  when its paint revision changes. Single-layer drawers (including the
+  existing probes and single-packet recovery paths) still delegate to the
+  same layered recorder with one scene layer.
+- **Retained topology after the invalidation pass**: the world packet keeps
+  only static opaque topology. Camera-facing billboards (NPC cards and bubble
+  sprites, including their visibility and texture swaps) and particle sprites
+  are routed to the dynamic ordered packet, and the ordered range is opened
+  before particle emission even when a scene has no transparent mesh job. The
+  sky backdrop lives in one patchable instance (colors, sun disk, halo, haze,
+  stars, cloud cover); layer and structure hashes only include sky presence
+  and a visible moon, whose direction/radiance remain baked into the sky vertex
+  stream. In a 100-frame played capture the retained scene packet rebuilt twice
+  (startup texture admission) instead of every frame, while the ordered and UI
+  packets advanced independently.
+- **Texture ingress budget**: the renderer's CPU texture residency follows the
+  project texture quality tier (Efficient 16 MiB, Adaptive 48 MiB, Detailed
+  128 MiB). A texture-rich project whose visible working set exceeds Adaptive
+  thrashes that LRU cache (textures are evicted and re-requested every frame,
+  which changes registered texture identities). Select Detailed or keep the
+  working set under the chosen budget; the Bodega project uses Detailed.
+
 > Developed by Yoll. More info: [yoll.site](https://yoll.site).

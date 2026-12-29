@@ -93,84 +93,277 @@ listed in the project capability catalog; no dedicated MCP tool is required.
 
 ## Terrain authoring
 
-Terrain Root documents (`assets/<path>.rterrain`) own regions and page records.
-Every XZ coordinate in the commands below is **terrain-local meters** in the
-`0..=size_m` space, the same space used by region bounds, brushes, raycasts and
-page origins. They are not world or screen coordinates.
+Terrain is one `.rterrain` asset per protected `Terrain Root` scene node. The
+asset owns generation, layers, climate, logical regions and page records; chunk
+pages live beside the manifest in `chunks/` as `RTH1` height pages and `RTW1`
+layer-weight pages. Every XZ coordinate in terrain commands is **terrain-local
+meters** in `0..=size_m` space (the same space used by region bounds, brushes,
+raycasts and page origins), not world or screen coordinates. The canonical full
+contract is [TERRAIN.md](TERRAIN.md); this section summarizes the command
+surface and examples.
 
-### `terrain.pages.clear`
+Worlds are either **bounded** (`extent: "bounded"`, default 512 m in Game,
+practical edge length 16..=65536 m) or **Endless** (`extent: "endless"`, no
+finite edge, authored regions within about +/-1000 km). Size and extent are
+limits. A virgin world can change size or extent with `terrain.world.resize`;
+that command writes no pages and does not generate terrain. Worlds with
+authored pages or non-placeholder regions are rejected. Procedural generation
+stays behind `procedural_surface` or a legacy asset. Disk pages always win over
+generated pages. `terrain.world.create` is the canonical scene-aware world
+builder (validated manifest + Terrain Root + default region, optional extra
+regions and optional LOD0 bake). `terrain.create` only creates a standalone
+manifest: it never creates scene nodes or writes height pages.
 
-Deletes physical terrain only. It removes authored height (`.rth`) and layer
-(`.rtw`) page files plus region page records while preserving the Terrain
-Root node, region nodes, the `.rterrain` manifest, layers and region layout.
-Omitting `region` clears every region and also sweeps orphaned page files;
-passing a region UUID or name clears only that region and keeps shared
-boundary pages that another region still owns. The command requires
-`confirm=true` and returns an `undo_token`; `terrain.undo` restores both the
-manifest records and the page bytes. Clearing an already empty asset is an
-idempotent no-op.
+### Command groups
+
+All 37 `terrain.*` commands are listed in `assets/commands/catalog.json` and are
+available from Console, attached CLI (`raf attach command terrain.<name>`), MCP
+(`raf_terrain_*`), native Agent typed tools and `capabilities_call`. Mutations
+accept `dry_run=true` where supported and never write on preview.
+
+- World/root: `terrain.create`, `terrain.world.create`,
+  `terrain.world.resize`, `terrain.root.create`, `terrain.root.update`,
+  `terrain.root.remove`, `terrain.root.migrate`, `terrain.info`,
+  `terrain.debug`.
+- Regions: `terrain.region.create`, `terrain.region.update`,
+  `terrain.region.split`, `terrain.region.merge`,
+  `terrain.region.resize`, `terrain.region.move`,
+  `terrain.region.duplicate`, `terrain.region.remove`,
+  `terrain.region.select`, `terrain.region.grid`,
+  `terrain.region.generate`.
+- Sculpt, paint, deform, roads, pages and history: `terrain.sculpt`,
+  `terrain.paint`, `terrain.deform`, `terrain.bake`, `terrain.road`,
+  `terrain.pages.clear`, `terrain.undo`, `terrain.redo`.
+- Perception, maps, recipes and batches: `terrain.sample`, `terrain.raycast`,
+  `terrain.brush_preview`, `terrain.stats`, `terrain.cross_section`,
+  `terrain.sites`, `terrain.map`, `terrain.recipe`, `terrain.apply_plan`.
+- Read-only commands: `terrain.info`, `terrain.debug`,
+  `terrain.region.select`, `terrain.sample`, `terrain.raycast`,
+  `terrain.brush_preview`, `terrain.stats`, `terrain.cross_section`,
+  `terrain.sites` and `terrain.map`. `terrain.recipe` is a mutation because
+  `action=save` and `action=apply` can write.
+
+### Canonical workflow
+
+Recipes live under `assets/terrain/recipes/*.json` and as built-ins: `flat`
+(low-relief plains), `hills` (four seeded districts), `mountains` (ridged range
+with terraces), `islands` (tropical archipelago), `valley` (west ridge, floor
+and east ridge) and `endless` (Endless procedural world with a scalable home
+region). `terrain.recipe` supports `action=list|inspect|save|apply`;
+`action=apply` creates a canonical world when needed or updates a page-free
+world, syncs region scene nodes and can bake requested LODs.
+
+```text
+/terrain.recipe action=list
+/terrain.recipe action=inspect recipe=hills
+/terrain.recipe action=apply recipe=hills path=terrain/hills.rterrain
+
+/terrain.world.create path=terrain/hills.rterrain recipe=hills seed=7 size=1024 extent=bounded bake=true
+
+/terrain.region.grid path=terrain/hills.rterrain rows=2 columns=2 prefix=Sector seed_base=11
+/terrain.region.generate path=terrain/hills.rterrain region="Sector 1-1" lod=0 layers=true
+
+/terrain.apply_plan path=terrain/hills.rterrain operations=[{"name":"terrain.deform","params":{"x":256,"z":256,"radius":64,"kind":"raise","amount":6}},{"name":"terrain.bake","params":{"lods":[0]}}]
+
+/terrain.info path=terrain/hills.rterrain
+/terrain.stats path=terrain/hills.rterrain region="Sector 1-1" samples=96
+/terrain.cross_section path=terrain/hills.rterrain x1=0 z1=256 x2=512 z2=256 samples=64
+/terrain.sites path=terrain/hills.rterrain count=5 max_slope_deg=20 spacing_m=32
+/terrain.map path=terrain/hills.rterrain output=.aura_rafi/terrain/maps/hills.png
+```
+
+- `terrain.region.grid` deterministically partitions a page-free region or the
+  world into `rows` x `columns` page-free regions with optional `prefix`,
+  `seed_base`, `generator`, `climate` and `layers`.
+- `terrain.region.generate` generates macro procedural height and layer pages for
+  a region, explicit bounds or every region; `lod` defaults to LOD0, `lods`
+  selects several LODs, and there is no hidden page cap unless `max_pages` is
+  passed.
+- `terrain.apply_plan` runs an ordered list of `{name, params}` `terrain.*`
+  operations atomically through the shared gateway (one commit/undo token on
+  success); nested `apply_plan`, `undo` and `redo` are rejected.
+- `terrain.root.update` updates metadata and world settings (`mode=flat|procedural`,
+  `extent`, `seed`, `generator`, `climate`, `layers`, `layer_presets`,
+  `collision`, `starter_palette`, names); destructive changes need
+  `clear_pages=true`.
+
+### Sculpt, paint, deform, bake and roads
+
+```text
+/terrain.sculpt path=terrain/hills.rterrain mode=raise x=64 z=64 radius=16 strength=2
+/terrain.sculpt path=terrain/hills.rterrain mode=raise stroke_path=[[0,0],[32,16],[64,32]] radius=8 strength=2
+/terrain.sculpt path=terrain/hills.rterrain polygon=[[0,0],[64,0],[64,64]] closed=true target_height=12
+
+/terrain.paint path=terrain/hills.rterrain region=<uuid> fill=true layer=1
+/terrain.paint path=terrain/hills.rterrain region=<uuid> fill=true x=64 z=64 radius=12 layer=1 strength=0.8
+
+/terrain.deform path=terrain/hills.rterrain x=128 z=128 radius=32 kind=crater amount=-4
+
+/terrain.bake path=terrain/hills.rterrain lods=[0] max_chunks=512
+/terrain.road path=terrain/hills.rterrain json={"action":"list"}
+```
+
+- `terrain.sculpt` supports brush strokes, `preset`/`stamp`, explicit `samples`,
+  `stroke_path`/`polyline` multi-dab paths and `polygon`/`lasso` areas
+  (`closed=true` closes the shape), plus region clipping, LOD selection and
+  explicit `max_pages`/`max_chunks` caps. It returns affected chunks and an
+  `undo_token`.
+- `terrain.paint` paints or fills a material layer using a circular brush,
+  region fill, `stroke_path`/`polyline` or `polygon`/`lasso`; `samples` is not
+  supported for paint. With `fill=true` and no `x`/`z`/`radius`, the selected
+  region is filled (a legacy world without region records fills the whole
+  terrain); with `x`, `z` and `radius` the circle is clipped to the selected
+  region and `stroke_bounds` when present. `radius` is required in circle form.
+  `layer` accepts an index, layer id, layer name or material path; hidden and
+  locked layers are rejected. `strength` is the blend toward the layer's
+  one-hot weight (`0..=1`, default `1`) and stored weights always sum to 255.
+  Filling an empty region authors missing height/layer pages and records one
+  undo entry. There is no hidden default page cap; `max_pages` bounds the work
+  only when passed explicitly. The result reports `fill`, `mode="fill"`,
+  `fill_scope` (`region`, `world` or `radius`), `center`, `radius_m`, `bounds`,
+  `layer`, `layer_name`, `layer_count`, `strength`, page/sample counters and
+  `undo_token`.
+- `terrain.deform` applies a bounded radial deformation: `raise`, `lower`,
+  `excavate`, `flatten`, `plane`, `smooth`, `noise`, `terrace`, `crater` or
+  `ridge`.
+- `terrain.bake` builds and atomically writes height and layer pages for the
+  whole terrain, a region or a radius. The default is **LOD 0 only**; pass
+  `lods=[...]` or `all_lods=true` for more. There is no hidden chunk/page
+  ceiling unless `max_chunks`/`max_pages` (or `budget`) is passed explicitly.
+- `terrain.road` validates and applies road JSON (`add`, `update`, `remove`,
+  `list`) against real `RoadComponent` scene nodes, reporting centerline grade
+  and collision state; `max_grade` marks `grade_ok=false` when exceeded.
+
+### Physical pages and region shapes
+
+`terrain.pages.clear` deletes physical terrain only: it removes authored height
+(`.rth`) and layer (`.rtw`) page files plus region page records while preserving
+the Terrain Root node, region nodes, `.rterrain` manifest, layers and region
+layout. Omitting `region` clears every region and sweeps orphaned page files;
+passing a region UUID or name clears only that region and keeps shared boundary
+pages another region still owns. It requires `confirm=true`, returns an
+`undo_token`, restores both records and bytes through `terrain.undo`, and is
+an idempotent no-op on an already empty asset.
 
 ```text
 /terrain.pages.clear path=terrain/hills.rterrain confirm=true
 /terrain.pages.clear path=terrain/hills.rterrain region=<uuid> dry_run=true
 ```
 
-The same operation is exposed through MCP `raf_terrain_clear`, the attached
-CLI command `raf attach command terrain.pages.clear --confirm`, and the
-Agent typed tool `terrain_pages_clear` / `capabilities_call`
-`terrain.pages.clear`.
-
-### `terrain.paint fill=true`
-
-`fill=true` writes one material layer with hard-edged, normalized weights. It
-is deterministic, bounded by `max_pages`, honors `dry_run=true` and records one
-undo entry (`undo_token`).
-
-```text
-/terrain.paint path=terrain/hills.rterrain region=<uuid> fill=true layer=1
-/terrain.paint path=terrain/hills.rterrain region=<uuid> fill=true layer=1 dry_run=true
-/terrain.paint path=terrain/hills.rterrain region=<uuid> fill=true x=64 z=64 radius=12 layer=1 strength=0.8
-```
-
-- Without `x`, `z` or `radius`, the whole selected region is filled. A legacy
-  world without region records fills the whole terrain.
-- With `x`, `z` and `radius`, the circle is clipped to the selected region and
-  to `stroke_bounds` when present. `radius` is required in that form.
-- `layer` accepts an index, layer id, layer name or material path. Hidden and
-  locked layers are rejected.
-- `strength` is the blend toward the layer's one-hot weight, `0..=1`, default
-  `1`. The stored weights always sum to 255 after quantization.
-- Filling an empty region authors its missing height/layer pages even when the
-  selected layer already matches the generated default (layer 0). A successful
-  fill therefore changes the region from `pages=0` to authored pages.
-- `max_pages` defaults to 256 and is capped at 256. A region fill that would
-  touch more pages fails without writing.
-- The JSON result includes `fill`, `mode="fill"`, `fill_scope` (`region`,
-  `world` or `radius`), `center`, `radius_m`, `bounds`, `layer`, `layer_name`,
-  `layer_count`, `strength`, page/sample counters and `undo_token`.
-
-### `terrain.region.split` points/lasso
-
-Besides the rectangle form (`axis=x|z`, `at`), a split accepts a polygon or
-lasso in terrain-local coordinates:
+`terrain.region.split` accepts either the rectangle form (`axis=x|z`, `at`) or a
+polygon/lasso in terrain-local coordinates:
 
 ```text
 /terrain.region.split path=terrain/hills.rterrain region=<uuid> points=[[8,8],[40,8],[40,24],[8,24]] new_name=Ridge
 /terrain.region.split path=terrain/hills.rterrain region=<uuid> points=[[20,50],[44,52],[40,60]] lasso=true new_name=Scree
-/terrain.region.split path=terrain/hills.rterrain region=<uuid> points=[[20,50],[44,52],[40,60]] mode=lasso new_name=Scree
 ```
 
-`points` (aliases `polygon`, `lasso`) is an array of `[x,z]` pairs with at least
-3 vertices; the limit is `TERRAIN_MAX_REGION_POLYGON_POINTS`. Every vertex must
-be inside the source region bounds. `lasso=true` or `mode=lasso` stores the
-shape as a lasso; otherwise it is stored as a polygon. The selection is reduced
-to its bounding slab on the longer axis, falling back to the other axis when a
-vertex sits exactly on the region's low edge. The created region owns the high
-slab (for an X split, `selection.min_x..region.max_x`) and keeps the
-polygon/lasso for point selection and brushes. Page bytes stay shared; a split never
-duplicates the heightfield. The JSON result reports `points`, `lasso`,
-`coordinate_space="terrain_local"`, `created` (with `shape` and `bounds`),
-`pages_moved` and `undo_token`.
+`points` is an array of `[x,z]` pairs with at least 3 vertices; the limit is
+`TERRAIN_MAX_REGION_POLYGON_POINTS` and every vertex must be inside the source
+region bounds. `lasso=true` stores the shape as a lasso; otherwise it is stored
+as a polygon. The selection is reduced to its bounding slab on the longer axis,
+falling back to the other axis when a vertex sits exactly on the region's low
+edge. The created region owns the high slab (for an X split,
+`selection.min_x..region.max_x`) and keeps the polygon/lasso for point selection
+and brushes. Page bytes stay shared; a split never duplicates the heightfield.
+The JSON result reports `points`, `lasso`, `coordinate_space="terrain_local"`,
+`created` (with `shape` and `bounds`), `pages_moved` and `undo_token`.
+
+### Perception, diagnostics and maps
+
+- `terrain.sample` and `terrain.raycast` resolve `source=auto` exactly like the
+  runtime canvas: authored disk page, then bounded flat canvas, then generated
+  procedural surface (including region generator overrides). `source` can force
+  `disk`, `generated` or `flat`; both accept `region`, `lod` and optional
+  `step` (raycast) or `center_x`/`center_z` aliases. Coordinates default to
+  terrain-local meters. `space=world` converts through the Terrain Root, and a
+  bounded point outside `0..=size_m` is rejected.
+- `terrain.stats` summarizes manifest, pages, regions, sampled height/slope
+  distribution, coverage, sources and layer histogram (`samples`/`resolution`
+  default 96).
+- `terrain.cross_section` samples a line between two terrain-local XZ points and
+  reports the height profile and grades (`samples` defaults 64).
+- `terrain.sites` scores deterministic candidate locations by slope, local
+  flatness, optional height/layer preferences and spacing.
+- `terrain.map` renders a deterministic CPU top-down PNG (hillshade, layer
+  colors, contours, region outlines, optional roads/grid) to
+  `.aura_rafi/terrain/maps/<asset-stem>.png` by default; pass `output` to write
+  elsewhere inside the project or `save=false` for metadata only.
+- `terrain.debug` reads page coverage, height range, layer-weight sums and
+  chunk-grid diagnostics without writing.
+
+### MCP tool mapping
+
+Every terrain command has an explicit MCP tool with schema parity to the catalog
+(read tools do not require `confirm`; mutation tools require `confirm=true`):
+
+| Command | MCP tool |
+| :--- | :--- |
+| `terrain.create` | `raf_terrain_create` |
+| `terrain.world.create` | `raf_terrain_world_create` |
+| `terrain.world.resize` | `raf_terrain_world_resize` |
+| `terrain.root.create` | `raf_terrain_root_create` |
+| `terrain.root.update` | `raf_terrain_root_update` |
+| `terrain.root.remove` | `raf_terrain_root_remove` |
+| `terrain.root.migrate` | `raf_terrain_root_migrate` |
+| `terrain.info` | `raf_terrain_info` |
+| `terrain.sculpt` | `raf_terrain_sculpt` |
+| `terrain.sample` | `raf_terrain_sample` |
+| `terrain.raycast` | `raf_terrain_raycast` |
+| `terrain.deform` | `raf_terrain_deform` |
+| `terrain.undo` | `raf_terrain_undo` |
+| `terrain.redo` | `raf_terrain_redo` |
+| `terrain.paint` | `raf_terrain_paint` |
+| `terrain.road` | `raf_terrain_road` |
+| `terrain.bake` | `raf_terrain_bake` |
+| `terrain.debug` | `raf_terrain_debug` |
+| `terrain.pages.clear` | `raf_terrain_clear` |
+| `terrain.region.create` | `raf_terrain_region_create` |
+| `terrain.region.update` | `raf_terrain_region_update` |
+| `terrain.region.split` | `raf_terrain_region_split` |
+| `terrain.region.merge` | `raf_terrain_region_merge` |
+| `terrain.region.resize` | `raf_terrain_region_resize` |
+| `terrain.region.move` | `raf_terrain_region_move` |
+| `terrain.region.duplicate` | `raf_terrain_region_duplicate` |
+| `terrain.region.remove` | `raf_terrain_region_remove` |
+| `terrain.region.select` | `raf_terrain_region_select` |
+| `terrain.region.grid` | `raf_terrain_region_grid` |
+| `terrain.region.generate` | `raf_terrain_region_generate` |
+| `terrain.brush_preview` | `raf_terrain_brush_preview` |
+| `terrain.stats` | `raf_terrain_stats` |
+| `terrain.cross_section` | `raf_terrain_cross_section` |
+| `terrain.sites` | `raf_terrain_sites` |
+| `terrain.map` | `raf_terrain_map` |
+| `terrain.recipe` | `raf_terrain_recipe` |
+| `terrain.apply_plan` | `raf_terrain_apply_plan` |
+
+### Rhai, Agent and budgets
+
+- Rhai queues real terrain commands through `terrain_command(name, params_json)`
+  plus typed helpers: `terrain_root_create`, `terrain_world_create`,
+  `terrain_world_create_recipe`, `terrain_world_resize`, `terrain_recipe_list`,
+  `terrain_recipe_inspect`, `terrain_recipe_apply`, `terrain_recipe_save`,
+  `terrain_region_create`, `terrain_region_split`, `terrain_region_resize`,
+  `terrain_region_move`, `terrain_region_update`, `terrain_region_grid`,
+  `terrain_region_generate`, `terrain_apply_plan`, `terrain_sculpt`,
+  `terrain_paint`, `terrain_deform`, `terrain_bake`, `terrain_undo`,
+  `terrain_redo`, `terrain_sample`, `terrain_raycast`, `terrain_stats`,
+  `terrain_map`, `terrain_cross_section` and `terrain_sites`. Queue limits are
+  unlimited by default; scripts can opt into explicit limits with
+  `terrain_set_budget(max_commands, max_bytes)` (`<= 0` means unlimited).
+  `clear()` resets queue and budget; `take_commands()` drains the queue while
+  keeping the configured budget until the next `clear()`.
+- The Game native Agent derives every `terrain.*` catalog command as a typed tool
+  (Read/Mutation classified from the read-only list above), injects dry-run
+  previews and keeps `capabilities_search`/`describe`/`call` as fallback.
+  `terrain_summary` and `project_summary.terrain` expose the compact
+  `terrain_context` view. `world_streaming_configure` remains the legacy
+  streaming settings tool with `terrain_configure` accepted as a route alias.
+- There are no hidden default terrain budgets: brush radius, stroke sample
+  batches, bake pages/chunks and region generation enforce `max_pages` /
+  `max_chunks` only when the caller passes them explicitly. UI-side interactive
+  budgets are separate; the editor bake panel runs through the asynchronous
+  terrain worker with progress and cancellation.
 
 ## Shapes and precise dimensions
 
@@ -289,7 +482,8 @@ The optional `surface` object controls base-color appearance:
 ```
 
 `pivot` is `center`, `base` or `corner` and chooses the local anchor used for
-placement and scaling. `models/shelf.glb` paths are stored without the `assets/`
+placement and scaling. Authored editable meshes keep their local origin when
+`pivot=center`, so assembled parts stay aligned. `models/shelf.glb` paths are stored without the `assets/`
 prefix in `MeshAssetRef`; traversal outside assets is rejected.
 
 ## Entity lights
@@ -347,8 +541,8 @@ The Agent tools `light_create` and `light_update` route through `game.add` and
 
 `/game.mesh` enters and edits the persistent triangle topology stored on a scene
 entity. `action=inspect` reports counts and bounds; add `topology=true` to return
-`positions` and `indices`. `action=enter` converts a primitive into editable
-topology, `action=set` replaces `vertices`/`indices`, `move` and `scale` edit
+`positions` and `indices`. `action=enter` converts a primitive or a static
+imported mesh into editable topology, `action=set` replaces `vertices`/`indices`, `move` and `scale` edit
 vertex indices, and `extrude`, `inset`, `subdivide` and `delete` operate on face
 indices (`face=n` is shorthand for `faces=[n]`). `revert` restores the parametric
 primitive and `apply` validates the current mesh without changing the scene.
@@ -363,8 +557,12 @@ primitive and `apply` validates the current mesh without changing the scene.
 The native Agent tool `mesh_edit` routes to this command for Game authoring and
 gameplay intent. In the editor, Tab Mode is the interactive equivalent; see
 [MESH_EDITING.md](MESH_EDITING.md) for the keys, persistence and limits.
-Imported GLB/GLTF meshes are not editable yet. Indices are local to the entity;
-the entity transform still applies.
+`enter` creates an editable override of a static imported GLB/GLTF and keeps
+the source for revert. Indices are local to the entity; the entity transform
+still applies. `boolean`, `uv`, `normal` and `project_uv` are command/CLI/MCP
+actions on the same kernel. Outdoor hero shots can start from
+`/scene.cinematic preset=canyon`. Named assembly sockets use
+`/assembly.socket.set` and `/assembly.socket.attach`.
 
 ## Spawn markers and trigger volumes
 
@@ -538,9 +736,15 @@ domain executor; the protocol does not fake mutations.
 
 Attached Agent, CLI and MCP clients can gather runtime evidence without
 editor chrome: `runtime.capture` runs the real `aurarafi-player --headless`
-path for bounded deterministic frames, and `runtime.state` reads fixed ticks,
-entity count, active camera, script errors, budget and the last report. Both
-are read-only with respect to the scene.
+path for bounded deterministic frames, and `runtime.state` reads phase, fixed
+ticks, entity count, active camera, script errors, budget and the last report.
+Both are read-only with respect to the scene. Capture accepts `session`,
+`timeout_seconds`, `detail=full|compact` and `query`. The default observation
+is full. `detail=compact` keeps the short 32-entity / 64-variable sample.
+`engine.features` reports whether a renderer, script or runtime capability is
+implemented, partial or absent, and whether the open project currently
+activates it. A command search with zero hits is not proof that the feature
+is missing.
 
 Runtime control is an explicit side effect. `runtime.play`, `runtime.pause`,
 `runtime.step` and `runtime.stop` require `confirm=true`; `headless` defaults
@@ -572,6 +776,7 @@ starting the editor renderer:
 raf doctor --json
 raf status --json
 raf capabilities search terrain --json
+raf attach --project ./projects/Demo command engine.features --params '{"query":"pbr"}' --json
 raf project create --name Demo --parent ./projects --type game --confirm --json
 raf project info ./projects/Demo --json
 raf serve                         # JSONL EngineCommandRequest/Response
@@ -1095,6 +1300,10 @@ on first creation without overwriting authored files.
 /billboard.attach asset=billboards/ShopSign.rafbillboard position=[0,0,4] name=ShopSign
 /billboard.attach asset=billboards/ShopSign.rafbillboard target=SignBoard visible=true color_tint=[255,200,160,255]
 /billboard.detach target=ShopSign
+/inventory.inspect target=Stick
+/inventory.container.attach target=Stick slots=8 capacity=99
+/inventory.add target=Stick definition=field_kit count=1
+/inventory.transfer from=Stick to=Crate definition=field_kit count=1
 ```
 
 - `billboard.create` validates the texture, normalizes the document, refreshes its
@@ -1105,7 +1314,9 @@ on first creation without overwriting authored files.
   non-console clients.
 - `billboard.attach` loads the document snapshot into `SceneNode.billboard`,
   optionally creating a new entity (`parent`, `position`, `name`) or attaching
-  to `target` with instance `visible` and `color_tint` overrides.
+  to `target` with instance `visible`, `color_tint`, `frame` and sorting overrides.
+- `inventory.*` inspects or mutates `SceneNode.item` and `SceneNode.container`
+  through the same scene transaction path.
 - `billboard.detach` removes the component without deleting the entity or
   shared asset.
 - The Assets panel exposes a Billboards filter, Create Billboard popover, real

@@ -104,90 +104,255 @@ pub(super) fn run_root_create(
         .map_err(|error| format!("Cannot serialize terrain manifest: {error}"))?;
     let root_name = string_arg(command, &["node", "node_name", "root_name"])
         .unwrap_or_else(|| manifest.name.clone());
-    let center = -manifest.size_m * 0.5;
-    let position = parse_vec3_arg(command, &["position", "origin"])?.unwrap_or_else(|| {
-        [
-            f32_arg(command, &["x"]).ok().flatten().unwrap_or(center),
-            f32_arg(command, &["y"]).ok().flatten().unwrap_or(0.0),
-            f32_arg(command, &["z"]).ok().flatten().unwrap_or(center),
-        ]
-    });
+    let position = parse_world_position(command, manifest.size_m)?;
     let regions: Vec<TerrainRegionRecord> = manifest.regions.clone();
     let primary_region_uuid = manifest
         .default_region_uuid()
         .or_else(|| manifest.regions.first().map(|region| region.uuid))
         .unwrap_or_else(Uuid::nil);
-    let root_uuid = if dry_run {
-        Uuid::new_v4()
+    let bake_requested = bool_arg(command, &["bake"])?.unwrap_or(false)
+        || recipe.as_ref().is_some_and(|(recipe, _)| recipe.bake);
+    let include_layers = bool_arg(command, &["layers", "include_layers"])?.unwrap_or(true);
+    let max_pages = usize_arg(command, &["max_pages"])?.map(|value| value.max(1));
+    let recipe_bake_lods: &[u8] = recipe
+        .as_ref()
+        .map(|(recipe, _)| recipe.bake_lods.as_slice())
+        .unwrap_or(&[]);
+    let lods = if bake_requested {
+        Some(resolve_bake_lods(command, &manifest, recipe_bake_lods)?)
     } else {
-        if starter_palette {
-            raf_assets::terrain::surface_palette::install_starter_surfaces(root)?;
-        }
-        asset_paths::write_atomic(&path, manifest_text.as_bytes())
-            .map_err(|error| format!("Cannot write terrain asset '{reference}': {error}"))?;
-        stroke::note_manifest_saved(&path, manifest_text.clone());
-        let id = scene.add_root(&root_name);
-        let node = scene
-            .get_mut(id)
-            .ok_or_else(|| "Cannot create Terrain Root node.".to_string())?;
-        node.is_folder = true;
-        node.locked = true;
-        node.terrain_root = true;
-        node.terrain = Some(raf_core::terrain::TerrainComponent::new(
-            raf_core::terrain::TerrainAssetRef::new(reference.clone()),
-        ));
-        node.position = glam::Vec3::from_array(position);
-        node.source_asset = Some(reference.clone());
-        node.semantic_role = Some("terrain.root".to_string());
-        let root_uuid = node.uuid;
-        for region in &regions {
-            ensure_region_node(scene, id, root_uuid, region);
-        }
-        root_uuid
+        None
     };
     let recipe_source = recipe.as_ref().map(|(_, source)| source.clone());
     let chunks = manifest.chunks_per_side();
     let max_lod = manifest.max_lod();
-    let data = json!({
-        "ok": true,
-        "path": reference,
-        "dry_run": dry_run,
-        "root_uuid": root_uuid.to_string(),
-        "root_name": root_name,
-        "position": position,
-        "region_uuid": primary_region_uuid.to_string(),
-        "scene_changed": !dry_run,
-        "regions": region_rows(&manifest),
-        "empty_region_pages": 0,
-        "extent": manifest.extent.as_str(),
-        "endless": manifest.is_endless(),
-        "procedural_surface": manifest.procedural_surface,
-        "generator": manifest.generator,
-        "recipe": recipe_source,
-        "seed": manifest.seed,
-        "size_m": manifest.size_m,
-        "chunk_size_m": manifest.chunk_size_m,
-        "chunks_per_side": chunks,
-        "max_lod": max_lod,
-    });
-    let lines = vec![
-        format!(
-            "{} Terrain Root '{}' for '{}' ({}x{} chunks, {} region(s), {})",
-            if dry_run { "Would create" } else { "Created" },
+    if dry_run {
+        let preview_bake = if bake_requested {
+            let mut preview_world = TerrainWorld {
+                reference: reference.clone(),
+                manifest_path: path.clone(),
+                manifest: manifest.clone(),
+                root: None,
+                root_uuid: None,
+            };
+            Some(run_world_bake(
+                &mut preview_world,
+                lods.clone().unwrap_or_else(|| vec![0]),
+                include_layers,
+                max_pages,
+                true,
+            )?)
+        } else {
+            None
+        };
+        let (height_pages, layer_pages, pages, bytes) = match &preview_bake {
+            Some(report) => (
+                report.height_pages,
+                report.layer_pages,
+                report.pages(),
+                report.bytes(),
+            ),
+            None => (0, 0, 0, 0),
+        };
+        let data = json!({
+            "ok": true,
+            "path": reference,
+            "dry_run": true,
+            "root_uuid": Uuid::new_v4().to_string(),
+            "root_name": root_name,
+            "position": position,
+            "region_uuid": primary_region_uuid.to_string(),
+            "scene_changed": false,
+            "regions": region_rows(&manifest),
+            "empty_region_pages": 0,
+            "extent": manifest.extent.as_str(),
+            "endless": manifest.is_endless(),
+            "procedural_surface": manifest.procedural_surface,
+            "generator": manifest.generator,
+            "recipe": recipe_source,
+            "seed": manifest.seed,
+            "size_m": manifest.size_m,
+            "chunk_size_m": manifest.chunk_size_m,
+            "chunks_per_side": chunks,
+            "max_lod": max_lod,
+            "bake": bake_summary_json(preview_bake.as_ref(), lods.as_deref()),
+            "baked": false,
+            "height_pages": height_pages,
+            "layer_pages": layer_pages,
+            "pages": pages,
+            "bytes": bytes,
+            "lods": lods,
+            "undo_token": Value::Null,
+        });
+        let mut lines = vec![format!(
+            "Would create Terrain Root '{}' for '{}' ({}x{} chunks, {} region(s), {})",
             root_name,
             reference,
             chunks,
             chunks,
             regions.len(),
             manifest.extent.as_str()
-        ),
-        "Regions own no pages until sculpted, painted, generated or baked.".to_string(),
-    ];
-    if dry_run {
-        Ok(CommandOutput::info(command.name.clone(), lines, data))
-    } else {
-        Ok(CommandOutput::changed(command.name.clone(), lines, data))
+        )];
+        if let Some(report) = &preview_bake {
+            lines.push(format!(
+                "Would bake {} height + {} layer page(s).",
+                report.height_pages, report.layer_pages
+            ));
+        } else {
+            lines.push(
+                "Regions own no pages until sculpted, painted, generated or baked.".to_string(),
+            );
+        }
+        lines.push("Dry run: no manifest, pages or scene nodes were written.".to_string());
+        return Ok(CommandOutput::info(command.name.clone(), lines, data));
     }
+    let before_scene = (*scene).clone();
+    let before_manifest = if exists {
+        std::fs::read_to_string(&path)
+            .map_err(|error| format!("Cannot read existing terrain asset '{reference}': {error}"))?
+    } else {
+        String::new()
+    };
+    let original_bytes = if exists {
+        Some(before_manifest.as_bytes().to_vec())
+    } else {
+        None
+    };
+    if starter_palette {
+        raf_assets::terrain::surface_palette::install_starter_surfaces(root)?;
+    }
+    asset_paths::write_atomic(&path, manifest_text.as_bytes())
+        .map_err(|error| format!("Cannot write terrain asset '{reference}': {error}"))?;
+    stroke::note_manifest_saved(&path, manifest_text.clone());
+    let mut world = TerrainWorld {
+        reference: reference.clone(),
+        manifest_path: path.clone(),
+        manifest: manifest.clone(),
+        root: None,
+        root_uuid: None,
+    };
+    let bake_report = if bake_requested {
+        match run_world_bake(
+            &mut world,
+            lods.clone().unwrap_or_else(|| vec![0]),
+            include_layers,
+            max_pages,
+            false,
+        ) {
+            Ok(report) => {
+                if report.manifest_changed {
+                    if let Err(error) = world.save() {
+                        if let Some(bytes) = &original_bytes {
+                            let _ = asset_paths::write_atomic(&path, bytes);
+                        } else {
+                            let _ = std::fs::remove_file(&path);
+                        }
+                        return Err(error);
+                    }
+                }
+                Some(report)
+            }
+            Err(error) => {
+                if let Some(bytes) = &original_bytes {
+                    let _ = asset_paths::write_atomic(&path, bytes);
+                } else {
+                    let _ = std::fs::remove_file(&path);
+                }
+                return Err(error);
+            }
+        }
+    } else {
+        None
+    };
+    let page_deltas = bake_report
+        .as_ref()
+        .map(|report| report.page_deltas.clone())
+        .unwrap_or_default();
+    let id = add_terrain_root_node(scene, &root_name, &reference, position);
+    let root_uuid = scene
+        .get(id)
+        .map(|node| node.uuid)
+        .unwrap_or_else(Uuid::new_v4);
+    let final_regions = world.manifest.regions.clone();
+    sync_region_nodes(scene, id, root_uuid, &final_regions);
+    let after_manifest = manifest_string(&world.manifest)?;
+    let after_scene = (*scene).clone();
+    let scene_changed = before_scene.document_revision() != after_scene.document_revision();
+    // Undo of a newly created asset must restore a valid initial manifest
+    // (without baked page records); page deltas remove the baked page files.
+    let before_for_history = if exists {
+        before_manifest.as_str()
+    } else {
+        manifest_text.as_str()
+    };
+    let token = record_operation_token(
+        &world,
+        before_for_history,
+        &after_manifest,
+        Some(before_scene),
+        Some(after_scene),
+        page_deltas,
+        "terrain.root.create",
+    );
+    let (height_pages, layer_pages, pages, bytes) = match &bake_report {
+        Some(report) => (
+            report.height_pages,
+            report.layer_pages,
+            report.pages(),
+            report.bytes(),
+        ),
+        None => (0, 0, 0, 0),
+    };
+    let data = json!({
+        "ok": true,
+        "path": reference,
+        "dry_run": false,
+        "root_uuid": root_uuid.to_string(),
+        "root_name": root_name,
+        "position": position,
+        "region_uuid": primary_region_uuid.to_string(),
+        "scene_changed": scene_changed,
+        "regions": region_rows(&world.manifest),
+        "empty_region_pages": 0,
+        "extent": world.manifest.extent.as_str(),
+        "endless": world.manifest.is_endless(),
+        "procedural_surface": world.manifest.procedural_surface,
+        "generator": world.manifest.generator,
+        "recipe": recipe_source,
+        "seed": world.manifest.seed,
+        "size_m": world.manifest.size_m,
+        "chunk_size_m": world.manifest.chunk_size_m,
+        "chunks_per_side": chunks,
+        "max_lod": max_lod,
+        "bake": bake_summary_json(bake_report.as_ref(), lods.as_deref()),
+        "baked": bake_report.is_some(),
+        "height_pages": height_pages,
+        "layer_pages": layer_pages,
+        "pages": pages,
+        "bytes": bytes,
+        "lods": lods,
+        "undo_token": token,
+    });
+    let mut lines = vec![format!(
+        "Created Terrain Root '{}' for '{}' ({}x{} chunks, {} region(s), {})",
+        root_name,
+        reference,
+        chunks,
+        chunks,
+        world.manifest.regions.len(),
+        world.manifest.extent.as_str()
+    )];
+    if let Some(report) = &bake_report {
+        lines.push(format!(
+            "Baked {} height + {} layer page(s).",
+            report.height_pages, report.layer_pages
+        ));
+    } else {
+        lines.push(
+            "Regions own no pages until sculpted, painted, generated or baked.".to_string(),
+        );
+    }
+    Ok(CommandOutput::changed(command.name.clone(), lines, data))
 }
 
 pub(super) fn run_root_remove(
@@ -449,8 +614,8 @@ pub(super) fn run_root_update(
         world.manifest.collision = collision;
         changed = true;
     }
-    if let Some(climate) = parse_climate(command)? {
-        world.manifest.climate = climate;
+    if let Some(climate_update) = parse_climate_update(command)? {
+        world.manifest.climate = climate_update.unwrap_or_default();
         changed = true;
     }
     if let Some(presets) = parse_layer_presets_arg(command)? {
@@ -476,7 +641,8 @@ pub(super) fn run_root_update(
             changed = true;
         }
     }
-    if let Some(generator) = parse_generator(command)? {
+    if let Some(generator_update) = parse_generator_update(command)? {
+        let generator = generator_update.unwrap_or_default();
         if world.manifest.generator != generator {
             world.manifest.generator = generator;
             changed = true;

@@ -35,7 +35,7 @@ pub(super) fn record_board_material(
             [10, 58, 36, 255]
         };
         for triangle in triangles {
-            commands.draw_screen_triangle(BasicScreenTriangle {
+            commands.draw_screen_triangle(BasicScreenTriangle { coverage: Default::default(),
                 points: triangle.map(|p| {
                     [
                         (p.x - left) / (right - left) * size[0] as f32,

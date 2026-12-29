@@ -141,11 +141,16 @@ pub fn describe_asset_projection(
                 region.bounds.max_x,
                 region.bounds.max_z,
             ],
+            seed: region.seed,
+            generator: region.generator,
+            climate: region.climate,
+            layers: region.layers.len(),
             pages: region.pages.len(),
             empty: region.pages.is_empty(),
-            layers: region.layers.len(),
             visible: region.visible,
             locked: region.locked,
+            is_default: region.is_default,
+            ordinal: region.ordinal,
         })
         .collect();
     let empty_region_count = manifest
@@ -153,12 +158,20 @@ pub fn describe_asset_projection(
         .iter()
         .filter(|region| region.pages.is_empty())
         .count();
+    let flat_canvas = !manifest.is_endless()
+        && !manifest.is_legacy_world()
+        && !manifest.procedural_surface;
     let summary = TerrainAssetSummary {
         reference: reference.clone(),
+        name: manifest.name.clone(),
         seed: manifest.seed,
         climate: manifest.climate,
+        extent: manifest.extent,
+        generator: manifest.generator,
         size_m: manifest.size_m,
         base_height_m: manifest.base_height_m,
+        height_resolution_m: manifest.height_resolution_m,
+        height_scale_m: manifest.height_scale_m,
         chunk_size_m: manifest.chunk_size_m,
         chunks_per_side: builder.chunks_per_side(),
         samples_per_chunk: manifest.samples_per_chunk(),
@@ -177,6 +190,7 @@ pub fn describe_asset_projection(
         missing_samples,
         region_model,
         procedural_surface: manifest.procedural_surface,
+        flat_canvas,
         region_count: manifest.regions.len(),
         empty_region_count,
         page_records: page_records.len(),

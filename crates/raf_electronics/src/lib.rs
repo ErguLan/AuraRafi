@@ -4,6 +4,7 @@
 //! simulation, DRC, export, and component library for AuraRafi.
 
 pub mod cad_interaction;
+pub mod cad_pcb_bodies;
 pub mod cad_scene;
 pub mod circuit_generator;
 pub mod component;

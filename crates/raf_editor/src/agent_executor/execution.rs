@@ -216,7 +216,7 @@ impl ParsedCommandExecutor for AgentParsedExecutor<'_> {
                 }),
             );
         }
-        if command.name.starts_with("billboard.") {
+        if command.name.starts_with("billboard.") || command.name.starts_with("inventory.") {
             let mut scene = self.scene.clone();
             let mut selection = self.selection.clone();
             let mut viewport = HeadlessGameViewportPort::default();

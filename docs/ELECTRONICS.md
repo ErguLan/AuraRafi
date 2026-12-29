@@ -363,9 +363,12 @@ Limits that remain explicit:
   pours, extra layers, paste, 3D model export, or autorouting. Legacy
   illustrative footprints are not fabrication geometry. Default rules are not a
   certified manufacturer profile.
-- The PCB 3D viewport extrudes the real board outline, adds soldermask and
-  silkscreen, and builds procedural bodies for the current footprints. It does
-  not import vendor STEP models, and traces stay locked while components move.
+- PCB 2D and 3D share `cad_pcb_bodies`: the visible body is the part
+  (0805 chip, LED, 18650 cell, magnet, pad), courtyard stays the placement
+  envelope, and circular/oval pads keep their physical shape. The 3D viewport
+  extrudes the real board outline, adds soldermask and silkscreen, and builds
+  those same procedural bodies. It does not import vendor STEP models, and
+  traces stay locked while components move.
   `pcb.view3d`, `pcb.view2d` and `pcb.view3d.describe` are the shared CLI, MCP
   and Agent commands for that view.
 - Simulation is steady-state DC with a piecewise-linear LED model; no

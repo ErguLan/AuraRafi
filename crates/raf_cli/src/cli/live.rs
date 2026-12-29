@@ -1063,6 +1063,9 @@ fn runtime_capture_params(options: &Options) -> CliResult<Value> {
         ("width", "width"),
         ("height", "height"),
         ("fixed-hz", "fixed_hz"),
+        ("timeout-seconds", "timeout_seconds"),
+        ("entity-limit", "entity_limit"),
+        ("variable-limit", "variable_limit"),
     ] {
         if let Some(value) = parse_u64_option(options, flag)? {
             params.insert(key.to_string(), json!(value));
@@ -1097,6 +1100,18 @@ fn runtime_capture_params(options: &Options) -> CliResult<Value> {
     if let Some(out) = non_empty(options.value("out")) {
         params.insert("out".to_string(), json!(out.replace('\\', "/")));
     }
+    if let Some(session) = non_empty(options.value("session")) {
+        params.insert("session".to_string(), json!(session));
+    }
+    if let Some(detail) = non_empty(options.value("detail")) {
+        params.insert("detail".to_string(), json!(detail));
+    }
+    if let Some(query) = non_empty(options.value("query")) {
+        params.insert("query".to_string(), json!(query));
+    }
+    if let Some(entity) = non_empty(options.value("entity")) {
+        params.insert("entity".to_string(), json!(entity));
+    }
     Ok(Value::Object(params))
 }
 
@@ -1111,7 +1126,15 @@ pub(super) fn execute_runtime_cli(
         .unwrap_or("state");
     match action {
         "state" => {
-            let request = observation_command_request(options, "runtime.state", json!({}))?;
+            let mut params = serde_json::Map::new();
+            if let Some(detail) = non_empty(options.value("detail")) {
+                params.insert("detail".to_string(), json!(detail));
+            }
+            if let Some(query) = non_empty(options.value("query")) {
+                params.insert("query".to_string(), json!(query));
+            }
+            let request =
+                observation_command_request(options, "runtime.state", Value::Object(params))?;
             Ok(client.execute(request))
         }
         "capture" => {

@@ -86,7 +86,10 @@ fn emotion_channel_weight_defaults_to_one_and_validates_bounds() {
     for invalid in [f32::NAN, f32::INFINITY, -0.01, 8.01] {
         let mut broken = channel.clone();
         broken.weight = invalid;
-        assert!(broken.validate().is_err(), "weight {invalid} must be rejected");
+        assert!(
+            broken.validate().is_err(),
+            "weight {invalid} must be rejected"
+        );
     }
 
     let encoded = ron::ser::to_string(&channel).unwrap();
@@ -171,6 +174,144 @@ fn wander_step_defaults_roundtrip_and_validates_radius() {
 }
 
 #[test]
+fn stimulus_steps_defaults_roundtrip_and_validate_bounds() {
+    let investigate: MindStep = ron::from_str("(kind: investigate_stimulus())").unwrap();
+    match &investigate.kind {
+        MindStepKind::InvestigateStimulus {
+            speed_scale,
+            arrival_distance,
+            timeout_seconds,
+            fallback_radius,
+        } => {
+            assert_eq!(*speed_scale, 1.0);
+            assert_eq!(*arrival_distance, 0.25);
+            assert_eq!(*timeout_seconds, 0.0);
+            assert_eq!(*fallback_radius, 4.0);
+        }
+        other => panic!("unexpected step {other:?}"),
+    }
+    investigate.validate().unwrap();
+    assert_eq!(investigate.kind.label(), "investigate_stimulus");
+    let encoded = ron::ser::to_string(&investigate).unwrap();
+    assert!(encoded.contains("investigate_stimulus"));
+    let decoded: MindStep = ron::from_str(&encoded).unwrap();
+    assert_eq!(decoded, investigate);
+
+    let flee: MindStep = ron::from_str("(kind: flee_stimulus(distance: 7.0))").unwrap();
+    match &flee.kind {
+        MindStepKind::FleeStimulus {
+            distance,
+            speed_scale,
+            arrival_distance,
+            timeout_seconds,
+            fallback_radius,
+        } => {
+            assert_eq!(*distance, 7.0);
+            assert_eq!(*speed_scale, 1.0);
+            assert_eq!(*arrival_distance, 0.25);
+            assert_eq!(*timeout_seconds, 0.0);
+            assert_eq!(*fallback_radius, 4.0);
+        }
+        other => panic!("unexpected step {other:?}"),
+    }
+    flee.validate().unwrap();
+    assert_eq!(flee.kind.label(), "flee_stimulus");
+    let encoded = ron::ser::to_string(&flee).unwrap();
+    assert!(encoded.contains("flee_stimulus"));
+    let decoded: MindStep = ron::from_str(&encoded).unwrap();
+    assert_eq!(decoded, flee);
+
+    let valid = [
+        MindStepKind::InvestigateStimulus {
+            speed_scale: 0.6,
+            arrival_distance: 0.4,
+            timeout_seconds: 6.0,
+            fallback_radius: MAX_MIND_WANDER_RADIUS,
+        },
+        MindStepKind::FleeStimulus {
+            distance: MAX_MIND_WANDER_RADIUS,
+            speed_scale: 1.5,
+            arrival_distance: 0.8,
+            timeout_seconds: 4.5,
+            fallback_radius: 0.0,
+        },
+    ];
+    for step in valid {
+        assert!(step.validate().is_ok(), "{step:?} must be valid");
+    }
+
+    for invalid in [
+        MindStepKind::InvestigateStimulus {
+            speed_scale: 1.0,
+            arrival_distance: 0.25,
+            timeout_seconds: 0.0,
+            fallback_radius: MAX_MIND_WANDER_RADIUS + 0.1,
+        },
+        MindStepKind::InvestigateStimulus {
+            speed_scale: 1.0,
+            arrival_distance: 0.25,
+            timeout_seconds: 0.0,
+            fallback_radius: -0.1,
+        },
+        MindStepKind::InvestigateStimulus {
+            speed_scale: -0.1,
+            arrival_distance: 0.25,
+            timeout_seconds: 0.0,
+            fallback_radius: 4.0,
+        },
+        MindStepKind::InvestigateStimulus {
+            speed_scale: 1.0,
+            arrival_distance: f32::NAN,
+            timeout_seconds: 0.0,
+            fallback_radius: 4.0,
+        },
+        MindStepKind::InvestigateStimulus {
+            speed_scale: 1.0,
+            arrival_distance: 0.25,
+            timeout_seconds: -1.0,
+            fallback_radius: 4.0,
+        },
+        MindStepKind::FleeStimulus {
+            distance: MAX_MIND_WANDER_RADIUS + 0.1,
+            speed_scale: 1.0,
+            arrival_distance: 0.25,
+            timeout_seconds: 0.0,
+            fallback_radius: 4.0,
+        },
+        MindStepKind::FleeStimulus {
+            distance: -0.1,
+            speed_scale: 1.0,
+            arrival_distance: 0.25,
+            timeout_seconds: 0.0,
+            fallback_radius: 4.0,
+        },
+        MindStepKind::FleeStimulus {
+            distance: 7.0,
+            speed_scale: 1.0,
+            arrival_distance: 0.25,
+            timeout_seconds: 0.0,
+            fallback_radius: MAX_MIND_WANDER_RADIUS + 0.1,
+        },
+        MindStepKind::FleeStimulus {
+            distance: 7.0,
+            speed_scale: 1.0,
+            arrival_distance: 0.25,
+            timeout_seconds: 0.0,
+            fallback_radius: f32::NAN,
+        },
+        MindStepKind::FleeStimulus {
+            distance: 7.0,
+            speed_scale: 1.0,
+            arrival_distance: -0.1,
+            timeout_seconds: 0.0,
+            fallback_radius: 4.0,
+        },
+    ] {
+        assert!(invalid.validate().is_err(), "{invalid:?} must be rejected");
+    }
+}
+
+#[test]
 fn bundled_starter_profile_and_actions_parse_and_validate() {
     let profile_document: MindProfileDocument = ron::from_str(include_str!(
         "../../../../assets/foundations/mind/citizen.rafmind"
@@ -178,10 +319,20 @@ fn bundled_starter_profile_and_actions_parse_and_validate() {
     .unwrap();
     profile_document.validate().unwrap();
     let profile = &profile_document.asset;
-    assert!(profile.actions.iter().any(|reference| reference == "foundations/mind/basic.rafaction"));
-    let channels: HashSet<&str> = profile.emotions.iter().map(|channel| channel.name.as_str()).collect();
+    assert!(profile
+        .actions
+        .iter()
+        .any(|reference| reference == "foundations/mind/basic.rafaction"));
+    let channels: HashSet<&str> = profile
+        .emotions
+        .iter()
+        .map(|channel| channel.name.as_str())
+        .collect();
     for name in ["fear", "stress", "trust", "curiosity", "wonder", "unease"] {
-        assert!(channels.contains(name), "starter profile missing channel {name}");
+        assert!(
+            channels.contains(name),
+            "starter profile missing channel {name}"
+        );
     }
     for channel in &profile.emotions {
         assert!(channel.weight.is_finite());
@@ -202,7 +353,10 @@ fn bundled_starter_profile_and_actions_parse_and_validate() {
         "greet_focus",
     ] {
         assert!(
-            actions_document.actions.iter().any(|action| action.name == name),
+            actions_document
+                .actions
+                .iter()
+                .any(|action| action.name == name),
             "starter actions missing {name}"
         );
     }
@@ -211,6 +365,31 @@ fn bundled_starter_profile_and_actions_parse_and_validate() {
         .iter()
         .flat_map(|action| action.steps.iter())
         .any(|step| matches!(&step.kind, MindStepKind::Wander { .. })));
+    for (name, expected) in [
+        ("flee_point", "flee_stimulus"),
+        ("investigate_noise", "investigate_stimulus"),
+    ] {
+        let action = actions_document
+            .actions
+            .iter()
+            .find(|action| action.name == name)
+            .unwrap_or_else(|| panic!("starter actions missing {name}"));
+        assert!(
+            action
+                .steps
+                .iter()
+                .any(|step| step.kind.label() == expected),
+            "{name} must use {expected}: {:?}",
+            action.steps
+        );
+        assert!(
+            !action
+                .steps
+                .iter()
+                .any(|step| matches!(&step.kind, MindStepKind::Wander { .. })),
+            "{name} must not blindly wander"
+        );
+    }
     for action in &actions_document.actions {
         for channel in action.weights.keys() {
             assert!(

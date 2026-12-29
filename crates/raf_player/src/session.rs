@@ -307,16 +307,50 @@ impl PlayerSession {
             last_scene_stats: raf_render::scene_renderer::FrameStats::default(),
         }
     }
-    /// Bounded read-only gameplay snapshot for the Agent runtime probe.
+    /// Read-only gameplay snapshot for the Agent runtime probe.
     ///
-    /// It never mutates the world. Entities, script variables and the live
-    /// interaction state are capped so the report stays a compact observation
-    /// instead of a second scene serialization.
+    /// It never mutates the world. The default detail returns every entity and
+    /// variable; compact detail keeps the short sample.
     pub fn gameplay_snapshot(&self) -> serde_json::Value {
-        crate::observation::gameplay_snapshot(self.world.as_ref())
+        self.gameplay_snapshot_with(&crate::observation::ObservationQuery::default())
+    }
+
+    pub fn gameplay_snapshot_with(
+        &self,
+        query: &crate::observation::ObservationQuery,
+    ) -> serde_json::Value {
+        crate::observation::gameplay_snapshot_with(self.world.as_ref(), query)
     }
     pub fn status(&self) -> &RuntimeStatus {
         &self.status
+    }
+    /// Per-script hook timings as JSON for headless reports and diagnostics.
+    pub fn script_profile_json(&self) -> serde_json::Value {
+        let entries = self
+            .world
+            .as_ref()
+            .map(|world| world.script_profile())
+            .unwrap_or_default();
+        serde_json::Value::Array(
+            entries
+                .into_iter()
+                .map(|entry| {
+                    let avg_ms = if entry.calls > 0 {
+                        entry.total_ms / entry.calls as f64
+                    } else {
+                        0.0
+                    };
+                    serde_json::json!({
+                        "path": entry.path,
+                        "hook": entry.hook,
+                        "calls": entry.calls,
+                        "total_ms": entry.total_ms,
+                        "avg_ms": avg_ms,
+                        "max_ms": entry.max_ms,
+                    })
+                })
+                .collect(),
+        )
     }
     /// Presentation contract of the currently prepared session.
     pub fn presentation(&self) -> SessionPresentation {

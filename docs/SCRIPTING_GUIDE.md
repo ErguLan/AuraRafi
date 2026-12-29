@@ -357,6 +357,20 @@ a `"sound"` stimulus with `loudness` as strength and radius `0.0`.
 scene variables starting with `mind.` without a runtime and returns a map with
 string, number, bool, UUID string or unit values.
 
+A stimulus radius of `0.0` means no explicit delivery radius: the runtime falls
+back to each agent's profile `hearing_radius`. Positive radii cap delivery, and
+`"sound"`/`"alarm"` stimuli are always capped by `hearing_radius`; socially
+propagated stimuli keep their existing radius, hearing and source-exclusion
+rules. Visual focus scans use authored node tags, distance and FOV plus
+line-of-sight against non-trigger collider AABBs (the segment ignores the agent
+and candidate nodes themselves; scenes without colliders keep the unoccluded
+behavior). The `investigate_stimulus` action step moves toward the last received
+sound/alarm position and `flee_stimulus` moves away from the last received
+threat/sound/alarm position with bounded deterministic fallback targets when no
+stimulus was received. Focus-dependent steps cancel the active action when the
+focus is lost, so actions such as `greet_focus` do not emit their follow-up
+event without a recipient.
+
 ```rhai
 fn on_start() {
     mind_emit_stimulus("sound", 0.0, 1.0, 2.0, 0.8, 12.0);

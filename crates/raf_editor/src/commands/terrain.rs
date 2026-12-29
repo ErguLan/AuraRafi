@@ -52,7 +52,7 @@ pub const TERRAIN_COMMAND_DEFAULT_MAX_STROKE_PAGES: usize = 64;
 /// Hard maximum pages one brush stroke may dirty.
 pub const TERRAIN_COMMAND_MAX_STROKE_PAGES: usize = 256;
 /// Hard maximum brush radius accepted by authoring commands.
-pub const TERRAIN_COMMAND_MAX_BRUSH_RADIUS_M: f32 = 512.0;
+pub const TERRAIN_COMMAND_MAX_BRUSH_RADIUS_M: f32 = 4096.0;
 /// Hard maximum regions touched by one select/split/merge command.
 pub const TERRAIN_COMMAND_MAX_REGION_SELECTION: usize = TERRAIN_MAX_REGIONS;
 /// Hard maximum samples accepted in one scripted stroke batch.
@@ -66,10 +66,15 @@ pub const TERRAIN_COMMAND_MAX_PREVIEWS: usize = 16;
 #[derive(Debug, Clone, PartialEq)]
 pub struct TerrainAssetSummary {
     pub reference: String,
+    pub name: String,
     pub seed: u64,
     pub climate: raf_core::terrain::TerrainClimate,
+    pub extent: TerrainWorldExtent,
+    pub generator: TerrainGeneratorParams,
     pub size_m: f32,
     pub base_height_m: f32,
+    pub height_resolution_m: f32,
+    pub height_scale_m: f32,
     pub chunk_size_m: f32,
     pub chunks_per_side: u32,
     pub samples_per_chunk: usize,
@@ -88,6 +93,7 @@ pub struct TerrainAssetSummary {
     pub missing_samples: Vec<String>,
     pub region_model: bool,
     pub procedural_surface: bool,
+    pub flat_canvas: bool,
     pub region_count: usize,
     pub empty_region_count: usize,
     pub page_records: usize,
@@ -100,11 +106,16 @@ pub struct TerrainRegionSummary {
     pub uuid: String,
     pub name: String,
     pub bounds: [f32; 4],
+    pub seed: u64,
+    pub generator: Option<TerrainGeneratorParams>,
+    pub climate: Option<TerrainClimate>,
+    pub layers: usize,
     pub pages: usize,
     pub empty: bool,
-    pub layers: usize,
     pub visible: bool,
     pub locked: bool,
+    pub is_default: bool,
+    pub ordinal: u32,
 }
 
 /// One chunk touched by a brush or bake.
@@ -406,6 +417,10 @@ fn ensure_region_node(
             node.name = region.name.clone();
             node.visible = region.visible;
             node.locked = region.locked;
+            if let Some(component) = &mut node.terrain_region {
+                component.root = root_uuid;
+                component.region = region.uuid;
+            }
         }
         return id;
     }
@@ -463,6 +478,7 @@ fn region_reference(command: &ParsedCommand) -> Option<&str> {
         .or_else(|| command.arg("region_uuid"))
         .or_else(|| command.arg("region_name"))
         .or_else(|| command.arg("region_index"))
+        .or_else(|| command.arg("name"))
         .map(str::trim)
         .filter(|value| !value.is_empty())
 }
@@ -806,11 +822,6 @@ fn build_brush_stroke(
             None
         },
     };
-    if radius_m > TERRAIN_COMMAND_MAX_BRUSH_RADIUS_M {
-        return Err(format!(
-            "Brush radius {radius_m} exceeds the command budget of {TERRAIN_COMMAND_MAX_BRUSH_RADIUS_M} m."
-        ));
-    }
     stroke.validate()?;
     streak_validate_bounds(&mut stroke)?;
     Ok(stroke)
@@ -863,11 +874,6 @@ fn brush_samples(
         let array = value
             .as_array()
             .ok_or_else(|| "samples must be an array.".to_string())?;
-        if array.len() > TERRAIN_COMMAND_MAX_STROKE_SAMPLES {
-            return Err(format!(
-                "Stroke batch exceeds {TERRAIN_COMMAND_MAX_STROKE_SAMPLES} samples."
-            ));
-        }
         let mut strokes = Vec::with_capacity(array.len());
         for (index, sample) in array.iter().enumerate() {
             let object = sample
@@ -977,7 +983,7 @@ fn run_command(
         "terrain.world.resize" => run_world_resize(command, project_root, &mut scene, dry_run),
         "terrain.root.create" => run_root_create(command, project_root, &mut scene, dry_run),
         "terrain.root.remove" => run_root_remove(command, project_root, &mut scene, dry_run),
-        "terrain.pages.clear" => run_pages_clear(command, project_root, &mut scene, dry_run),
+        "terrain.pages.clear" => run_pages_clear(command, project_root, scene.as_deref_mut(), dry_run),
         "terrain.root.migrate" => run_root_migrate(command, project_root, &mut scene, dry_run),
         "terrain.root.update" => run_root_update(command, project_root, &mut scene, dry_run),
         "terrain.info" => run_info(command, project_root, scene.as_deref()),

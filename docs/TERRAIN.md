@@ -12,20 +12,23 @@ Rhai, Agent, CLI and MCP surfaces.
 
 - **Bounded** (`extent: "bounded"`, default): a finite square grid of
   `size_m / chunk_size_m` chunks. The default Game project stays at **512 m**.
-- **Endless** (`extent: "endless"`): infinite procedural terrain streamed over
-  signed chunk coordinates. `size_m` remains the nominal/home extent used by
-  initial positions, the default region and authored-region helpers. Runtime
-  streaming has no `ChunkBounds`; disk pages always win over generated pages so
-  sculpted, painted or generated pages at any signed chunk override procedural
-  output. Endless is procedural everywhere; regions are optional authored
-  patches (sculpt/paint/bake), not a world-sized mask.
+- **Endless** (`extent: "endless"`): removes the finite edge so authored pages
+  may use signed chunk coordinates. `size_m` remains the nominal/home extent
+  used by initial positions, the default region and authored-region helpers.
+  Runtime streaming has no `ChunkBounds`. An Endless world with
+  `procedural_surface: false` stays empty until pages are authored. Procedural
+  generation happens only when `procedural_surface` is on or the asset is a
+  legacy world; disk pages then win over generated pages.
 
 Quick Start (`Starter`) offers the World row with `512 m` (default, untouched),
-`1024 m`, `2048 m` and `Endless`. Applying a different choice sends
-`terrain.world.resize` on the virgin world created with the project. The
-command rejects resized/authored worlds and never rewrites a world that already
-has pages or non-placeholder regions. The default `seed_project_terrain`
-template remains 512 m bounded.
+`1024 m`, `2048 m` and `Endless`. That choice is only the editor limit and the
+maximum extent. Applying a different choice sends `terrain.world.resize` on the
+virgin world created with the project. Resize updates `size_m`, `extent` and
+the default region bounds. It writes no height or layer pages and leaves
+`procedural_surface` off, so Apply does not generate terrain. The command
+rejects resized/authored worlds and never rewrites a world that already has
+pages or non-placeholder regions. The default `seed_project_terrain` template
+remains 512 m bounded.
 
 Practical authored limits: bounded `size_m` remains 16..=65536 m with
 `TERRAIN_MAX_CHUNKS_PER_SIDE`; Endless chunk streaming accepts signed chunk
@@ -41,11 +44,12 @@ useful precision.
 - **Regions**: logical editable rectangles/polygons with their own seed, optional
   `generator` override (`TerrainGeneratorParams`), optional `climate` override,
   layer stack and page records. Region bounds must not overlap (touching seams
-  are allowed). In bounded region-model worlds, a visible region joins the
-  continuous flat base canvas at `base_height_m` once it owns at least one page
-  record; missing pages inside that active canvas resolve to the flat canvas,
-  and generated or authored pages override it. Empty regions own zero pages and
-  cost no collision/render work.
+  are allowed). In bounded region-model worlds, a visible region contributes
+  only the chunks that already own a page record. A few authored pages never
+  light the whole region footprint. Missing files inside those authored chunks
+  resolve to the flat canvas at `base_height_m`, and generated or authored
+  pages override it. Empty regions own zero pages and cost no collision/render
+  work. Baking or sculpting a wider area is what grows the canvas.
 - **Procedural surface**: legacy worlds (`regions == []`, `region_model == false`)
   and `procedural_surface: true` worlds generate pages from the manifest
   generator. `terrain.root.update mode=flat|procedural` switches the model.
@@ -125,7 +129,10 @@ Perception and diagnostics (read-only unless noted):
 - `terrain.sample` / `terrain.raycast` resolve `source=auto` exactly like the
   runtime canvas: authored disk page, then bounded flat canvas, then generated
   procedural surface (including region generator overrides). `source` can force
-  `disk`, `generated` or `flat`.
+  `disk`, `generated` or `flat`. `x`/`z` are terrain-local meters by default.
+  Pass `space=world` to convert through the Terrain Root. Bounded worlds reject
+  a point that resolves outside `0..=size_m`. Runtime collision uses the same
+  authored canvas, including a flat page when that chunk is not resident yet.
 - `terrain.stats` summarizes manifest, pages, regions, sampled height/slope
   distribution, coverage, sources and layer histogram.
 - `terrain.cross_section` samples a line and reports height profile and grades.
@@ -153,7 +160,9 @@ Meta:
   `raf_core::agent_context::terrain_context` view: terrain roots, regions,
   extent, generator, climate, layer counts and page/region state.
 - MCP exposes every terrain command as `raf_terrain_*` with schema parity to the
-  catalog. Mutating tools require `confirm=true`; read diagnostics do not.
+  catalog (`terrain.pages.clear` keeps the compatibility name
+  `raf_terrain_clear`). Mutating tools require `confirm=true`; read diagnostics
+  do not.
 - Rhai queues real terrain commands (`terrain_command` plus typed helpers).
   Command and parameter budgets are unlimited by default; scripts can opt into
   explicit limits with `terrain_set_budget(max_commands, max_bytes)` (`<= 0`
@@ -170,8 +179,10 @@ and Agent generation is deterministic and synchronous unless run by a host job.
 
 ## Known boundaries
 
-- Endless runtime streams signed chunks deterministically; authored region
-  bounds stay within the practical +/-1,000 km range so `f32` keeps precision.
+- Endless runtime accepts signed chunks; an empty Endless world streams
+  nothing until pages are authored or `procedural_surface` is enabled. Authored
+  region bounds stay within the practical +/-1,000 km range so `f32` keeps
+  precision.
 - Region climate is authored data (world and region overrides) with no weather
   simulation consumer yet.
 - The active renderer binds one Terrain Root layer stack per node; region layer
@@ -180,3 +191,8 @@ and Agent generation is deterministic and synchronous unless run by a host job.
 - Navigation, lightmaps, physics queries and editor overlays operate on
   authored/resident regions and chunks; Endless does not make those systems
   unbounded. Use explicit bounds or regions for bake, generation and diagnostics.
+- `terrain.apply_plan atomic=true` commits one undo token for the primary
+  terrain asset. Undoing a plan that created a brand-new primary asset restores
+  scene state and leaves the new asset files in place. `atomic=false` executes
+  operations sequentially on the live project and returns the last operation
+  token instead of one combined token.

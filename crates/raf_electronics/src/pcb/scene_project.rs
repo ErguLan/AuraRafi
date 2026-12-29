@@ -28,9 +28,6 @@ pub const COPPER_THICKNESS_MM: f32 = 0.035;
 pub const MASK_THICKNESS_MM: f32 = 0.02;
 /// Silkscreen ink thickness.
 pub const SILK_THICKNESS_MM: f32 = 0.015;
-/// Default SMD body height when the footprint has no 3D model.
-pub const DEFAULT_BODY_HEIGHT_MM: f32 = 1.2;
-
 /// Identity of one projected scene node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PcbSceneTarget {
@@ -84,7 +81,7 @@ pub fn project_pcb_scene(layout: &PcbLayout) -> PcbProjectedScene {
     push_board_solids(&mut scene, &mut targets, &outline, board_center, board_size);
 
     for (component_index, component) in layout.components.iter().enumerate() {
-        push_component_bodies(&mut scene, &mut targets, component);
+        push_component_bodies(&mut scene, &mut targets, layout, component);
         push_component_pads(&mut scene, &mut targets, layout, component_index, component);
         push_component_silk(&mut scene, &mut targets, layout, component);
     }
@@ -230,92 +227,96 @@ fn push_board_solids(
 fn push_component_bodies(
     scene: &mut SceneGraph,
     targets: &mut HashMap<Uuid, PcbSceneTarget>,
+    layout: &PcbLayout,
     component: &PcbComponentPlacement,
 ) {
     let target = PcbSceneTarget::Component(component.component_id);
-    match component.footprint.as_str() {
+    let footprint = layout.resolved_footprint(component);
+    let asset = layout.footprint_assets.get(&component.footprint);
+    let glyph = crate::cad_pcb_bodies::pcb_body_glyph(component, &footprint, asset);
+    if component.footprint == "TP-GND" {
+        return;
+    }
+    let color = NodeColor::rgb(
+        glyph.color_rgba[0],
+        glyph.color_rgba[1],
+        glyph.color_rgba[2],
+    );
+    if matches!(component.footprint.as_str(), "BAT-18650") {
+        let node = scene.add_root_with_primitive(
+            &format!("{} {}", component.designator, component.value),
+            Primitive::Cylinder,
+        );
+        if let Some(scene_node) = scene.get_mut(node) {
+            scene_node.position = pcb_to_scene(
+                component.position,
+                body_base_mm(component) + glyph.height_mm * 0.5,
+            );
+            scene_node.scale = Vec3::new(glyph.size.y, glyph.size.x, glyph.size.y) * MM_TO_M;
+            scene_node.rotation.y = component.rotation;
+            scene_node.rotation.z = 90.0;
+            scene_node.color = color;
+            scene_node.locked = component.locked;
+            targets.insert(scene_node.uuid, target);
+        }
+        return;
+    }
+    if matches!(
+        glyph.shape,
+        crate::cad_scene::CadShape::Circle | crate::cad_scene::CadShape::Oval
+    ) {
+        let node = scene.add_root_with_primitive(
+            &format!("{} {}", component.designator, component.value),
+            Primitive::Cylinder,
+        );
+        if let Some(scene_node) = scene.get_mut(node) {
+            scene_node.position = pcb_to_scene(
+                component.position,
+                body_base_mm(component) + glyph.height_mm * 0.5,
+            );
+            scene_node.scale = Vec3::new(glyph.size.x, glyph.height_mm, glyph.size.y) * MM_TO_M;
+            scene_node.rotation.y = component.rotation;
+            scene_node.color = color;
+            scene_node.locked = component.locked;
+            targets.insert(scene_node.uuid, target);
+        }
+        return;
+    }
+    if matches!(
+        component.footprint.as_str(),
         "0805" | "Raf_R_0805_Generic" | "Raf_LED_0805_Generic"
-            if component.designator.starts_with('D')
-                || component.value.eq_ignore_ascii_case("LED")
-                || component.footprint == "Raf_LED_0805_Generic" =>
-        {
-            push_chip_0805(
-                scene,
-                targets,
-                component,
-                target,
-                NodeColor::rgb(168, 36, 32),
-            );
-            let y = body_base_mm(component) + 0.7;
-            let node = scene.add_root_with_primitive(
-                &format!("{} lens", component.designator),
-                Primitive::Cylinder,
-            );
-            if let Some(scene_node) = scene.get_mut(node) {
-                scene_node.position = pcb_to_scene(component.position, y);
-                scene_node.scale = Vec3::new(1.1, 0.8, 1.1) * MM_TO_M;
-                scene_node.rotation.y = component.rotation;
-                scene_node.color = NodeColor::rgb(220, 64, 48);
-                scene_node.locked = component.locked;
-                targets.insert(scene_node.uuid, target);
-            }
+    ) {
+        push_chip_0805(scene, targets, component, target, color);
+    } else {
+        let node = push_box(
+            scene,
+            targets,
+            &format!("{} {}", component.designator, component.value),
+            pcb_to_scene(
+                component.position,
+                body_base_mm(component) + glyph.height_mm * 0.5,
+            ),
+            Vec3::new(glyph.size.x, glyph.height_mm, glyph.size.y) * MM_TO_M,
+            color,
+            target,
+            component.locked,
+        );
+        if let Some(scene_node) = scene.get_mut(node) {
+            scene_node.rotation.y = component.rotation;
         }
-        "0805" | "Raf_R_0805_Generic" => {
-            push_chip_0805(
-                scene,
-                targets,
-                component,
-                target,
-                NodeColor::rgb(42, 42, 46),
-            );
-        }
-        "BAT-18650" => {
-            let node = scene.add_root_with_primitive(
-                &format!("{} {}", component.designator, component.value),
-                Primitive::Cylinder,
-            );
-            if let Some(scene_node) = scene.get_mut(node) {
-                scene_node.position =
-                    pcb_to_scene(component.position, body_base_mm(component) + 9.0);
-                scene_node.scale = Vec3::new(18.0, 65.0, 18.0) * MM_TO_M;
-                scene_node.rotation.y = component.rotation;
-                scene_node.rotation.z = 90.0;
-                scene_node.color = NodeColor::rgb(48, 48, 56);
-                scene_node.locked = component.locked;
-                targets.insert(scene_node.uuid, target);
-            }
-        }
-        "MAG-10x5" => {
-            let node = scene.add_root_with_primitive(
-                &format!("{} {}", component.designator, component.value),
-                Primitive::Cylinder,
-            );
-            if let Some(scene_node) = scene.get_mut(node) {
-                scene_node.position =
-                    pcb_to_scene(component.position, body_base_mm(component) + 2.5);
-                scene_node.scale = Vec3::new(10.0, 5.0, 10.0) * MM_TO_M;
-                scene_node.rotation.y = component.rotation;
-                scene_node.color = NodeColor::rgb(92, 96, 104);
-                scene_node.locked = component.locked;
-                targets.insert(scene_node.uuid, target);
-            }
-        }
-        "TP-GND" => {}
-        _ => {
-            let height = DEFAULT_BODY_HEIGHT_MM;
-            let node = push_box(
-                scene,
-                targets,
-                &format!("{} {}", component.designator, component.value),
-                pcb_to_scene(component.position, body_base_mm(component) + height * 0.5),
-                Vec3::new(2.0, height, 1.6) * MM_TO_M,
-                component_color(&component.designator),
-                target,
-                component.locked,
-            );
-            if let Some(scene_node) = scene.get_mut(node) {
-                scene_node.rotation.y = component.rotation;
-            }
+    }
+    if glyph.led_lens {
+        let node = scene.add_root_with_primitive(
+            &format!("{} lens", component.designator),
+            Primitive::Cylinder,
+        );
+        if let Some(scene_node) = scene.get_mut(node) {
+            scene_node.position = pcb_to_scene(component.position, body_base_mm(component) + 0.7);
+            scene_node.scale = Vec3::new(1.1, 0.8, 1.1) * MM_TO_M;
+            scene_node.rotation.y = component.rotation;
+            scene_node.color = NodeColor::rgb(220, 64, 48);
+            scene_node.locked = component.locked;
+            targets.insert(scene_node.uuid, target);
         }
     }
 }
@@ -333,7 +334,7 @@ fn push_chip_0805(
         targets,
         &format!("{} {}", component.designator, component.value),
         pcb_to_scene(component.position, y),
-        Vec3::new(1.6, 0.7, 1.25) * MM_TO_M,
+        Vec3::new(2.0, 0.7, 1.25) * MM_TO_M,
         body,
         target,
         component.locked,
@@ -375,7 +376,13 @@ fn push_component_pads(
         let pad_y = copper_center_mm(component.layer);
         let circular = asset
             .and_then(|asset| asset.pads.get(pad_index))
-            .is_some_and(|physical| matches!(physical.shape, FootprintPadShape::Circle));
+            .map(|physical| {
+                matches!(
+                    physical.shape,
+                    FootprintPadShape::Circle | FootprintPadShape::Oval
+                )
+            })
+            .unwrap_or_else(|| (pad.size.x - pad.size.y).abs() <= 0.08);
         if circular {
             let node = scene.add_root_with_primitive(
                 &format!("{} pad {}", component.designator, pad.name),
@@ -632,18 +639,6 @@ fn push_box(
         targets.insert(node.uuid, target);
     }
     id
-}
-
-fn component_color(designator: &str) -> NodeColor {
-    if designator.starts_with('D') {
-        NodeColor::rgb(196, 64, 48)
-    } else if designator.starts_with('V') {
-        NodeColor::rgb(48, 48, 56)
-    } else if designator.starts_with("GND") {
-        NodeColor::rgb(72, 120, 88)
-    } else {
-        NodeColor::rgb(36, 36, 40)
-    }
 }
 
 fn board_environment() -> EnvironmentSettings {

@@ -346,7 +346,11 @@ fn assign_material(
     with_resolution_output(id, None, &asset, MaterialResolutionSource::Inline, ctx)
 }
 
-fn save_material(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>, preview: bool) -> CommandOutput {
+fn save_material(
+    command: &ParsedCommand,
+    ctx: &mut GameCommandContext<'_>,
+    preview: bool,
+) -> CommandOutput {
     let id = match material_target(command, ctx) {
         Ok(id) => id,
         Err(error) => return CommandOutput::error("game.material save", error),
@@ -532,16 +536,16 @@ fn parse_highlight_params(
                 .map_err(|_| format!("highlight_color component '{part}' is not numeric."))?;
         }
     }
-    if let Some(value) = material_f32_arg(command, &["highlight_intensity", "highlight_strength"])? {
+    if let Some(value) = material_f32_arg(command, &["highlight_intensity", "highlight_strength"])?
+    {
         base.intensity = value;
     }
     if let Some(value) = material_f32_arg(command, &["highlight_pulse_speed", "highlight_pulse"])? {
         base.pulse_speed = value;
     }
     if let Some(raw) = material_string_arg(command, &["highlight_mode"]) {
-        base.mode = HighlightMode::from_slug(&raw).ok_or_else(|| {
-            format!("Unknown highlight mode '{raw}'; use emissive, rim or hull.")
-        })?;
+        base.mode = HighlightMode::from_slug(&raw)
+            .ok_or_else(|| format!("Unknown highlight mode '{raw}'; use emissive, rim or hull."))?;
     }
     base.validate()
 }
@@ -567,7 +571,9 @@ fn parse_alpha_mode_arg(
             "opaque" => Ok(MaterialAlphaMode::Opaque),
             "mask" => Ok(MaterialAlphaMode::Mask),
             "blend" => Ok(MaterialAlphaMode::Blend),
-            other => Err(format!("Unknown alpha mode '{other}'; use opaque, mask or blend.")),
+            other => Err(format!(
+                "Unknown alpha mode '{other}'; use opaque, mask or blend."
+            )),
         };
     }
     Ok(if detected == Some(true) {
@@ -600,13 +606,19 @@ fn create_material_from_texture(
         Ok(root) => root,
         Err(error) => return CommandOutput::error("game.material create", error),
     };
-    let Some(texture_raw) = material_string_arg(command, &["texture", "texture_path", "source", "image"]) else {
+    let Some(texture_raw) =
+        material_string_arg(command, &["texture", "texture_path", "source", "image"])
+    else {
         return CommandOutput::error(
             "game.material create",
             "texture=<project-relative image under assets/> is required.",
         );
     };
-    let image = match validate_material_texture_for_slot(&root, MaterialTextureSlot::BaseColor, &texture_raw) {
+    let image = match validate_material_texture_for_slot(
+        &root,
+        MaterialTextureSlot::BaseColor,
+        &texture_raw,
+    ) {
         Ok(image) => image,
         Err(error) => return CommandOutput::error("game.material create", error),
     };
@@ -637,9 +649,12 @@ fn create_material_from_texture(
     if let Err(error) = asset.validate() {
         return CommandOutput::error("game.material create", error);
     }
-    let reference = material_string_arg(command, &["document", "document_path", "output", "destination", "path"])
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| format!("materials/{stem}.rafmat"));
+    let reference = material_string_arg(
+        command,
+        &["document", "document_path", "output", "destination", "path"],
+    )
+    .filter(|value| !value.trim().is_empty())
+    .unwrap_or_else(|| format!("materials/{stem}.rafmat"));
     let create_only = !material_bool_arg(command, "overwrite");
     let (path, saved) = match persist_material(&root, &reference, &asset, create_only, preview) {
         Ok(result) => result,
@@ -662,14 +677,21 @@ fn create_material_from_texture(
     )
 }
 
-fn create_sprite(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>, preview: bool) -> CommandOutput {
+fn create_sprite(
+    command: &ParsedCommand,
+    ctx: &mut GameCommandContext<'_>,
+    preview: bool,
+) -> CommandOutput {
     let name = material_string_arg(command, &["name"])
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "Sprite".to_string());
     let width = match material_f32_arg(command, &["width", "w"]) {
         Ok(Some(value)) if value.is_finite() && value > 0.0 => value,
         Ok(Some(_)) => {
-            return CommandOutput::error("game.material sprite", "width must be finite and positive.");
+            return CommandOutput::error(
+                "game.material sprite",
+                "width must be finite and positive.",
+            );
         }
         Ok(None) => 1.0,
         Err(error) => return CommandOutput::error("game.material sprite", error),
@@ -677,7 +699,10 @@ fn create_sprite(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>, prev
     let height = match material_f32_arg(command, &["height", "h"]) {
         Ok(Some(value)) if value.is_finite() && value > 0.0 => value,
         Ok(Some(_)) => {
-            return CommandOutput::error("game.material sprite", "height must be finite and positive.");
+            return CommandOutput::error(
+                "game.material sprite",
+                "height must be finite and positive.",
+            );
         }
         Ok(None) => 1.0,
         Err(error) => return CommandOutput::error("game.material sprite", error),
@@ -686,9 +711,14 @@ fn create_sprite(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>, prev
         Ok(material_f32_arg(command, names)?.map_or(0.0, f64::from))
     };
     let (x, y, z) = match (axis(&["x"]), axis(&["y"]), axis(&["z"])) {
-        (Ok(x), Ok(y), Ok(z)) if x.is_finite() && y.is_finite() && z.is_finite() => (x as f32, y as f32, z as f32),
+        (Ok(x), Ok(y), Ok(z)) if x.is_finite() && y.is_finite() && z.is_finite() => {
+            (x as f32, y as f32, z as f32)
+        }
         _ => {
-            return CommandOutput::error("game.material sprite", "position components x/y/z must be finite.");
+            return CommandOutput::error(
+                "game.material sprite",
+                "position components x/y/z must be finite.",
+            );
         }
     };
     let billboard = match parse_billboard_arg(command, MaterialBillboardMode::CameraYaw) {
@@ -696,8 +726,11 @@ fn create_sprite(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>, prev
         Err(error) => return CommandOutput::error("game.material sprite", error),
     };
     let texture_raw = material_string_arg(command, &["texture", "texture_path", "source", "image"]);
-    let document_raw = material_string_arg(command, &["document", "document_path", "output", "destination", "path"])
-        .filter(|value| !value.trim().is_empty());
+    let document_raw = material_string_arg(
+        command,
+        &["document", "document_path", "output", "destination", "path"],
+    )
+    .filter(|value| !value.trim().is_empty());
     let mut asset = MaterialAsset::new(name.clone());
     asset.billboard_mode = billboard;
     asset.double_sided = true;
@@ -715,7 +748,11 @@ fn create_sprite(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>, prev
         };
         let mut alpha_detected = None;
         if let Some(texture_ref) = texture_raw.as_deref() {
-            match validate_material_texture_for_slot(&root, MaterialTextureSlot::BaseColor, texture_ref) {
+            match validate_material_texture_for_slot(
+                &root,
+                MaterialTextureSlot::BaseColor,
+                texture_ref,
+            ) {
                 Ok(image) => {
                     alpha_detected = png_alpha_present(&root, &image.path);
                     asset.base_color_texture = Some(image.path);
@@ -741,12 +778,17 @@ fn create_sprite(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>, prev
     // Sphere2D is the camera-facing disc primitive. The billboard rotation
     // is composed around the node origin, so lifting the origin by half
     // the height puts the sprite pivot at bottom-center on the ground.
-    let id = ctx.scene.add_root_with_primitive(&name, Primitive::Sphere2D);
+    let id = ctx
+        .scene
+        .add_root_with_primitive(&name, Primitive::Sphere2D);
     if let Some(node) = ctx.scene.get_mut(id) {
         node.position = glam::Vec3::new(x, y + height * 0.5, z);
         node.scale = glam::Vec3::new(width, height, 1.0);
         node.material = Some(match material_path {
-            Some(path) => MaterialRef { path: Some(path), asset },
+            Some(path) => MaterialRef {
+                path: Some(path),
+                asset,
+            },
             None => MaterialRef::inline(asset),
         });
     }
@@ -769,7 +811,11 @@ fn create_sprite(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>, prev
 }
 
 /// Bounded .rafmat material document pipeline command.
-pub(super) fn execute(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>, preview: bool) -> CommandOutput {
+pub(super) fn execute(
+    command: &ParsedCommand,
+    ctx: &mut GameCommandContext<'_>,
+    preview: bool,
+) -> CommandOutput {
     let action_from_name = match command.name.as_str() {
         "material.create" => Some("create"),
         "material.assign" => Some("assign"),
@@ -1107,23 +1153,30 @@ mod tests {
     fn sprite_preview_keeps_document_unwritten_and_commit_preserves_highlight() {
         let root = temp_project();
         let _guard = bind_project_root(Some(root.clone()));
-        let command = parsed_command("sprite.create", serde_json::json!({
-            "path": "materials/sign.rafmat",
-            "highlight_enabled": true, "highlight_mode": "rim",
-            "highlight_intensity": 0.75
-        }));
+        let command = parsed_command(
+            "sprite.create",
+            serde_json::json!({
+                "path": "materials/sign.rafmat",
+                "highlight_enabled": true, "highlight_mode": "rim",
+                "highlight_intensity": 0.75
+            }),
+        );
         for preview in [true, false] {
             let mut scene = SceneGraph::new();
             let mut selection = SceneSelectionState::default();
             let mut viewport = HeadlessGameViewportPort::default();
             let mut ctx = GameCommandContext {
-                scene: &mut scene, selection: &mut selection, viewport: &mut viewport,
+                scene: &mut scene,
+                selection: &mut selection,
+                viewport: &mut viewport,
             };
             let output = execute_with_mode("sprite.create", &command, &mut ctx, preview);
             assert!(output.changed);
             assert_eq!(root.join("assets/materials/sign.rafmat").exists(), !preview);
         }
-        let asset = load_material_document(&root, "materials/sign.rafmat").unwrap().asset;
+        let asset = load_material_document(&root, "materials/sign.rafmat")
+            .unwrap()
+            .asset;
         assert!(asset.highlight.enabled);
         assert_eq!(asset.highlight.mode, HighlightMode::Rim);
         assert_eq!(asset.highlight.intensity, 0.75);

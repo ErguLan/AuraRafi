@@ -9,9 +9,10 @@ use serde_json::json;
 use super::query::{node_json, resolve_text_target, select_ids, text_argument};
 use super::*;
 
-mod procedural;
 mod advanced;
 mod imported;
+mod procedural;
+mod solid;
 
 const MESH_ACTIONS: &[&str] = &[
     "inspect",
@@ -30,7 +31,17 @@ const MESH_ACTIONS: &[&str] = &[
     "export",
     "bevel",
     "material",
+    "boolean",
+    "uv",
+    "normal",
+    "project_uv",
 ];
+
+pub(crate) fn copy_imported_editable_mesh(
+    node: &raf_core::scene::SceneNode,
+) -> Result<raf_core::scene::EditableMeshData, String> {
+    imported::copy(node)
+}
 
 pub(super) fn execute(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>) -> CommandOutput {
     let result = (|| -> Result<CommandOutput, String> {
@@ -51,10 +62,17 @@ pub(super) fn execute(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>)
             resolve_text_target(&target_raw, ctx.scene)
         }
         .ok_or_else(|| format!("Mesh target '{target_raw}' not found."))?;
-        if matches!(action.as_str(), "bevel" | "material") { return advanced::execute(&action, id, command, ctx); }
+        if matches!(action.as_str(), "bevel" | "material") {
+            return advanced::execute(&action, id, command, ctx);
+        }
+        if matches!(action.as_str(), "boolean" | "uv" | "normal" | "project_uv") {
+            return solid::execute(&action, id, command, ctx);
+        }
         let node = ctx.scene.get(id).ok_or("Mesh target is not a live node.")?;
 
-        if node.locked && !matches!(action.as_str(),"inspect"|"select"|"apply"){return Err("mesh.target_locked".into());}
+        if node.locked && !matches!(action.as_str(), "inspect" | "select" | "apply") {
+            return Err("mesh.target_locked".into());
+        }
         match action.as_str() {
             "select" => {
                 let mesh = node
@@ -83,7 +101,7 @@ pub(super) fn execute(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>)
                 }
                 let mut mesh = match node.editable_mesh.clone() {
                     Some(mesh) => mesh,
-                    None if node.mesh_asset.is_some()=>imported::copy(node)?,
+                    None if node.mesh_asset.is_some() => imported::copy(node)?,
                     None => raf_render::editable::EditableMesh::from_primitive(node.primitive)
                         .to_scene_data(),
                 };
@@ -125,7 +143,7 @@ pub(super) fn execute(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>)
                 mesh.material_slots = json_argument(command, "material_slots")?.unwrap_or_default();
                 mesh.face_materials = json_argument(command, "face_materials")?.unwrap_or_default();
                 mesh.validate()?;
-                mesh.revision=node.editable_mesh.as_ref().map_or(0,|m|m.revision);
+                mesh.revision = node.editable_mesh.as_ref().map_or(0, |m| m.revision);
                 mesh.touch();
                 if let Some(node) = ctx.scene.get_mut(id) {
                     node.editable_mesh = Some(mesh);
@@ -335,13 +353,15 @@ fn mesh_json(
             "bounds_min": [min.x, min.y, min.z],
             "bounds_max": [max.x, max.y, max.z],
             "face_groups": mesh.face_groups.keys().collect::<Vec<_>>(),
+            "group_counts": mesh.face_groups.iter().map(|(name, faces)| json!({"name": name, "faces": faces.len()})).collect::<Vec<_>>(),
+            "silhouette": [max.x - min.x, max.y - min.y, max.z - min.z],
             "recipe": mesh.recipe,
             "authored_uvs": !mesh.uvs.is_empty(),
             "authored_uv1s": !mesh.uv1s.is_empty(),
             "material_slots": mesh.material_slots.iter().enumerate().map(|(index,m)|json!({"index":index,"name":m.asset.name,"path":m.path})).collect::<Vec<_>>(),
         });
         if include_topology {
-            data["editable_mesh"]["material_slots"]=json!(mesh.material_slots);
+            data["editable_mesh"]["material_slots"] = json!(mesh.material_slots);
             data["editable_mesh"]["positions"] = json!(mesh.vertices);
             data["editable_mesh"]["indices"] = json!(mesh.indices);
             data["editable_mesh"]["uvs"] = json!(mesh.uvs);

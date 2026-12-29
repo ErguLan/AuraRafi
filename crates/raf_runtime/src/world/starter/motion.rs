@@ -53,7 +53,12 @@ impl Gameplay {
         self.grounded = grounded;
         self.vertical = v.y;
         self.landing *= (-10. * dt).exp();
-        let crouch = self.landing + if self.windup > 0. { 0.13 } else { 0. };
+        let absorb = if text(n, "fall_mode", "balance") == "off" {
+            self.landing
+        } else {
+            self.fall.compression
+        };
+        let crouch = absorb + if self.windup > 0. { 0.13 } else { 0. };
         let wave = (self.phase * std::f32::consts::TAU).sin();
         let strength = (speed / 1.2).min(1.);
         let breath = (self.time * 2.75).sin();
@@ -201,7 +206,7 @@ impl Gameplay {
             );
             self.joint(s, knee, Vec3::X * (-2. * bend), Vec3::ZERO, Vec3::ONE);
             let reach = if k > 0. { self.reach } else { 0. };
-            let sweep = -k * wave * strength * (31. + run * 18.);
+            let sweep = -k * wave * strength * (31. + run * 18.) + absorb * 92.;
             self.joint(
                 s,
                 arm,

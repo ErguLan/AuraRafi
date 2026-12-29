@@ -274,7 +274,7 @@ pub(super) fn run_map(
         return Err("contour_interval_m must be finite and positive.".to_string());
     }
     let save = bool_arg(command, &["save"])?.unwrap_or(true);
-    let output_arg = string_arg(command, &["output", "out", "file"])?;
+    let output_arg = string_arg(command, &["output", "out", "file"]);
     let requested_output = output_arg
         .as_deref()
         .map(terrain_map_validate_output)

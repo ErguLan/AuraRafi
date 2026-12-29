@@ -236,14 +236,25 @@ impl Gameplay {
             if !close && !aimed {
                 continue;
             }
-            if !through_walls
-                && (p.blocked(s, id, other, pos, delta)
-                    || (!close
-                        && eye != pos
-                        && aimed
-                        && p.blocked(s, id, other, eye, sight)))
-            {
-                continue;
+            if !through_walls {
+                if p.blocked(s, id, other, pos, delta) {
+                    // Two adjacent targets may overlap along the nearest corner ray.
+                    // Only offer a second action when its front face is still visible.
+                    if !close || text(s.get(id).unwrap(), "interaction_mode", "") != "all" {
+                        continue;
+                    }
+                    let Some(center) = collider_center(s, other) else {continue};
+                    let edge_hint = if delta.z.abs() >= delta.x.abs() {
+                        Vec3::new(2.*center.x-point.x,point.y,point.z)
+                    } else {
+                        Vec3::new(point.x,point.y,2.*center.z-point.z)
+                    };
+                    let Some(edge) = surface(s,other,edge_hint,false) else {continue};
+                    if p.blocked(s,id,other,pos,edge-pos) {continue;}
+                }
+                if !close && eye != pos && aimed && p.blocked(s,id,other,eye,sight) {
+                    continue;
+                }
             }
             let sticky = self.target == Some((other, uuid));
             let sticky_bonus = if sticky { 1.1 } else { 0.0 };
@@ -297,18 +308,10 @@ impl Gameplay {
             .filter(|key| !key.is_empty())
             .collect();
         let mut used: Vec<String> = Vec::new();
-        let duplicates: Vec<bool> = candidates
-            .iter()
-            .take(listed)
-            .map(|candidate| {
-                candidates
-                    .iter()
-                    .take(listed)
-                    .any(|other| other.uuid != candidate.uuid && other.key == candidate.key)
-            })
-            .collect();
-        for (index, candidate) in candidates.iter_mut().take(listed).enumerate() {
-            let duplicate = duplicates[index];
+        for candidate in candidates.iter_mut().take(listed) {
+            // The closest target keeps its primary key. Only subsequent rows
+            // with that key need a secondary binding.
+            let duplicate = used.contains(&candidate.key);
             if !duplicate || candidate.key.is_empty() {
                 candidate.extra_key = String::new();
                 used.push(candidate.key.clone());
@@ -378,11 +381,7 @@ impl Gameplay {
             self.steer = (self.steer - dt).max(0.);
         }
 
-        let mut candidates = if player {
-            self.candidates(s, p, id, pos, eye, dir, side)
-        } else {
-            Vec::new()
-        };
+        let mut candidates = self.candidates(s, p, id, pos, eye, dir, side);
         if !player {
             // Non player interactors keep the legacy aimed-only behaviour.
             candidates.retain(|candidate| candidate.facing > 0.5);
@@ -432,7 +431,10 @@ impl Gameplay {
                 let delta = center - eye;
                 let horizontal = (delta.x * delta.x + delta.z * delta.z).sqrt();
                 if horizontal > 0.001 {
-                    let desired_yaw = (-delta.x).atan2(-delta.z);
+                    // Orbit rotates about the actor. Eye-relative yaw feeds the
+                    // camera offset back into the lock and stalls at short range.
+                    let bearing = center-pos;
+                    let desired_yaw = (-bearing.x).atan2(-bearing.z);
                     let desired_pitch = delta.y.atan2(horizontal).clamp(-1.15, 0.6);
                     let circle = std::f32::consts::TAU;
                     let turn = (desired_yaw - self.yaw + std::f32::consts::PI).rem_euclid(circle)
@@ -561,7 +563,7 @@ impl Gameplay {
             if self.hold < value(n, "hold", 0.).clamp(0., 60.) {
                 return turned;
             }
-            if animate_flag && hand_ready {
+            if target_id == j && animate_flag && hand_ready {
                 let windup = value(n, "reach_seconds", 0.18).clamp(0.04, 2.);
                 self.pending_contact = Some(windup);
                 self.reach_time = windup + value(n, "contact_seconds", 0.16).clamp(0.03, 5.);
@@ -589,6 +591,22 @@ impl Gameplay {
         n.set_variable("last_action", V::Text(action.clone()));
         n.set_variable("interaction_count", V::Number(count + 1.));
         n.set_variable("activated", V::Bool(on));
+        let fired_kind = text(n, "kind", "").to_owned();
+        let fired_name = match text(n, "display_name", "") {
+            "" => n.name.clone(),
+            label => label.to_owned(),
+        };
+        self.interactions.push(super::InteractionFired {
+            actor,
+            target: n.uuid,
+            target_id: target_id.0,
+            kind: fired_kind,
+            name: fired_name,
+            action: action.clone(),
+            slot,
+            activated: on,
+            count: count + 1.,
+        });
         if action == "toggle" && flag(n, "switch_color") {
             n.color = if on {
                 NodeColor::rgb(55, 231, 151)
@@ -696,7 +714,7 @@ impl Gameplay {
                 return Some((id, 0));
             }
         }
-        if !focused_close && !clicked {
+        if !focused_close {
             return None;
         }
         let node = s.get(focused)?;

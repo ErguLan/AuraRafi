@@ -209,6 +209,28 @@ impl UiSurfaceDrawList {
 
                 let first_control_solid = solids.len();
                 let first_control_stroke = strokes.len();
+                if let UiControl::CubicStroke { points, width } = &layout.control {
+                    let rect = layout.rect;
+                    let path =
+                        points.map(|[x, y]| [rect.x + x * rect.width, rect.y + y * rect.height]);
+                    let color = apply_opacity(style.text, style.opacity);
+                    if width.is_finite()
+                        && *width > 0.
+                        && color[3] > 0
+                        && path.iter().flatten().all(|v| v.is_finite())
+                    {
+                        cubic::flatten(path, raster_scale, |start, end| {
+                            strokes.push(UiSurfaceStroke {
+                                start,
+                                end,
+                                width: *width,
+                                color,
+                                clip_rect: layout.clip_rect,
+                                z_index: layout.z_index,
+                            })
+                        });
+                    }
+                }
                 append_control_quads(
                     &mut solids,
                     &mut strokes,
@@ -358,9 +380,13 @@ impl UiSurfaceDrawList {
                     } else {
                         text_origin_x_for_layout(layout, request, resolved, atlas, raster_scale)
                     };
+                    // Align the atlas origin only. Never round advances, layout
+                    // bounds or the glyph size at fractional display densities.
+                    let snap = |v: f32| (v * raster_scale).round() / raster_scale;
+                    let text_origin_x = snap(text_origin_x);
                     let text_rect = UiRect::new(
                         text_origin_x,
-                        content_rect.y + ((content_rect.height - text_height) * 0.5).max(0.0),
+                        snap(content_rect.y + ((content_rect.height - text_height) * 0.5).max(0.0)),
                         text_width,
                         text_height,
                     );
@@ -823,6 +849,8 @@ fn append_visual_quads(
     }
 }
 
+mod cubic;
+
 fn skeleton_style(control: &UiControl, style: &UiStyle, rect: UiRect) -> UiStyle {
     let UiControl::Skeleton(skeleton) = control else {
         return style.clone();
@@ -893,6 +921,9 @@ fn append_control_quads(
                     size,
                     size,
                 );
+                // Concentric contours share a center at every fractional DPI.
+                // Both quads batch with the tick, without a border instance.
+                let outer_radius = size * 0.22;
                 solids.push(UiSurfaceQuad {
                     rect: box_rect,
                     clip_rect,
@@ -905,7 +936,7 @@ fn append_control_quads(
                         style.text
                     }),
                     z_index,
-                    radius: 2.0,
+                    radius: outer_radius,
                 });
                 let inner_color = if toggle.value {
                     accent
@@ -924,7 +955,7 @@ fn append_control_quads(
                     clip_rect,
                     color: color(inner_color),
                     z_index: z_index.saturating_add(1),
-                    radius: 1.0,
+                    radius: outer_radius - 2.0,
                 });
                 if toggle.value {
                     append_checkbox_checkmark(
@@ -1453,6 +1484,8 @@ mod tests {
             );
 
             assert_eq!(solids[0].color, palette.tokens().text);
+            assert_eq!(solids[0].radius - solids[1].radius, 2.);
+            assert!(solids[1].radius > 1.);
             assert_eq!(strokes.len(), 2);
             assert!(strokes.iter().all(|stroke| stroke.width >= 2.4));
             assert!(strokes[0].end == strokes[1].start);

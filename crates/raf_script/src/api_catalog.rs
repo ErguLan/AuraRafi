@@ -725,6 +725,46 @@ const API_ENTRIES: &[ApiEntry] = &[
         Some("billboard_set_tint(entity, [255, 180, 120, 255]);")
     ),
     api!(
+        "scene",
+        "billboard_set_frame",
+        ["billboard_set_frame(entity: Handle, frame: int) -> ()"],
+        "Hold one atlas frame on a billboard instance.",
+        true,
+        true,
+        "docs/BILLBOARD_SYSTEM.md#inspector-and-scripting",
+        Some("billboard_set_frame(entity, 2);")
+    ),
+    api!(
+        "scene",
+        "billboard_clear_frame",
+        ["billboard_clear_frame(entity: Handle) -> ()"],
+        "Resume the billboard asset flipbook clock.",
+        true,
+        true,
+        "docs/BILLBOARD_SYSTEM.md#inspector-and-scripting",
+        Some("billboard_clear_frame(entity);")
+    ),
+    api!(
+        "scene",
+        "billboard_set_sorting",
+        ["billboard_set_sorting(entity: Handle, layer: int, order: int) -> ()"],
+        "Override billboard draw order for one instance.",
+        true,
+        true,
+        "docs/BILLBOARD_SYSTEM.md#inspector-and-scripting",
+        Some("billboard_set_sorting(entity, 1, 10);")
+    ),
+    api!(
+        "scene",
+        "billboard_set_texture",
+        ["billboard_set_texture(entity: Handle, texture: string) -> ()"],
+        "Replace the resolved billboard texture of one instance.",
+        true,
+        true,
+        "docs/BILLBOARD_SYSTEM.md#inspector-and-scripting",
+        Some("billboard_set_texture(entity, \"textures/npc.png\");")
+    ),
+    api!(
         "material",
         "set_material",
         ["set_material(entity: Handle, reference: string) -> ()"],

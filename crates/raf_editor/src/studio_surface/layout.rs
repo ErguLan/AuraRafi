@@ -76,6 +76,10 @@ pub(crate) fn hub_body_style(palette: StudioUiPalette) -> UiStyle {
 
 pub(crate) const HUB_CREATE_ROW_HEIGHT: f32 = 52.0;
 pub(crate) const HUB_CREATE_BRIEF_ROW_HEIGHT: f32 = 88.0;
+/// Minimum width of the primary create field before the compact create row
+/// wraps its controls onto another track. Keeping a real minimum also keeps
+/// the field usable once the row is in `RowWrap` mode.
+pub(crate) const HUB_CREATE_PRIMARY_MIN_WIDTH: f32 = 320.0;
 pub(crate) const HUB_CREATE_AI_HINT_HEIGHT: f32 = 30.0;
 pub(crate) const HUB_CREATE_BRIEF_MAX_LENGTH: usize = 4096;
 pub(crate) const HUB_CREATE_GAP: f32 = 6.0;

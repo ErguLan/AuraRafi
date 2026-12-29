@@ -686,6 +686,8 @@ impl AgentObservationContext<'_> {
                 "scripts": if include_scripts { scripts } else { Vec::new() },
                 "missing": missing,
                 "next_actions": next_actions,
+                "continue_required": !passed,
+                "feature_rule": "Call engine.features before reporting that a renderer, script or runtime capability is absent.",
             }),
         );
         result.ok = passed;

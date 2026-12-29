@@ -75,7 +75,9 @@ impl Stage {
             (DrawMode::SceneTransparent, false) => Self::SceneTransparent,
             (DrawMode::SceneTransparentTwoSided, false) => Self::SceneTransparentTwoSided,
             (DrawMode::DepthReadOnly, _) => Self::ReadDepth,
-            (DrawMode::Overlay | DrawMode::SceneNoDepth, _) => Self::Overlay,
+            (DrawMode::Overlay | DrawMode::ViewportOverlay | DrawMode::SceneNoDepth, _) => {
+                Self::Overlay
+            }
         }
     }
 }
@@ -325,14 +327,18 @@ fn root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature> {
         descriptor_table_all(&local_shadow),
     ];
     let sampler = D3D12_STATIC_SAMPLER_DESC {
-        Filter: D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT,
+        Filter: D3D12_FILTER_ANISOTROPIC,
         AddressU: D3D12_TEXTURE_ADDRESS_MODE_WRAP,
         AddressV: D3D12_TEXTURE_ADDRESS_MODE_WRAP,
         AddressW: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-        MaxAnisotropy: 1,
+        MaxAnisotropy: 8,
         ComparisonFunc: D3D12_COMPARISON_FUNC_ALWAYS,
         ShaderRegister: 2,
         ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+        MinLOD: 0.0,
+        // Default zeroing would clamp sampling to mip 0; allow the full chain
+        // uploaded by the texture helper.
+        MaxLOD: f32::MAX,
         ..Default::default()
     };
     create_root_signature(
@@ -756,6 +762,7 @@ mod tests {
         let source = ShaderSource::new(crate::SHADER, naga::back::hlsl::ShaderModel::V5_0)
             .expect("scene WGSL must lower to HLSL");
         for (entry, profile) in [
+            ("overlay", c"vs_5_0"),
             ("scene_linear", c"vs_5_0"),
             ("paint_linear", c"ps_5_0"),
             ("scene", c"vs_5_0"),

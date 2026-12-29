@@ -63,6 +63,8 @@ pub(super) struct Gpu {
     pub queue: vk::Queue,
     pub memory: vk::PhysicalDeviceMemoryProperties,
     pub temporal: bool,
+    pub anisotropy: bool,
+    pub requested_samples: u32,
     pub timestamp_bits: u32,
     pub timestamp_period: f32,
 }
@@ -131,9 +133,23 @@ pub(super) fn open(
     window: Option<(RawDisplayHandle, RawWindowHandle)>,
 ) -> Result<(Rc<Gpu>, Option<Surface>, AdapterInfo)> {
     let entry = unsafe { Entry::load() }.map_err(|error| Error::Backend(error.to_string()))?;
+    let requested_samples = match std::env::var("RAF_AGB_MSAA").as_deref() {
+        Ok("2") => 2,
+        Ok("4") => 4,
+        _ => 1,
+    };
+    let use_resolve = requested_samples > 1
+        && unsafe { entry.try_enumerate_instance_version() }
+            .ok()
+            .flatten()
+            .is_some_and(|v| v >= vk::API_VERSION_1_2);
     let app = vk::ApplicationInfo::default()
         .application_name(c"ApiGraphicBasic")
-        .api_version(vk::API_VERSION_1_1);
+        .api_version(if use_resolve {
+            vk::API_VERSION_1_2
+        } else {
+            vk::API_VERSION_1_1
+        });
     let extensions = match window {
         Some((display, _)) => {
             ash_window::enumerate_required_extensions(display).map_err(vk_error)?
@@ -178,7 +194,10 @@ pub(super) fn open(
     };
     let supported = unsafe { instance.raw.get_physical_device_features(physical) };
     let temporal = supported.fragment_stores_and_atomics != 0;
-    let features = vk::PhysicalDeviceFeatures::default().fragment_stores_and_atomics(temporal);
+    let anisotropy = supported.sampler_anisotropy != 0;
+    let features = vk::PhysicalDeviceFeatures::default()
+        .fragment_stores_and_atomics(temporal)
+        .sampler_anisotropy(anisotropy);
     let info = vk::DeviceCreateInfo::default()
         .enabled_features(&features)
         .queue_create_infos(&queues)
@@ -208,6 +227,12 @@ pub(super) fn open(
             queue,
             memory,
             temporal,
+            anisotropy,
+            requested_samples: if use_resolve && properties.api_version >= vk::API_VERSION_1_2 {
+                requested_samples
+            } else {
+                1
+            },
             timestamp_bits,
             timestamp_period: properties.limits.timestamp_period,
         }),
@@ -374,6 +399,8 @@ pub(super) fn open_ray_query() -> Result<(Rc<Gpu>, u64)> {
                 queue,
                 memory,
                 temporal: false,
+                anisotropy: false,
+                requested_samples: 1,
                 timestamp_bits: 0,
                 timestamp_period: 0.,
             }),

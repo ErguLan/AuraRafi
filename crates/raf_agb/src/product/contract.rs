@@ -704,7 +704,7 @@ pub enum Command {
     DrawGrid(Grid),
     /// One bounded local spot-light shadow caster batch. Batches are drawn
     /// under the matching slot's light matrix into that slot of the fixed
-    /// 2 x 2 atlas; the selection itself is frame state.
+    /// 4 x 4 atlas; the selection itself is frame state.
     DrawLocalShadowBatch {
         mesh: u32,
         material: u32,

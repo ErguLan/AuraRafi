@@ -78,6 +78,8 @@ pub struct FramePlan {
     pub output: Output,
     pub graph: CompiledFrameGraph,
     pub target_bytes: u64,
+    /// Coverage samples per 3D pixel. UI and display targets stay single-sampled.
+    pub scene_samples: u32,
     /// True when the plan carries the linear HDR scene target and tonemap pass.
     pub hdr: bool,
 }
@@ -160,6 +162,7 @@ impl FramePlan {
             output,
             graph,
             target_bytes,
+            scene_samples: 1,
             hdr,
         })
     }
@@ -191,15 +194,16 @@ pub const LOCAL_LIGHT_STRIDE: usize = 4;
 /// Hard bound on bounded local spot-light shadow casters per frame.
 ///
 /// The shadow atlas is fixed, so the count is a contract constant rather than
-/// a device setting. Four 512 squared tiles fit a 1024 squared atlas without
-/// overlap.
-pub const LOCAL_SHADOW_MAX_LIGHTS: usize = 4;
+/// a device setting. Sixteen 512 squared tiles fit a 2048 squared atlas without
+/// overlap. That budget covers sixteen shadowed spots, or up to four
+/// tetrahedral point lights, which is the day-one local-shadow default.
+pub const LOCAL_SHADOW_MAX_LIGHTS: usize = 16;
 /// Side of the fixed local-shadow atlas in texels.
-pub const LOCAL_SHADOW_ATLAS_SIDE: u32 = 1024;
+pub const LOCAL_SHADOW_ATLAS_SIDE: u32 = 2048;
 /// Side of one tile inside the local-shadow atlas.
 pub const LOCAL_SHADOW_TILE_SIDE: u32 = 512;
-/// Tiles per atlas row. Four tiles form a 2 x 2 grid.
-pub const LOCAL_SHADOW_TILE_GRID: u32 = 2;
+/// Tiles per atlas row. Sixteen tiles form a 4 x 4 grid.
+pub const LOCAL_SHADOW_TILE_GRID: u32 = 4;
 /// Vec4 words per local-shadow light: a light matrix plus three parameter rows
 /// and one padding row. The padding keeps every record 16-byte aligned.
 pub const LOCAL_SHADOW_VECS_PER_LIGHT: usize = 8;
@@ -313,11 +317,11 @@ pub struct RasterUniforms {
     pub light: [f32; 4],
     /// Linear RGBA light color. No channel is reused for another control.
     pub light_color: [f32; 4],
-    /// Pixel size of the scene viewport `[width, height, 0, 0]`. World-space
+    /// Physical pixels `[scene width, scene height, target width, target height]`. World-space
     /// line widths use `xy` so lines keep their authored pixel width inside the
     /// canvas rectangle.
     pub viewport: [f32; 4],
-    /// World-space camera position `[x, y, z, 0]`.
+    /// World-space camera position in xyz. The temporal pass sets w to the packed subpixel offset.
     pub eye: [f32; 4],
     pub environment: [f32; 4],
     /// `[authored, improved, toon_steps, toon_softness]`. The two flags are 0 or
@@ -356,7 +360,12 @@ impl Frame {
             view_projection: self.view_projection,
             light: self.light,
             light_color: self.light_color,
-            viewport: [scene.width, scene.height, 0., 0.],
+            viewport: [
+                scene.width,
+                scene.height,
+                extent[0] as f32,
+                extent[1] as f32,
+            ],
             eye: [x, y, z, 0.],
             environment: self.environment,
             lighting: self.lighting_style,
@@ -518,6 +527,11 @@ pub trait Backend {
     fn extra_target_bytes(&self) -> u64 {
         self.shadow_bytes() + self.filter_bytes()
     }
+    /// Select additional coverage only when both HDR and depth can resolve.
+    fn scene_samples(&self, _extent: [u32; 2], _extra_bytes: u64) -> u32 {
+        1
+    }
+
     /// True when the executor renders scene batches into a linear HDR target
     /// and resolves it through the shared tonemap pass. False keeps the
     /// existing RGBA8 scene target with exposure inside the scene shader.
@@ -752,6 +766,10 @@ impl<B: Backend> Device<B> {
         self.ledger.snapshot()
     }
 
+    pub fn scene_samples(&self) -> u32 {
+        self.plan.as_ref().map_or(1, |plan| plan.scene_samples)
+    }
+
     pub fn configure(&mut self, extent: [u32; 2], output: Output) -> Result<()> {
         if extent.into_iter().any(|dim| dim > self.info().max_texture) {
             return Err(Error::Invalid("target exceeds adapter limit"));
@@ -762,7 +780,7 @@ impl<B: Backend> Device<B> {
             .saturating_sub(self.backend.extra_target_bytes())
             .saturating_sub(self.resources.metrics().resident_bytes);
         let wants_hdr = self.backend.supports_hdr_output();
-        let plan = match FramePlan::new_with_hdr(extent, output, available, wants_hdr) {
+        let mut plan = match FramePlan::new_with_hdr(extent, output, available, wants_hdr) {
             Ok(plan) => plan,
             // A tight budget keeps the proven UNORM path instead of failing to
             // configure the surface. The executor already owns both pipelines.
@@ -771,6 +789,20 @@ impl<B: Backend> Device<B> {
             }
             Err(error) => return Err(error),
         };
+        if plan.hdr {
+            // Leave room for resident assets, history and shadow atlases.
+            let spare = available
+                .saturating_sub(plan.target_bytes)
+                .min(self.budget.gpu_bytes / 4);
+            let samples = self.backend.scene_samples(extent, spare);
+            if matches!(samples, 2 | 4) {
+                let extra = u64::from(extent[0]) * u64::from(extent[1]) * 12 * u64::from(samples);
+                if extra <= spare {
+                    plan.target_bytes += extra;
+                    plan.scene_samples = samples;
+                }
+            }
+        }
         self.backend.configure(&plan)?;
         self.ledger.sync_resident(
             GraphicsResourceFamily::Transient,

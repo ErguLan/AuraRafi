@@ -9,7 +9,7 @@ impl Encoder<'_> {
     pub(super) fn paint(&mut self, paint: Paint) -> Result<()> {
         match paint {
             Paint::Solid(quad) => self.quad(quad, self.white),
-            Paint::Stroke(stroke) => self.stroke(stroke),
+            Paint::Stroke(stroke) => self.stroke_pair(stroke, None),
             Paint::Text { quad, atlas } => self.quad(quad, self.texture(atlas)?),
             Paint::Image { quad, texture } => self.quad(quad, self.texture(texture)?),
             Paint::Effect(feature) => unsupported(feature),
@@ -41,7 +41,21 @@ impl Encoder<'_> {
         self.overlay_triangles(&[a, b, c, a, c, d], texture)
     }
 
-    fn stroke(&mut self, stroke: PaintStroke) -> Result<()> {
+    pub(super) fn stroke_pair(
+        &mut self,
+        stroke: PaintStroke,
+        tail: Option<[f32; 2]>,
+    ) -> Result<()> {
+        self.stroke_masked(stroke, tail, 0, None)
+    }
+
+    pub(super) fn stroke_masked(
+        &mut self,
+        stroke: PaintStroke,
+        tail: Option<[f32; 2]>,
+        mask: u32,
+        gradient: Option<crate::product::LinearGradient>,
+    ) -> Result<()> {
         let clip = Bounds::from_rect(stroke.clip)?;
         let start = Vec2::from(stroke.start);
         let end = Vec2::from(stroke.end);
@@ -54,10 +68,22 @@ impl Encoder<'_> {
         let Some(direction) = ((end - start) / width).try_normalize() else {
             return Err(Error::Invalid("degenerate stroke"));
         };
-        let side = Vec2::new(-direction.y, direction.x) * width * 0.5;
+        // The fragment evaluates both legs of a small tick in one pass.
+        // Long strokes keep a tight oriented quad even on the diagonal.
+        let tip = tail.map(Vec2::from).unwrap_or(end);
+        let pad = width * 1.5;
+        let side = Vec2::new(-direction.y, direction.x) * pad;
         let mut a = [Vec2::ZERO; 8];
         let mut b = [Vec2::ZERO; 8];
-        a[..4].copy_from_slice(&[start - side, end - side, end + side, start + side]);
+        if tail.is_some() {
+            let lo = start.min(end).min(tip) - pad;
+            let hi = start.max(end).max(tip) + pad;
+            a[..4].copy_from_slice(&[lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)]);
+        } else {
+            let p = start - direction * pad;
+            let q = end + direction * pad;
+            a[..4].copy_from_slice(&[p - side, q - side, q + side, p + side]);
+        }
         let mut count = 4;
         for (axis, edge, lower) in [
             (0, clip.low.x, true),
@@ -71,7 +97,28 @@ impl Encoder<'_> {
             }
             std::mem::swap(&mut a, &mut b);
         }
-        let make_vertex = |point: Vec2| vertex(point.to_array(), [0.; 2], stroke.color);
+        let make_vertex = |point: Vec2| {
+            let color = gradient.map_or(stroke.color, |g| {
+                let offset = side.abs() / 3.;
+                let low = start.min(end) - offset;
+                let size = (end - start).abs() + 2. * offset;
+                let local = ((point - low) / size.max(Vec2::splat(f32::EPSILON)))
+                    .clamp(Vec2::ZERO, Vec2::ONE);
+                let axis = Vec2::from_array(g.direction);
+                let span = axis.abs().element_sum();
+                let t = if span > 0. {
+                    ((local - Vec2::splat(0.5)).dot(axis) / span + 0.5).clamp(0., 1.)
+                } else {
+                    0.
+                };
+                std::array::from_fn(|i| g.start[i] + (g.end[i] - g.start[i]) * t)
+            });
+            let mut v = vertex(point.to_array(), [0.5; 2], color);
+            v.normal = [start.x, start.y, -1.];
+            v.uv1 = stroke.end;
+            v.layer_weights = [width.x, width.y, tip.x, tip.y];
+            v
+        };
         let anchor = make_vertex(a[0]);
         // At most six triangles for a clipped quad.
         let mut triangles = [anchor; 18];
@@ -79,8 +126,30 @@ impl Encoder<'_> {
             triangles[index * 3 + 1] = make_vertex(edge[0]);
             triangles[index * 3 + 2] = make_vertex(edge[1]);
         }
-        self.overlay_triangles(&triangles[..(count - 2) * 3], self.white)
+        let group = self.white_group()?;
+        self.overlay = true;
+        self.screen_batch_with(
+            &triangles[..(count - 2) * 3],
+            group,
+            crate::DrawMode::Overlay,
+            mask,
+        )
     }
+}
+
+pub(super) fn can_join(a: &PaintStroke, b: &PaintStroke) -> bool {
+    a.end == b.start
+        && b.start != b.end
+        && a.width == b.width
+        && a.clip == b.clip
+        && a.color == b.color
+        && [0, 1].into_iter().all(|i| {
+            b.end[i].is_finite()
+                && (a.start[i] - a.end[i])
+                    .abs()
+                    .max((b.start[i] - b.end[i]).abs())
+                    <= a.width[i] * 4.
+        })
 }
 
 struct Bounds {

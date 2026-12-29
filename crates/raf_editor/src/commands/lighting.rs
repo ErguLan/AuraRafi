@@ -53,7 +53,7 @@ fn execute_inner(command: &ParsedCommand, scene: &mut SceneGraph) -> Result<Comm
             "screen_gi":{"backends":["vulkan","dx12"],"requires":"hdr_depth","source":"visible_radiance"},
             "volumetric_fog":{"backends":["vulkan","dx12"],"requires":"hdr_depth","steps":6},
             "auto_exposure":{"requires":"temporal","meter_samples":48},
-            "local_shadows":{"property":"casts_shadows","spot_capacity":4,"point_capacity":1,"shared_tiles":4,"tile_side":512},
+            "local_shadows":{"property":"casts_shadows","spot_capacity":16,"point_capacity":4,"shared_tiles":16,"tile_side":512,"atlas_side":2048},
             "near_cascade":{"backend":"vulkan","solar_tiles":2},
             "thin_glass":{"requires":"sky_reflections","alpha_mode":"blend","roughness_below":0.3,"metallic_below":0.1}
         });

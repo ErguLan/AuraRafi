@@ -7,7 +7,7 @@
 
 use raf_core::terrain::{
     point_in_polygon, TerrainRegionBounds, TerrainRegionPage, TerrainRegionRecord,
-    TerrainRegionShape, TERRAIN_REGION_BOUNDS_EPSILON,
+    TerrainRegionShape, TERRAIN_ENDLESS_MAX_COORD_M, TERRAIN_REGION_BOUNDS_EPSILON,
 };
 use uuid::Uuid;
 
@@ -124,6 +124,8 @@ pub fn split_region_at(
     let mut created = TerrainRegionRecord::new(created_name, created_bounds, next_ordinal);
     created.uuid = manifest.deterministic_region_uuid(next_ordinal);
     created.seed = source.seed;
+    created.generator = source.generator;
+    created.climate = source.climate;
     created.layers = source.layers.clone();
     created.visible = true;
 
@@ -299,6 +301,34 @@ pub fn merge_regions(
     })
 }
 
+fn validate_bounds_for_extent(
+    manifest: &TerrainManifest,
+    bounds: &TerrainRegionBounds,
+    label: &str,
+) -> Result<(), TerrainManifestError> {
+    if manifest.is_endless() {
+        if bounds.min_x.abs() > TERRAIN_ENDLESS_MAX_COORD_M
+            || bounds.max_x.abs() > TERRAIN_ENDLESS_MAX_COORD_M
+            || bounds.min_z.abs() > TERRAIN_ENDLESS_MAX_COORD_M
+            || bounds.max_z.abs() > TERRAIN_ENDLESS_MAX_COORD_M
+        {
+            return Err(TerrainManifestError::Invalid(format!(
+                "{label} must stay within +/-{TERRAIN_ENDLESS_MAX_COORD_M} m in an Endless world."
+            )));
+        }
+    } else if bounds.min_x < -TERRAIN_REGION_BOUNDS_EPSILON
+        || bounds.min_z < -TERRAIN_REGION_BOUNDS_EPSILON
+        || bounds.max_x > manifest.size_m + TERRAIN_REGION_BOUNDS_EPSILON
+        || bounds.max_z > manifest.size_m + TERRAIN_REGION_BOUNDS_EPSILON
+    {
+        return Err(TerrainManifestError::Invalid(format!(
+            "{label} must stay inside the 0..={} m terrain.",
+            manifest.size_m
+        )));
+    }
+    Ok(())
+}
+
 /// Resize one region. Page ownership is recomputed by chunk center and pages
 /// that no longer belong to any region are returned for journaling/deletion.
 pub fn resize_region(
@@ -312,16 +342,7 @@ pub fn resize_region(
     bounds
         .validate("Region")
         .map_err(TerrainManifestError::Invalid)?;
-    if bounds.min_x < -TERRAIN_REGION_BOUNDS_EPSILON
-        || bounds.min_z < -TERRAIN_REGION_BOUNDS_EPSILON
-        || bounds.max_x > manifest.size_m + TERRAIN_REGION_BOUNDS_EPSILON
-        || bounds.max_z > manifest.size_m + TERRAIN_REGION_BOUNDS_EPSILON
-    {
-        return Err(TerrainManifestError::Invalid(format!(
-            "Region bounds must stay inside the 0..={} m terrain.",
-            manifest.size_m
-        )));
-    }
+    validate_bounds_for_extent(manifest, &bounds, "Region bounds")?;
     ensure_no_overlap(manifest, index, &bounds)?;
     let region = &mut manifest.regions[index];
     region.bounds = bounds;
@@ -353,16 +374,7 @@ pub fn move_region(
     bounds
         .validate("Region")
         .map_err(TerrainManifestError::Invalid)?;
-    if bounds.min_x < -TERRAIN_REGION_BOUNDS_EPSILON
-        || bounds.min_z < -TERRAIN_REGION_BOUNDS_EPSILON
-        || bounds.max_x > manifest.size_m + TERRAIN_REGION_BOUNDS_EPSILON
-        || bounds.max_z > manifest.size_m + TERRAIN_REGION_BOUNDS_EPSILON
-    {
-        return Err(TerrainManifestError::Invalid(format!(
-            "Moved region must stay inside the 0..={} m terrain.",
-            manifest.size_m
-        )));
-    }
+    validate_bounds_for_extent(manifest, &bounds, "Moved region")?;
     ensure_no_overlap(manifest, index, &bounds)?;
     let region = &mut manifest.regions[index];
     region.bounds = bounds;
@@ -405,23 +417,28 @@ pub fn duplicate_region(
             "Duplicate offset must be finite.".to_string(),
         ));
     }
+    let fits = |manifest: &TerrainManifest, bounds: &TerrainRegionBounds| -> bool {
+        if manifest.is_endless() {
+            bounds.min_x.abs() <= TERRAIN_ENDLESS_MAX_COORD_M
+                && bounds.max_x.abs() <= TERRAIN_ENDLESS_MAX_COORD_M
+                && bounds.min_z.abs() <= TERRAIN_ENDLESS_MAX_COORD_M
+                && bounds.max_z.abs() <= TERRAIN_ENDLESS_MAX_COORD_M
+        } else {
+            bounds.min_x >= -TERRAIN_REGION_BOUNDS_EPSILON
+                && bounds.min_z >= -TERRAIN_REGION_BOUNDS_EPSILON
+                && bounds.max_x <= manifest.size_m + TERRAIN_REGION_BOUNDS_EPSILON
+                && bounds.max_z <= manifest.size_m + TERRAIN_REGION_BOUNDS_EPSILON
+        }
+    };
     let mut bounds = source.bounds.translated(dx, dz);
-    if bounds.min_x < 0.0
-        || bounds.min_z < 0.0
-        || bounds.max_x > manifest.size_m
-        || bounds.max_z > manifest.size_m
-    {
+    if !fits(manifest, &bounds) {
         // Fall back to the opposite X side when the requested offset is out of
         // bounds. If both are impossible the duplicate is rejected.
         bounds = source
             .bounds
             .translated(-(source.bounds.width() + 1.0), 0.0);
     }
-    if bounds.min_x < 0.0
-        || bounds.min_z < 0.0
-        || bounds.max_x > manifest.size_m
-        || bounds.max_z > manifest.size_m
-    {
+    if !fits(manifest, &bounds) {
         return Err(TerrainManifestError::Invalid(
             "Duplicated region would leave the terrain bounds.".to_string(),
         ));

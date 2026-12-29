@@ -597,61 +597,15 @@ impl ElectronicsLab {
         {
             return self.version != before;
         }
-        self.refresh = Some(Instant::now());
+        let now = Instant::now();
+        self.refresh = Some(now);
         let version = self.serial.as_ref().map_or(0, |view| view.version);
         let snapshot = self
             .link
             .as_ref()
             .and_then(|link| link.snapshot_after(version));
         if let Some(snapshot) = snapshot {
-            let failed = matches!(snapshot.state, LinkState::Failed(_));
-            let established = matches!(snapshot.state, LinkState::Open);
-            if self
-                .selected_channel
-                .as_ref()
-                .is_none_or(|key| !snapshot.latest.contains_key(key))
-            {
-                self.selected_channel = snapshot.latest.keys().next().cloned();
-            }
-            if self.view == LabView::Device {
-                self.recent = self
-                    .link
-                    .as_ref()
-                    .zip(self.selected_channel.as_deref())
-                    .and_then(|(link, key)| link.recent(key, 256))
-                    .unwrap_or_default();
-            }
-            self.serial = Some(snapshot);
-            if established {
-                self.reconnect = None;
-                self.reconnect_attempts = 0;
-                self.reconnect_in_flight = false;
-            }
-            if failed {
-                if self.reconnect_in_flight {
-                    self.reconnect_in_flight = false;
-                    self.reconnect_attempts = self.reconnect_attempts.saturating_add(1);
-                    if self.reconnect_attempts >= RECONNECT_ATTEMPTS {
-                        self.error = Some(
-                            raf_core::i18n::t("lab.reconnect_exhausted", self.language)
-                                .replace("{attempts}", &self.reconnect_attempts.to_string()),
-                        );
-                    }
-                }
-                // Persist whatever was measured before the link dropped, then
-                // move the session into a bounded reconnect window.
-                if self.recording.is_some() {
-                    if let Err(error) = self.stop_recording() {
-                        // The old chain is gone even if the capture could not be
-                        // finalized; never carry its start offset into a new link.
-                        self.recording = None;
-                        self.error = Some(error);
-                    }
-                }
-                self.link = None;
-                self.schedule_reconnect();
-            }
-            self.touch();
+            self.apply_link_snapshot(snapshot, now);
         }
         self.poll_reconnect();
         if let Some((started, offset)) = self.replay_started {
@@ -668,7 +622,74 @@ impl ElectronicsLab {
         self.version != before
     }
 
-    fn schedule_reconnect(&mut self) {
+    fn apply_link_snapshot(&mut self, snapshot: Snapshot, now: Instant) {
+        let failed = matches!(snapshot.state, LinkState::Failed(_));
+        let established = matches!(snapshot.state, LinkState::Open);
+        if self
+            .selected_channel
+            .as_ref()
+            .is_none_or(|key| !snapshot.latest.contains_key(key))
+        {
+            self.selected_channel = snapshot.latest.keys().next().cloned();
+        }
+        if self.view == LabView::Device {
+            self.recent = self
+                .link
+                .as_ref()
+                .zip(self.selected_channel.as_deref())
+                .and_then(|(link, key)| link.recent(key, 256))
+                .unwrap_or_default();
+        }
+        self.serial = Some(snapshot);
+        if established {
+            self.reset_reconnect();
+        }
+        if failed {
+            if self.reconnect_in_flight {
+                self.report_reconnect_failure(now);
+            }
+            // Persist whatever was measured before the link dropped, then
+            // move the session into a bounded reconnect window.
+            if self.recording.is_some() {
+                if let Err(error) = self.stop_recording() {
+                    // The old chain is gone even if the capture could not be
+                    // finalized; never carry its start offset into a new link.
+                    self.recording = None;
+                    self.error = Some(error);
+                }
+            }
+            self.link = None;
+            self.schedule_reconnect_at(now);
+        }
+        self.touch();
+    }
+
+    fn reset_reconnect(&mut self) {
+        self.reconnect = None;
+        self.reconnect_attempts = 0;
+        self.reconnect_in_flight = false;
+    }
+
+    fn report_reconnect_failure(&mut self, now: Instant) {
+        self.reconnect_in_flight = false;
+        self.reconnect_attempts = self.reconnect_attempts.saturating_add(1);
+        if self.reconnect_attempts >= RECONNECT_ATTEMPTS {
+            self.reconnect = None;
+            self.error = Some(
+                raf_core::i18n::t("lab.reconnect_exhausted", self.language)
+                    .replace("{attempts}", &self.reconnect_attempts.to_string()),
+            );
+        } else {
+            self.error = Some(
+                raf_core::i18n::t("lab.reconnect_attempt_failed", self.language)
+                    .replace("{attempt}", &self.reconnect_attempts.to_string())
+                    .replace("{total}", &RECONNECT_ATTEMPTS.to_string()),
+            );
+            self.reconnect = Some(now + reconnect_delay(self.reconnect_attempts));
+        }
+    }
+
+    fn schedule_reconnect_at(&mut self, now: Instant) {
         if !self.hardware_access_enabled
             || self.port.is_none()
             || self.link.is_some()
@@ -677,14 +698,18 @@ impl ElectronicsLab {
         {
             return;
         }
-        self.reconnect = Some(Instant::now() + RECONNECT_DELAY);
+        self.reconnect = Some(now + reconnect_delay(self.reconnect_attempts));
     }
 
     fn poll_reconnect(&mut self) {
+        self.poll_reconnect_at(Instant::now());
+    }
+
+    fn poll_reconnect_at(&mut self, now: Instant) {
         let Some(deadline) = self.reconnect else {
             return;
         };
-        if Instant::now() < deadline {
+        if now < deadline {
             return;
         }
         self.reconnect = None;
@@ -692,36 +717,31 @@ impl ElectronicsLab {
             return;
         };
         match SerialSession::open(port, self.baud_rate()) {
-            Ok(link) => {
-                // Opening the handle is tentative: the worker may still fail.
-                // Attempts are only cleared once a real snapshot reports Open.
-                let _ = link.identify();
-                self.link = Some(link);
-                self.reconnect_in_flight = true;
-                self.serial = None;
-                self.refresh = None;
-                self.error = None;
-            }
-            Err(_error) => {
-                self.reconnect_in_flight = false;
-                self.reconnect_attempts = self.reconnect_attempts.saturating_add(1);
-                if self.reconnect_attempts >= RECONNECT_ATTEMPTS {
-                    self.error = Some(
-                        raf_core::i18n::t("lab.reconnect_exhausted", self.language)
-                            .replace("{attempts}", &self.reconnect_attempts.to_string()),
-                    );
-                } else {
-                    self.error = Some(
-                        raf_core::i18n::t("lab.reconnect_attempt_failed", self.language)
-                            .replace("{attempt}", &self.reconnect_attempts.to_string())
-                            .replace("{total}", &RECONNECT_ATTEMPTS.to_string()),
-                    );
-                    self.reconnect =
-                        Some(Instant::now() + reconnect_delay(self.reconnect_attempts));
-                }
-            }
+            Ok(link) => self.adopt_reconnect_link(link),
+            Err(_error) => self.report_reconnect_failure(now),
         }
         self.touch();
+    }
+
+    fn adopt_reconnect_link(&mut self, link: SerialSession) {
+        // Opening the handle is tentative: the worker may still fail.
+        // Attempts are only cleared once a real snapshot reports Open.
+        let _ = link.identify();
+        self.link = Some(link);
+        self.reconnect_in_flight = true;
+        self.serial = None;
+        self.refresh = None;
+        self.error = None;
+    }
+
+    fn adopt_connection(&mut self, port: String, link: SerialSession) -> Result<(), String> {
+        link.identify()?;
+        self.reset_reconnect();
+        self.link = Some(link);
+        self.port = Some(port);
+        self.serial = None;
+        self.refresh = None;
+        Ok(())
     }
 
     pub fn leave(&mut self) {
@@ -737,9 +757,7 @@ impl ElectronicsLab {
 
     fn disconnect(&mut self) {
         self.link = None;
-        self.reconnect = None;
-        self.reconnect_attempts = 0;
-        self.reconnect_in_flight = false;
+        self.reset_reconnect();
         self.serial = None;
         self.port = None;
         self.ota = None;
@@ -811,24 +829,24 @@ impl ElectronicsLab {
                 return Err("Enable hardware access before connecting to a device.".into())
             }
             "connect" if self.link.is_none() => {
-                self.reconnect = None;
-                self.reconnect_attempts = 0;
-                self.reconnect_in_flight = false;
                 let port = self
                     .ports
                     .get(index(argument)?)
                     .ok_or("Port no longer available.")?;
-                self.link = Some(SerialSession::open(port.name.clone(), self.baud_rate())?);
-                self.port = Some(port.name.clone());
-                self.serial = None;
-                self.refresh = None;
-                self.link.as_ref().unwrap().identify()?;
+                let name = port.name.clone();
+                let link = SerialSession::open(name.clone(), self.baud_rate())?;
+                self.adopt_connection(name, link)?;
             }
             "disconnect" => {
-                if self.recording.is_some() {
-                    self.stop_recording()?;
-                }
+                let recording_error = if self.recording.is_some() {
+                    self.stop_recording().err()
+                } else {
+                    None
+                };
                 self.disconnect();
+                if let Some(error) = recording_error {
+                    return Err(error);
+                }
             }
             "identify" => self
                 .link
@@ -1095,7 +1113,43 @@ fn index(value: &str) -> Result<usize, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{reconnect_delay, ElectronicsLab, RECONNECT_DELAY};
+    use std::collections::{BTreeMap, VecDeque};
+    use std::time::{Duration, Instant};
+
+    use raf_hardware::board::BoardProfile;
+    use raf_hardware::serial_session::{LinkState, Snapshot};
+
+    use super::{reconnect_delay, ElectronicsLab, RECONNECT_ATTEMPTS, RECONNECT_DELAY};
+
+    fn snapshot_in(state: LinkState) -> Snapshot {
+        Snapshot {
+            version: 1,
+            state,
+            device: None,
+            latest: BTreeMap::new(),
+            received: 0,
+            invalid: 0,
+            evicted: 0,
+            receipt: None,
+            diagnostics: VecDeque::new(),
+        }
+    }
+
+    fn wait_for_open(lab: &ElectronicsLab) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if lab.link.as_ref().is_some_and(|link| {
+                link.snapshot_after(0)
+                    .is_some_and(|snapshot| snapshot.state == LinkState::Open)
+            }) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 
     #[test]
     fn serial_scan_requires_explicit_hardware_activation() {
@@ -1133,5 +1187,205 @@ mod tests {
             .error
             .as_deref()
             .is_some_and(|error| { error.contains("Enable hardware access") }));
+    }
+
+    #[test]
+    fn disconnect_closes_link_and_empty_recording_in_one_action() {
+        let mut lab = ElectronicsLab::default();
+        lab.hardware_access_enabled = true;
+        let profile = BoardProfile::esp32_devkit();
+        let (session, _device) =
+            raf_hardware::simulated::open(&profile).expect("simulated session");
+        lab.link = Some(session);
+        lab.port = Some("simulated".into());
+        lab.baud = profile.baud;
+        assert!(wait_for_open(&lab), "simulated session did not open");
+
+        lab.action("record");
+        assert!(lab.recording.is_some());
+
+        lab.action("disconnect");
+
+        assert!(lab.link.is_none());
+        assert!(lab.port.is_none());
+        assert!(lab.recording.is_none());
+        assert!(!lab.connected());
+        assert!(lab
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("no samples")));
+    }
+
+    #[test]
+    fn reconnect_schedule_uses_growing_backoff_and_stops_at_the_limit() {
+        let mut lab = ElectronicsLab::default();
+        lab.hardware_access_enabled = true;
+        lab.port = Some("COM-test".into());
+        let now = Instant::now();
+
+        lab.schedule_reconnect_at(now);
+        assert_eq!(lab.reconnect, Some(now + RECONNECT_DELAY));
+
+        lab.reconnect = None;
+        lab.reconnect_attempts = 1;
+        lab.schedule_reconnect_at(now);
+        let first = lab.reconnect.expect("first reconnect scheduled");
+        assert_eq!(first, now + reconnect_delay(1));
+
+        lab.reconnect = None;
+        lab.reconnect_attempts = 2;
+        lab.schedule_reconnect_at(now);
+        let second = lab.reconnect.expect("second reconnect scheduled");
+        assert_eq!(second, now + reconnect_delay(2));
+        assert!(second > first);
+        assert!(reconnect_delay(2) > reconnect_delay(1));
+
+        lab.reconnect = None;
+        lab.reconnect_attempts = RECONNECT_ATTEMPTS;
+        lab.schedule_reconnect_at(now);
+        assert!(lab.reconnect.is_none());
+    }
+
+    #[test]
+    fn failed_snapshot_uses_attempt_backoff_without_double_counting() {
+        let mut lab = ElectronicsLab::default();
+        lab.hardware_access_enabled = true;
+        lab.port = Some("COM-test".into());
+        let now = Instant::now();
+
+        lab.apply_link_snapshot(snapshot_in(LinkState::Failed("lost".into())), now);
+        assert_eq!(lab.reconnect_attempts, 0);
+        assert_eq!(lab.reconnect, Some(now + RECONNECT_DELAY));
+
+        lab.reconnect_in_flight = true;
+        lab.reconnect_attempts = 1;
+        lab.reconnect = None;
+        lab.apply_link_snapshot(snapshot_in(LinkState::Failed("lost".into())), now);
+        assert_eq!(lab.reconnect_attempts, 2);
+        assert_eq!(lab.reconnect, Some(now + reconnect_delay(2)));
+        assert!(lab.link.is_none());
+        assert!(lab
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("2/3")));
+
+        lab.reconnect_in_flight = true;
+        lab.reconnect = None;
+        lab.apply_link_snapshot(snapshot_in(LinkState::Failed("lost again".into())), now);
+        assert_eq!(lab.reconnect_attempts, 3);
+        assert!(lab.reconnect.is_none());
+        assert!(lab
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("3 reconnect attempts")));
+    }
+
+    #[test]
+    fn failed_reconnect_open_backs_off_until_exhausted() {
+        let mut lab = ElectronicsLab::default();
+        lab.hardware_access_enabled = true;
+        lab.port = Some(String::new());
+        let start = Instant::now();
+        lab.reconnect = Some(start);
+
+        lab.poll_reconnect_at(start);
+        assert_eq!(lab.reconnect_attempts, 1);
+        let first_deadline = lab.reconnect.expect("retry scheduled after first failure");
+        assert_eq!(first_deadline, start + reconnect_delay(1));
+        assert!(lab
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("1/3")));
+
+        lab.poll_reconnect_at(first_deadline);
+        assert_eq!(lab.reconnect_attempts, 2);
+        let second_deadline = lab.reconnect.expect("retry scheduled after second failure");
+        assert_eq!(second_deadline, first_deadline + reconnect_delay(2));
+        assert!(
+            second_deadline.duration_since(first_deadline) > first_deadline.duration_since(start)
+        );
+
+        lab.poll_reconnect_at(second_deadline);
+        assert_eq!(lab.reconnect_attempts, RECONNECT_ATTEMPTS);
+        assert!(lab.reconnect.is_none());
+        assert!(lab
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("3 reconnect attempts")));
+    }
+
+    #[test]
+    fn reconnect_backoff_resets_on_connect_and_disconnect() {
+        let mut lab = ElectronicsLab::default();
+        lab.hardware_access_enabled = true;
+        lab.port = Some("simulated".into());
+        lab.reconnect = Some(Instant::now() + RECONNECT_DELAY * 2);
+        lab.reconnect_attempts = 2;
+        lab.reconnect_in_flight = true;
+
+        let profile = BoardProfile::esp32_devkit();
+        let (session, _device) =
+            raf_hardware::simulated::open(&profile).expect("simulated session");
+        lab.adopt_connection("simulated".into(), session)
+            .expect("identify queued");
+
+        assert_eq!(lab.reconnect_attempts, 0);
+        assert!(lab.reconnect.is_none());
+        assert!(!lab.reconnect_in_flight);
+        assert!(lab.connected());
+        assert_eq!(lab.port.as_deref(), Some("simulated"));
+
+        lab.reconnect_attempts = 2;
+        lab.reconnect = Some(Instant::now() + RECONNECT_DELAY * 2);
+        lab.reconnect_in_flight = true;
+        lab.disconnect();
+
+        assert_eq!(lab.reconnect_attempts, 0);
+        assert!(lab.reconnect.is_none());
+        assert!(!lab.reconnect_in_flight);
+        assert!(!lab.connected());
+        assert!(lab.port.is_none());
+        assert!(!lab.pending());
+
+        lab.reconnect_attempts = 2;
+        lab.reconnect = Some(Instant::now() + RECONNECT_DELAY);
+        lab.reconnect_in_flight = true;
+        lab.leave();
+
+        assert_eq!(lab.reconnect_attempts, 0);
+        assert!(lab.reconnect.is_none());
+        assert!(!lab.reconnect_in_flight);
+        assert!(!lab.pending());
+    }
+
+    #[test]
+    fn tentative_reconnect_open_is_not_treated_as_confirmed_success() {
+        let mut lab = ElectronicsLab::default();
+        lab.hardware_access_enabled = true;
+        lab.port = Some("simulated".into());
+        lab.reconnect_attempts = 1;
+        let profile = BoardProfile::esp32_devkit();
+        let (session, _device) =
+            raf_hardware::simulated::open(&profile).expect("simulated session");
+
+        lab.adopt_reconnect_link(session);
+        assert_eq!(lab.reconnect_attempts, 1);
+        assert!(lab.reconnect_in_flight);
+        assert!(lab.connected());
+        assert!(lab.reconnect.is_none());
+
+        let now = Instant::now();
+        lab.apply_link_snapshot(snapshot_in(LinkState::Failed("handshake lost".into())), now);
+        assert_eq!(lab.reconnect_attempts, 2);
+        assert!(!lab.reconnect_in_flight);
+        assert!(lab.link.is_none());
+        assert_eq!(lab.reconnect, Some(now + reconnect_delay(2)));
+
+        lab.reconnect_in_flight = true;
+        lab.reconnect = Some(now + RECONNECT_DELAY);
+        lab.apply_link_snapshot(snapshot_in(LinkState::Open), now);
+        assert_eq!(lab.reconnect_attempts, 0);
+        assert!(!lab.reconnect_in_flight);
+        assert!(lab.reconnect.is_none());
     }
 }

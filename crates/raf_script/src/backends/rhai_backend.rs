@@ -196,19 +196,19 @@ pub fn create_engine(max_operations: u64) -> Engine {
 /// Runtime engine with the configured wall-time limit included in termination
 /// reasons. Validation and one-shot callers can keep using `create_engine`.
 pub fn create_engine_with_budget(max_operations: u64, max_time_ms: u64) -> Engine {
-    create_engine_with_optional_budget(max_operations, Some(max_time_ms.clamp(1, 100)))
+    create_engine_with_optional_budget(max_operations, Some(max_time_ms.clamp(1, 1000)))
 }
 
 fn create_engine_with_optional_budget(max_operations: u64, max_time_ms: Option<u64>) -> Engine {
     let mut engine = Engine::new();
     engine.set_max_operations(max_operations.max(1));
-    engine.set_max_call_levels(32);
-    engine.set_max_variables(128);
-    engine.set_max_functions(128);
-    engine.set_max_string_size(4096);
-    engine.set_max_array_size(2048);
-    engine.set_max_map_size(256);
-    engine.set_max_expr_depths(32, 32);
+    engine.set_max_call_levels(64);
+    engine.set_max_variables(8192);
+    engine.set_max_functions(512);
+    engine.set_max_string_size(65_536);
+    engine.set_max_array_size(65_536);
+    engine.set_max_map_size(4096);
+    engine.set_max_expr_depths(128, 128);
     // Project scripts cannot import arbitrary host files or recursively evaluate code.
     engine.set_module_resolver(rhai::module_resolvers::StaticModuleResolver::new());
     engine.disable_symbol("eval");
@@ -306,6 +306,42 @@ fn create_engine_with_optional_budget(max_operations: u64, max_time_ms: Option<u
         "send_event",
         |target: NodeHandle, name: ImmutableString, value: Dynamic| -> RhaiResult<()> {
             with_ctx(|ctx| ctx.emit_event(Some(target), &name, from_dynamic(value)?))
+        },
+    );
+    engine.register_fn(
+        "after",
+        |delay: f64, name: ImmutableString, value: Dynamic| -> RhaiResult<()> {
+            with_ctx(|ctx| ctx.schedule_after(delay, &name, from_dynamic(value)?))
+        },
+    );
+    engine.register_fn(
+        "state_set",
+        |key: ImmutableString, value: Dynamic| -> RhaiResult<()> {
+            with_ctx(|ctx| ctx.state_set(&key, from_dynamic(value)?))
+        },
+    );
+    engine.register_fn(
+        "state_get",
+        |key: ImmutableString| -> RhaiResult<Dynamic> {
+            with_ctx(|ctx| Ok(ctx.state_get(&key).map(|value| to_dynamic(value.clone())).unwrap_or(Dynamic::UNIT)))
+        },
+    );
+    engine.register_fn(
+        "state_get",
+        |key: ImmutableString, fallback: Dynamic| -> RhaiResult<Dynamic> {
+            with_ctx(|ctx| Ok(ctx.state_get(&key).map(|value| to_dynamic(value.clone())).unwrap_or(fallback)))
+        },
+    );
+    engine.register_fn(
+        "state_has",
+        |key: ImmutableString| -> RhaiResult<bool> {
+            with_ctx(|ctx| Ok(ctx.state_has(&key)))
+        },
+    );
+    engine.register_fn(
+        "state_remove",
+        |key: ImmutableString| -> RhaiResult<bool> {
+            with_ctx(|ctx| Ok(ctx.state_remove(&key)))
         },
     );
     engine.register_fn(

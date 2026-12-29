@@ -11,6 +11,7 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 pub mod bevel;
+pub mod boolean;
 pub mod materials;
 pub mod procedural;
 pub mod selection;
@@ -112,6 +113,50 @@ impl EditableMeshData {
             self.normals.clear();
         }
         self.revision = self.revision.wrapping_add(1).max(1);
+    }
+
+    /// Replace authored UVs. The array must match the vertex count.
+    pub fn set_uvs(&mut self, uvs: Vec<[f32; 2]>) -> Result<(), String> {
+        if uvs.len() != self.vertices.len() || uvs.iter().flatten().any(|value| !value.is_finite())
+        {
+            return Err("UV array must contain one finite pair per vertex.".into());
+        }
+        self.uvs = uvs;
+        self.touch();
+        Ok(())
+    }
+
+    /// Replace authored normals. The array must match the vertex count.
+    pub fn set_normals(&mut self, normals: Vec<[f32; 3]>) -> Result<(), String> {
+        if normals.len() != self.vertices.len()
+            || normals.iter().flatten().any(|value| !value.is_finite())
+        {
+            return Err("Normal array must contain one finite vector per vertex.".into());
+        }
+        self.normals = normals
+            .into_iter()
+            .map(|normal| Vec3::from_array(normal).normalize_or_zero().to_array())
+            .collect();
+        self.touch();
+        Ok(())
+    }
+
+    /// Write box-projected UVs from local bounds. Useful after booleans.
+    pub fn project_uvs(&mut self) -> Result<(), String> {
+        let (min, max) = self
+            .bounds()
+            .ok_or_else(|| "Cannot project UVs without finite bounds.".to_string())?;
+        let size = (max - min).max(Vec3::splat(1.0e-4));
+        self.uvs = self
+            .vertices
+            .iter()
+            .map(|vertex| {
+                let p = Vec3::from_array(*vertex);
+                [((p.x - min.x) / size.x), ((p.z - min.z) / size.z)]
+            })
+            .collect();
+        self.touch();
+        Ok(())
     }
 
     fn validate_attributes(&self) -> Result<(), String> {

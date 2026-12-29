@@ -158,6 +158,10 @@ macro_rules! native_executors {
                 match &self.0 { $($(#[$cfg])* Executor::$api(backend) => backend.local_shadow_bytes(),)+ }
             }
 
+            fn scene_samples(&self, extent: [u32; 2], extra: u64) -> u32 {
+                match &self.0 { $($(#[$cfg])* Executor::$api(backend) => backend.scene_samples(extent, extra),)+ }
+            }
+
             fn supports_hdr_output(&self) -> bool {
                 match &self.0 { $($(#[$cfg])* Executor::$api(backend) => backend.supports_hdr_output(),)+ }
             }

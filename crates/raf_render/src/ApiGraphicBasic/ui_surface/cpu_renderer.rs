@@ -62,7 +62,8 @@ impl UiSurfaceCpuRenderer {
 
         let mut metrics = UiSurfaceCpuMetrics::default();
         let commands = draw_list.paint_commands();
-        for command in commands.iter() {
+        let mut commands = commands.iter().peekable();
+        while let Some(command) = commands.next() {
             match *command {
                 UiSurfacePaintCommand::Solid { index, .. } => {
                     if let Some(quad) = draw_list.solids.get(index) {
@@ -81,8 +82,32 @@ impl UiSurfaceCpuRenderer {
                 }
                 UiSurfacePaintCommand::Stroke { index, .. } => {
                     if let Some(stroke) = draw_list.strokes.get(index) {
-                        metrics.stroke_pixels += self
-                            .draw_stroke(stroke, draw_list.effects.get(&UiPaintKey::Stroke(index)));
+                        let effects = draw_list.effects.get(&UiPaintKey::Stroke(index));
+                        let mut continuation = None;
+                        if let Some(UiSurfacePaintCommand::Stroke { index: next, .. }) =
+                            commands.peek().copied()
+                        {
+                            if let Some(b) = draw_list.strokes.get(*next) {
+                                if effects == draw_list.effects.get(&UiPaintKey::Stroke(*next))
+                                    && effects.is_none_or(|e| e.gradient.is_none() && e.softness == 0.)
+                                    && stroke.end == b.start
+                                    && b.start != b.end
+                                    && b.color == stroke.color
+                                    && b.clip_rect == stroke.clip_rect
+                                    && b.width == stroke.width
+                                    && [0, 1].into_iter().all(|i| {
+                                        (stroke.start[i] - b.start[i])
+                                            .abs()
+                                            .max((b.start[i] - b.end[i]).abs())
+                                            <= stroke.width * 4.
+                                    })
+                                {
+                                    continuation = Some(b.end);
+                                    commands.next();
+                                }
+                            }
+                        }
+                        metrics.stroke_pixels += self.draw_stroke(stroke, effects, continuation);
                     }
                 }
                 UiSurfacePaintCommand::Text { index, .. } => {
@@ -140,9 +165,12 @@ impl UiSurfaceCpuRenderer {
                 let point = [x as f32 + 0.5, y as f32 + 0.5];
                 let corners = effects.and_then(|e| e.corners).unwrap_or([radius; 4]);
                 let softness = effects.map_or(0.0, |e| e.softness).max(1.0);
-                let coverage = (0.5 - rounded_distance(rect, corners, point) / softness)
-                    .clamp(0.0, 1.0)
-                    * effects.map_or(1.0, |e| clip_coverage(&e.clips, point));
+                let mut coverage =
+                    (0.5 - rounded_distance(rect, corners, point) / softness).clamp(0., 1.);
+                if softness > 1. {
+                    coverage = coverage * coverage * (3. - 2. * coverage);
+                }
+                coverage = coverage.min(effects.map_or(1.0, |e| clip_coverage(&e.clips, point)));
                 if coverage <= 0.0 {
                     continue;
                 }
@@ -212,45 +240,56 @@ impl UiSurfaceCpuRenderer {
         written
     }
 
-    fn draw_stroke(&mut self, stroke: &UiSurfaceStroke, effects: Option<&UiPaintEffects>) -> u64 {
+    fn draw_stroke(
+        &mut self,
+        stroke: &UiSurfaceStroke,
+        effects: Option<&UiPaintEffects>,
+        continuation: Option<[f32; 2]>,
+    ) -> u64 {
         let half_width = stroke.width.max(0.0) * 0.5;
         if half_width <= 0.0 {
             return 0;
         }
-        let bounds_rect = UiRect::new(
-            stroke.start[0].min(stroke.end[0]) - half_width - 1.0,
-            stroke.start[1].min(stroke.end[1]) - half_width - 1.0,
-            (stroke.start[0].max(stroke.end[0]) - stroke.start[0].min(stroke.end[0]))
-                + (half_width + 1.0) * 2.0,
-            (stroke.start[1].max(stroke.end[1]) - stroke.start[1].min(stroke.end[1]))
-                + (half_width + 1.0) * 2.0,
-        );
+        let end = continuation.unwrap_or(stroke.end);
+        let low = std::array::from_fn::<_, 2, _>(|i| {
+            stroke.start[i].min(stroke.end[i]).min(end[i]) - half_width - 1.
+        });
+        let high = std::array::from_fn::<_, 2, _>(|i| {
+            stroke.start[i].max(stroke.end[i]).max(end[i]) + half_width + 1.
+        });
+        let bounds_rect = UiRect::new(low[0], low[1], high[0] - low[0], high[1] - low[1]);
         let Some(bounds) = pixel_bounds(bounds_rect.intersection(stroke.clip_rect), self.size)
         else {
             return 0;
         };
 
-        let dx = stroke.end[0] - stroke.start[0];
-        let dy = stroke.end[1] - stroke.start[1];
-        let length_squared = dx * dx + dy * dy;
+        let segment = |a: [f32; 2], b: [f32; 2]| {
+            let dx = b[0] - a[0];
+            let dy = b[1] - a[1];
+            let inv = (dx * dx + dy * dy).max(f32::EPSILON).recip();
+            move |p: [f32; 2]| {
+                let x = p[0] - a[0];
+                let y = p[1] - a[1];
+                let t = ((x * dx + y * dy) * inv).clamp(0., 1.);
+                (x - dx * t).powi(2) + (y - dy * t).powi(2)
+            }
+        };
+        let first = segment(stroke.start, stroke.end);
+        let second = continuation.map(|b| segment(stroke.end, b));
         let mut written = 0;
         for y in bounds.y_start..bounds.y_end {
             for x in bounds.x_start..bounds.x_end {
                 let point = [x as f32 + 0.5, y as f32 + 0.5];
-                let t = if length_squared > f32::EPSILON {
-                    ((point[0] - stroke.start[0]) * dx + (point[1] - stroke.start[1]) * dy)
-                        / length_squared
-                } else {
-                    0.0
+                let mut d = first(point);
+                if let Some(next) = &second {
+                    d = d.min(next(point));
                 }
-                .clamp(0.0, 1.0);
-                let closest = [stroke.start[0] + dx * t, stroke.start[1] + dy * t];
-                let distance =
-                    ((point[0] - closest[0]).powi(2) + (point[1] - closest[1]).powi(2)).sqrt();
+                let distance = d.sqrt();
                 // A small analytic coverage ramp keeps the CPU recovery path
                 // from turning diagonal ticks into hard stair steps.
-                let coverage = ((half_width + 0.75 - distance) / 1.5).clamp(0.0, 1.0)
-                    * effects.map_or(1.0, |e| clip_coverage(&e.clips, point));
+                let coverage = (half_width + 0.5 - distance)
+                    .clamp(0., stroke.width.min(1.))
+                    .min(effects.map_or(1., |e| clip_coverage(&e.clips, point)));
                 if coverage <= 0.0 {
                     continue;
                 }

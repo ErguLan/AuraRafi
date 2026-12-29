@@ -208,9 +208,10 @@ Authoring:
 The Agent tools `light_create` and `light_update` route through `game.add` and
 `game.update`; `scene_component` also accepts `light` for Inspector-style edits.
 
-Entity lights do **not** cast shadows. There is one directional Sun shadow map
-for world lighting, not one shadow map per local light. Per-light shadows,
-cascades, contact shadows, GI and volumetrics are not implemented.
+Entity lights can cast local shadows when `casts_shadows` is enabled. The
+default local atlas is 2048 squared with sixteen 512 tiles: sixteen spots, or
+up to four tetrahedral point lights. Directional Sun shadows remain a separate
+map. Contact shadows, GI and volumetrics stay on their own contracts.
 
 The scene pipeline selects at most **16 enabled local lights per frame** as
 hero lights (Potato 0, Low 8, Medium 12, High 16), ordered by influence around
@@ -231,7 +232,7 @@ a single chart UV use lightmap radiance plus visibility-scaled ambient; dynamic
 or chart-less nodes use probes; a missing bake falls back to dynamic lighting.
 Lights marked `baked` are excluded from the dynamic frame. There is no GI,
 bounce or colour bleeding, no editor bake command/UI yet, per-triangle charts
-fall back to probes, and local-light shadows are still pending.
+fall back to probes. Local-light shadows use the bounded atlas described above.
 
 
 The Inspector displays degrees and hours. The Host API and command protocol use

@@ -23,12 +23,16 @@ mod billboard;
 mod block;
 mod build;
 mod camera;
+mod cinematic;
 mod entity;
 mod interaction;
+mod inventory;
 mod light;
 mod material;
-mod particles;
 mod mesh;
+mod particles;
+mod socket;
+pub(crate) use mesh::copy_imported_editable_mesh;
 pub(crate) mod mesh_asset;
 mod prefab;
 mod query;
@@ -43,15 +47,15 @@ mod volume;
 mod world;
 
 use audio::execute as audio_command;
+pub(crate) use billboard::parse_billboard_component;
 use build::{build_scene, reconcile_scene, repair_scene};
 use camera::camera_entity;
 use entity::{
     add_entity, create_group, delete_entity, duplicate_entity, focus_entity, rename_entity,
     select_entity, update_entity,
 };
-use interaction::configure_interaction;
-pub(crate) use billboard::parse_billboard_component;
 pub(crate) use entity::{parse_material_component, parse_terrain_component};
+use interaction::configure_interaction;
 use light::execute as light_command;
 use material::color_entity;
 use material::execute as material_command;
@@ -61,8 +65,8 @@ pub(crate) use material::{
 };
 use prefab::generate_prefab;
 use query::{
-    describe_scene, json_command_arg, live_scene_entity_count, node_json,
-    structured_or_json_array, text_argument,
+    describe_scene, json_command_arg, live_scene_entity_count, node_json, structured_or_json_array,
+    text_argument,
 };
 use transform::{
     arrange_grid, move_entity, reparent_entity, rotate_entity, scale_entity, set_transform,
@@ -144,6 +148,18 @@ const KNOWN_GAME_COMMANDS: &[&str] = &[
     "billboard.update",
     "billboard.attach",
     "billboard.detach",
+    "inventory.inspect",
+    "inventory.item.attach",
+    "inventory.item.remove",
+    "inventory.container.attach",
+    "inventory.container.remove",
+    "inventory.add",
+    "inventory.remove",
+    "inventory.transfer",
+    "assembly.socket.list",
+    "assembly.socket.set",
+    "assembly.socket.attach",
+    "scene.cinematic",
     "material.assign",
     "sprite.create",
     "game.arrange_grid",
@@ -208,7 +224,10 @@ fn unknown_game_command(command_name: &str) -> CommandOutput {
 /// kernel that already implements them.
 pub fn supports(command_name: &str) -> bool {
     matches!(
-        command_name.trim_start_matches('/').to_ascii_lowercase().as_str(),
+        command_name
+            .trim_start_matches('/')
+            .to_ascii_lowercase()
+            .as_str(),
         "game.add"
             | "game.select"
             | "game.rename"
@@ -238,6 +257,18 @@ pub fn supports(command_name: &str) -> bool {
             | "billboard.update"
             | "billboard.attach"
             | "billboard.detach"
+            | "inventory.inspect"
+            | "inventory.item.attach"
+            | "inventory.item.remove"
+            | "inventory.container.attach"
+            | "inventory.container.remove"
+            | "inventory.add"
+            | "inventory.remove"
+            | "inventory.transfer"
+            | "assembly.socket.list"
+            | "assembly.socket.set"
+            | "assembly.socket.attach"
+            | "scene.cinematic"
             | "game.arrange_grid"
             | "game.generate_prefab"
             | "game.interaction"
@@ -277,6 +308,10 @@ pub fn supports(command_name: &str) -> bool {
             | "scene.recipe"
             | "world.script"
             | "scene.script"
+            | "scene.cinematic"
+            | "assembly.socket.list"
+            | "assembly.socket.set"
+            | "assembly.socket.attach"
             | "scene.visual_diff"
             | "game.visual_diff"
     )
@@ -289,6 +324,9 @@ pub fn is_game_surface(command_name: &str) -> bool {
     let name = command_name.trim_start_matches('/').to_ascii_lowercase();
     name.starts_with("game.")
         || name.starts_with("billboard.")
+        || name.starts_with("inventory.")
+        || name.starts_with("assembly.socket.")
+        || name == "scene.cinematic"
         || name.starts_with("particles.")
         || name.starts_with("world.")
         || name.starts_with("material.")
@@ -332,7 +370,9 @@ pub(crate) fn execute_with_mode(
         "game.material" | "material.create" | "material.assign" | "sprite.create" => {
             material_command(command, ctx, preview)
         }
-        "material.create_block" | "block.create" | "game.material.create_block"
+        "material.create_block"
+        | "block.create"
+        | "game.material.create_block"
         | "game.material_block" => block::create_block(command, ctx, preview),
         "particles.attach" | "particles.generate" | "particles.update" => {
             particles::execute(command, ctx, preview)
@@ -341,6 +381,7 @@ pub(crate) fn execute_with_mode(
         "billboard.create" | "billboard.update" | "billboard.attach" | "billboard.detach" => {
             billboard::execute(command, ctx, preview)
         }
+        name if inventory::is_inventory_command(name) => inventory::execute(command, ctx),
         "game.arrange_grid" => arrange_grid(command, ctx),
         "game.generate_prefab" => generate_prefab(command, ctx),
         "game.interaction" => configure_interaction(command, ctx),
@@ -366,6 +407,8 @@ pub(crate) fn execute_with_mode(
         "world.brief" | "world.brief.read" | "world.brief.write" => execute_world_brief(command),
         "world.recipe" | "scene.recipe" => execute_world_recipe(command, ctx),
         "world.script" | "scene.script" => execute_world_script(command, ctx),
+        "scene.cinematic" => cinematic::execute(command, ctx),
+        name if socket::is_socket_command(name) => socket::execute(command, ctx),
         "scene.visual_diff" | "game.visual_diff" => visual::execute_visual_diff(command),
         other => unknown_game_command(other),
     }
@@ -457,12 +500,30 @@ fn batch(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>) -> CommandOu
             structured_args: Some(structured_params),
         };
         // Filesystem writes cannot roll back with the staged scene.
-        if matches!(parsed.name.as_str(), "particles.generate" | "particles.update" | "material.create" | "billboard.create" | "billboard.update")
-            || (matches!(parsed.name.as_str(), "game.material" | "material.assign" | "sprite.create")
-                && !matches!(parsed.arg("action").or_else(|| parsed.arg("op")).unwrap_or(&parsed.name).trim().to_ascii_lowercase().as_str(),
-                    "assign" | "material.assign" | "clear" | "remove" | "load"))
-        {
-            return CommandOutput::error("Game batch", "Document edits require a separate command.");
+        if matches!(
+            parsed.name.as_str(),
+            "particles.generate"
+                | "particles.update"
+                | "material.create"
+                | "billboard.create"
+                | "billboard.update"
+        ) || (matches!(
+            parsed.name.as_str(),
+            "game.material" | "material.assign" | "sprite.create"
+        ) && !matches!(
+            parsed
+                .arg("action")
+                .or_else(|| parsed.arg("op"))
+                .unwrap_or(&parsed.name)
+                .trim()
+                .to_ascii_lowercase()
+                .as_str(),
+            "assign" | "material.assign" | "clear" | "remove" | "load"
+        )) {
+            return CommandOutput::error(
+                "Game batch",
+                "Document edits require a separate command.",
+            );
         }
         let mut staged_context = GameCommandContext {
             scene: &mut staged_scene,
@@ -514,7 +575,10 @@ fn batch(command: &ParsedCommand, ctx: &mut GameCommandContext<'_>) -> CommandOu
         .filter_map(|id| {
             staged_scene.get(*id).map(|node| {
                 let mut detail = node_json(*id, node, &staged_scene);
-                detail.get_mut("entity").map(|value| value.take()).unwrap_or(detail)
+                detail
+                    .get_mut("entity")
+                    .map(|value| value.take())
+                    .unwrap_or(detail)
             })
         })
         .collect::<Vec<_>>();

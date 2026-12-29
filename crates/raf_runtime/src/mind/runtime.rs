@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::agent::{MindAgent, MindAgentView, PendingStimulus};
-use super::appraisal::{apply_stimulus, decay_emotions, is_social_kind};
+use super::appraisal::{apply_stimulus, decay_emotions, is_social_kind, is_threat_kind};
 use super::executor::{force_action, tick_actions};
 use super::perception::{refresh_focus, scan_focus, visual_strength};
 
@@ -25,6 +25,18 @@ struct PropagationRequest {
     position: [f32; 3],
     radius: f32,
     source_exclusion: Option<Uuid>,
+}
+
+fn remember_stimulus(agent: &mut MindAgent, stimulus: &PendingStimulus) {
+    if stimulus.position.iter().any(|value| !value.is_finite()) {
+        return;
+    }
+    if is_social_kind(&stimulus.kind) {
+        agent.last_noise = Some(stimulus.position);
+    }
+    if is_threat_kind(&stimulus.kind) {
+        agent.last_threat = Some(stimulus.position);
+    }
 }
 
 /// Standalone simulation owner for all RafMind scene agents.
@@ -201,6 +213,8 @@ impl MindRuntime {
                     propagated: false,
                 };
                 let stimulus_position = Vec3::from_array(position);
+                let explicit_radius = (radius > 0.0).then_some(radius);
+                let social = is_social_kind(&stimulus.kind);
                 let order = self.order.clone();
                 for entity in order {
                     let Some(agent) = self.agents.get_mut(&entity) else {
@@ -213,11 +227,16 @@ impl MindRuntime {
                         continue;
                     };
                     let distance = (node.position - stimulus_position).length();
-                    if !distance.is_finite() || distance > radius {
+                    if !distance.is_finite() {
                         continue;
                     }
-                    if is_social_kind(&stimulus.kind) && distance > profile.hearing_radius.max(0.0)
-                    {
+                    if let Some(limit) = explicit_radius {
+                        if distance > limit {
+                            continue;
+                        }
+                    }
+                    let hearing_radius = profile.hearing_radius.max(0.0);
+                    if (social || explicit_radius.is_none()) && distance > hearing_radius {
                         continue;
                     }
                     agent.pending_stimuli.push(stimulus.clone());
@@ -300,6 +319,7 @@ impl MindRuntime {
             let mut propagated_this_tick = false;
             for stimulus in &pending {
                 let _ = apply_stimulus(agent, &stimulus.kind, stimulus.strength);
+                remember_stimulus(agent, stimulus);
                 if !stimulus.propagated
                     && !propagated_this_tick
                     && is_social_kind(&stimulus.kind)

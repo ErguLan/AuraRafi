@@ -281,6 +281,13 @@ impl AgentToolExecutor<'_> {
                         | "lighting.reset"
                         | "billboard.attach"
                         | "billboard.detach"
+                        | "inventory.item.attach"
+                        | "inventory.item.remove"
+                        | "inventory.container.attach"
+                        | "inventory.container.remove"
+                        | "inventory.add"
+                        | "inventory.remove"
+                        | "inventory.transfer"
                 )
                 || command_name == "prefab.instantiate"
                 || command_name == "assembly.revert"

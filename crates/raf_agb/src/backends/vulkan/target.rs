@@ -19,6 +19,7 @@ pub(super) struct Target {
     pub(super) depth: Image,
     /// Linear scene target when the plan requests HDR output.
     hdr: Option<Image>,
+    msaa: Option<[Image; 2]>,
     color: Color,
     gpu: Rc<Gpu>,
 }
@@ -74,7 +75,13 @@ impl Target {
             },
             vk::ImageAspectFlags::DEPTH,
         )?;
+        let msaa = if pipelines.samples != vk::SampleCountFlags::TYPE_1 {
+            Some(super::msaa::images(gpu, size, pipelines.samples)?)
+        } else {
+            None
+        };
         let mut target = Self {
+            msaa,
             gpu: Rc::clone(gpu),
             depth,
             hdr,
@@ -93,10 +100,17 @@ impl Target {
             color_views.clone()
         };
         for view in views {
-            let attachments = [view, target.depth.view];
+            let resolved = [view, target.depth.view];
+            let multisampled;
+            let attachments: &[vk::ImageView] = if let Some([color, depth]) = &target.msaa {
+                multisampled = [color.view, depth.view, view, target.depth.view];
+                &multisampled
+            } else {
+                &resolved
+            };
             let info = vk::FramebufferCreateInfo::default()
                 .render_pass(pipelines.render_pass)
-                .attachments(&attachments)
+                .attachments(attachments)
                 .width(width)
                 .height(height)
                 .layers(1);

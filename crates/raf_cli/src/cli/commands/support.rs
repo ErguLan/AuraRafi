@@ -112,6 +112,7 @@ pub(super) fn headless_capability_values(catalog: &CapabilityCatalog) -> Vec<Val
         "engine.doctor",
         "capabilities.list",
         "capabilities.search",
+        "engine.features",
         "project.create",
         "project.open",
         "project.info",

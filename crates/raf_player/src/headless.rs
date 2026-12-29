@@ -49,6 +49,7 @@ pub struct HeadlessOptions {
     pub input_script: Option<PathBuf>,
     pub report_path: PathBuf,
     pub fixed_hz: u32,
+    pub observation: crate::observation::ObservationQuery,
 }
 
 impl Default for HeadlessOptions {
@@ -61,6 +62,7 @@ impl Default for HeadlessOptions {
             output_dir,
             input_script: None,
             fixed_hz: DEFAULT_FIXED_HZ,
+            observation: crate::observation::ObservationQuery::default(),
         }
     }
 }
@@ -133,6 +135,10 @@ pub fn run(launch: PlayerLaunch, options: HeadlessOptions) -> Result<(), String>
     let mut ui_rebuilds = 0_u64;
     let mut upload_bytes = 0_u64;
     let mut draw_calls = 0_u64;
+    let mut layered_frames = 0_u64;
+    let mut last_layers = 0_u32;
+    let mut scene_packet_revision = 0_u64;
+    let mut ui_packet_revision = 0_u64;
 
     for frame in 0..frames {
         input_script.fill_snapshot(frame, fixed_dt, &mut input_state, &mut frame_input);
@@ -146,6 +152,10 @@ pub fn run(launch: PlayerLaunch, options: HeadlessOptions) -> Result<(), String>
         ui_rebuilds = ui_rebuilds.saturating_add(u64::from(metrics.ui_packet_rebuilds));
         upload_bytes = upload_bytes.saturating_add(metrics.upload_bytes);
         draw_calls = draw_calls.saturating_add(u64::from(metrics.draw_calls));
+        layered_frames = layered_frames.saturating_add(u64::from(metrics.layered));
+        last_layers = metrics.layer_count;
+        scene_packet_revision = metrics.scene_packet_revision;
+        ui_packet_revision = metrics.ui_packet_revision;
         let frame_render_ms = session.last_render_millis().clamp(0.0, step_ms);
         render_ms += frame_render_ms;
         tick_ms += (step_ms - frame_render_ms).max(0.0);
@@ -200,18 +210,47 @@ pub fn run(launch: PlayerLaunch, options: HeadlessOptions) -> Result<(), String>
         avg_capture_ms: capture_ms / divisor,
         scene_packet_rebuilds: scene_rebuilds,
         ui_packet_rebuilds: ui_rebuilds,
+        layered_frames,
+        layers: last_layers,
+        scene_packet_revision,
+        ui_packet_revision,
         upload_bytes,
         avg_draw_calls: draw_calls as f64 / divisor,
         first_frame_hash: hex_hash(first_frame_hash),
         last_frame_hash: hex_hash(last_frame_hash),
         diagnostics,
-        gameplay: session.gameplay_snapshot(),
+        gameplay: session.gameplay_snapshot_with(&options.observation),
+        script_profile: session.script_profile_json(),
     };
     let bytes =
         serde_json::to_vec_pretty(&report).map_err(|error| format!("headless report: {error}"))?;
     std::fs::write(&options.report_path, bytes)
         .map_err(|error| format!("headless report {}: {error}", options.report_path.display()))?;
     Ok(())
+}
+
+fn world_script_profile_json(world: &RuntimeWorld) -> serde_json::Value {
+    serde_json::Value::Array(
+        world
+            .script_profile()
+            .into_iter()
+            .map(|entry| {
+                let avg_ms = if entry.calls > 0 {
+                    entry.total_ms / entry.calls as f64
+                } else {
+                    0.0
+                };
+                serde_json::json!({
+                    "path": entry.path,
+                    "hook": entry.hook,
+                    "calls": entry.calls,
+                    "total_ms": entry.total_ms,
+                    "avg_ms": avg_ms,
+                    "max_ms": entry.max_ms,
+                })
+            })
+            .collect(),
+    )
 }
 
 /// Deterministic CPU-only capture. The scene, scripts, physics and particles
@@ -371,6 +410,10 @@ fn run_cpu_headless(
         avg_capture_ms: capture_ms / divisor,
         scene_packet_rebuilds: 0,
         ui_packet_rebuilds: 0,
+        layered_frames: 0,
+        layers: 0,
+        scene_packet_revision: 0,
+        ui_packet_revision: 0,
         upload_bytes: 0,
         avg_draw_calls: 0.0,
         first_frame_hash: hex_hash(first_frame_hash),
@@ -381,6 +424,7 @@ fn run_cpu_headless(
             "mode": "cpu_headless_scene",
             "entity_count": world.scene.all_live_ids().len(),
         }),
+        script_profile: world_script_profile_json(&world),
     };
     let bytes =
         serde_json::to_vec_pretty(&report).map_err(|error| format!("headless report: {error}"))?;
@@ -404,12 +448,22 @@ struct HeadlessReport {
     avg_capture_ms: f64,
     scene_packet_rebuilds: u64,
     ui_packet_rebuilds: u64,
+    /// Frames recorded through the layered compositor (separate retained packets).
+    layered_frames: u64,
+    /// Layer count of the last composed frame.
+    layers: u32,
+    /// Latest prepared scene packet revision (stable while packets are patched).
+    scene_packet_revision: u64,
+    /// Latest prepared UI packet revision.
+    ui_packet_revision: u64,
     upload_bytes: u64,
     avg_draw_calls: f64,
     first_frame_hash: String,
     last_frame_hash: String,
     diagnostics: Vec<String>,
     gameplay: serde_json::Value,
+    /// Cumulative per-script hook timings collected in this run.
+    script_profile: serde_json::Value,
 }
 
 /// Reusable per-frame input state: previous keys/buttons for edge detection and

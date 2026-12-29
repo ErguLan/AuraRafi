@@ -340,8 +340,8 @@ fn shape_outline_points(size: Vec2, shape: CadShape) -> Vec<Vec2> {
             let mut points = Vec::with_capacity(centers.len() * (ARC_SEGMENTS + 1) + 1);
             for (center, start_degrees) in centers {
                 for step in 0..=ARC_SEGMENTS {
-                    let angle = (start_degrees + 90.0 * step as f32 / ARC_SEGMENTS as f32)
-                        .to_radians();
+                    let angle =
+                        (start_degrees + 90.0 * step as f32 / ARC_SEGMENTS as f32).to_radians();
                     points.push(center + Vec2::new(angle.cos(), angle.sin()) * radius);
                 }
             }
@@ -357,12 +357,40 @@ fn capsule_outline_points(size: Vec2, arc_segments: usize) -> Vec<Vec2> {
     let mut points = Vec::with_capacity(2 * (arc_segments + 1) + 1);
     if half.x >= half.y {
         let cap = (half.x - radius).max(0.0);
-        append_arc(&mut points, Vec2::new(-cap, 0.0), radius, 90.0, 270.0, arc_segments);
-        append_arc(&mut points, Vec2::new(cap, 0.0), radius, 270.0, 450.0, arc_segments);
+        append_arc(
+            &mut points,
+            Vec2::new(-cap, 0.0),
+            radius,
+            90.0,
+            270.0,
+            arc_segments,
+        );
+        append_arc(
+            &mut points,
+            Vec2::new(cap, 0.0),
+            radius,
+            270.0,
+            450.0,
+            arc_segments,
+        );
     } else {
         let cap = (half.y - radius).max(0.0);
-        append_arc(&mut points, Vec2::new(0.0, -cap), radius, 0.0, 180.0, arc_segments);
-        append_arc(&mut points, Vec2::new(0.0, cap), radius, 180.0, 360.0, arc_segments);
+        append_arc(
+            &mut points,
+            Vec2::new(0.0, -cap),
+            radius,
+            0.0,
+            180.0,
+            arc_segments,
+        );
+        append_arc(
+            &mut points,
+            Vec2::new(0.0, cap),
+            radius,
+            180.0,
+            360.0,
+            arc_segments,
+        );
     }
     points.push(points[0]);
     points

@@ -11,6 +11,15 @@ pub(super) fn run_debug(
     let max_pages = usize_arg(command, &["max_pages"])?
         .unwrap_or(TERRAIN_COMMAND_DEFAULT_DEBUG_PAGES)
         .max(1);
+    let region_filter = if let Some(reference) = region_reference(command) {
+        Some(find_region_record(&world.manifest, reference)?.uuid)
+    } else {
+        None
+    };
+    let lod_filter = lod_arg(command)?;
+    if let Some(lod) = lod_filter {
+        validate_lod(&world.manifest, lod)?;
+    }
     let chunks_dir = terrain_chunks_dir(&world.manifest_path);
     let mut inspected = 0usize;
     let mut missing = 0usize;
@@ -22,16 +31,24 @@ pub(super) fn run_debug(
     let mut records: Vec<(Uuid, TerrainRegionPage)> = world
         .manifest
         .all_region_pages()
+        .filter(|(_, page)| lod_filter.map_or(true, |lod| page.lod == lod))
+        .filter(|(owner, _)| region_filter.map_or(true, |region| *owner == region))
         .map(|(region, page)| (region, *page))
         .collect();
-    if records.is_empty() && (world.manifest.is_legacy_world() || world.manifest.procedural_surface)
+    if records.is_empty()
+        && region_filter.is_none()
+        && (world.manifest.is_legacy_world() || world.manifest.procedural_surface)
     {
         // Legacy worlds have no page records. Inspect the bounded grid so old
         // diagnostics keep working.
         let builder = TerrainPageBuilder::new(world.manifest.clone())
             .map_err(|error| format!("Invalid terrain manifest: {error}"))?;
         let side = builder.chunks_per_side() as i32;
-        'outer: for lod in 0..=builder.max_lod() {
+        let lods: Vec<u8> = match lod_filter {
+            Some(lod) => vec![lod],
+            None => (0..=builder.max_lod()).collect(),
+        };
+        'outer: for lod in lods {
             for z in 0..side {
                 for x in 0..side {
                     if inspected >= max_pages {
@@ -88,7 +105,7 @@ pub(super) fn run_debug(
     let mut orphan_files = 0usize;
     if world.manifest.region_model {
         if let Ok(entries) = std::fs::read_dir(&chunks_dir) {
-            for entry in entries.flatten().take(4096) {
+            for entry in entries.flatten() {
                 let path = entry.path();
                 if path.extension().and_then(|extension| extension.to_str()) != Some("rth") {
                     continue;
@@ -135,8 +152,12 @@ pub(super) fn run_debug(
     let layout_error = if world.manifest.regions.is_empty() {
         None
     } else {
-        raf_core::terrain::validate_region_layout(&world.manifest.regions, world.manifest.size_m)
-            .err()
+        raf_core::terrain::validate_region_layout_for_extent(
+            &world.manifest.regions,
+            world.manifest.size_m,
+            world.manifest.extent,
+        )
+        .err()
     };
     let empty_regions = world
         .manifest
@@ -182,6 +203,10 @@ pub(super) fn run_debug(
         "regions": region_rows(&world.manifest),
         "empty_regions": empty_regions,
         "orphan_page_files": orphan_files,
+        "extent": world.manifest.extent.as_str(),
+        "endless": world.manifest.is_endless(),
+        "region": region_filter.map(|uuid| uuid.to_string()),
+        "lod": lod_filter,
         "layout_error": layout_error,
         "inspected_pages": inspected,
         "missing_pages": missing,

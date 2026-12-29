@@ -38,7 +38,7 @@ pub const TERRAIN_MAX_LAYER_TEXTURES: usize = 4;
 ///
 /// The stable slot capacities are sized with this budget. Additional quads are
 /// skipped deterministically and reported as a frame warning.
-pub const TERRAIN_MAX_ROAD_QUADS_PER_CHUNK: usize = 128;
+pub const TERRAIN_MAX_ROAD_QUADS_PER_CHUNK: usize = 1024;
 /// Arc-length distance represented by one road UV tile, in meters.
 pub const TERRAIN_ROAD_UV_TILE_M: f32 = 8.0;
 /// Paved road surface color used when the component carries none.
@@ -46,7 +46,7 @@ pub const TERRAIN_ROAD_SURFACE_COLOR: [u8; 4] = [58, 58, 62, 255];
 /// Shoulder color blended outside the paved width.
 pub const TERRAIN_ROAD_SHOULDER_COLOR: [u8; 4] = [96, 90, 78, 255];
 /// Lift applied to road vertices to avoid z-fighting with the carved ground.
-pub const TERRAIN_ROAD_SURFACE_LIFT_M: f32 = 0.03;
+pub const TERRAIN_ROAD_SURFACE_LIFT_M: f32 = 0.06;
 
 /// Terrain chunk mesh construction error.
 #[derive(Debug, Clone, PartialEq, Eq)]

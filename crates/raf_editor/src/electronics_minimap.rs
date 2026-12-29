@@ -98,10 +98,10 @@ pub fn footprint_preview_rgba(
 }
 
 /// Chrome header above the raster preview inside the minimap panel.
-pub const HEADER_HEIGHT: f32 = 28.0;
-const PANEL_WIDTH: f32 = 184.0;
+pub const HEADER_HEIGHT: f32 = 32.0;
+const PANEL_WIDTH: f32 = 216.0;
 const PANEL_MARGIN: f32 = 12.0;
-const PANEL_PAD: f32 = 6.0;
+const PANEL_PAD: f32 = 8.0;
 
 /// Raster palette of the overview, resolved from the active theme tokens.
 ///
@@ -125,7 +125,7 @@ pub struct MinimapColors {
 }
 
 /// Alpha applied to the overview grid lines, in 0..255.
-const GRID_ALPHA: u8 = 160;
+const GRID_ALPHA: u8 = 52;
 /// Alpha applied to the translucent viewport rectangle, in 0..255.
 const VIEWPORT_FILL_ALPHA: u8 = 28;
 /// Alpha applied to the airwire stroke, in 0..255.
@@ -148,13 +148,13 @@ impl MinimapColors {
     /// Resolves the overview palette from an explicit token set.
     pub fn from_tokens(tokens: &UiTokens) -> Self {
         Self {
-            background: tokens.canvas,
+            background: tokens.surface,
             grid: with_alpha(tokens.border, GRID_ALPHA),
             border: tokens.border,
             viewport_fill: with_alpha(tokens.accent, VIEWPORT_FILL_ALPHA),
             viewport: tokens.accent,
-            component_stroke: with_alpha(tokens.background, COMPONENT_STROKE_ALPHA),
-            pin: tokens.text,
+            component_stroke: with_alpha(tokens.text, COMPONENT_STROKE_ALPHA),
+            pin: tokens.accent,
             wire: tokens.text,
             airwire: with_alpha(tokens.text_muted, AIRWIRE_ALPHA),
             drc: tokens.danger,
@@ -557,7 +557,7 @@ fn draw_object(
     });
     match object.kind {
         CadObjectKind::Component => {
-            if object.rect.is_some() {
+            if object.rect.is_some() && object.color_rgba[3] != 0 {
                 let mut fill_color = object.color_rgba;
                 fill_color[3] = fill_color[3].saturating_sub(40).max(160);
                 if selected {

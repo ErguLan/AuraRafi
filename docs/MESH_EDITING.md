@@ -115,20 +115,19 @@ non-finite values are rejected atomically; the previous mesh stays intact.
 
 ## Limitations
 
-- Imported GLB/GLTF static meshes are not editable yet. Tab Mode refuses them;
-  the low-level command starts from the primitive fallback, so inspect first and
-  do not run `action=enter` on an entity whose `mesh_asset` is set without an
-  authored mesh. Rebuild from primitives instead.
+- Tab Mode and `game.mesh action=enter` create an editable override of a static
+  imported GLB/GLTF. The source reference stays available for revert. Animated
+  bindings and meshes over the editable budget are rejected.
 - Topology is bounded to 32,768 vertices and 65,536 triangles. Operations that
   exceed the budget fail without applying a partial edit.
 - The mesh is triangle-based and index-referenced. Primitive conversion welds
   vertices that share a position, so a cube corner moves all adjacent faces.
-  The renderer derives flat per-face normals and planar box-projected UVs from
-  the authored triangles; there is no polygon/quad, normal, UV or material-slot
-  editing in this surface.
-- Agent model results are context-bounded: `inspect topology=true` returns at
-  most the first 64 vertex and triangle entries to the model even though the
-  command itself returns the full mesh. Use Tab Mode for large meshes.
+  The renderer derives fallback normals and UVs when authored channels are
+  missing. Commands `uv`, `normal` and `project_uv` write authored channels.
+  Tab Mode remains triangle-based; UV/normal painting in the viewport is
+  tracked in the roadmap.
+- `inspect topology=true` returns the complete vertex, index, UV and normal
+  arrays. There is no artificial 64-entry preview cap.
 - Editing is local-space. The entity transform, pivot and parent hierarchy still
   apply unchanged to the mesh.
 - `game.mesh` is deliberately not part of the Agent's observable-scene-change

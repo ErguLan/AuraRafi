@@ -5,11 +5,11 @@ pub fn recipe_schema() -> Value {
     let points = json!({"type":"array","minItems":3,"maxItems":128,"items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number"}}});
     let object = |properties: Value, required: &[&str]| json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
     json!({"oneOf":[
-        object(json!({"type":{"const":"extrude"},"profile":points,"depth":{"type":"number","exclusiveMinimum":0,"maximum":100000},"caps":{"type":"boolean"}}), &["type","profile","depth"]),
+        object(json!({"type":{"const":"extrude"},"profile":points,"depth":{"type":"number","exclusiveMinimum":0,"maximum":100000},"caps":{"type":"boolean"},"holes":{"type":"array","maxItems":16,"items":points}}), &["type","profile","depth"]),
         object(json!({"type":{"const":"revolve"},"profile":{"type":"array","minItems":2,"maxItems":128,"items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number"}}},"segments":{"type":"integer","minimum":3,"maximum":128},"caps":{"type":"boolean"}}), &["type","profile"]),
-        object(json!({"type":{"const":"sweep"},"profile":points,"path":{"type":"array","minItems":2,"maxItems":128,"items":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}}},"caps":{"type":"boolean"}}), &["type","profile","path"]),
+        object(json!({"type":{"const":"sweep"},"profile":points,"path":{"type":"array","minItems":2,"maxItems":128,"items":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}}},"caps":{"type":"boolean"},"spline":{"type":"boolean"},"samples":{"type":"integer","minimum":2,"maximum":32}}), &["type","profile","path"]),
         object(json!({"type":{"const":"rounded_box"},"size":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","exclusiveMinimum":0,"maximum":100000}},"radius":{"type":"number","exclusiveMinimum":0},"segments":{"type":"integer","minimum":1,"maximum":12}}), &["type","size","radius"])
-    ],"description":"Deterministic mesh recipe in local meters. extrude: simple XY polygon along centered Z; revolve: [radius,height] profile with strictly increasing Y; sweep: simple section transported along a non-reversing path; rounded_box: rounded solid, not an arbitrary mesh bevel. Profiles cannot have holes or self-intersections."})
+    ],"description":"Deterministic mesh recipe in local meters. extrude: XY outline with optional holes; revolve: [radius,height] profile; sweep: section along a polyline or Catmull-Rom spline; rounded_box: rounded solid. Self-intersections are rejected."})
 }
 
 pub fn face_selector_schema() -> Value {
@@ -42,7 +42,7 @@ pub fn modeling_tool_schema(action: &str) -> Value {
             vec!["target", "selector"]
         }
         "inspect" => {
-            properties["topology"] = json!({"type":"boolean","default":false,"description":"Include indexed geometry and complete material definitions only for small meshes."});
+            properties["topology"] = json!({"type":"boolean","default":false,"description":"Include complete indexed geometry, UVs, normals and face materials. There is no artificial vertex cap."});
             vec!["target"]
         }
         "export" => {

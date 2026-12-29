@@ -11,12 +11,14 @@ for a new entity or `target` for replacement. Native/MCP tools are
 confirmation, revision checks and scene undo.
 
 - `extrude`: simple XY polygon, positive centered Z depth, optional caps.
-  Concave simple polygons are supported; holes and intersections are rejected.
+  Concave simple polygons and holes are supported; self-intersections are rejected.
 - `revolve`: `[radius,height]` points around Y; radii are nonnegative, heights
   strictly increase, segments are 3..128, caps are optional.
-- `sweep`: simple XY section transported along 2..128 3D polyline points.
-  Repeated points and reversals are rejected. This is not a spline or a
-  self-collision solver; sharp bends still need visual inspection.
+- `sweep`: simple XY section transported along a 3D polyline, or a Catmull-Rom
+  spline when `spline=true`. Repeated points and reversals are rejected. Sharp
+  bends still need visual inspection.
+- `boolean`: `game.mesh action=boolean target=<mesh> cutter=<mesh> op=union|difference|intersect`.
+  Enter both meshes first. The result replaces the target and projects UVs.
 - `rounded_box`: size, positive radius <= half the smallest dimension and
   segments=1..12. This is not an arbitrary-topology bevel modifier.
 
@@ -29,7 +31,8 @@ topology, so apply final face assignments after generating the shape.
 World Program entities/archetypes accept `mesh_recipe`. Operation `mesh`
 accepts `name`, `recipe` and standard scene components. Recipe geometry is
 preflighted against 262144 vertices / 524288 triangles per program. Reuse with
-`world.recipe`. Built-in layout kits carry `quality.blockout`, not final detail.
+`world.recipe`. Built-in layout kits carry `quality.blockout`. Detail kits
+`vehicle.pickup` and `rail.carriage` carry `quality.detail` and mesh recipes.
 
 ```json
 {"action":"generate","name":"Bottle","recipe":{"type":"revolve","profile":[[0.3,0],[0.3,0.9],[0.12,1.15],[0.12,1.4]],"segments":32}}

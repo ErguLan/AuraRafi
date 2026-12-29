@@ -7,8 +7,7 @@ use super::query::select_ids;
 use super::*;
 
 fn block_primitive(command: &ParsedCommand) -> Result<Primitive, String> {
-    let raw = material_string_arg(command, &["primitive"])
-        .unwrap_or_else(|| "cube".to_string());
+    let raw = material_string_arg(command, &["primitive"]).unwrap_or_else(|| "cube".to_string());
     let trimmed = raw.trim();
     let primitive = Primitive::from_slug(trimmed).ok_or_else(|| {
         format!(
@@ -17,7 +16,11 @@ fn block_primitive(command: &ParsedCommand) -> Result<Primitive, String> {
     })?;
     if !matches!(
         primitive,
-        Primitive::Cube | Primitive::Plane | Primitive::Sphere | Primitive::Capsule | Primitive::Cylinder
+        Primitive::Cube
+            | Primitive::Plane
+            | Primitive::Sphere
+            | Primitive::Capsule
+            | Primitive::Cylinder
     ) {
         return Err(format!(
             "Unsupported block primitive '{trimmed}'; use cube, plane, sphere, capsule or cylinder."
@@ -74,9 +77,10 @@ pub(super) fn create_block(
     let mut add_command = command.clone();
     add_command.args.remove("material");
     add_command.args.remove("reference");
-    add_command
-        .args
-        .insert("primitive".to_string(), primitive.descriptor().slug.to_string());
+    add_command.args.insert(
+        "primitive".to_string(),
+        primitive.descriptor().slug.to_string(),
+    );
     if let Some(Value::Object(object)) = add_command.structured_args.as_mut() {
         object.remove("material");
         object.remove("reference");

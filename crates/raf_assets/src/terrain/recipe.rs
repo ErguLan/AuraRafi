@@ -17,18 +17,18 @@ use super::manifest::{TerrainManifest, TerrainManifestError};
 use super::surface_palette::starter_layers;
 
 /// Built-in recipe ids in stable display order.
-pub const TERRAIN_RECIPE_IDS: &[&str] = &[
-    "flat",
-    "hills",
-    "mountains",
-    "islands",
-    "valley",
-    "endless",
-];
+pub const TERRAIN_RECIPE_IDS: &[&str] =
+    &["flat", "hills", "mountains", "islands", "valley", "endless"];
 
 const BUILTIN_RECIPES: &[(&str, &str)] = &[
-    ("flat", include_str!("../../../../assets/terrain/recipes/flat.json")),
-    ("hills", include_str!("../../../../assets/terrain/recipes/hills.json")),
+    (
+        "flat",
+        include_str!("../../../../assets/terrain/recipes/flat.json"),
+    ),
+    (
+        "hills",
+        include_str!("../../../../assets/terrain/recipes/hills.json"),
+    ),
     (
         "mountains",
         include_str!("../../../../assets/terrain/recipes/mountains.json"),
@@ -37,7 +37,10 @@ const BUILTIN_RECIPES: &[(&str, &str)] = &[
         "islands",
         include_str!("../../../../assets/terrain/recipes/islands.json"),
     ),
-    ("valley", include_str!("../../../../assets/terrain/recipes/valley.json")),
+    (
+        "valley",
+        include_str!("../../../../assets/terrain/recipes/valley.json"),
+    ),
     (
         "endless",
         include_str!("../../../../assets/terrain/recipes/endless.json"),
@@ -147,7 +150,10 @@ impl TerrainRecipe {
                 return Err(format!("Recipe region {index} needs a name."));
             }
             if !names.insert(region.name.clone()) {
-                return Err(format!("Recipe region name '{}' is duplicated.", region.name));
+                return Err(format!(
+                    "Recipe region name '{}' is duplicated.",
+                    region.name
+                ));
             }
             if let Some(generator) = &region.generator {
                 generator
@@ -337,7 +343,8 @@ pub fn resolve_recipe(
     }
     if !trimmed.contains('/') && !trimmed.contains('\\') {
         if let Some(recipe) = builtin_recipe(trimmed) {
-            return Ok((recipe, recipe.name.clone()));
+            let name = recipe.name.clone();
+            return Ok((recipe, name));
         }
     }
     let candidate = if trimmed.to_ascii_lowercase().ends_with(".json") {

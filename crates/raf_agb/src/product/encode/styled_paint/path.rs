@@ -26,7 +26,7 @@ pub(super) const MAX_SHAPES: usize = MAX_ROUNDED_CLIPS + 1;
 pub(super) struct Shape {
     pub low: Vec2,
     pub high: Vec2,
-    radii: [Vec2; 4],
+    pub(super) radii: [Vec2; 4],
 }
 
 impl Shape {
@@ -532,7 +532,7 @@ fn bbox(points: [Vec2; 4]) -> [f32; 4] {
     [low.x, low.y, high.x - low.x, high.y - low.y]
 }
 
-fn validate_uv(quad: PaintQuad) -> Result<()> {
+pub(super) fn validate_uv(quad: PaintQuad) -> Result<()> {
     if !quad.uv_rect.into_iter().all(f32::is_finite) || quad.uv_rect[2] < 0. || quad.uv_rect[3] < 0.
     {
         return Err(Error::Invalid("invalid sampled paint rectangle"));

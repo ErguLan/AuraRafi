@@ -40,6 +40,9 @@ desktop.ini
 *-run.log
 target_*.log
 
+# Logs (build/run output, never commit)
+*.log
+
 # Agent run logs
 /.codex-run-logs/
 

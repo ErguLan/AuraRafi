@@ -197,6 +197,7 @@ impl UiControlKind {
             UiControl::ScrollView { .. } => Some(Self::ScrollView),
             UiControl::Grid => Some(Self::Grid),
             UiControl::Skeleton(_) => Some(Self::Skeleton),
+            UiControl::CubicStroke { .. } => None,
             UiControl::None => match node.kind {
                 UiNodeKind::Button => Some(Self::Button),
                 UiNodeKind::Image => Some(Self::Image),

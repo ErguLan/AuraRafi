@@ -54,6 +54,30 @@ pub struct BillboardAsset {
     pub double_sided: bool,
     /// Apply scene lighting. Unlit billboards keep their texture color.
     pub lit: bool,
+    /// Mirror the card horizontally.
+    pub flip_x: bool,
+    /// Mirror the card vertically.
+    pub flip_y: bool,
+    /// Atlas columns for flipbook animation. `1` is a still card.
+    pub atlas_columns: u32,
+    /// Atlas rows for flipbook animation. `1` is a still card.
+    pub atlas_rows: u32,
+    /// Flipbook playback rate. `0` holds `atlas_frame`.
+    pub atlas_fps: f32,
+    /// Loop the flipbook. When false, playback holds the last frame.
+    pub atlas_loop: bool,
+    /// Still or starting atlas frame, zero-based.
+    pub atlas_frame: u32,
+    /// Draw order bucket. Higher layers paint after lower layers.
+    pub sorting_layer: i32,
+    /// Draw order inside a layer. Higher values paint later.
+    pub sorting_order: i32,
+    /// Participate in the depth test.
+    pub depth_test: bool,
+    /// Write depth for this card.
+    pub depth_write: bool,
+    /// Cast directional and local shadows when the node also enables shadows.
+    pub casts_shadows: bool,
     /// Optional content hash of the source document.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content_hash: Option<String>,
@@ -72,6 +96,18 @@ impl Default for BillboardAsset {
             alpha_cutoff: 0.5,
             double_sided: true,
             lit: false,
+            flip_x: false,
+            flip_y: false,
+            atlas_columns: 1,
+            atlas_rows: 1,
+            atlas_fps: 0.0,
+            atlas_loop: true,
+            atlas_frame: 0,
+            sorting_layer: 0,
+            sorting_order: 0,
+            depth_test: true,
+            depth_write: true,
+            casts_shadows: false,
             content_hash: None,
         }
     }
@@ -126,6 +162,19 @@ impl BillboardAsset {
         if !self.alpha_cutoff.is_finite() || !(0.0..=1.0).contains(&self.alpha_cutoff) {
             return Err("Billboard alpha cutoff must be finite and within 0..1.".to_string());
         }
+        if self.atlas_columns == 0
+            || self.atlas_rows == 0
+            || self.atlas_columns > 64
+            || self.atlas_rows > 64
+        {
+            return Err("Billboard atlas size must be 1..=64 on each axis.".to_string());
+        }
+        if !self.atlas_fps.is_finite() || self.atlas_fps < 0.0 || self.atlas_fps > 120.0 {
+            return Err("Billboard atlas fps must be finite and within 0..=120.".to_string());
+        }
+        if self.atlas_frame >= self.atlas_columns.saturating_mul(self.atlas_rows) {
+            return Err("Billboard atlas frame is outside the atlas.".to_string());
+        }
         if let Some(hash) = self.content_hash.as_deref() {
             if hash.is_empty()
                 || hash.len() > MAX_BILLBOARD_CONTENT_HASH_BYTES
@@ -170,6 +219,51 @@ impl BillboardAsset {
         material.double_sided = self.double_sided;
         material.billboard_mode = self.facing;
         material
+    }
+
+    /// Frame count of the authored atlas.
+    pub fn atlas_frame_count(&self) -> u32 {
+        self.atlas_columns
+            .max(1)
+            .saturating_mul(self.atlas_rows.max(1))
+    }
+
+    /// Resolve the visible atlas frame for a clock and optional instance override.
+    pub fn resolved_frame(&self, time_seconds: f32, instance_frame: Option<u32>) -> u32 {
+        let count = self.atlas_frame_count();
+        if let Some(frame) = instance_frame {
+            return frame % count;
+        }
+        if self.atlas_fps <= 0.0 || count <= 1 {
+            return self.atlas_frame % count;
+        }
+        let advanced = (time_seconds.max(0.0) * self.atlas_fps).floor() as u32;
+        if self.atlas_loop {
+            (self.atlas_frame + advanced) % count
+        } else {
+            (self.atlas_frame + advanced).min(count - 1)
+        }
+    }
+
+    /// UV rectangle `[u0, v0, u1, v1]` for one atlas frame, including flips.
+    pub fn atlas_uv_rect(&self, frame: u32) -> [f32; 4] {
+        let columns = self.atlas_columns.max(1);
+        let rows = self.atlas_rows.max(1);
+        let count = columns.saturating_mul(rows);
+        let frame = frame % count;
+        let column = frame % columns;
+        let row = frame / columns;
+        let mut u0 = column as f32 / columns as f32;
+        let mut v0 = row as f32 / rows as f32;
+        let mut u1 = (column + 1) as f32 / columns as f32;
+        let mut v1 = (row + 1) as f32 / rows as f32;
+        if self.flip_x {
+            std::mem::swap(&mut u0, &mut u1);
+        }
+        if self.flip_y {
+            std::mem::swap(&mut v0, &mut v1);
+        }
+        [u0, v0, u1, v1]
     }
 }
 
@@ -259,6 +353,15 @@ pub struct BillboardComponent {
     pub visible: bool,
     /// Multiplicative RGBA instance tint; white is the identity.
     pub tint: [u8; 4],
+    /// Optional instance atlas frame. `None` uses the asset clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<u32>,
+    /// Optional instance sorting layer override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sorting_layer: Option<i32>,
+    /// Optional instance sorting order override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sorting_order: Option<i32>,
 }
 
 impl Default for BillboardComponent {
@@ -268,6 +371,9 @@ impl Default for BillboardComponent {
             snapshot: BillboardAsset::default(),
             visible: true,
             tint: [255, 255, 255, 255],
+            frame: None,
+            sorting_layer: None,
+            sorting_order: None,
         }
     }
 }
@@ -288,7 +394,18 @@ impl BillboardComponent {
             snapshot,
             visible: true,
             tint: [255, 255, 255, 255],
+            frame: None,
+            sorting_layer: None,
+            sorting_order: None,
         }
+    }
+
+    /// Effective sorting pair used by the transparent draw order.
+    pub fn sorting_key(&self) -> (i32, i32) {
+        (
+            self.sorting_layer.unwrap_or(self.snapshot.sorting_layer),
+            self.sorting_order.unwrap_or(self.snapshot.sorting_order),
+        )
     }
 
     /// Validate the reference shape and the snapshot payload.

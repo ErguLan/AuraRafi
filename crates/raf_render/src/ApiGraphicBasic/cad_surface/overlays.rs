@@ -352,7 +352,15 @@ pub(super) fn record_drc_marker(
     // identifies its exact location at every zoom level.
     let location = center;
     let center = center + Vec2::new(density.world(10.0), -density.world(14.0));
-    record_line(commands, location, center, z + 0.005, 0.8, with_alpha(object.color_rgba, 150), density);
+    record_line(
+        commands,
+        location,
+        center,
+        z + 0.005,
+        0.8,
+        with_alpha(object.color_rgba, 150),
+        density,
+    );
     let shape = drc_shape(object);
     let size = Vec2::splat(density.world(DRC_MARKER_PIXELS));
     let fill = with_alpha(object.color_rgba, DRC_MARKER_FILL_ALPHA);

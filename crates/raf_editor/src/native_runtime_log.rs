@@ -231,19 +231,21 @@ pub fn resolve_player_executable(editor_executable: &Path) -> PlayerExecutable {
     } else {
         "aurarafi-player"
     };
-    let candidate = editor_executable
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join(player_name);
-    // Local builds can change the snapshot schema without bumping the package
-    // version. The editor embeds its matching runtime via --runtime.
-    let stale = cfg!(debug_assertions)
-        && candidate.metadata().and_then(|m| m.modified()).ok()
-            .zip(editor_executable.metadata().and_then(|m| m.modified()).ok())
-            .is_some_and(|(player, editor)| player < editor);
-    if candidate.is_file() && !stale {
+    let mut candidates = Vec::new();
+    if let Some(directory) = editor_executable.parent() {
+        candidates.push(directory.join(player_name));
+    }
+    if let Ok(current) = std::env::current_dir() {
+        candidates.push(current.join(player_name));
+        candidates.push(current.join("target_gnu").join("debug").join(player_name));
+        candidates.push(current.join("target_gnu").join("release").join(player_name));
+    }
+    // A dedicated player that exists is usable even when its timestamp is older
+    // than the editor. Debug rebuilds of the editor alone used to hide a valid
+    // sibling binary and make runtime.capture report the player as missing.
+    if let Some(path) = candidates.into_iter().find(|path| path.is_file()) {
         PlayerExecutable {
-            path: candidate,
+            path,
             kind: PlayerExecutableKind::Dedicated,
         }
     } else {
@@ -252,6 +254,21 @@ pub fn resolve_player_executable(editor_executable: &Path) -> PlayerExecutable {
             kind: PlayerExecutableKind::EditorFallback,
         }
     }
+}
+
+/// True when a dedicated player exists but is older than the editor binary.
+pub fn dedicated_player_is_older_than_editor(editor_executable: &Path, player: &Path) -> bool {
+    player
+        .metadata()
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .zip(
+            editor_executable
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .ok(),
+        )
+        .is_some_and(|(player_time, editor_time)| player_time < editor_time)
 }
 
 /// The result of resolving and checking the player binary.
@@ -485,7 +502,7 @@ mod tests {
 
     #[test]
     #[cfg(debug_assertions)]
-    fn lighting_snapshot_uses_embedded_runtime_when_player_predates_editor() {
+    fn dedicated_player_is_used_even_when_it_predates_the_editor() {
         let directory = temporary_directory("lighting-player");
         let editor = directory.join("editor");
         let player = directory.join(format!("aurarafi-player{}", std::env::consts::EXE_SUFFIX));
@@ -496,7 +513,8 @@ mod tests {
         };
         set_time(&editor, 200);
         set_time(&player, 100);
-        assert_eq!(resolve_player_executable(&editor).path, editor);
+        assert_eq!(resolve_player_executable(&editor).path, player);
+        assert!(dedicated_player_is_older_than_editor(&editor, &player));
         set_time(&player, 300);
         assert_eq!(resolve_player_executable(&editor).path, player);
         std::fs::remove_dir_all(directory).unwrap();

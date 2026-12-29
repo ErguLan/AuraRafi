@@ -299,6 +299,9 @@ fn render_capture(
 ) -> Result<SceneFrameCapture, String> {
     let mut renderer = SceneRenderer::new(width, height);
     renderer.set_asset_root(Some(project.path.join("assets")));
+    // Offscreen capture renders one frame. Decode scene textures first so
+    // billboards and materials are not frozen on the ingress placeholder.
+    renderer.prewarm_scene_textures(scene, TextureQualityMode::Adaptive);
     let options = RenderOptions {
         environment_override: Some(scene.environment().clone()),
         show_grid_3d: false,

@@ -83,6 +83,8 @@ pub struct ProductFrameBuilder {
     shadow_bindings: Vec<ShadowBinding>,
     /// Packet command ordinals that own local-shadow atlas caster instances.
     local_shadow_bindings: Vec<ShadowBinding>,
+    /// Packet command ordinal of the patchable sky backdrop instance.
+    sky_command: Option<usize>,
     /// Stable fixed geometry slots, indexed by insertion order.
     slot_ids: HashMap<u64, u32>,
     slot_order: Vec<u64>,
@@ -182,6 +184,7 @@ impl ProductFrameBuilder {
             instance_bindings: Vec::new(),
             shadow_bindings: Vec::new(),
             local_shadow_bindings: Vec::new(),
+            sky_command: None,
             slot_ids: HashMap::new(),
             slot_order: Vec::new(),
             slot_records: HashMap::new(),
@@ -458,6 +461,7 @@ impl ProductFrameBuilder {
 
     /// Keeps the packet's vector capacity so a rebuild reuses its allocations.
     fn reset_packet(&mut self) {
+        self.sky_command = None;
         self.packet.commands.clear();
         self.packet.meshes.clear();
         self.packet.mesh_slots.clear();
@@ -542,13 +546,32 @@ impl ProductFrameBuilder {
     /// topology. The compositor must rebuild in that case. A `Some` result,
     /// including an empty one, is safe to apply through
     /// `ProductDevice::patch_frame_instances`.
+    /// Binding counts for retained-patch diagnostics.
+    pub(crate) fn patch_binding_counts(&self) -> (usize, usize, usize, usize) {
+        (
+            self.instance_bindings.len(),
+            self.shadow_bindings.len(),
+            self.local_shadow_bindings.len(),
+            self.mesh_slot_bindings.len(),
+        )
+    }
     pub fn dynamic_instance_patches(
         &self,
         frame: &SceneRenderFrame,
     ) -> Result<Option<Vec<DynamicInstanceBatch>>, String> {
+        // The sky backdrop is a single patchable instance whose colors, sun,
+        // halo, stars and haze travel without rebuilding the scene packet.
+        let sky_patch = self.sky_command.and_then(|command| {
+            let sky = sky_backdrop(frame)?;
+            Some(DynamicInstanceBatch {
+                product_command: command,
+                instances: vec![sky_instance(&sky)],
+            })
+        });
         if self.instance_bindings.is_empty()
             && self.shadow_bindings.is_empty()
             && self.local_shadow_bindings.is_empty()
+            && sky_patch.is_none()
         {
             return Ok(Some(Vec::new()));
         }
@@ -556,7 +579,14 @@ impl ProductFrameBuilder {
         for binding in &self.instance_bindings {
             by_source.insert(binding.source_command, *binding);
         }
-        let mut patches = Vec::with_capacity(self.instance_bindings.len() + self.shadow_bindings.len());
+        let mut patches = Vec::with_capacity(
+            self.instance_bindings.len()
+                + self.shadow_bindings.len()
+                + usize::from(sky_patch.is_some()),
+        );
+        if let Some(sky) = sky_patch {
+            patches.push(sky);
+        }
         let mut consumed = 0usize;
         for (source_command, command) in frame.commands.commands().iter().enumerate() {
             let Some(binding) = by_source.get(&source_command) else {
@@ -979,68 +1009,12 @@ impl ProductFrameBuilder {
     /// pass. Haze, solar-disk cosine, halo, halo cosine, and stars each travel
     /// on exactly one `DrawSky` command.
     fn append_environment(&mut self, frame: &SceneRenderFrame) {
-        let Some(environment) = &frame.commands.environment else {
-            // Neutral mode keeps the clear color and exposes no environment,
-            // so there is no sky pass to emit.
+        let Some(sky) = sky_backdrop(frame) else {
             return;
         };
-        if environment.settings.mode != raf_core::environment::EnvironmentMode::Scene {
-            // A neutral environment never owns a sky, even if a caller hands
-            // one in explicitly.
-            return;
-        }
-        let improved = environment.improved();
-        let map = |color: Vec3| -> [f32; 4] {
-            let [red, green, blue] = color.to_array();
-            [red, green, blue, 1.0]
-        };
-        let solid = environment.settings.sky.mode == raf_core::environment::SkyMode::Solid;
-        let zenith = map(environment.sky_top);
-        let (horizon, ground) = if solid {
-            (zenith, zenith)
-        } else {
-            (map(environment.sky_horizon), map(environment.sky_ground))
-        };
-        let sun = environment.settings.sun;
-        let sun_disk_cos = if sun.enabled && sun.disk_visible && environment.sun_direction.y > 0.0 {
-            sun.angular_radius.cos()
-        } else {
-            1.0
-        };
-        let stars = environment.settings.sky;
-        self.packet.commands.push(Command::DrawSky(SkyBackdrop {
-            cloud_cover: if solid {0.} else { stars.cloud_cover },
-            zenith,
-            horizon,
-            ground,
-            haze: if improved {
-                environment.haze.clamp(0.0, 1.0)
-            } else {
-                0.0
-            },
-            texture: None,
-            sun_disk_cos,
-            moon_direction: environment.moon_direction.to_array(),
-            moon_radiance: environment.moon.to_array(),
-            moon_cos: environment.moon_cos,
-            halo: if improved {
-                environment.halo_strength.clamp(0.0, 1.0)
-            } else {
-                0.0
-            },
-            halo_cos: environment.halo_cos,
-            stars_density: if stars.stars_enabled {
-                environment.stars_density.clamp(0.0, 1.0)
-            } else {
-                0.0
-            },
-            stars_intensity: if stars.stars_enabled {
-                let visibility = if stars.stars_link_night { environment.night_factor } else { 1.0 };
-                (environment.stars_intensity * visibility).clamp(0.0, 4.0)
-            } else {
-                0.0
-            },
-        }));
+        let command = self.packet.commands.len();
+        self.packet.commands.push(Command::DrawSky(sky));
+        self.sky_command = Some(command);
     }
 
     fn mesh_index(&mut self, frame: &SceneRenderFrame, mesh_id: usize) -> Result<u32, String> {
@@ -1638,7 +1612,9 @@ impl ProductFrameBuilder {
         let mut vertices = Vec::with_capacity(triangles.len() * 3);
         for triangle in triangles {
             let rgba = linear_rgba(triangle.color);
-            for [x, y] in triangle.points {
+            use super::command_list::ScreenCoverage;
+            let normalize = |p: [f32; 2]| [p[0] / width as f32, p[1] / height as f32];
+            for (index, [x, y]) in triangle.points.into_iter().enumerate() {
                 if !x.is_finite() || !y.is_finite() {
                     return Err(format!(
                         "scene frame command {command}: screen triangle points are not finite"
@@ -1658,6 +1634,42 @@ impl ProductFrameBuilder {
                     uv1: [0.0; 2],
                     layer_weights: [0.0; 4],
                 });
+                let vertex = vertices.last_mut().expect("screen vertex");
+                match triangle.coverage {
+                    ScreenCoverage::Fill => {}
+                    ScreenCoverage::Stroke {
+                        start,
+                        end,
+                        width: diameter,
+                        second,
+                    } => {
+                        if !start
+                            .into_iter()
+                            .chain(end)
+                            .chain([diameter])
+                            .all(f32::is_finite)
+                            || diameter <= 0.
+                        {
+                            return Err(format!("scene frame command {command}: invalid stroke"));
+                        }
+                        let [x, y] = normalize(start);
+                        vertex.normal = [x, y, 5.];
+                        vertex.uv1 = normalize(end);
+                        let [rx, ry] = normalize([diameter * 0.5; 2]);
+                        vertex.layer_weights = [rx, ry, 0., 0.];
+                        vertex.uv = (if second {
+                            [[-1., 1.], [1., -1.], [-1., -1.]]
+                        } else {
+                            [[-1., 1.], [1., 1.], [1., -1.]]
+                        })[index];
+                    }
+                    ScreenCoverage::Outline => {
+                        let [a, b, c] = triangle.points.map(normalize);
+                        vertex.normal = [a[0], a[1], 6.];
+                        vertex.uv1 = b;
+                        vertex.layer_weights = [c[0], c[1], 0., 0.];
+                    }
+                }
             }
         }
         self.pixel_extent_used = true;
@@ -1999,6 +2011,109 @@ fn product_pipeline(kind: BasicPipelineKind) -> Result<Pipeline, String> {
         BasicPipelineKind::UiSurface | BasicPipelineKind::UiSurfaceOverlay => Pipeline::OVERLAY,
         BasicPipelineKind::Particle => Pipeline::PARTICLE,
     })
+}
+
+/// Resolves the sky backdrop of one scene frame, or `None` when the
+/// environment is absent or neutral. Moon direction and radiance are baked into
+/// the sky vertex stream, so a disabled moon collapses to fixed values; the
+/// sun, sky colors, halo, haze, stars and cloud cover are later patched through
+/// the single sky instance without rebuilding the scene packet.
+fn sky_backdrop(frame: &SceneRenderFrame) -> Option<SkyBackdrop> {
+    let environment = frame.commands.environment.as_ref()?;
+    if environment.settings.mode != raf_core::environment::EnvironmentMode::Scene {
+        return None;
+    }
+    let improved = environment.improved();
+    let map = |color: Vec3| -> [f32; 4] {
+        let [red, green, blue] = color.to_array();
+        [red, green, blue, 1.0]
+    };
+    let solid = environment.settings.sky.mode == raf_core::environment::SkyMode::Solid;
+    let zenith = map(environment.sky_top);
+    let (horizon, ground) = if solid {
+        (zenith, zenith)
+    } else {
+        (map(environment.sky_horizon), map(environment.sky_ground))
+    };
+    let sun = environment.settings.sun;
+    let sun_disk_cos = if sun.enabled && sun.disk_visible && environment.sun_direction.y > 0.0 {
+        sun.angular_radius.cos()
+    } else {
+        1.0
+    };
+    let stars = environment.settings.sky;
+    let moon_visible = environment
+        .moon
+        .to_array()
+        .into_iter()
+        .any(|value| value.abs() > 1.0e-4);
+    let (moon_direction, moon_radiance, moon_cos) = if moon_visible {
+        (
+            environment.moon_direction.to_array(),
+            environment.moon.to_array(),
+            environment.moon_cos,
+        )
+    } else {
+        ([0.0, 1.0, 0.0], [0.0, 0.0, 0.0], 1.0)
+    };
+    Some(SkyBackdrop {
+        cloud_cover: if solid { 0. } else { stars.cloud_cover },
+        zenith,
+        horizon,
+        ground,
+        haze: if improved {
+            environment.haze.clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+        texture: None,
+        sun_disk_cos,
+        moon_direction,
+        moon_radiance,
+        moon_cos,
+        halo: if improved {
+            environment.halo_strength.clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+        halo_cos: environment.halo_cos,
+        stars_density: if stars.stars_enabled {
+            environment.stars_density.clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+        stars_intensity: if stars.stars_enabled {
+            let visibility = if stars.stars_link_night {
+                environment.night_factor
+            } else {
+                1.0
+            };
+            (environment.stars_intensity * visibility).clamp(0.0, 4.0)
+        } else {
+            0.0
+        },
+    })
+}
+
+/// Instance payload the product encoder bakes for a sky backdrop. Patching it
+/// replaces colors, sun disk, halo, haze, stars and cloud cover in place.
+fn sky_instance(sky: &SkyBackdrop) -> Instance {
+    let texture = f32::from(sky.texture.is_some());
+    let transform = Mat4::from_cols_array_2d(&[
+        sky.zenith,
+        sky.horizon,
+        sky.ground,
+        [sky.haze, sky.sun_disk_cos, sky.halo, sky.halo_cos],
+    ]);
+    Instance::new(
+        transform,
+        [
+            sky.stars_density,
+            sky.stars_intensity,
+            texture,
+            sky.cloud_cover,
+        ],
+    )
 }
 
 fn product_instance(transform: Mat4, color: [u8; 4], mesh_id: usize) -> Result<Instance, String> {

@@ -86,7 +86,9 @@ impl Default for RuntimePreferences {
             script_operation_limit: 100_000,
             hot_reload: true,
             diagnostics: true,
-            error_policy: RuntimeErrorPolicy::Pause,
+            // Script failures are logged and isolated by default; pausing the
+            // whole world on a single script error is opt-in.
+            error_policy: RuntimeErrorPolicy::DisableScript,
         }
     }
 }

@@ -98,7 +98,7 @@ pub struct CadSurfaceOptions {
 impl Default for CadSurfaceOptions {
     fn default() -> Self {
         Self {
-            dotted_grid:false,
+            dotted_grid: false,
             clear_color: [10, 10, 11, 255],
             world_bounds: None,
             show_grid: true,
@@ -279,7 +279,7 @@ pub fn build_cad_surface_frame(
             .any(|object| object.kind == CadObjectKind::DrcMarker))
         || wire_count >= 2
         || scene.objects.iter().any(|object| {
-            object.kind == CadObjectKind::Pad
+            matches!(object.kind, CadObjectKind::Pad | CadObjectKind::Component)
                 && (matches!(
                     object.shape,
                     CadShape::Circle | CadShape::Oval | CadShape::RoundRect { .. }
@@ -288,8 +288,16 @@ pub fn build_cad_surface_frame(
     let disc_id = needs_disc.then(|| commands.register_mesh(disc_mesh()));
 
     if !schematic {
-        if let Some(board) = scene.objects.iter().find(|object| object.id == "board_outline" && object.kind == CadObjectKind::BoardOutline) {
-            super::cad_board_surface::record_board_material(&mut commands, &board.points, bounds, [width, height], options.clear_color);
+        if let Some(board) = scene.objects.iter().find(|object| {
+            object.id == "board_outline" && object.kind == CadObjectKind::BoardOutline
+        }) {
+            super::cad_board_surface::record_board_material(
+                &mut commands,
+                &board.points,
+                bounds,
+                [width, height],
+                options.clear_color,
+            );
         }
     }
     if options.show_grid {
@@ -432,7 +440,10 @@ fn record_object(
                     let anchor = paint(with_alpha(NET_LABEL_ANCHOR_COLOR, NET_LABEL_ANCHOR_ALPHA));
                     record_net_label_anchor(commands, rect, z, anchor, density);
                 }
-            } else if object.kind == CadObjectKind::Pad {
+            } else if matches!(object.kind, CadObjectKind::Pad | CadObjectKind::Component)
+                && (object.kind == CadObjectKind::Pad
+                    || !matches!(object.shape, CadShape::Rectangle))
+            {
                 record_pad_geometry(
                     commands,
                     quad_id,

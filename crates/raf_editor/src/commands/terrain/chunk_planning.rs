@@ -153,7 +153,7 @@ pub fn plan_fill_chunks(
             chunks.push(chunk);
             if chunks.len() > max_chunks {
                 return Err(format!(
-                    "Fill touches {} chunks; the limit is {max_chunks}. Narrow the radius, split the region or raise max_pages.",
+                    "Fill touches {} chunks; the limit is {max_chunks}. Narrow the radius, split the region or raise max_chunks.",
                     chunks.len()
                 ));
             }

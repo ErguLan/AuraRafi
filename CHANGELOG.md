@@ -1,3 +1,17 @@
+## Engine scripting resilience, interaction events and DX12 mipmaps (2026-12-29)
+
+- Rhai limits raised (8192 variables, 512 functions, 64 call levels, 128 expression depth, 64 KiB strings, 65536 arrays/maps 4096, 1000 ms hook ceiling); runtime errors and timeouts are deduplicated, logged once and never disable the script or pause sibling scripts. Default runtime error policy is log-and-continue.
+- New Rhai helpers: shared runtime state (`state_set/get/has/remove`), delayed events (`after(seconds, name, value)` via runtime timers) and scalar `(x, y, z)` overloads for `set_velocity`, `add_velocity` and `apply_impulse`.
+- Native proximity interactions emit the `interaction` event with a record payload (`actor`, `target`, `target_id`, `kind`, `name`, `action`, `slot`, `activated`, `count`).
+- Headless report adds `script_profile` (calls, total/avg/max ms per path and hook) and cumulative hook timings are recorded per binding.
+- Direct3D 12 uploads sampled textures with a CPU box-filtered mip chain (honoring `Texture::mipmaps`) for parity with the other native executors.
+- Retained-packet patch rejections report binding/topology diagnostics under `RAF_SCENE_PROFILE`.
+- Direct3D 12 now implements layered product composition (`supports_layers`/`draw_layers`): the world scene, camera-sorted/transparent draws, editor overlays and retained UI are prepared as separate retained packets and recorded in one target acquisition. The scene packet advances through instance/mesh-slot patches instead of rebuilding every frame when the dynamic ordered draws or UI change.
+- Headless reports expose `layered_frames`, `layers`, `scene_packet_revision` and `ui_packet_revision`; `raf capture runtime` accepts `--entity`.
+- Retained scene topology no longer invalidates on sky/lighting changes or camera-facing billboards: the sky backdrop is a patchable instance (colors, sun disk, halo, haze, stars, cloud cover; invisible moons collapse to fixed values), and billboard cards plus particle sprites render in the dynamic ordered packet. Structure hashes only keep sky presence and visible moon data.
+- `ProductFrameBuilder` patches the sky instance and the product encoder registers sky instance ranges/styles so `apply_frame_patches` updates the backdrop without rebuilding the packet.
+- Script error dedup is keyed by hook so no-op `on_fixed_update`/`on_late_update` successes no longer clear a persistent `on_update` failure every tick; a failing script still logs once and keeps running alongside sibling scripts.
+
 # Changelog
 
 All notable changes to Rafi will be documented in this file.
@@ -6,6 +20,62 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+### Fixed
+
+- **CLI/MCP engine truth**: `engine.features` and capability search report
+  whether a renderer, script or runtime capability exists and whether the open
+  project activates it. Runtime observation defaults to the full entity and
+  variable set, capture accepts a session and a scaled timeout, and
+  `runtime.state` reports phase and script errors in the command line.
+- **Quick Start world size**: Applying `512 m`, `1024 m`, `2048 m` or
+  `Endless` only sets the terrain limit. The virgin world stays empty until
+  terrain is authored. Endless no longer starts procedural generation by
+  itself.
+- **Terrain canvas, collision and roads**: A few authored pages no longer light
+  the whole region footprint. Runtime collision matches the visible authored
+  canvas, including flat pages that are not resident yet. Bake, sample and
+  raycast report terrain-local coordinates, accept `space=world`, and reject
+  points outside a bounded world. Flat region bakes write the base canvas
+  instead of procedural relief. Roads reject points outside the terrain, author
+  corridor pages, and keep a continuous ribbon within a larger per-chunk quad
+  budget. Terrain sampling uses mipmapped anisotropic filtering so grazing
+  views shimmer less.
+- **Attached project close**: `raf project close --confirm` and `project.close`
+  now save the live editor document and return to the hub instead of leaving
+  the project open.
+- **Editable mesh assemblies and solid modeling**: Center pivot no longer
+  recenters each authored mesh on its own bounds, so glass, bumpers and body
+  stay in the same local frame. Boolean CSG uses an iterative BSP and extrude
+  holes bridge through a visible vertex before triangulation.
+
+### Added
+
+- **Solid modeling for Agents and CLI**: `game.mesh` now supports boolean
+  union/difference/intersect, extrude holes, spline sweeps, authored UV/normal
+  writes and complete topology inspect. Detail kits `vehicle.pickup` and
+  `rail.carriage`, assembly sockets and `scene.cinematic` share the same
+  kernel. Tab Mode can open a static imported mesh as an editable override.
+- **Billboard v1.1**: `.rafbillboard` assets now author flip, atlas/flipbook
+  playback, sorting layer/order, depth write and optional card shadows. Runtime
+  scripts can hold a frame, change sorting and replace an instance texture.
+  Offscreen viewport capture prewarms scene textures so cards are not frozen on
+  the ingress placeholder.
+- **Scene inventory commands**: `inventory.inspect`, `inventory.item.attach`,
+  `inventory.item.remove`, `inventory.container.attach`,
+  `inventory.container.remove`, `inventory.add`, `inventory.remove` and
+  `inventory.transfer` share the game command kernel. Quick Start offers an
+  optional field satchel, off by default, with an original loadout rail and
+  `I`-key panel on Stick.
+- **Local shadow budget**: the default local-shadow atlas is 2048 squared with
+  sixteen 512 tiles, enough for sixteen shadowed spots or four tetrahedral
+  point lights.
+
+### Fixed
+
+- **Dedicated player detection**: a present `aurarafi-player` binary is used
+  even when its timestamp is older than the editor. `runtime.capture` no longer
+  reports the player as missing after an editor-only rebuild.
 
 ### Added
 
@@ -45,6 +115,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   component and moving or rotating it writes back to `PcbLayout` with undo.
   `pcb.view3d`, `pcb.view2d` and `pcb.view3d.describe` expose the same view to
   CLI, MCP and the Agent. The 3D path can be disabled in Settings.
+
+### Changed
+
+- **PCB footprints read as parts**: 2D bodies follow the physical glyph
+  instead of a courtyard-sized lid, LED 0805 is distinct from the resistor,
+  courtyard and silk stay visible, and circular or oval pads keep their
+  shape. The 3D projection uses the same body sizes. The minimap is a
+  higher-contrast navigation overview with a larger collapse target.
 
 ### Fixed
 

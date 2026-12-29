@@ -237,6 +237,58 @@ impl NativeEditorCompositor {
             false,
         );
         let mut changed = self.fingerprint != Some(fingerprint) || self.handle.is_none();
+        if changed && scene_profile_enabled() {
+            let prev_scene = self.fingerprint.map(|f| f.scene);
+            let prev_ui = self.fingerprint.map(|f| f.ui);
+            let scene_part_changed = prev_scene != Some(fingerprint.scene);
+            let ui_part_changed = prev_ui != Some(fingerprint.ui);
+            if let Some(layer) = canvas_layer.as_ref() {
+                if let SceneFrameOutput::Scene(frame) = layer.output.as_ref() {
+                    let summaries = frame.commands.debug_command_summaries();
+                    let mut first_diff = None;
+                    if self.last_scene_command_debug.len() == summaries.len() {
+                        for (index, (before, after)) in self
+                            .last_scene_command_debug
+                            .iter()
+                            .zip(summaries.iter())
+                            .enumerate()
+                        {
+                            if before != after {
+                                first_diff = Some((index, before.clone(), after.clone()));
+                                break;
+                            }
+                        }
+                    }
+                    tracing::info!(
+                        handle_none = self.handle.is_none(),
+                        scene_part_changed,
+                        ui_part_changed,
+                        commands = frame.commands.commands().len(),
+                        prev_commands = self.last_scene_command_debug.len(),
+                        structure = frame.commands.structure_hash(),
+                        packet_structure = frame.commands.packet_structure_hash(),
+                        content = frame.commands.content_hash(),
+                        world_structure = frame.commands.world_structure_hash(),
+                        world_instance = frame.commands.world_instance_hash(),
+                        ordered = frame.commands.ordered_draw_hash(),
+                        environment = ?frame.commands.environment.as_ref().map(|e| (
+                            e.sun_direction.to_array(),
+                            e.sun.to_array(),
+                            e.sky_top.to_array(),
+                            e.sky_horizon.to_array(),
+                            e.ambient.to_array(),
+                        )),
+                        shadow_casters = frame.commands.shadows.as_ref().map(|s| s.geometry.casters.len()),
+                        local_casters = frame.commands.local_shadow_casters.as_ref().map(|l| l.casters.len()),
+                        first_diff = ?first_diff,
+                        previous = ?self.fingerprint,
+                        current = ?fingerprint,
+                        "single packet fingerprint changed"
+                    );
+                    self.last_scene_command_debug = summaries;
+                }
+            }
+        }
 
         // Camera and viewport come from the canvas regardless of whether this
         // frame reprepares the packet; an idle frame still has to draw with the
@@ -341,7 +393,9 @@ impl NativeEditorCompositor {
             if trace_enabled() {
                 trace_packet("single", self.builder.packet());
             }
+            let profile_prepare_started = Instant::now();
             let handle = prepare_product_scene(device, &mut self.builder)?;
+            let profile_prepare_ms = profile_prepare_started.elapsed().as_secs_f64() * 1000.0;
             self.handle = Some(handle);
             // Appending retained UI can advance its paint revision when the
             // text atlas or an image enters the packet. Fingerprint the state
@@ -374,12 +428,20 @@ impl NativeEditorCompositor {
             }
 
             let handle = self.handle.expect("product handle was just prepared");
+            let profile_draw_started = Instant::now();
             let draw = device.draw(handle, &uniforms).map_err(|error| {
                 format!(
                     "product draw failed at {}x{}: {error}",
                     target_size[0], target_size[1]
                 )
             })?;
+            if scene_profile_enabled() {
+                tracing::info!(
+                    prepare_ms = profile_prepare_ms,
+                    draw_ms = profile_draw_started.elapsed().as_secs_f64() * 1000.0,
+                    "single compose profile"
+                );
+            }
             self.metrics.record_draw(draw);
 
             return Ok(EditorComposedFrame {
@@ -603,6 +665,118 @@ impl NativeEditorCompositor {
                         }),
                         packet_reuse = frame.commands.packet_reuse,
                         patchable,
+                        world_batch_instances = frame
+                            .commands
+                            .world_commands()
+                            .iter()
+                            .map(|command| match command {
+                                GraphicCommand::DrawMeshBatch { instances, .. } => instances.len(),
+                                GraphicCommand::DrawMesh { .. }
+                                | GraphicCommand::DrawMeshSlot { .. } => 1,
+                                _ => 0,
+                            })
+                            .sum::<usize>(),
+                        world_mesh_commands = frame
+                            .commands
+                            .world_commands()
+                            .iter()
+                            .filter(|command| {
+                                matches!(
+                                    command,
+                                    GraphicCommand::DrawMesh { .. }
+                                        | GraphicCommand::DrawMeshBatch { .. }
+                                        | GraphicCommand::DrawMeshSlot { .. }
+                                )
+                            })
+                            .count(),
+                        shadow_slotted = frame.commands.shadows.as_ref().map(|shadow| {
+                            shadow
+                                .geometry
+                                .casters
+                                .iter()
+                                .filter(|caster| frame.commands.shadow_slot(caster).is_some())
+                                .count()
+                        }),
+                        world_commands = frame.commands.world_commands().len(),
+                        world_sig = ?frame
+                            .commands
+                            .world_commands()
+                            .iter()
+                            .map(|command| match command {
+                                GraphicCommand::DrawMesh {
+                                    mesh_id,
+                                    texture_id,
+                                    material,
+                                    color,
+                                    ..
+                                } => format!(
+                                    "M:{mesh_id}:{texture_id:?}:{material:?}:{}",
+                                    u8::from(color[3] == u8::MAX)
+                                ),
+                                GraphicCommand::DrawMeshBatch {
+                                    mesh_id,
+                                    texture_id,
+                                    material,
+                                    instances,
+                                } => format!(
+                                    "B:{mesh_id}:{texture_id:?}:{material:?}:{}:{}",
+                                    instances.len(),
+                                    u8::from(
+                                        instances.iter().all(|i| i.color[3] == u8::MAX)
+                                    )
+                                ),
+                                GraphicCommand::DrawMeshSlot {
+                                    mesh_id,
+                                    texture_id,
+                                    material,
+                                    color,
+                                    slot_key,
+                                    ..
+                                } => format!(
+                                    "S:{slot_key}:{mesh_id}:{texture_id:?}:{material:?}:{}",
+                                    u8::from(color[3] == u8::MAX)
+                                ),
+                                GraphicCommand::SetPipeline(pipeline) => {
+                                    format!("P:{pipeline:?}")
+                                }
+                                GraphicCommand::SetShadowReceiver(enabled) => {
+                                    format!("R:{enabled}")
+                                }
+                                GraphicCommand::DrawLine { .. }
+                                | GraphicCommand::DrawLineBatch { .. }
+                                | GraphicCommand::DrawScreenTriangleBatch { .. }
+                                | GraphicCommand::DrawGrid { .. } => "L".to_string(),
+                                GraphicCommand::Clear { .. } => "C".to_string(),
+                            })
+                            .collect::<Vec<_>>(),
+                        world_structure = frame.commands.world_structure_hash(),
+                        materials = ?(0..frame.commands.material_count())
+                            .map(|index| format!(
+                                "{index}:{:?}",
+                                frame.commands.material(index).map(|material| (
+                                    material.terrain_layers,
+                                    material.textures,
+                                    material.alpha_mode,
+                                    material.roughness,
+                                    material.metallic,
+                                    material.emissive,
+                                    material.terrain_tiling,
+                                ))
+                            ))
+                            .collect::<Vec<_>>(),
+                        texture_count = frame.commands.texture_count(),
+                        mesh_count = frame.commands.mesh_count(),
+                        packet_structure = frame.commands.packet_structure_hash(),
+                        world_instance = frame.commands.world_instance_hash(),
+                        ordered = frame.commands.ordered_draw_hash(),
+                        shadow = ?frame.commands.shadows.as_ref().map(|s| (
+                            s.geometry.casters.len(),
+                            s.geometry.content_key,
+                        )),
+                        local_shadow = ?frame.commands.local_shadow_casters.as_ref().map(|l| (
+                            l.casters.len(),
+                            l.content_key,
+                        )),
                         "scene packet fingerprint changed"
                     );
                     let summaries = frame.commands.debug_command_summaries();
@@ -861,7 +1035,25 @@ fn apply_retained_patches<B: Backend>(
     let instance_batches = if instances_changed {
         match builder.dynamic_instance_patches(frame) {
             Ok(Some(patches)) => patches,
-            _ => return Err("dynamic instance patches are unavailable".to_string()),
+            Ok(None) => {
+                if scene_profile_enabled() {
+                    let (instance, shadow, local, slots) = builder.patch_binding_counts();
+                    tracing::info!(
+                        instance_bindings = instance,
+                        shadow_bindings = shadow,
+                        local_shadow_bindings = local,
+                        mesh_slot_bindings = slots,
+                        "retained instance patch rejected: frame topology no longer matches bindings"
+                    );
+                }
+                return Err("dynamic instance patches are unavailable".to_string());
+            }
+            Err(error) => {
+                if scene_profile_enabled() {
+                    tracing::info!(%error, "retained instance patch failed");
+                }
+                return Err("dynamic instance patches are unavailable".to_string());
+            }
         }
     } else {
         Vec::new()
@@ -873,7 +1065,18 @@ fn apply_retained_patches<B: Backend>(
     let slot_patches = if device.supports_frame_mesh_patches() {
         match builder.dynamic_mesh_slot_patches(frame) {
             Ok(Some(patches)) => patches,
-            _ => return Err("dynamic mesh slot patches are unavailable".to_string()),
+            Ok(None) => {
+                if scene_profile_enabled() {
+                    tracing::info!("retained mesh slot patch rejected: slot topology changed");
+                }
+                return Err("dynamic mesh slot patches are unavailable".to_string());
+            }
+            Err(error) => {
+                if scene_profile_enabled() {
+                    tracing::info!(%error, "retained mesh slot patch failed");
+                }
+                return Err("dynamic mesh slot patches are unavailable".to_string());
+            }
         }
     } else {
         Vec::new()
@@ -902,8 +1105,27 @@ fn apply_retained_patches<B: Backend>(
         }
         // A budget denial keeps the resident packet intact: the caller defers
         // the same request to the next frame instead of rebuilding the world.
-        Ok(_) => Ok(false),
-        Err(_) => Err("retained frame patches were rejected".to_string()),
+        Ok(_) => {
+            if scene_profile_enabled() {
+                tracing::info!(
+                    instance_patches = instance_patches.len(),
+                    mesh_patches = mesh_patches.len(),
+                    "retained frame patch deferred by the executor"
+                );
+            }
+            Ok(false)
+        }
+        Err(error) => {
+            if scene_profile_enabled() {
+                tracing::info!(
+                    %error,
+                    instance_patches = instance_patches.len(),
+                    mesh_patches = mesh_patches.len(),
+                    "retained frame patch rejected by the executor"
+                );
+            }
+            Err("retained frame patches were rejected".to_string())
+        }
     }
 }
 

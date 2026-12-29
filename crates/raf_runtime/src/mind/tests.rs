@@ -9,7 +9,7 @@ use raf_core::mind::{
     AppraisalRule, EmotionChannelProfile, MindAction, MindActionsDocument, MindCommand,
     MindComponent, MindProfile, MindProfileDocument, MindStep, MindStepKind,
 };
-use raf_core::scene::{SceneGraph, SceneNodeId, VariableValue};
+use raf_core::scene::{Aabb, ColliderType, SceneGraph, SceneNodeId, VariableValue};
 
 use super::agent::MindAgent;
 use super::executor::action_utility;
@@ -253,7 +253,12 @@ fn tick_perceives_moves_appraises_and_forced_action_emits_event() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-fn action(name: &str, base_utility: f32, cooldown_seconds: f32, steps: Vec<MindStep>) -> MindAction {
+fn action(
+    name: &str,
+    base_utility: f32,
+    cooldown_seconds: f32,
+    steps: Vec<MindStep>,
+) -> MindAction {
     MindAction {
         name: name.to_string(),
         base_utility,
@@ -310,12 +315,18 @@ fn emotion_channel_weight_scales_action_utility_and_defaults_to_one() {
         ..action("weighted", 0.25, 0.0, Vec::new())
     };
     let utility = action_utility(&weighted, &agent);
-    assert!((utility - 1.25).abs() < 1.0e-5, "unexpected utility {utility}");
+    assert!(
+        (utility - 1.25).abs() < 1.0e-5,
+        "unexpected utility {utility}"
+    );
 
     profile.emotions[0].weight = 1.0;
     agent.profile = Some(Arc::new(profile));
     let utility = action_utility(&weighted, &agent);
-    assert!((utility - 0.75).abs() < 1.0e-5, "unexpected utility {utility}");
+    assert!(
+        (utility - 0.75).abs() < 1.0e-5,
+        "unexpected utility {utility}"
+    );
 }
 
 #[test]
@@ -367,7 +378,7 @@ fn wander_moves_deterministically_without_focus_and_cycles_with_ponder() {
     assert!(warnings.is_empty(), "{warnings:?}");
     assert!(runtime.has_active());
 
-    let mut positions = Vec::new();
+    let mut positions: Vec<Vec3> = Vec::new();
     let mut events = Vec::new();
     let mut saw_ponder = false;
     let mut max_displacement = 0.0_f32;
@@ -382,12 +393,18 @@ fn wander_moves_deterministically_without_focus_and_cycles_with_ponder() {
         assert!((position.y - start.y).abs() < 1.0e-4, "wander must keep Y");
         if let Some(previous) = positions.last() {
             let step_distance: f32 = (position - *previous).length();
-            assert!(step_distance <= 0.21, "wander stepped too far: {step_distance}");
+            assert!(
+                step_distance <= 0.21,
+                "wander stepped too far: {step_distance}"
+            );
         }
         max_displacement = max_displacement.max((position - start).length());
         positions.push(position);
     }
-    assert!(saw_ponder, "ponder action should run while wander cools down");
+    assert!(
+        saw_ponder,
+        "ponder action should run while wander cools down"
+    );
     assert!(events
         .iter()
         .any(|event| event.name == "mind.thought" && event.payload == "wander_started"));
@@ -487,8 +504,7 @@ fn bundled_starter_assets_tick_without_player_and_greet_with_player() {
         "nervous fidget should run without focus: {actions_seen:?}"
     );
     assert!(
-        actions_seen.contains("ponder_existential")
-            || actions_seen.contains("wander_ambient"),
+        actions_seen.contains("ponder_existential") || actions_seen.contains("wander_ambient"),
         "ambient wander or ponder should run without focus: {actions_seen:?}"
     );
     assert!(
@@ -531,9 +547,630 @@ fn bundled_starter_assets_tick_without_player_and_greet_with_player() {
     }
     assert!(focus_seen, "starter NPC should perceive the player tag");
     assert!(approached, "starter NPC should approach the player");
-    assert!(greeted, "starter NPC should greet the player with mind.greet");
     assert!(
-        (focus_scene.get(player_id).unwrap().position - Vec3::new(0.0, 1.02, 0.0)).length() < 1.0e-3,
+        greeted,
+        "starter NPC should greet the player with mind.greet"
+    );
+    assert!(
+        (focus_scene.get(player_id).unwrap().position - Vec3::new(0.0, 1.02, 0.0)).length()
+            < 1.0e-3,
         "RafMind must not move the player node"
     );
+}
+
+#[test]
+fn noise_without_explicit_radius_reaches_hearing_radius_and_respects_explicit_radius() {
+    let root: PathBuf =
+        std::env::temp_dir().join(format!("rafmind-hearing-{}", uuid::Uuid::new_v4()));
+    let mut profile = sample_profile();
+    profile.hearing_radius = 6.0;
+    profile.social_radius = 0.0;
+    profile.social_susceptibility = 0.0;
+    profile.emotions[0].decay_per_second = 0.0;
+    profile.appraisal.push(AppraisalRule {
+        stimulus: "sound".to_string(),
+        channel: "curiosity".to_string(),
+        gain: 0.5,
+        decay_seconds: 1.0,
+    });
+    write_documents(&root, &profile, &[]);
+
+    let mut scene = SceneGraph::new();
+    let near_uuid = uuid::Uuid::from_u128(0x7a11_0000_0000_0000_0000_0000_0000_0101);
+    let far_uuid = uuid::Uuid::from_u128(0x7a11_0000_0000_0000_0000_0000_0000_0102);
+    add_agent(&mut scene, near_uuid, Vec3::new(5.0, 1.0, 0.0));
+    add_agent(&mut scene, far_uuid, Vec3::new(8.0, 1.0, 0.0));
+    let (mut runtime, warnings) = MindRuntime::prepare(&scene, &root);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    runtime
+        .apply_command(
+            MindCommand::EmitStimulus {
+                kind: "sound".to_string(),
+                strength: 0.8,
+                position: [0.0, 1.0, 0.0],
+                source: None,
+                radius: 0.0,
+            },
+            &mut scene,
+        )
+        .unwrap();
+    let _ = runtime.tick(0.1, &mut scene);
+    let near = runtime
+        .state(near_uuid)
+        .unwrap()
+        .emotions
+        .get("curiosity")
+        .copied()
+        .unwrap();
+    let far = runtime
+        .state(far_uuid)
+        .unwrap()
+        .emotions
+        .get("curiosity")
+        .copied()
+        .unwrap();
+    assert!(near > 0.5, "near agent must hear zero-radius noise: {near}");
+    assert!(
+        (far - 0.2).abs() < 1.0e-4,
+        "far agent must stay untouched: {far}"
+    );
+
+    let mut scene = SceneGraph::new();
+    let inside_uuid = uuid::Uuid::from_u128(0x7a11_0000_0000_0000_0000_0000_0000_0103);
+    let outside_uuid = uuid::Uuid::from_u128(0x7a11_0000_0000_0000_0000_0000_0000_0104);
+    add_agent(&mut scene, inside_uuid, Vec3::new(1.5, 1.0, 0.0));
+    add_agent(&mut scene, outside_uuid, Vec3::new(3.0, 1.0, 0.0));
+    let (mut runtime, warnings) = MindRuntime::prepare(&scene, &root);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    runtime
+        .apply_command(
+            MindCommand::EmitStimulus {
+                kind: "sound".to_string(),
+                strength: 0.8,
+                position: [0.0, 1.0, 0.0],
+                source: None,
+                radius: 2.0,
+            },
+            &mut scene,
+        )
+        .unwrap();
+    let _ = runtime.tick(0.1, &mut scene);
+    let inside = runtime
+        .state(inside_uuid)
+        .unwrap()
+        .emotions
+        .get("curiosity")
+        .copied()
+        .unwrap();
+    let outside = runtime
+        .state(outside_uuid)
+        .unwrap()
+        .emotions
+        .get("curiosity")
+        .copied()
+        .unwrap();
+    assert!(inside > 0.5, "inside explicit radius must hear: {inside}");
+    assert!(
+        (outside - 0.2).abs() < 1.0e-4,
+        "outside explicit radius must not hear: {outside}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn zero_radius_noise_still_propagates_socially() {
+    let root: PathBuf =
+        std::env::temp_dir().join(format!("rafmind-social-{}", uuid::Uuid::new_v4()));
+    let mut profile = sample_profile();
+    profile.hearing_radius = 6.0;
+    profile.social_radius = 3.0;
+    profile.social_susceptibility = 0.5;
+    profile.emotions[0].decay_per_second = 0.0;
+    profile.appraisal.push(AppraisalRule {
+        stimulus: "sound".to_string(),
+        channel: "curiosity".to_string(),
+        gain: 0.5,
+        decay_seconds: 1.0,
+    });
+    write_documents(&root, &profile, &[]);
+
+    let mut scene = SceneGraph::new();
+    let source_listener = uuid::Uuid::from_u128(0x7a11_0000_0000_0000_0000_0000_0000_0111);
+    let neighbor = uuid::Uuid::from_u128(0x7a11_0000_0000_0000_0000_0000_0000_0112);
+    add_agent(&mut scene, source_listener, Vec3::new(5.0, 1.0, 0.0));
+    add_agent(&mut scene, neighbor, Vec3::new(6.4, 1.0, 0.0));
+    let (mut runtime, warnings) = MindRuntime::prepare(&scene, &root);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    runtime
+        .apply_command(
+            MindCommand::EmitStimulus {
+                kind: "sound".to_string(),
+                strength: 0.8,
+                position: [0.0, 1.0, 0.0],
+                source: None,
+                radius: 0.0,
+            },
+            &mut scene,
+        )
+        .unwrap();
+    let _ = runtime.tick(0.1, &mut scene);
+    let listener = runtime
+        .state(source_listener)
+        .unwrap()
+        .emotions
+        .get("curiosity")
+        .copied()
+        .unwrap();
+    let neighbor_before = runtime
+        .state(neighbor)
+        .unwrap()
+        .emotions
+        .get("curiosity")
+        .copied()
+        .unwrap();
+    assert!(listener > 0.5, "direct listener must hear: {listener}");
+    assert!(
+        (neighbor_before - 0.2).abs() < 1.0e-4,
+        "neighbor outside direct hearing stays untouched on first tick: {neighbor_before}"
+    );
+    let _ = runtime.tick(0.1, &mut scene);
+    let neighbor_after = runtime
+        .state(neighbor)
+        .unwrap()
+        .emotions
+        .get("curiosity")
+        .copied()
+        .unwrap();
+    assert!(
+        neighbor_after > 0.35,
+        "propagated noise must reach neighbor: {neighbor_after}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+fn occlusion_case(
+    root: &Path,
+    wall: Option<(Vec3, Vec3, bool)>,
+) -> (Option<uuid::Uuid>, uuid::Uuid, f32, bool) {
+    let mut scene = SceneGraph::new();
+    let agent_uuid = uuid::Uuid::from_u128(0x7a11_0000_0000_0000_0000_0000_0000_0121);
+    let agent_id = add_agent(&mut scene, agent_uuid, Vec3::new(0.0, 1.0, 0.0));
+    let player_id = scene.add_root("Player");
+    let player_uuid = uuid::Uuid::from_u128(0x7a11_0000_0000_0000_0000_0000_0000_0122);
+    {
+        let player = scene.get_mut(player_id).unwrap();
+        player.uuid = player_uuid;
+        player.position = Vec3::new(0.0, 1.0, -4.0);
+        player.tags.push("player".to_string());
+    }
+    if let Some((position, half_extents, trigger)) = wall {
+        let wall_id = scene.add_root("Wall");
+        let node = scene.get_mut(wall_id).unwrap();
+        node.position = position;
+        node.collider.collider_type = ColliderType::Aabb;
+        node.collider.aabb = Aabb {
+            min: -half_extents,
+            max: half_extents,
+        };
+        node.rigid_body.is_trigger = trigger;
+    }
+    let (mut runtime, warnings) = MindRuntime::prepare(&scene, root);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let _ = runtime.tick(0.1, &mut scene);
+    let view = runtime.state(agent_uuid).unwrap();
+    let curiosity = view.emotions.get("curiosity").copied().unwrap_or(0.0);
+    let agent_moved =
+        (scene.get(agent_id).unwrap().position - Vec3::new(0.0, 1.0, 0.0)).length() > 1.0e-5;
+    (view.focus, player_uuid, curiosity, agent_moved)
+}
+
+#[test]
+fn visual_focus_respects_collider_occlusion_and_ignores_non_blocking_walls() {
+    let root: PathBuf = std::env::temp_dir().join(format!("rafmind-loS-{}", uuid::Uuid::new_v4()));
+    write_documents(&root, &sample_profile(), &[]);
+
+    let (focus, player, curiosity, moved) = occlusion_case(&root, None);
+    assert_eq!(focus, Some(player), "no colliders must keep focusing");
+    assert!(curiosity > 0.25, "visible focus must appraise: {curiosity}");
+    assert!(!moved);
+
+    let (focus, _player, curiosity, moved) = occlusion_case(
+        &root,
+        Some((Vec3::new(0.0, 1.0, -2.0), Vec3::new(2.0, 2.0, 0.25), false)),
+    );
+    assert_eq!(
+        focus, None,
+        "wall between agent and player must block focus"
+    );
+    assert!(
+        (curiosity - 0.2).abs() < 1.0e-4,
+        "blocked focus must not appraise: {curiosity}"
+    );
+    assert!(!moved);
+
+    let (focus, player, curiosity, _) = occlusion_case(
+        &root,
+        Some((Vec3::new(0.0, 1.0, -6.0), Vec3::new(2.0, 2.0, 0.25), false)),
+    );
+    assert_eq!(focus, Some(player), "wall behind player must not block");
+    assert!(curiosity > 0.25);
+
+    let (focus, player, curiosity, _) = occlusion_case(
+        &root,
+        Some((Vec3::new(5.0, 1.0, -2.0), Vec3::new(2.0, 2.0, 0.25), false)),
+    );
+    assert_eq!(
+        focus,
+        Some(player),
+        "wall outside the segment must not block"
+    );
+    assert!(curiosity > 0.25);
+
+    let (focus, player, curiosity, _) = occlusion_case(
+        &root,
+        Some((Vec3::new(0.0, 1.0, -2.0), Vec3::new(2.0, 2.0, 0.25), true)),
+    );
+    assert_eq!(focus, Some(player), "trigger collider must not block");
+    assert!(curiosity > 0.25);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn investigate_stimulus_moves_toward_last_noise_and_falls_back_bounded() {
+    let root: PathBuf =
+        std::env::temp_dir().join(format!("rafmind-investigate-{}", uuid::Uuid::new_v4()));
+    let mut profile = sample_profile();
+    profile.hearing_radius = 6.0;
+    profile.social_radius = 0.0;
+    profile.social_susceptibility = 0.0;
+    profile.move_speed = 2.0;
+    let investigate = action(
+        "investigate_noise",
+        0.5,
+        100.0,
+        vec![MindStep::new(MindStepKind::InvestigateStimulus {
+            speed_scale: 1.0,
+            arrival_distance: 0.25,
+            timeout_seconds: 4.0,
+            fallback_radius: 5.0,
+        })],
+    );
+    write_documents(&root, &profile, &[investigate]);
+    let agent_uuid = uuid::Uuid::from_u128(0x7a11_0000_0000_0000_0000_0000_0000_0131);
+    let start = Vec3::new(0.0, 1.0, 0.0);
+
+    let mut scene = SceneGraph::new();
+    let agent_id = add_agent(&mut scene, agent_uuid, start);
+    let (mut runtime, warnings) = MindRuntime::prepare(&scene, &root);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    runtime
+        .apply_command(
+            MindCommand::EmitStimulus {
+                kind: "sound".to_string(),
+                strength: 0.5,
+                position: [5.0, 1.0, 0.0],
+                source: None,
+                radius: 0.0,
+            },
+            &mut scene,
+        )
+        .unwrap();
+    let _ = runtime.tick(0.1, &mut scene);
+    let position = scene.get(agent_id).unwrap().position;
+    assert!(
+        position.x > 0.15 && position.x < 0.25,
+        "must move +X toward noise: {position:?}"
+    );
+    assert!(
+        position.z.abs() < 1.0e-4,
+        "must not drift sideways: {position:?}"
+    );
+    assert!((position.y - start.y).abs() < 1.0e-4);
+
+    let mut scene = SceneGraph::new();
+    let agent_id = add_agent(&mut scene, agent_uuid, start);
+    let (mut runtime, warnings) = MindRuntime::prepare(&scene, &root);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    runtime
+        .apply_command(
+            MindCommand::EmitStimulus {
+                kind: "sound".to_string(),
+                strength: 0.5,
+                position: [0.0, 1.0, -4.0],
+                source: None,
+                radius: 0.0,
+            },
+            &mut scene,
+        )
+        .unwrap();
+    let _ = runtime.tick(0.1, &mut scene);
+    let position = scene.get(agent_id).unwrap().position;
+    assert!(
+        position.z < -0.15 && position.z > -0.25,
+        "must move -Z toward noise: {position:?}"
+    );
+    assert!(
+        position.x.abs() < 1.0e-4,
+        "must follow the noise direction: {position:?}"
+    );
+
+    let mut fallback_positions = Vec::new();
+    for _ in 0..2 {
+        let mut scene = SceneGraph::new();
+        let agent_id = add_agent(&mut scene, agent_uuid, start);
+        let (mut runtime, warnings) = MindRuntime::prepare(&scene, &root);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let _ = runtime.tick(0.1, &mut scene);
+        let position = scene.get(agent_id).unwrap().position;
+        let displacement = (position - start).length();
+        assert!(
+            displacement > 0.1,
+            "fallback must still move: {displacement}"
+        );
+        assert!(
+            displacement <= 5.0,
+            "fallback must stay bounded: {displacement}"
+        );
+        fallback_positions.push(position);
+    }
+    assert!(
+        (fallback_positions[0] - fallback_positions[1]).length() < 1.0e-6,
+        "fallback target must be deterministic"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn flee_stimulus_moves_away_from_last_threat_bounded_and_falls_back_without_threat() {
+    let root: PathBuf = std::env::temp_dir().join(format!("rafmind-flee-{}", uuid::Uuid::new_v4()));
+    let mut profile = sample_profile();
+    profile.hearing_radius = 6.0;
+    profile.social_radius = 0.0;
+    profile.social_susceptibility = 0.0;
+    profile.move_speed = 2.0;
+    let flee = action(
+        "flee_point",
+        0.5,
+        100.0,
+        vec![MindStep::new(MindStepKind::FleeStimulus {
+            distance: 7.0,
+            speed_scale: 1.5,
+            arrival_distance: 0.25,
+            timeout_seconds: 4.0,
+            fallback_radius: 4.0,
+        })],
+    );
+    write_documents(&root, &profile, &[flee]);
+    let agent_uuid = uuid::Uuid::from_u128(0x7a11_0000_0000_0000_0000_0000_0000_0141);
+    let start = Vec3::new(0.0, 1.0, 0.0);
+
+    let mut scene = SceneGraph::new();
+    let agent_id = add_agent(&mut scene, agent_uuid, start);
+    let (mut runtime, warnings) = MindRuntime::prepare(&scene, &root);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    runtime
+        .apply_command(
+            MindCommand::EmitStimulus {
+                kind: "alarm".to_string(),
+                strength: 0.8,
+                position: [2.0, 1.0, 0.0],
+                source: None,
+                radius: 0.0,
+            },
+            &mut scene,
+        )
+        .unwrap();
+    let _ = runtime.tick(0.1, &mut scene);
+    let position = scene.get(agent_id).unwrap().position;
+    assert!(
+        position.x < -0.2,
+        "must flee -X away from +X threat: {position:?}"
+    );
+    assert!(
+        position.z.abs() < 1.0e-4,
+        "must flee straight away: {position:?}"
+    );
+
+    let mut scene = SceneGraph::new();
+    let agent_id = add_agent(&mut scene, agent_uuid, start);
+    let (mut runtime, warnings) = MindRuntime::prepare(&scene, &root);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    runtime
+        .apply_command(
+            MindCommand::EmitStimulus {
+                kind: "threat".to_string(),
+                strength: 0.8,
+                position: [-2.0, 1.0, 0.0],
+                source: None,
+                radius: 0.0,
+            },
+            &mut scene,
+        )
+        .unwrap();
+    let _ = runtime.tick(0.1, &mut scene);
+    let position = scene.get(agent_id).unwrap().position;
+    assert!(
+        position.x > 0.2,
+        "must flee +X away from -X threat: {position:?}"
+    );
+    assert!(
+        position.z.abs() < 1.0e-4,
+        "must flee straight away: {position:?}"
+    );
+
+    let mut scene = SceneGraph::new();
+    let agent_id = add_agent(&mut scene, agent_uuid, start);
+    let (mut runtime, warnings) = MindRuntime::prepare(&scene, &root);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    runtime
+        .apply_command(
+            MindCommand::EmitStimulus {
+                kind: "alarm".to_string(),
+                strength: 0.8,
+                position: [2.0, 1.0, 0.0],
+                source: None,
+                radius: 0.0,
+            },
+            &mut scene,
+        )
+        .unwrap();
+    let mut final_position = start;
+    for _ in 0..40 {
+        let _ = runtime.tick(0.1, &mut scene);
+        final_position = scene.get(agent_id).unwrap().position;
+    }
+    let displacement = (final_position - start).length();
+    assert!(
+        displacement <= 7.0 + 1.0e-3 && displacement > 5.0,
+        "flee target must stay bounded: {displacement}"
+    );
+    assert!((final_position.y - start.y).abs() < 1.0e-4);
+
+    let mut fallback_positions = Vec::new();
+    for _ in 0..2 {
+        let mut scene = SceneGraph::new();
+        let agent_id = add_agent(&mut scene, agent_uuid, start);
+        let (mut runtime, warnings) = MindRuntime::prepare(&scene, &root);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let mut final_position = start;
+        for _ in 0..40 {
+            let _ = runtime.tick(0.1, &mut scene);
+            final_position = scene.get(agent_id).unwrap().position;
+        }
+        let displacement = (final_position - start).length();
+        assert!(displacement > 0.1, "fallback must move: {displacement}");
+        assert!(
+            displacement <= 4.0 + 1.0e-3,
+            "fallback must stay bounded by fallback_radius: {displacement}"
+        );
+        assert!((final_position.y - start.y).abs() < 1.0e-4);
+        fallback_positions.push(final_position);
+    }
+    assert!(
+        (fallback_positions[0] - fallback_positions[1]).length() < 1.0e-6,
+        "no-threat fallback must be deterministic"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn greet_focus_without_focus_cancels_and_never_emits_mind_greet() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let npc_uuid = uuid::Uuid::from_u128(0x7a11_0000_0000_0000_0000_0000_0000_0151);
+    let mut scene = SceneGraph::new();
+    let npc_id = add_starter_npc(&mut scene, npc_uuid);
+    let start = scene.get(npc_id).unwrap().position;
+    let (mut runtime, warnings) = MindRuntime::prepare(&scene, &repo_root);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    runtime
+        .apply_command(
+            MindCommand::ForceAction {
+                actor: npc_uuid,
+                action: "greet_focus".to_string(),
+            },
+            &mut scene,
+        )
+        .unwrap();
+    let events = runtime.tick(0.1, &mut scene);
+    assert!(
+        events.iter().all(|event| event.name != "mind.greet"),
+        "focusless greet must not emit mind.greet: {events:?}"
+    );
+    let view = runtime.state(npc_uuid).unwrap();
+    assert!(view.action.is_none(), "focus-dependent action must cancel");
+    assert!(view.cooldown > 0.0, "cancelled action keeps its cooldown");
+    assert!(
+        (scene.get(npc_id).unwrap().position - start).length() < 1.0e-5,
+        "cancelled action must not move the agent"
+    );
+}
+
+#[test]
+fn focus_dependent_steps_cancel_action_before_following_events_without_focus() {
+    let root: PathBuf =
+        std::env::temp_dir().join(format!("rafmind-focus-cancel-{}", uuid::Uuid::new_v4()));
+    let profile = sample_profile();
+    let actions = vec![
+        action(
+            "interact_without_focus",
+            0.9,
+            10.0,
+            vec![
+                MindStep::new(MindStepKind::InteractTarget),
+                MindStep::new(MindStepKind::EmitEvent {
+                    name: "mind.greet".to_string(),
+                    payload: "greeted".to_string(),
+                }),
+            ],
+        ),
+        action(
+            "face_without_focus",
+            0.9,
+            10.0,
+            vec![
+                MindStep::new(MindStepKind::FaceFocus),
+                MindStep::new(MindStepKind::EmitEvent {
+                    name: "mind.observe".to_string(),
+                    payload: "observed".to_string(),
+                }),
+            ],
+        ),
+        action(
+            "follow_without_focus",
+            0.9,
+            10.0,
+            vec![
+                MindStep::new(MindStepKind::FollowFocus {
+                    speed_scale: 1.0,
+                    follow_distance: 2.0,
+                    timeout_seconds: 3.0,
+                }),
+                MindStep::new(MindStepKind::EmitEvent {
+                    name: "mind.follow".to_string(),
+                    payload: "followed".to_string(),
+                }),
+            ],
+        ),
+        action(
+            "look_without_focus",
+            0.9,
+            10.0,
+            vec![
+                MindStep::new(MindStepKind::LookAtFocus),
+                MindStep::new(MindStepKind::EmitEvent {
+                    name: "mind.look".to_string(),
+                    payload: "looked".to_string(),
+                }),
+            ],
+        ),
+    ];
+    write_documents(&root, &profile, &actions);
+    let mut scene = SceneGraph::new();
+    let agent_uuid = uuid::Uuid::from_u128(0x7a11_0000_0000_0000_0000_0000_0000_0161);
+    add_agent(&mut scene, agent_uuid, Vec3::new(0.0, 1.0, 0.0));
+    let (mut runtime, warnings) = MindRuntime::prepare(&scene, &root);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    for name in [
+        "interact_without_focus",
+        "face_without_focus",
+        "follow_without_focus",
+        "look_without_focus",
+    ] {
+        runtime
+            .apply_command(
+                MindCommand::ForceAction {
+                    actor: agent_uuid,
+                    action: name.to_string(),
+                },
+                &mut scene,
+            )
+            .unwrap();
+        let events = runtime.tick(0.1, &mut scene);
+        assert!(
+            events.is_empty(),
+            "{name} emitted after focus loss: {events:?}"
+        );
+        assert!(runtime.state(agent_uuid).unwrap().action.is_none());
+    }
+    let _ = std::fs::remove_dir_all(root);
 }

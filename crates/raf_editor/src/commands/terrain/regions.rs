@@ -259,6 +259,12 @@ pub(super) fn run_region_create(
     } else {
         layer_source
     };
+    if let Some(value) = json_value_arg(command, &["layers"])? {
+        if !value.is_null() {
+            region.layers = serde_json::from_value(value)
+                .map_err(|error| format!("Invalid region layers array: {error}"))?;
+        }
+    }
     region.visible = bool_arg(command, &["visible"])?.unwrap_or(true);
     region.locked = bool_arg(command, &["locked"])?.unwrap_or(false);
     world.manifest.regions.push(region.clone());
@@ -497,11 +503,13 @@ pub(super) fn run_region_merge(
     let mut sources = Vec::new();
     let sources_value = command
         .structured_arg("sources")
+        .or_else(|| command.structured_arg("regions"))
         .or_else(|| command.structured_arg("merge"))
         .cloned()
         .or_else(|| {
             command
                 .arg("sources")
+                .or_else(|| command.arg("regions"))
                 .or_else(|| command.arg("merge"))
                 .and_then(|text| serde_json::from_str::<Value>(text).ok())
         });
@@ -542,6 +550,11 @@ pub(super) fn run_region_merge(
     }
     let merge = merge_regions(&mut world.manifest, target, &sources)
         .map_err(|error| format!("Merge failed: {error}"))?;
+    if let Some(new_name) = string_arg(command, &["name"]) {
+        if let Some(region) = world.manifest.region_mut(target) {
+            region.name = new_name;
+        }
+    }
     raf_core::terrain::validate_region_layout_for_extent(
         &world.manifest.regions,
         world.manifest.size_m,
@@ -824,8 +837,22 @@ pub(super) fn run_region_duplicate(
         .into_iter()
         .next()
         .ok_or_else(|| "Select one region to duplicate.".to_string())?;
-    let name = string_arg(command, &["new_name", "region_name"]);
-    let offset = parse_point_arg(command, &["offset"])?;
+    let source_from_region_arg =
+        command.arg("region").is_some() || command.arg("region_uuid").is_some();
+    let name = string_arg(command, &["new_name", "name"]).or_else(|| {
+        source_from_region_arg
+            .then(|| string_arg(command, &["region_name"]))
+            .flatten()
+    });
+    let explicit_offset = parse_point_arg(command, &["offset"])?;
+    let offset = match explicit_offset {
+        Some(offset) => Some(offset),
+        None => {
+            let dx = f32_arg(command, &["dx"])?;
+            let dz = f32_arg(command, &["dz"])?;
+            (dx.is_some() || dz.is_some()).then_some([dx.unwrap_or(0.0), dz.unwrap_or(0.0)])
+        }
+    };
     let duplicate = duplicate_region_for_extent(&mut world.manifest, region_uuid, name, offset)
         .map_err(|error| format!("Duplicate failed: {error}"))?;
     raf_core::terrain::validate_region_layout_for_extent(

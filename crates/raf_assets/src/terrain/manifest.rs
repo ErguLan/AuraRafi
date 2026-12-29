@@ -640,14 +640,12 @@ impl TerrainManifest {
 
     /// Chunks that belong to the rendered authored canvas.
     ///
-    /// A visible region contributes to the canvas only after it owns at least
-    /// one page record, so a brand-new project with an empty region costs zero
-    /// pages, render work and collision. Once authored, the whole region
-    /// footprint renders and collides as one continuous flat canvas at
-    /// `base_height_m`: missing chunks resolve to the flat authoring page
-    /// instead of procedural terrain, so sculpting deforms the ground under the
-    /// brush instead of materializing isolated square slabs. Page records stay
-    /// the authored storage unit; this set never writes them. Legacy and
+    /// A visible region contributes only the chunks that already own a page
+    /// record. A brand-new project with an empty region costs zero pages,
+    /// render work and collision, and writing a few pages never lights the
+    /// whole region footprint. Missing files inside those authored chunks
+    /// still resolve to the flat authoring page at `base_height_m`. Baking or
+    /// sculpting a wider area is what grows the canvas. Legacy and
     /// `procedural_surface` worlds return every chunk.
     pub fn canvas_chunks(&self) -> BTreeSet<ChunkCoord> {
         let side = self.chunks_per_side() as i32;
@@ -663,12 +661,13 @@ impl TerrainManifest {
             }
             return chunks;
         }
-        for region in self
-            .regions
-            .iter()
-            .filter(|region| region.visible && !region.pages.is_empty())
-        {
-            chunks.extend(self.region_canvas_chunks(region));
+        for region in self.regions.iter().filter(|region| region.visible) {
+            for page in &region.pages {
+                let chunk = ChunkCoord::new(page.chunk_x, page.chunk_z);
+                if self.region_canvas_chunks(region).contains(&chunk) {
+                    chunks.insert(chunk);
+                }
+            }
         }
         chunks
     }

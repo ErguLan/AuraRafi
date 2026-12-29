@@ -930,17 +930,21 @@ fn authored_region_streams_flat_canvas_around_written_page() {
             lod: 0,
             ..raf_core::terrain::TerrainRegionPage::default()
         });
-    assert_eq!(manifest.canvas_chunks().len(), 4);
+    assert_eq!(manifest.canvas_chunks().len(), 1);
     let project = Project::with_manifest(&manifest);
     let scene = scene_with_terrain(terrain_component(true));
     let focus = Vec3::new(32.0, 0.0, 32.0);
     let mut set = RuntimeTerrainSet::default();
     set.prepare(&scene, project.root(), focus);
-    wait_for_render_pages(&mut set, &scene, focus, 4);
+    wait_for_render_pages(&mut set, &scene, focus, 1);
     let height = set
-        .height_at(96.0, 96.0)
-        .expect("missing canvas chunks resolve to flat ground");
+        .height_at(32.0, 32.0)
+        .expect("the authored chunk collides on the flat canvas");
     assert!((height - manifest.base_height_m).abs() < 1.0e-2);
+    assert!(
+        set.height_at(96.0, 96.0).is_none(),
+        "an untouched chunk stays outside the authored canvas"
+    );
     assert_eq!(
         manifest.authored_chunks().len(),
         1,
@@ -981,12 +985,44 @@ fn first_interactive_page_activates_the_empty_region_canvas() {
         }],
     );
     assert_eq!(applied, 1);
-    wait_for_render_pages(&mut set, &scene, focus, 4);
+    wait_for_render_pages(&mut set, &scene, focus, 1);
     assert!(
-        set.height_at(96.0, 96.0).is_some(),
-        "the activated canvas must cover untouched chunks"
+        set.height_at(32.0, 32.0).is_some(),
+        "the edited chunk must collide immediately"
+    );
+    assert!(
+        set.height_at(96.0, 96.0).is_none(),
+        "untouched chunks stay outside the authored canvas"
     );
     assert!(manifest.authored_chunks().is_empty());
+}
+
+#[test]
+fn endless_limit_without_procedural_surface_streams_no_generated_terrain() {
+    let mut manifest = test_manifest(128.0, 64.0);
+    manifest.extent = TerrainWorldExtent::Endless;
+    manifest.region_model = true;
+    manifest.procedural_surface = false;
+    manifest.ensure_default_region("Empty Region");
+    manifest.regions[0].pages.clear();
+    let project = Project::with_manifest(&manifest);
+    let scene = scene_with_terrain(terrain_component(true));
+    let focus = Vec3::new(-32.0, 0.0, 32.0);
+    let mut terrain = RuntimeTerrainSet::default();
+    terrain.prepare(&scene, project.root(), focus);
+    let snapshot = terrain.snapshot();
+    assert_eq!(snapshot.nodes.len(), 1);
+    assert!(snapshot.nodes[0].endless);
+    assert!(snapshot.nodes[0].render_chunks.is_empty());
+    assert_eq!(snapshot.nodes[0].critical_pages, 0);
+    assert!(terrain.height_at(-32.0, 32.0).is_none());
+    let node = terrain.nodes.values().next().expect("terrain node");
+    assert!(node.loader.flat_missing_pages);
+    assert!(node
+        .canvas_chunks
+        .as_ref()
+        .is_some_and(|chunks| chunks.is_empty()));
+    assert!(!node.contains(ChunkCoord::new(-1, 0)));
 }
 
 #[test]
@@ -1048,11 +1084,7 @@ fn endless_terrain_streams_signed_chunks_around_negative_and_positive_focus() {
     assert_eq!(sample.chunk, ChunkCoord::new(-2, -1));
     assert!(sample.normal.is_finite());
     let hit = terrain
-        .raycast(
-            Vec3::new(-96.0, actual + 50.0, -32.0),
-            Vec3::NEG_Y,
-            200.0,
-        )
+        .raycast(Vec3::new(-96.0, actual + 50.0, -32.0), Vec3::NEG_Y, 200.0)
         .expect("endless negative-chunk raycast");
     assert_eq!(hit.chunk, ChunkCoord::new(-2, -1));
 
@@ -1179,13 +1211,8 @@ fn runtime_terrain_region_generator_override_changes_generated_pages_determinist
             TERRAIN_PAGE_HALO,
         )
         .unwrap();
-    let expected_page = TerrainHeightPage::from_field(
-        ChunkCoord::new(0, 0),
-        0,
-        TERRAIN_PAGE_HALO,
-        &field,
-    )
-    .unwrap();
+    let expected_page =
+        TerrainHeightPage::from_field(ChunkCoord::new(0, 0), 0, TERRAIN_PAGE_HALO, &field).unwrap();
     let expected = expected_page
         .to_height_field()
         .unwrap()
@@ -1247,13 +1274,9 @@ fn endless_terrain_region_override_applies_on_signed_chunks() {
             TERRAIN_PAGE_HALO,
         )
         .unwrap();
-    let expected_page = TerrainHeightPage::from_field(
-        ChunkCoord::new(-1, -1),
-        0,
-        TERRAIN_PAGE_HALO,
-        &field,
-    )
-    .unwrap();
+    let expected_page =
+        TerrainHeightPage::from_field(ChunkCoord::new(-1, -1), 0, TERRAIN_PAGE_HALO, &field)
+            .unwrap();
     let expected = expected_page
         .to_height_field()
         .unwrap()

@@ -145,3 +145,12 @@ pub(crate) fn apply_stimulus(agent: &mut MindAgent, kind: &str, strength: f32) -
 pub(crate) fn is_social_kind(kind: &str) -> bool {
     kind.eq_ignore_ascii_case("sound") || kind.eq_ignore_ascii_case("alarm")
 }
+
+/// Stimuli remembered as the latest threat source for fleeing.
+pub(crate) fn is_threat_kind(kind: &str) -> bool {
+    let kind = kind.trim();
+    is_social_kind(kind)
+        || ["threat", "danger", "damage", "attack", "hit", "hurt"]
+            .iter()
+            .any(|candidate| kind.eq_ignore_ascii_case(candidate))
+}

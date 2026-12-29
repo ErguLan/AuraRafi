@@ -68,7 +68,7 @@ fn uniforms_keep_viewport_and_camera_position_out_of_lighting() {
         ..crate::fixtures::camera([1600, 900], 0.)
     };
     let uniforms = frame.uniforms([1600, 900]);
-    assert_eq!(uniforms.viewport, [800., 540., 0., 0.]);
+    assert_eq!(uniforms.viewport, [800., 540., 1600., 900.]);
     assert_eq!(uniforms.eye, [1., 2., 3., 0.]);
     assert_eq!(uniforms.lighting, [1., 1., 6., 1.]);
 }
@@ -81,7 +81,7 @@ fn default_product_flags_leave_lighting_zeroed() {
     let uniforms = frame.uniforms([640, 360]);
     assert_eq!(uniforms.lighting, [0.; 4]);
     assert_eq!(uniforms.light_color[3], 1.);
-    assert_eq!(uniforms.viewport, [640., 360., 0., 0.]);
+    assert_eq!(uniforms.viewport, [640., 360., 640., 360.]);
     assert_eq!(uniforms.eye[3], 0.);
     assert_eq!(uniforms.lights, [[0.; 4]; crate::product::LOCAL_LIGHT_VECS]);
     assert_eq!(uniforms.light_counts, [0.; 4]);

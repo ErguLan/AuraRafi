@@ -163,17 +163,27 @@ impl NativeEditorApplication {
         if self.attached_batch.is_none() {
             pending_attached = self.attached_host.drain_batch(ATTACHED_COMMANDS_PER_FRAME);
             if let (Some(project), Some(runtime), Some(proxy)) = (
-                self.project.as_ref(), self.runtime.as_ref(), self.event_loop_proxy.as_ref(),
+                self.project.as_ref(),
+                self.runtime.as_ref(),
+                self.event_loop_proxy.as_ref(),
             ) {
                 self.attached_batch = crate::native_attached_executor::batch::PendingBatch::start(
-                    &mut pending_attached, project, runtime, &self.scene, &self.attached_ledger, proxy,
+                    &mut pending_attached,
+                    project,
+                    runtime,
+                    &self.scene,
+                    &self.attached_ledger,
+                    proxy,
                 );
             }
         }
         let attached_result = if let Some(batch) = self.attached_batch.as_mut() {
             let result = batch.poll(
-                &self.attached_host, self.project.as_ref(), self.runtime.as_mut(),
-                &mut self.scene, &mut self.attached_ledger,
+                &self.attached_host,
+                self.project.as_ref(),
+                self.runtime.as_mut(),
+                &mut self.scene,
+                &mut self.attached_ledger,
             );
             if result.is_some() {
                 self.attached_batch = None;
@@ -218,6 +228,13 @@ impl NativeEditorApplication {
         }
         if let Some(path) = attached_result.open_project.clone() {
             self.request_editor_project(path);
+        }
+        if attached_result.close_project {
+            if let Err(error) = self.save_current_documents() {
+                tracing::warn!(%error, "project.close could not save before returning to the hub");
+            } else {
+                self.return_to_hub(false);
+            }
         }
         if attached_result.changed {
             let fingerprint = attached_result
@@ -336,7 +353,9 @@ impl NativeEditorApplication {
             let auto_save_deadline = next_deadline;
             match runtime.seconds_until_next_frame(self.elapsed_seconds()) {
                 Some(delay) if delay <= f64::EPSILON => {
-                    event_loop.set_control_flow(next_deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+                    event_loop.set_control_flow(
+                        next_deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+                    );
                     if let Some(window) = self.window.as_ref() {
                         window.request_redraw();
                     }

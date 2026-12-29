@@ -294,6 +294,7 @@ pub(super) fn recipe_summary_json(recipe: &TerrainRecipe, source: &str) -> Value
         && resolve_recipe_builtin(&recipe.name).is_some()
         && source.eq_ignore_ascii_case(&recipe.name);
     json!({
+        "id": recipe.name,
         "name": recipe.name,
         "label": recipe.label,
         "description": recipe.description,
@@ -487,7 +488,7 @@ pub(super) fn parse_custom_regions(
         return Ok(Some(Vec::new()));
     }
     let default_layers = layout_layers_for_region(manifest);
-    let mut records = Vec::with_capacity(array.len());
+    let mut records: Vec<TerrainRegionRecord> = Vec::with_capacity(array.len());
     for (index, item) in array.iter().enumerate() {
         let object = item
             .as_object()
@@ -500,17 +501,54 @@ pub(super) fn parse_custom_regions(
             .filter(|name| !name.is_empty())
             .ok_or_else(|| format!("{label}.name is required."))?
             .to_string();
-        let bounds_value = object
-            .get("bounds")
-            .ok_or_else(|| format!("{label}.bounds is required."))?;
-        let bounds = parse_custom_bounds(bounds_value, &label)?;
         let shape = parse_shape_value(object.get("shape"), object.get("points"), &label)?;
+        let bounds = if let Some(bounds_value) = object.get("bounds") {
+            parse_custom_bounds(bounds_value, &label)?
+        } else if let Some(fraction) = object.get("bounds_fraction") {
+            let Some(array) = fraction.as_array().filter(|array| array.len() == 4) else {
+                return Err(format!(
+                    "{label}.bounds_fraction must be [min_x, min_z, max_x, max_z]."
+                ));
+            };
+            let values: Vec<f32> = array
+                .iter()
+                .map(|value| value.as_f64().map(|value| value as f32).unwrap_or(f32::NAN))
+                .collect();
+            if values.iter().any(|value| !value.is_finite())
+                || values[0] < 0.0
+                || values[1] < 0.0
+                || values[2] > 1.0
+                || values[3] > 1.0
+                || values[0] >= values[2]
+                || values[1] >= values[3]
+            {
+                return Err(format!(
+                    "{label}.bounds_fraction must be ordered within 0..=1."
+                ));
+            }
+            TerrainRegionBounds::new(
+                values[0] * manifest.size_m,
+                values[1] * manifest.size_m,
+                values[2] * manifest.size_m,
+                values[3] * manifest.size_m,
+            )
+        } else if let Some(points) = object
+            .get("points")
+            .or_else(|| object.get("shape").and_then(|shape| shape.get("points")))
+        {
+            let points = parse_points_value(points)?;
+            TerrainRegionShape::bounds_for_points(&points)
+        } else {
+            return Err(format!(
+                "{label} needs bounds, bounds_fraction or points."
+            ));
+        };
         let mut record = TerrainRegionRecord::new(name, bounds, index as u32);
         record.uuid = object
             .get("uuid")
             .and_then(Value::as_str)
             .and_then(|text| Uuid::parse_str(text.trim()).ok())
-            .unwrap_or_else(Uuid::new_v4);
+            .unwrap_or_else(|| manifest.deterministic_region_uuid(index as u32));
         record.shape = shape;
         record.seed = object.get("seed").and_then(Value::as_u64).unwrap_or(0);
         if let Some(generator) = object.get("generator") {
@@ -543,6 +581,9 @@ pub(super) fn parse_custom_regions(
         record.locked = object.get("locked").and_then(Value::as_bool).unwrap_or(false);
         record.is_default = false;
         record.validate_with_extent(manifest.size_m, manifest.extent, &label)?;
+        if records.iter().any(|existing| existing.uuid == record.uuid) {
+            return Err(format!("{label}.uuid duplicates another region UUID."));
+        }
         records.push(record);
     }
     Ok(Some(records))

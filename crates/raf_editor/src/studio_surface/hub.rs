@@ -292,14 +292,16 @@ pub(crate) fn hub_content_columns_surface(
 }
 
 pub(crate) fn hub_workspace_surface(palette: StudioUiPalette, model: &HubSurfaceModel) -> UiNode {
-    let create_height = hub_create_height(model);
-    let content_height = 62.0 + create_height + 316.0 + hub_recent_height(model) + 60.0;
     let main_column = UiNode::new("hub.main-column", UiNodeKind::Panel)
         .with_layout(UiLayout {
             flow: UiFlow::Column,
-            basis: [1280.0, content_height],
+            basis: [1280.0, 0.0],
             width_mode: UiSizeMode::Fill,
-            height_mode: UiSizeMode::Fixed,
+            // The create form may wrap onto a second track on narrow windows.
+            // An intrinsic height lets the column, scroll content and every
+            // following section grow with the wrapped controls instead of
+            // clipping them against a hard-coded height.
+            height_mode: UiSizeMode::Auto,
             min_size: [320.0, 0.0],
             max_size: [1280.0, 0.0],
             gap: 20.0,
@@ -340,7 +342,10 @@ pub(crate) fn hub_create_surface(palette: StudioUiPalette, model: &HubSurfaceMod
             flow: UiFlow::Row,
             align_items: UiAlign::Center,
             gap: 12.0,
-            ..UiLayout::fixed(0.0, row_height)
+            compact: UiCompactMode::Wrap,
+            min_size: [0.0, row_height],
+            height_mode: UiSizeMode::Auto,
+            ..UiLayout::default()
         })
         .with_style(UiStyle::transparent())
         .with_child(primary_field);
@@ -362,7 +367,9 @@ pub(crate) fn hub_create_surface(palette: StudioUiPalette, model: &HubSurfaceMod
         .with_layout(UiLayout {
             flow: UiFlow::Column,
             gap: 6.0,
-            ..UiLayout::fixed(0.0, hub_create_height(model))
+            height_mode: UiSizeMode::Auto,
+            min_size: [0.0, hub_create_height(model)],
+            ..UiLayout::default()
         })
         .with_child(row);
     if !model.create_path_is_project {
@@ -433,8 +440,7 @@ fn hub_create_advanced_panel(palette: StudioUiPalette, model: &HubSurfaceModel) 
         .with_layout(UiLayout {
             flow: UiFlow::Column,
             gap: HUB_ADVANCED_GAP,
-            ..UiLayout::fixed(0.0, hub_advanced_height(model))
-                .with_width_mode(UiSizeMode::Fill)
+            ..UiLayout::fixed(0.0, hub_advanced_height(model)).with_width_mode(UiSizeMode::Fill)
         })
         .with_style(UiStyle::transparent());
     if model.create_with_agent {
@@ -552,7 +558,7 @@ pub(crate) fn hub_create_name_input(
                 ..UiSpacing::ZERO
             },
             grow: 1.0,
-            min_size: [180.0, 52.0],
+            min_size: [HUB_CREATE_PRIMARY_MIN_WIDTH, 52.0],
             basis: [0.0, 52.0],
             width_mode: UiSizeMode::Fill,
             height_mode: UiSizeMode::Fixed,
@@ -617,7 +623,7 @@ pub(crate) fn hub_create_brief_input(
                 bottom: 10.0,
             },
             grow: 1.0,
-            min_size: [220.0, HUB_CREATE_BRIEF_ROW_HEIGHT],
+            min_size: [HUB_CREATE_PRIMARY_MIN_WIDTH, HUB_CREATE_BRIEF_ROW_HEIGHT],
             basis: [0.0, HUB_CREATE_BRIEF_ROW_HEIGHT],
             width_mode: UiSizeMode::Fill,
             height_mode: UiSizeMode::Fixed,
@@ -699,9 +705,7 @@ fn hub_create_project_name_row(palette: StudioUiPalette, model: &HubSurfaceModel
                 "hub.create.name",
                 UiTextInput {
                     value_key: "hub.create.name".to_string(),
-                    placeholder_key: Some(
-                        "app.hub_project_name_auto_placeholder".to_string(),
-                    ),
+                    placeholder_key: Some("app.hub_project_name_auto_placeholder".to_string()),
                     ..UiTextInput::new("hub.create.name")
                 },
             )
@@ -825,6 +829,7 @@ pub(crate) fn hub_create_type_picker(palette: StudioUiPalette, model: &HubSurfac
             align_items: UiAlign::Center,
             gap: 8.0,
             padding: UiSpacing::xy(12.0, 0.0),
+            min_size: [156.0, 52.0],
             ..UiLayout::fixed(156.0, 52.0)
         })
         .focusable()
@@ -977,6 +982,7 @@ pub(crate) fn hub_create_location_input(
             flow: UiFlow::Row,
             align_items: UiAlign::Center,
             padding: UiSpacing::xy(4.0, 0.0),
+            min_size: [200.0, 52.0],
             ..UiLayout::fixed(200.0, 52.0)
         });
     if hovered {
@@ -1022,6 +1028,7 @@ pub(crate) fn hub_agent_toggle(palette: StudioUiPalette, enabled: bool) -> UiNod
             align_items: UiAlign::Center,
             gap: 10.0,
             padding: UiSpacing::xy(14.0, 0.0),
+            min_size: [152.0, 52.0],
             ..UiLayout::fixed(152.0, 52.0)
         })
         .focusable()
@@ -1112,6 +1119,7 @@ pub(crate) fn hub_create_submit(palette: StudioUiPalette, model: &HubSurfaceMode
             justify_content: UiJustify::Center,
             gap: 6.0,
             padding: UiSpacing::xy(12.0, 0.0),
+            min_size: [width, 52.0],
             ..UiLayout::fixed(width, 52.0)
         })
         .focusable()

@@ -15,6 +15,7 @@ pub mod agent_contract;
 pub mod agent_task;
 pub mod ai;
 pub mod capabilities;
+pub mod engine_features;
 pub mod collab;
 pub mod command;
 pub mod command_budget;

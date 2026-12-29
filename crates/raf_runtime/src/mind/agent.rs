@@ -42,7 +42,6 @@ pub struct MindAgentView {
 pub(crate) struct PendingStimulus {
     pub kind: String,
     pub strength: f32,
-    #[allow(dead_code)]
     pub position: [f32; 3],
     pub source: Option<Uuid>,
     #[allow(dead_code)]
@@ -86,6 +85,10 @@ pub(crate) struct MindAgent {
     pub scan_timer: f32,
     pub social_cooldown: f32,
     pub wander_sequence: u64,
+    /// Last audible stimulus origin remembered for investigation steps.
+    pub last_noise: Option<[f32; 3]>,
+    /// Last threatening stimulus origin remembered for flee steps.
+    pub last_threat: Option<[f32; 3]>,
     pub warning: Option<String>,
 }
 
@@ -105,6 +108,8 @@ impl MindAgent {
             scan_timer: 0.0,
             social_cooldown: 0.0,
             wander_sequence: 0,
+            last_noise: None,
+            last_threat: None,
             warning: None,
         }
     }

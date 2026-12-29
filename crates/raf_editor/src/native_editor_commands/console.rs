@@ -89,6 +89,7 @@ pub(super) fn apply_console_command(
         || parsed.name.starts_with("world.")
         || parsed.name.starts_with("particles.")
         || parsed.name.starts_with("billboard.")
+        || parsed.name.starts_with("inventory.")
         || parsed.name == "material.create"
         || parsed.name == "scene.visual_diff"
     {

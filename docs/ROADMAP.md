@@ -46,9 +46,11 @@ This document outlines the development roadmap for AuraRafi.
 - [x] Shared `billboard.create/update/attach/detach` commands with preview,
   confirmation and revision gating; catalog, Rhai/Agent/CLI/MCP exposure.
 - [x] EN/ES localization and `docs/BILLBOARD_SYSTEM.md` contract.
-- [ ] Billboard follow-ups (deferred, not simulated in v1): orientation flip,
-  atlas/flipbook animation, per-billboard sorting layer/order, depth-test/write
-  toggles, billboard shadow casting and real visual/performance capture evidence.
+- [x] Billboard v1.1: orientation flip, atlas/flipbook animation, sorting
+  layer/order, optional card shadows, capture texture prewarm, and expanded
+  Rhai instance controls. `depth_test = false` remains authored data; mesh
+  draws still use the current depth pipeline.
+- [ ] Real visual/performance capture evidence for billboard cards.
 
 ## Pendientes tecnicos post-0.12 (diferidos)
 
@@ -194,8 +196,10 @@ Current source scope:
 - [x] Tab Mesh Editor v1: focused Object/Tab mode, persisted
   `EditableMeshData`, vertex/edge/face selection, direct handle dragging,
   extrude with side walls, inset, subdivide, delete, Accept/Cancel, axis locks
-  and scene-history undo. Imported GLB meshes and interactive bevel/boolean
-  remain out of this pass.
+  and scene-history undo. Static imported GLB meshes can enter an editable
+  override. Command/CLI/MCP booleans, extrude holes, spline sweeps, UV/normal
+  writes, assembly sockets, detail kits and `scene.cinematic` are available.
+  Interactive viewport UV painting remains pending.
 
 0.12 deliverables and acceptance:
 
@@ -849,8 +853,10 @@ target remains v0.12 and is specified in
   and video, preserve stepped poses through retargeting and bake to keys/cache.
 - [ ] Gameplay markers with safe commit/rollback, actual held-prop constraints,
   contact-aware root motion, and rotational sweeps for limbs and held objects.
-- [ ] Ragdoll authoring, balance and recovery behaviors, and complete physical
-  take recording. Verify impacts at several speeds and angles.
+- [x] Starter character falls with balance, impact absorption, optional particle
+  ragdoll and automatic recovery. See [Game starter](GAME_STARTER.md).
+- [ ] General ragdoll authoring and complete physical take recording.
+  Verify impacts at several speeds and angles across custom rigs.
 - [ ] Qualify motion matching against a production clip library, articulated
   characters and end-to-end frame measurements with per-character detail levels
   and replay diagnostics. Evaluate studio interchange through external adapters.
@@ -1122,7 +1128,7 @@ evidence for material import and rendering.
 - [x] Enhanced GGX for Sun and local lights, with ambient lighting and
   approximate IBL from the authored sky and optional local probes.
 - [x] Stable Sun shadows with an optional near cascade on Vulkan, authored
-  cast/receive controls and a local atlas for four spots or one point light.
+  cast/receive controls and a local atlas for sixteen spots or four point lights.
 - [x] Ambient occlusion (SSAO), bloom for emissive surfaces,
   anti-aliasing and basic atmospheric fog/volumetrics.
 - [ ] 2D presentation gate: the orthographic path uses the same HDR pipeline

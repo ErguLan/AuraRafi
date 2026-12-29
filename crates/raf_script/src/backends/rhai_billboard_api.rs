@@ -1,8 +1,7 @@
 //! Rhai registration for the billboard node API.
 //!
-//! Global helpers (billboard_set_visible, billboard_set_tint) match the flat
-//! style used by the scripting host. The static billboard module exposes the
-//! billboard::set_visible(handle, value) and billboard::set_tint(handle, tint) forms.
+//! Global helpers match the flat style used by the scripting host. The static
+//! billboard module exposes the same operations as billboard::set_*.
 
 use super::rhai_backend::{with_ctx, RhaiResult};
 use crate::NodeHandle;
@@ -41,6 +40,33 @@ pub(super) fn register(engine: &mut Engine) {
             with_ctx(|ctx| handle.billboard_set_tint(ctx, tint))
         },
     );
+    engine.register_fn(
+        "billboard_set_frame",
+        |handle: NodeHandle, frame: i64| -> RhaiResult<()> {
+            if frame < 0 {
+                return Err("billboard frame must be >= 0".into());
+            }
+            with_ctx(|ctx| handle.billboard_set_frame(ctx, Some(frame as u32)))
+        },
+    );
+    engine.register_fn(
+        "billboard_clear_frame",
+        |handle: NodeHandle| -> RhaiResult<()> {
+            with_ctx(|ctx| handle.billboard_set_frame(ctx, None))
+        },
+    );
+    engine.register_fn(
+        "billboard_set_sorting",
+        |handle: NodeHandle, layer: i64, order: i64| -> RhaiResult<()> {
+            with_ctx(|ctx| handle.billboard_set_sorting(ctx, layer as i32, order as i32))
+        },
+    );
+    engine.register_fn(
+        "billboard_set_texture",
+        |handle: NodeHandle, texture: &str| -> RhaiResult<()> {
+            with_ctx(|ctx| handle.billboard_set_texture(ctx, texture))
+        },
+    );
 
     let mut module = Module::new();
     module.set_native_fn(
@@ -54,6 +80,30 @@ pub(super) fn register(engine: &mut Engine) {
         |handle: NodeHandle, tint: rhai::Array| -> RhaiResult<()> {
             let tint = tint_array(tint)?;
             with_ctx(|ctx| handle.billboard_set_tint(ctx, tint))
+        },
+    );
+    module.set_native_fn(
+        "set_frame",
+        |handle: NodeHandle, frame: i64| -> RhaiResult<()> {
+            if frame < 0 {
+                return Err("billboard frame must be >= 0".into());
+            }
+            with_ctx(|ctx| handle.billboard_set_frame(ctx, Some(frame as u32)))
+        },
+    );
+    module.set_native_fn("clear_frame", |handle: NodeHandle| -> RhaiResult<()> {
+        with_ctx(|ctx| handle.billboard_set_frame(ctx, None))
+    });
+    module.set_native_fn(
+        "set_sorting",
+        |handle: NodeHandle, layer: i64, order: i64| -> RhaiResult<()> {
+            with_ctx(|ctx| handle.billboard_set_sorting(ctx, layer as i32, order as i32))
+        },
+    );
+    module.set_native_fn(
+        "set_texture",
+        |handle: NodeHandle, texture: &str| -> RhaiResult<()> {
+            with_ctx(|ctx| handle.billboard_set_texture(ctx, texture))
         },
     );
     engine.register_static_module("billboard", module.into());

@@ -20,9 +20,11 @@ pub(super) struct TerrainStrokeApplyReport {
 }
 
 pub(super) fn max_stroke_pages_arg(command: &ParsedCommand) -> Result<usize, String> {
-    Ok(usize_arg(command, &["max_pages", "max_stroke_pages"])?
-        .map(|value| value.max(1))
-        .unwrap_or(usize::MAX))
+    Ok(
+        usize_arg(command, &["max_pages", "max_stroke_pages", "max_chunks"])?
+            .map(|value| value.max(1))
+            .unwrap_or(usize::MAX),
+    )
 }
 
 pub(super) fn stroke_touches_chunk(

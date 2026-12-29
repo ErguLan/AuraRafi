@@ -1131,25 +1131,14 @@ pub fn rasterize_line_width(
     a: u8,
     line_width: f32,
 ) {
-    let dx = (x1 - x0).abs();
-    let dy = (y1 - y0).abs();
-    let steps = dx.max(dy).ceil() as u32;
-    let radius = (line_width.max(1.0) * 0.5).max(0.5);
-    let radius_i = radius.ceil() as i32;
-
-    if steps == 0 {
-        write_thick_pixel(fb, x0, y0, z0, radius, radius_i, r, g, b, a);
-        return;
-    }
-
-    let inv_steps = 1.0 / steps as f32;
-    for i in 0..=steps {
-        let t = i as f32 * inv_steps;
-        let x = x0 + (x1 - x0) * t;
-        let y = y0 + (y1 - y0) * t;
-        let z = z0 + (z1 - z0) * t;
-        write_thick_pixel(fb, x, y, z, radius, radius_i, r, g, b, a);
-    }
+    covered_line(
+        fb,
+        [x0, y0],
+        [x1, y1],
+        Some([z0, z1]),
+        [r, g, b, a],
+        line_width,
+    );
 }
 
 pub fn rasterize_line_no_depth(
@@ -1179,98 +1168,69 @@ pub fn rasterize_line_no_depth_width(
     a: u8,
     line_width: f32,
 ) {
-    let dx = (x1 - x0).abs();
-    let dy = (y1 - y0).abs();
-    let steps = dx.max(dy).ceil() as u32;
-    let radius = (line_width.max(1.0) * 0.5).max(0.5);
-    let radius_i = radius.ceil() as i32;
-
-    if steps == 0 {
-        write_thick_pixel_no_depth(fb, x0, y0, radius, radius_i, r, g, b, a);
-        return;
-    }
-
-    let inv_steps = 1.0 / steps as f32;
-    for i in 0..=steps {
-        let t = i as f32 * inv_steps;
-        let x = x0 + (x1 - x0) * t;
-        let y = y0 + (y1 - y0) * t;
-        write_thick_pixel_no_depth(fb, x, y, radius, radius_i, r, g, b, a);
-    }
+    covered_line(fb, [x0, y0], [x1, y1], None, [r, g, b, a], line_width);
 }
 
-fn write_thick_pixel(
+// Visit each covered sample once, in strips along the major axis. This
+// bounds work on long diagonals and avoids accumulating translucent stamps.
+fn covered_line(
     fb: &mut Framebuffer,
-    x: f32,
-    y: f32,
-    z: f32,
-    radius: f32,
-    radius_i: i32,
-    r: u8,
-    g: u8,
-    b: u8,
-    a: u8,
+    start: [f32; 2],
+    end: [f32; 2],
+    depth: Option<[f32; 2]>,
+    [r, g, b, a]: [u8; 4],
+    width: f32,
 ) {
-    let center_x = x.round() as i32;
-    let center_y = y.round() as i32;
-    if radius <= 0.5 {
-        if center_x >= 0 && center_y >= 0 {
-            fb.write_pixel(center_x as u32, center_y as u32, z, r, g, b, a);
-        }
+    use glam::Vec2;
+    if !width.is_finite() || width <= 0. || a == 0 {
         return;
     }
-    let radius_squared = radius * radius;
-    for offset_y in -radius_i..=radius_i {
-        for offset_x in -radius_i..=radius_i {
-            if (offset_x * offset_x + offset_y * offset_y) as f32 > radius_squared {
+    let p = Vec2::from_array(start);
+    let d = Vec2::from_array(end) - p;
+    if !p.is_finite() || !d.is_finite() {
+        return;
+    }
+    let vertical = d.y.abs() > d.x.abs();
+    let axis = usize::from(vertical);
+    let other = 1 - axis;
+    let extent = [fb.width(), fb.height()];
+    let radius = width * 0.5;
+    let pad = radius + 0.5;
+    let lo = (p[axis] + d[axis].min(0.) - pad).floor().max(0.) as u32;
+    let hi = ((p[axis] + d[axis].max(0.) + pad).ceil() as u32).min(extent[axis]);
+    let inv = if d[axis].abs() > 1e-7 {
+        d[axis].recip()
+    } else {
+        0.
+    };
+    let inv_len = d.length_squared().max(1e-10).recip();
+    for i in lo..hi {
+        let t = ((i as f32 + 0.5 - p[axis]) * inv).clamp(0., 1.);
+        let mid = p[other] + t * d[other];
+        let strip = pad * std::f32::consts::SQRT_2;
+        let first = (mid - strip).floor().max(0.) as u32;
+        let last = ((mid + strip).ceil() as u32).min(extent[other]);
+        for j in first..last {
+            let (x, y) = if vertical { (j, i) } else { (i, j) };
+            let q = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) - p;
+            let t = (q.dot(d) * inv_len).clamp(0., 1.);
+            let dist2 = (q - t * d).length_squared();
+            if dist2 >= pad * pad {
                 continue;
             }
-            let px = center_x + offset_x;
-            let py = center_y + offset_y;
-            if px >= 0 && py >= 0 {
-                fb.write_pixel(px as u32, py as u32, z, r, g, b, a);
-            }
-        }
-    }
-}
-
-fn write_thick_pixel_no_depth(
-    fb: &mut Framebuffer,
-    x: f32,
-    y: f32,
-    radius: f32,
-    radius_i: i32,
-    r: u8,
-    g: u8,
-    b: u8,
-    a: u8,
-) {
-    let center_x = x.round() as i32;
-    let center_y = y.round() as i32;
-    if radius <= 0.5 {
-        if center_x >= 0 && center_y >= 0 {
-            let _ = fb.write_pixel_no_depth(center_x as u32, center_y as u32, r, g, b, a);
-        }
-        return;
-    }
-    let radius_squared = radius * radius;
-    for offset_y in -radius_i..=radius_i {
-        for offset_x in -radius_i..=radius_i {
-            if (offset_x * offset_x + offset_y * offset_y) as f32 > radius_squared {
+            let alpha = (a as f32 * (pad - dist2.sqrt()).min(width.min(1.))).round() as u8;
+            if alpha == 0 {
                 continue;
             }
-            let px = center_x + offset_x;
-            let py = center_y + offset_y;
-            if px >= 0 && py >= 0 {
-                let _ = fb.write_pixel_no_depth(px as u32, py as u32, r, g, b, a);
+            if let Some([za, zb]) = depth {
+                if za + t * (zb - za) > fb.depth_at(x, y) {
+                    continue;
+                }
             }
+            fb.blend_pixel_no_depth(x, y, r, g, b, alpha);
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -1403,7 +1363,10 @@ mod tests {
 
         // Check midpoint
         let mid_idx = (50 * 100 + 50) * 4;
-        assert_eq!(fb.pixels()[mid_idx], 255, "midpoint should be white");
+        // The centerline lies between rows 49 and 50. Both share coverage.
+        let above = fb.pixels()[mid_idx - 400];
+        assert_eq!(fb.pixels()[mid_idx], above);
+        assert!((127..=128).contains(&above));
     }
 
     #[test]

@@ -3,6 +3,7 @@
 pub(super) mod engine;
 mod support;
 
+use self::engine::HeadlessEngine;
 use crate::attached::AttachedClient;
 use crate::cli::args::{
     budget_from_options, build_command_request, named_command_request, observation_command_request,
@@ -20,7 +21,6 @@ use crate::discovery;
 use raf_core::{
     serve_lines, CommandEndpoint, CommandSource, EngineCommandRequest, EngineCommandResponse,
 };
-use self::engine::HeadlessEngine;
 use serde_json::{json, Value};
 use std::env;
 use std::io::{self, BufWriter};
@@ -34,7 +34,8 @@ pub(super) fn run_command_request<E: CommandEndpoint>(
     Ok(engine.execute(request))
 }
 
-pub(crate) fn run_cli(arguments: Vec<String>) -> CliResult<()> {    let options = parse_options(&arguments);
+pub(crate) fn run_cli(arguments: Vec<String>) -> CliResult<()> {
+    let options = parse_options(&arguments);
     let format = OutputFormat::from_options(&options);
     let command = options
         .positionals
@@ -60,11 +61,13 @@ pub(crate) fn run_cli(arguments: Vec<String>) -> CliResult<()> {    let options 
     if command == "project" && options.positionals.get(1).map(String::as_str) == Some("path") {
         return print_project_path(&options, format);
     }
-    if command=="mcp" && options.positionals.get(1).is_some_and(|s|s=="config") {
-        return crate::cli::integration::print_configuration(&options).map_err(|e|crate::cli::args::cli_text(&e));
+    if command == "mcp" && options.positionals.get(1).is_some_and(|s| s == "config") {
+        return crate::cli::integration::print_configuration(&options)
+            .map_err(|e| crate::cli::args::cli_text(&e));
     }
-    if command=="mcp" && options.positionals.get(1).is_some_and(|s|s=="http") {
-        return crate::cli::integration::run_http_bridge(&options).map_err(|e|crate::cli::args::cli_text(&e));
+    if command == "mcp" && options.positionals.get(1).is_some_and(|s| s == "http") {
+        return crate::cli::integration::run_http_bridge(&options)
+            .map_err(|e| crate::cli::args::cli_text(&e));
     }
     if command == "mcp" && options.has("attach") {
         let attach_path = match options.path("attach").or_else(|| options.path("project")) {
@@ -301,8 +304,37 @@ pub(crate) fn run_cli(arguments: Vec<String>) -> CliResult<()> {    let options 
             Some("save" | "checkpoint") => {
                 engine.execute(project_save_request(&options)?)
             }
+            Some("close") => {
+                if !options.has("confirm") {
+                    return Err("project close requires --confirm.".to_string());
+                }
+                if let Ok(path) = attached_project_path(&options) {
+                    let mut client = attached_client(&path)?;
+                    let mut request = EngineCommandRequest::new(
+                        "project.close",
+                        json!({}),
+                        CommandSource::Cli,
+                    );
+                    request.confirm = true;
+                    client.execute(request)
+                } else {
+                    engine.execute({
+                        let mut request = EngineCommandRequest::new(
+                            "project.close",
+                            json!({}),
+                            CommandSource::Cli,
+                        );
+                        request.confirm = true;
+                        request
+                    })
+                }
+            }
             Some(other) => return Err(format!("Unknown project command: {other}")),
-            None => return Err("project requires create, open, info, save or checkpoint.".to_string()),
+            None => {
+                return Err(
+                    "project requires create, open, close, info, save or checkpoint.".to_string(),
+                )
+            }
         },
         "session" => match options.positionals.get(1).map(String::as_str) {
             Some("list") => engine.execute(EngineCommandRequest::new(
@@ -416,18 +448,10 @@ fn run_benchmark(options: &Options, format: OutputFormat) -> CliResult<()> {
             "performance.benchmark.stop",
             benchmark_id_params(options),
         ),
-        "cancel" => run_benchmark_attached(
-            options,
-            format,
-            "performance.benchmark.cancel",
-            json!({}),
-        ),
-        "list" => run_benchmark_read(
-            options,
-            format,
-            "performance.benchmark.list",
-            json!({}),
-        ),
+        "cancel" => {
+            run_benchmark_attached(options, format, "performance.benchmark.cancel", json!({}))
+        }
+        "list" => run_benchmark_read(options, format, "performance.benchmark.list", json!({})),
         "compare" => run_benchmark_read(
             options,
             format,

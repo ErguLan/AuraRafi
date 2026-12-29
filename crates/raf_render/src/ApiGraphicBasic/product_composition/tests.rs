@@ -69,6 +69,7 @@ fn screen_triangle_frame(width: u32, height: u32) -> SceneRenderFrame {
     commands.clear([0; 4]);
     commands.set_pipeline(BasicPipelineKind::PbrLit);
     commands.draw_screen_triangle(BasicScreenTriangle {
+        coverage: Default::default(),
         points: [[0.0, 0.0], [width as f32, 0.0], [0.0, height as f32]],
         color: [255, 0, 0, 255],
     });

@@ -61,12 +61,24 @@ pub(super) fn record_grid(
             for iy in start_y..=end_y {
                 let point = Vec2::new(ix as f32 * step, iy as f32 * step);
                 let major = ix.rem_euclid(5) == 0 && iy.rem_euclid(5) == 0;
-                let color = if major { options.major_grid_color } else { options.grid_color };
+                let color = if major {
+                    options.major_grid_color
+                } else {
+                    options.grid_color
+                };
                 // A subpixel segment can miss every pixel center on the native
                 // rasterizer. Center a square mark on the actual snap point.
                 let width = if major { 1.8 } else { 1.1 };
                 let half = Vec2::X * density.world(density.pixels(width) * 0.5);
-                record_line(commands, point - half, point + half, 0.95, width, color, density);
+                record_line(
+                    commands,
+                    point - half,
+                    point + half,
+                    0.95,
+                    width,
+                    color,
+                    density,
+                );
             }
         }
         return;
@@ -169,7 +181,10 @@ thread_local! {
 /// the object loop culls off-screen geometry: a meeting point owned by a culled
 /// wire is culled with it, and a four-way meeting paints one dot instead of one
 /// per incident wire.
-pub(super) fn assign_junction_marks(sorted: &[&CadObject], points: &[Vec2]) -> HashMap<usize, Vec<Vec2>> {
+pub(super) fn assign_junction_marks(
+    sorted: &[&CadObject],
+    points: &[Vec2],
+) -> HashMap<usize, Vec<Vec2>> {
     let mut marks: HashMap<usize, Vec<Vec2>> = HashMap::new();
     let mut claimed = vec![false; points.len()];
     for (index, &object) in sorted.iter().enumerate() {
@@ -331,7 +346,9 @@ pub(super) fn record_junction_marks(
         object_line_color(object)
     };
     let diameter = density
-        .world(density.pixels(object_line_width(object, options, density)) * JUNCTION_DIAMETER_RATIO)
+        .world(
+            density.pixels(object_line_width(object, options, density)) * JUNCTION_DIAMETER_RATIO,
+        )
         .max(density.world(MIN_DEVICE_WIDTH));
     let z = object_z(object) - 0.024;
     for point in points {

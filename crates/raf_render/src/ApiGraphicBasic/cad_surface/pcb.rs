@@ -111,9 +111,16 @@ pub(super) fn record_pad_geometry(
 ///
 /// Physical PCB widths convert through the same camera density as pad geometry.
 /// Legacy and schematic marks retain their screen-space presentation width.
-pub(super) fn object_line_width(object: &CadObject, options: &CadSurfaceOptions, density:Density) -> f32 {
-    if let Some(width)=object.stroke_width_world.filter(|w|w.is_finite() && *w>0.0) {
-        return width/(density.world_per_pixel*density.raster_scale);
+pub(super) fn object_line_width(
+    object: &CadObject,
+    options: &CadSurfaceOptions,
+    density: Density,
+) -> f32 {
+    if let Some(width) = object
+        .stroke_width_world
+        .filter(|w| w.is_finite() && *w > 0.0)
+    {
+        return width / (density.world_per_pixel * density.raster_scale);
     }
     match object.kind {
         CadObjectKind::Trace => options.trace_width,
@@ -126,6 +133,7 @@ pub(super) fn object_line_width(object: &CadObject, options: &CadSurfaceOptions,
 pub(super) fn object_fill(object: &CadObject) -> [u8; 4] {
     match object.kind {
         // Silhouette, not a lid. Copper is read through the footprint outline.
+        CadObjectKind::Component if object.color_rgba[3] == 0 => [0, 0, 0, 0],
         CadObjectKind::Component => with_alpha(object.color_rgba, PCB_BODY_ALPHA),
         CadObjectKind::Pin => [212, 119, 26, 255],
         CadObjectKind::Pad => object.color_rgba,
@@ -144,6 +152,7 @@ pub(super) fn object_line_color(object: &CadObject) -> [u8; 4] {
 
 pub(super) fn object_border(object: &CadObject) -> [u8; 4] {
     match object.kind {
+        CadObjectKind::Component if object.color_rgba[3] == 0 => [0, 0, 0, 0],
         CadObjectKind::Component => [245, 245, 246, 180],
         CadObjectKind::Pin => [245, 180, 65, 255],
         CadObjectKind::Pad if object.color_rgba[3] == 0 => [0, 0, 0, 0],

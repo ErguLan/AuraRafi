@@ -192,6 +192,8 @@ impl Metal {
             desc.set_address_mode_t(MTLSamplerAddressMode::Repeat);
             desc.set_min_filter(MTLSamplerMinMagFilter::Linear);
             desc.set_mag_filter(MTLSamplerMinMagFilter::Linear);
+            desc.set_mip_filter(MTLSamplerMipFilter::Linear);
+            desc.set_max_anisotropy(8);
             let sampler = device.new_sampler(&desc);
             let clusters = ClusterBuffers {
                 lights: device
@@ -469,7 +471,7 @@ impl Backend for Metal {
         let full = ViewportRect::full(plan.extent);
         let scene_end = resident
             .batches
-            .partition_point(|batch| batch.mode.is_scene());
+            .partition_point(|batch| batch.mode.before_resolve());
         let command = autoreleasepool(|| -> Result<CommandBuffer> {
             let drawable = self
                 .window
@@ -845,7 +847,7 @@ fn draw_metal_batches(
                 DrawMode::DepthReadOnly => {
                     (scene_pipeline, &pipelines.read_depth, MTLCullMode::None)
                 }
-                DrawMode::Overlay | DrawMode::SceneNoDepth => {
+                DrawMode::Overlay | DrawMode::ViewportOverlay | DrawMode::SceneNoDepth => {
                     let pipeline = if hdr {
                         &pipelines.scene_overlay_hdr
                     } else {

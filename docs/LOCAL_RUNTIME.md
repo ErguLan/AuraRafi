@@ -344,3 +344,20 @@ See
 9. Settings actions reach the actual runtime consumer.
 10. Combined editor/player resource use and live GPU presentation are measured
     before making low-resource or visual-success claims.
+
+## Runtime capture filters, session selection and script profile
+
+`runtime.capture` (CLI `raf capture runtime`) accepts `session` (session id or
+name; defaults to active/startup), `timeout_seconds` (30..=7200; default scales
+with frames and never below 120 s), `detail=full|compact`, `query`/`entity`,
+`entity_limit`, `variable_limit` and `out` (project-relative). The headless
+report now includes `script_profile`: cumulative calls, total/avg/max
+milliseconds per script path and hook. Script failures are isolated: a failing
+or over-budget hook logs once and continues next tick; the runtime keeps
+running with the default `DisableScript` error policy. The report also exposes
+`layered_frames`, `layers`, `scene_packet_revision` and
+`ui_packet_revision` so retained packet reuse can be verified without
+profiling logs. The CLI `raf capture runtime` accepts `--entity` in addition
+to `--query`, `--detail`, `--entity-limit` and `--variable-limit`.
+Observation snapshots list drawable primitives; `Empty` logic/marker nodes are
+omitted from `gameplay.entities` (use `scene.query` for those).

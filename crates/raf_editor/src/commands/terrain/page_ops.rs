@@ -74,6 +74,36 @@ pub(super) fn delete_delta_files(deltas: &[history::TerrainPageDelta]) -> Result
     Ok(())
 }
 
+/// Coalesces chronological page deltas into one entry per path: the earliest
+/// non-absent `before` bytes and the latest `after` bytes win.
+pub(super) fn merge_page_deltas(
+    deltas: Vec<history::TerrainPageDelta>,
+) -> Vec<history::TerrainPageDelta> {
+    let mut order: Vec<PathBuf> = Vec::new();
+    let mut merged: std::collections::BTreeMap<PathBuf, history::TerrainPageDelta> =
+        std::collections::BTreeMap::new();
+    for delta in deltas {
+        if let Some(existing) = merged.get_mut(&delta.path) {
+            if existing.before.is_none() && delta.before.is_some() {
+                existing.before = delta.before;
+            }
+            existing.after = delta.after;
+        } else {
+            order.push(delta.path.clone());
+            merged.insert(delta.path.clone(), delta);
+        }
+    }
+    let mut out = Vec::with_capacity(order.len());
+    for path in order {
+        if let Some(delta) = merged.remove(&path) {
+            if delta.before != delta.after {
+                out.push(delta);
+            }
+        }
+    }
+    out
+}
+
 pub(super) fn read_optional_file(path: &Path) -> Option<Vec<u8>> {
     if path.is_file() {
         std::fs::read(path).ok()

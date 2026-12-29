@@ -32,8 +32,44 @@ pub struct BasicLine {
 /// WGPU details to the editor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BasicScreenTriangle {
+    pub coverage: ScreenCoverage,
     pub points: [[f32; 2]; 3],
     pub color: [u8; 4],
+}
+
+/// Internal edges of a triangle fan must stay opaque. Explicit outlines and
+/// strokes carry the analytic primitive instead of guessing from the mesh.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum ScreenCoverage {
+    #[default]
+    Fill,
+    Outline,
+    Stroke {
+        start: [f32; 2],
+        end: [f32; 2],
+        width: f32,
+        second: bool,
+    },
+}
+
+impl BasicScreenTriangle {
+    fn hash_coverage(&self, mut mix: impl FnMut(u64)) {
+        match self.coverage {
+            ScreenCoverage::Fill => mix(0),
+            ScreenCoverage::Outline => mix(1),
+            ScreenCoverage::Stroke {
+                start,
+                end,
+                width,
+                second,
+            } => {
+                mix(2 + u64::from(second));
+                for f in start.into_iter().chain(end).chain([width]) {
+                    mix(f.to_bits() as u64);
+                }
+            }
+        }
+    }
 }
 
 /// Per-instance transform and tint for a shared mesh batch.
@@ -501,6 +537,7 @@ impl BasicCommandList {
                     mix(8);
                     mix(triangles.len() as u64);
                     for triangle in triangles {
+                        triangle.hash_coverage(&mut mix);
                         for point in triangle.points {
                             mix(bits(point[0]));
                             mix(bits(point[1]));
@@ -585,6 +622,15 @@ impl BasicCommandList {
     /// moving handle never invalidates the static world packet.
     pub fn packet_structure_hash(&self) -> u64 {
         self.structure_hash_impl(false, None)
+    }
+
+    /// Starts the ordered/dynamic range when no transparent job opened it.
+    /// Particle sprites and transient overlays must still live in the dynamic
+    /// packet even when a scene has no transparent meshes.
+    pub(crate) fn ensure_ordered_draws(&mut self) {
+        if self.ordered.is_none() {
+            self.begin_ordered_draws();
+        }
     }
 
     pub(crate) fn begin_ordered_draws(&mut self) {
@@ -716,6 +762,7 @@ impl BasicCommandList {
                     mix(3);
                     mix(triangles.len() as u64);
                     for triangle in triangles {
+                        triangle.hash_coverage(&mut mix);
                         for point in triangle.points {
                             mix(bits(point[0]));
                             mix(bits(point[1]));
@@ -890,6 +937,7 @@ impl BasicCommandList {
                     mix(8);
                     mix(triangles.len() as u64);
                     for triangle in triangles {
+                        triangle.hash_coverage(&mut mix);
                         for point in triangle.points {
                             mix(bits(point[0]));
                             mix(bits(point[1]));
@@ -913,58 +961,31 @@ impl BasicCommandList {
             }
         }
         if let Some(environment) = &self.environment {
-            // The packet owns the resolved sky colors and star/disk controls.
-            // Camera-dependent inverse matrices and exposure uniforms are
-            // deliberately excluded.
+            // Sky colors, sun disk, halo, haze, stars and cloud cover travel
+            // through the single patchable sky instance. Only sky presence
+            // (Scene mode) and a visible moon, whose direction/radiance are
+            // baked into the sky vertex stream, belong to packet topology.
             mix(10);
             mix(u64::from(
                 environment.settings.mode == raf_core::environment::EnvironmentMode::Scene,
             ));
-            mix(u64::from(environment.improved()));
-            mix(u64::from(
-                environment.settings.sky.mode == raf_core::environment::SkyMode::Solid,
-            ));
-            mix(u64::from(environment.settings.sun.enabled));
-            mix(u64::from(environment.settings.sun.disk_visible));
-            mix(bits(environment.settings.sun.angular_radius));
-            mix(bits(environment.haze));
-            mix(bits(environment.stars_density));
-            mix(bits(environment.stars_intensity));
-            mix(bits(environment.moon_cos));
-            for value in environment.moon_direction.to_array().into_iter().chain(environment.moon.to_array()) {
-                mix(bits(value));
+            let moon_visible = environment
+                .moon
+                .to_array()
+                .into_iter()
+                .any(|value| value.abs() > 1.0e-4);
+            mix(u64::from(moon_visible));
+            if moon_visible {
+                for value in environment
+                    .moon_direction
+                    .to_array()
+                    .into_iter()
+                    .chain(environment.moon.to_array())
+                    .chain(std::iter::once(environment.moon_cos))
+                {
+                    mix(bits(value));
+                }
             }
-            mix(u64::from(environment.settings.sky.stars_link_night));
-            if environment.settings.sky.stars_link_night {
-                mix(bits(environment.night_factor));
-            }
-            mix(u64::from(environment.settings.sky.stars_enabled));
-            mix(bits(environment.settings.sky.stars_density));
-            mix(bits(environment.settings.sky.stars_intensity));
-            for value in [
-                environment.sun_direction.x,
-                environment.sun_direction.y,
-                environment.sun_direction.z,
-                environment.sun.x,
-                environment.sun.y,
-                environment.sun.z,
-                environment.ambient.x,
-                environment.ambient.y,
-                environment.ambient.z,
-                environment.sky_top.x,
-                environment.sky_top.y,
-                environment.sky_top.z,
-                environment.sky_horizon.x,
-                environment.sky_horizon.y,
-                environment.sky_horizon.z,
-                environment.sky_ground.x,
-                environment.sky_ground.y,
-                environment.sky_ground.z,
-            ] {
-                mix(bits(value));
-            }
-            mix(bits(environment.halo_strength));
-            mix(bits(environment.halo_cos));
         }
         if let Some(shadow) = &self.shadows {
             // Caster membership is packet topology. Caster transforms remain

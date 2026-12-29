@@ -31,6 +31,14 @@ fn default_wander_radius() -> f32 {
     3.0
 }
 
+fn default_stimulus_fallback_radius() -> f32 {
+    4.0
+}
+
+fn default_flee_distance() -> f32 {
+    6.0
+}
+
 /// Generic, data-driven action step.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MindStep {
@@ -134,6 +142,41 @@ pub enum MindStepKind {
         #[serde(default)]
         timeout_seconds: f32,
     },
+    /// Move toward the last remembered noise stimulus position, or to a
+    /// deterministic point within `fallback_radius` when no noise was heard.
+    InvestigateStimulus {
+        /// Multiplier applied to the profile movement speed.
+        #[serde(default = "default_speed_scale")]
+        speed_scale: f32,
+        /// Distance from the target at which the step completes.
+        #[serde(default = "default_arrival_distance")]
+        arrival_distance: f32,
+        /// Optional timeout in seconds; zero means no timeout.
+        #[serde(default)]
+        timeout_seconds: f32,
+        /// Maximum horizontal offset for the deterministic no-noise fallback.
+        #[serde(default = "default_stimulus_fallback_radius")]
+        fallback_radius: f32,
+    },
+    /// Move directly away from the last remembered threat stimulus, or to a
+    /// deterministic point within `fallback_radius` when no threat is known.
+    FleeStimulus {
+        /// Maximum horizontal distance from the step start along the flee ray.
+        #[serde(default = "default_flee_distance")]
+        distance: f32,
+        /// Multiplier applied to the profile movement speed.
+        #[serde(default = "default_speed_scale")]
+        speed_scale: f32,
+        /// Distance from the target at which the step completes.
+        #[serde(default = "default_arrival_distance")]
+        arrival_distance: f32,
+        /// Optional timeout in seconds; zero means no timeout.
+        #[serde(default)]
+        timeout_seconds: f32,
+        /// Maximum horizontal offset for the deterministic no-threat fallback.
+        #[serde(default = "default_stimulus_fallback_radius")]
+        fallback_radius: f32,
+    },
     /// Stop the current action immediately.
     Stop,
 }
@@ -152,6 +195,8 @@ impl MindStepKind {
             Self::EmitEvent { .. } => "emit_event",
             Self::FollowFocus { .. } => "follow_focus",
             Self::Wander { .. } => "wander",
+            Self::InvestigateStimulus { .. } => "investigate_stimulus",
+            Self::FleeStimulus { .. } => "flee_stimulus",
             Self::Stop => "stop",
         }
     }
@@ -209,15 +254,34 @@ impl MindStepKind {
                 arrival_distance,
                 timeout_seconds,
             } => {
-                validate_finite("Wander radius", *radius)?;
-                if *radius < 0.0 || *radius > MAX_MIND_WANDER_RADIUS {
-                    return Err(format!(
-                        "Wander radius must lie in 0..={MAX_MIND_WANDER_RADIUS}."
-                    ));
-                }
+                validate_bounded_radius("Wander radius", *radius)?;
                 validate_non_negative("Wander speed_scale", *speed_scale)?;
                 validate_non_negative("Wander arrival_distance", *arrival_distance)?;
                 validate_non_negative("Wander timeout_seconds", *timeout_seconds)?;
+            }
+            Self::InvestigateStimulus {
+                speed_scale,
+                arrival_distance,
+                timeout_seconds,
+                fallback_radius,
+            } => {
+                validate_non_negative("InvestigateStimulus speed_scale", *speed_scale)?;
+                validate_non_negative("InvestigateStimulus arrival_distance", *arrival_distance)?;
+                validate_non_negative("InvestigateStimulus timeout_seconds", *timeout_seconds)?;
+                validate_bounded_radius("InvestigateStimulus fallback_radius", *fallback_radius)?;
+            }
+            Self::FleeStimulus {
+                distance,
+                speed_scale,
+                arrival_distance,
+                timeout_seconds,
+                fallback_radius,
+            } => {
+                validate_bounded_radius("FleeStimulus distance", *distance)?;
+                validate_non_negative("FleeStimulus speed_scale", *speed_scale)?;
+                validate_non_negative("FleeStimulus arrival_distance", *arrival_distance)?;
+                validate_non_negative("FleeStimulus timeout_seconds", *timeout_seconds)?;
+                validate_bounded_radius("FleeStimulus fallback_radius", *fallback_radius)?;
             }
         }
         Ok(())
@@ -227,6 +291,14 @@ impl MindStepKind {
 fn validate_position(label: &str, position: &[f32; 3]) -> Result<(), String> {
     if position.iter().any(|value| !value.is_finite()) {
         return Err(format!("{label} must contain finite coordinates."));
+    }
+    Ok(())
+}
+
+fn validate_bounded_radius(label: &str, value: f32) -> Result<(), String> {
+    validate_finite(label, value)?;
+    if value < 0.0 || value > MAX_MIND_WANDER_RADIUS {
+        return Err(format!("{label} must lie in 0..={MAX_MIND_WANDER_RADIUS}."));
     }
     Ok(())
 }

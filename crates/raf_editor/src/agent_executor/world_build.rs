@@ -87,12 +87,17 @@ impl AgentToolExecutor<'_> {
         let data = crate::native_attached_executor::runtime_state_value(project, self.scene, None);
         let mut result = AgentToolResult::success(
             format!(
-                "Runtime source={}, fixed_ticks={}, camera_ready={}.",
+                "Runtime source={}, phase={}, fixed_ticks={}, camera_ready={}, script_errors={}.",
                 data.get("source").and_then(Value::as_str).unwrap_or("none"),
+                data.get("phase").and_then(Value::as_str).unwrap_or("unknown"),
                 data.get("fixed_ticks").and_then(Value::as_u64).unwrap_or(0),
                 data.get("camera_ready")
                     .and_then(Value::as_bool)
-                    .unwrap_or(false)
+                    .unwrap_or(false),
+                data.get("script_errors")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0)
             ),
             data,
         );
@@ -502,10 +507,7 @@ impl AgentToolExecutor<'_> {
                 serde_json::json!(value.round() as i64),
             );
         }
-        self.execute_project_settings_set(
-            &serde_json::json!({"settings": settings}),
-            mode,
-        )
+        self.execute_project_settings_set(&serde_json::json!({"settings": settings}), mode)
     }
 
     pub(super) fn execute_session_manage(
@@ -735,7 +737,6 @@ const RUNTIME_PROBE_REPORT_FIELDS: &[&str] = &[
     "diagnostics",
     "last_frame_hash",
 ];
-
 
 fn string_list(value: Option<&Value>) -> Vec<String> {
     value
@@ -1423,6 +1424,10 @@ pub(super) fn add_game_mutation_tools(pack: &mut AgentToolPack, intent: PromptIn
                                 "delete",
                                 "revert",
                                 "apply",
+                                "boolean",
+                                "uv",
+                                "normal",
+                                "project_uv",
                             ],
                         ),
                     ),
@@ -1500,6 +1505,14 @@ pub(super) fn add_game_mutation_tools(pack: &mut AgentToolPack, intent: PromptIn
                     (
                         "amount".to_string(),
                         number_schema("Inset distance fraction toward the face center.", 0.0, 0.999),
+                    ),
+                    (
+                        "cutter".to_string(),
+                        string_schema("Second mesh entity for action=boolean."),
+                    ),
+                    (
+                        "op".to_string(),
+                        enum_schema("Boolean operation.", &["union", "difference", "intersect"]),
                     ),
                 ]),
                 &["action"],
@@ -1626,9 +1639,21 @@ pub(super) fn translate_arguments(
         return Err(format!("Tool '{name}' arguments must be a JSON object."));
     }
     match name {
-        "mesh_generate" | "mesh_select" | "mesh_export" | "mesh_bevel" | "mesh_material" => {
+        "mesh_generate" | "mesh_select" | "mesh_export" | "mesh_bevel" | "mesh_material"
+        | "mesh_boolean" | "mesh_normal" => {
             let action = name.trim_start_matches("mesh_");
             arguments["action"] = Value::String(action.into());
+        }
+        "mesh_uv" => {
+            let project = arguments
+                .get("project")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            arguments["action"] = Value::String(if project {
+                "project_uv".into()
+            } else {
+                "uv".into()
+            });
         }
         "scene_create" | "scene_update" => normalize_scene_arguments(&mut arguments)?,
         "light_create" => translate_light_create(&mut arguments)?,

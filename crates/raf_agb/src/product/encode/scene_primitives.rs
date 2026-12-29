@@ -84,7 +84,7 @@ impl Encoder<'_> {
         let group = self.white_group_with(self.white)?;
         self.batch(Batch {
             mode: if no_depth {
-                DrawMode::SceneNoDepth
+                DrawMode::ViewportOverlay
             } else {
                 DrawMode::DepthReadOnly
             },

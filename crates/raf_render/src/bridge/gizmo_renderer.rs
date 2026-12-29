@@ -161,31 +161,22 @@ fn append_screen_circle(
     radius: f32,
     color: [u8; 4],
 ) {
-    // The dark outer rim separates the handle from bright geometry while the
-    // center preserves the old warm billboard identity.
-    append_screen_circle_fill(commands, center, radius + 4.0, HANDLE_OUTLINE_COLOR);
-    append_screen_circle_fill(commands, center, radius, color);
-}
-
-fn append_screen_circle_fill(
-    commands: &mut BasicCommandList,
-    center: [f32; 2],
-    radius: f32,
-    color: [u8; 4],
-) {
-    const SEGMENTS: usize = 20;
-    let mut previous = [center[0] + radius, center[1]];
-    for segment in 1..=SEGMENTS {
-        let angle = (segment as f32 / SEGMENTS as f32) * std::f32::consts::TAU;
-        let current = [
-            center[0] + angle.cos() * radius,
-            center[1] + angle.sin() * radius,
-        ];
+    let [x, y] = center;
+    let a = [x - radius, y - radius];
+    let b = [x + radius, y - radius];
+    let c = [x + radius, y + radius];
+    let d = [x - radius, y + radius];
+    for (second, points) in [(false, [a, b, c]), (true, [a, c, d])] {
         commands.draw_screen_triangle(BasicScreenTriangle {
-            points: [center, previous, current],
+            points,
             color,
+            coverage: crate::api_graphic_basic::command_list::ScreenCoverage::Stroke {
+                start: center,
+                end: center,
+                width: 2. * radius,
+                second,
+            },
         });
-        previous = current;
     }
 }
 
@@ -294,7 +285,7 @@ mod tests {
                 }),
             // Six handles, each drawn twice: a dark outline disc and the
             // colored disc on top of it.
-            Some(6 * 20 * 2 * 2)
+            Some(6 * 2 * 2)
         );
     }
 }

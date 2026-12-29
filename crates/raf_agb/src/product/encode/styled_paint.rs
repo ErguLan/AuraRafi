@@ -4,6 +4,7 @@
 //! per-side borders, feather, gradients, clip nesting and image patches, then
 //! submits one overlay stream that every native executor rasterizes identically.
 
+mod analytic;
 mod border;
 mod feather;
 mod image;
@@ -44,10 +45,23 @@ impl PaintScratch {
 impl Encoder<'_> {
     pub(super) fn styled_paint(&mut self, paint: Paint, style: &PaintStyle) -> Result<()> {
         validate_style(style)?;
+        if self.analytic(paint, style, None)? {
+            return Ok(());
+        }
         let mut scratch = std::mem::take(&mut self.paint_scratch);
         let result = self.draw_styled(paint, style, &mut scratch);
         self.paint_scratch = scratch;
         result
+    }
+
+    pub(super) fn joined_mark(
+        &mut self,
+        first: crate::product::PaintStroke,
+        style: &PaintStyle,
+        tip: [f32; 2],
+    ) -> Result<bool> {
+        validate_style(style)?;
+        self.analytic(Paint::Stroke(first), style, Some(tip))
     }
 
     fn draw_styled(

@@ -17,6 +17,9 @@ fn segments() -> u16 {
 fn corner_segments() -> u16 {
     4
 }
+fn spline_samples() -> u16 {
+    8
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -27,6 +30,9 @@ pub enum MeshRecipe {
         depth: f32,
         #[serde(default = "yes")]
         caps: bool,
+        /// Optional clockwise or counter-clockwise hole outlines inside `profile`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        holes: Vec<Vec<[f32; 2]>>,
     },
     /// Radius/height profile, with strictly increasing height, revolved about Y.
     #[serde(alias = "lathe")]
@@ -43,6 +49,12 @@ pub enum MeshRecipe {
         path: Vec<[f32; 3]>,
         #[serde(default = "yes")]
         caps: bool,
+        /// When true, `path` is treated as Catmull-Rom control points.
+        #[serde(default)]
+        spline: bool,
+        /// Samples per spline span. Ignored when `spline` is false.
+        #[serde(default = "spline_samples")]
+        samples: u16,
     },
     /// A rounded solid, not an arbitrary-topology bevel modifier.
     RoundedBox {
@@ -61,7 +73,8 @@ impl MeshRecipe {
                 profile,
                 depth,
                 caps,
-            } => extrude(&mut builder, profile, *depth, *caps)?,
+                holes,
+            } => extrude(&mut builder, profile, *depth, *caps, holes)?,
             Self::Revolve {
                 profile,
                 segments,
@@ -71,7 +84,16 @@ impl MeshRecipe {
                 profile,
                 path,
                 caps,
-            } => sweep(&mut builder, profile, path, *caps)?,
+                spline,
+                samples,
+            } => {
+                let path = if *spline {
+                    densify_spline(path, *samples)?
+                } else {
+                    path.clone()
+                };
+                sweep(&mut builder, profile, &path, *caps)?
+            }
             Self::RoundedBox {
                 size,
                 radius,
@@ -216,16 +238,28 @@ pub(crate) fn triangulate(p: &[Vec2]) -> Result<Vec<[usize; 3]>, String> {
                     && (p[c] - p[b]).perp_dot(v - p[b]) >= -EPS
                     && (p[a] - p[c]).perp_dot(v - p[c]) >= -EPS
             };
-            if ring
-                .iter()
-                .any(|&v| v != a && v != b && v != c && inside(p[v]))
-            {
+            if ring.iter().any(|&v| {
+                let point = p[v];
+                let coincident = point.distance_squared(p[a]) <= EPS * EPS
+                    || point.distance_squared(p[b]) <= EPS * EPS
+                    || point.distance_squared(p[c]) <= EPS * EPS;
+                !coincident && inside(point)
+            }) {
                 continue;
             }
             ear = Some((i, [a, b, c]));
             break;
         }
         let Some((i, tri)) = ear else {
+            if let Some(index) = (0..ring.len()).find(|&i| {
+                let a = p[ring[(i + ring.len() - 1) % ring.len()]];
+                let b = p[ring[i]];
+                let c = p[ring[(i + 1) % ring.len()]];
+                (b - a).perp_dot(c - b).abs() <= EPS
+            }) {
+                ring.remove(index);
+                continue;
+            }
             return Err(
                 "Profile cannot be triangulated; remove collinear or intersecting edges.".into(),
             );
@@ -260,9 +294,44 @@ fn cap(
     Ok(())
 }
 
-fn extrude(b: &mut Builder, raw: &[[f32; 2]], depth: f32, caps: bool) -> Result<(), String> {
+fn extrude(
+    b: &mut Builder,
+    raw: &[[f32; 2]],
+    depth: f32,
+    caps: bool,
+    holes: &[Vec<[f32; 2]>],
+) -> Result<(), String> {
     finite_positive(depth, "depth")?;
     let p = outline(raw)?;
+    let mut hole_rings = holes
+        .iter()
+        .map(|hole| outline(hole))
+        .collect::<Result<Vec<_>, _>>()?;
+    for hole in &mut hole_rings {
+        hole.reverse();
+        if hole.iter().any(|point| !point_in_ring(&p, *point)) {
+            return Err("Each extrude hole must lie inside the outer profile.".into());
+        }
+    }
+    emit_extrude_walls(b, &p, depth, "side")?;
+    for (index, hole) in hole_rings.iter().enumerate() {
+        emit_extrude_walls(b, hole, depth, &format!("hole_{index}"))?;
+    }
+    if caps {
+        cap_with_holes(
+            b,
+            &p,
+            &hole_rings,
+            Vec3::Z * -depth * 0.5,
+            false,
+            "start_cap",
+        )?;
+        cap_with_holes(b, &p, &hole_rings, Vec3::Z * depth * 0.5, true, "end_cap")?;
+    }
+    Ok(())
+}
+
+fn emit_extrude_walls(b: &mut Builder, p: &[Vec2], depth: f32, group: &str) -> Result<(), String> {
     for i in 0..p.len() {
         let j = (i + 1) % p.len();
         let edge = p[j] - p[i];
@@ -278,30 +347,158 @@ fn extrude(b: &mut Builder, raw: &[[f32; 2]], depth: f32, caps: bool) -> Result<
                 [edge.length(), depth],
                 [0.0, depth],
             ],
-            "side",
-        )?;
-    }
-    if caps {
-        cap(
-            b,
-            &p,
-            Vec3::Z * -depth * 0.5,
-            Vec3::X,
-            Vec3::Y,
-            false,
-            "start_cap",
-        )?;
-        cap(
-            b,
-            &p,
-            Vec3::Z * depth * 0.5,
-            Vec3::X,
-            Vec3::Y,
-            true,
-            "end_cap",
+            group,
         )?;
     }
     Ok(())
+}
+
+fn cap_with_holes(
+    b: &mut Builder,
+    outer: &[Vec2],
+    holes: &[Vec<Vec2>],
+    origin: Vec3,
+    forward: bool,
+    group: &str,
+) -> Result<(), String> {
+    if holes.is_empty() {
+        return cap(b, outer, origin, Vec3::X, Vec3::Y, forward, group);
+    }
+    let n = Vec3::Z * if forward { 1.0 } else { -1.0 };
+    for tri in triangulate_with_holes(outer, holes)? {
+        let mut ids = [0; 3];
+        for (slot, point) in tri.iter().enumerate() {
+            ids[slot] = b.vertex(
+                origin + Vec3::X * point.x + Vec3::Y * point.y,
+                n,
+                point.to_array(),
+            )?;
+        }
+        if !forward {
+            ids.swap(1, 2);
+        }
+        b.triangle(ids[0], ids[1], ids[2], group)?;
+    }
+    Ok(())
+}
+
+fn triangulate_with_holes(outer: &[Vec2], holes: &[Vec<Vec2>]) -> Result<Vec<[Vec2; 3]>, String> {
+    let mut ring = outer.to_vec();
+    let mut pending = holes.to_vec();
+    pending.sort_by(|a, b| {
+        let ax = a.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+        let bx = b.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+        bx.partial_cmp(&ax).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    for hole in pending {
+        ring = bridge_hole(&ring, &hole)?;
+    }
+    let triangles = triangulate(&ring)?;
+    Ok(triangles
+        .into_iter()
+        .map(|[a, b, c]| [ring[a], ring[b], ring[c]])
+        .collect())
+}
+
+fn bridge_hole(outer: &[Vec2], hole: &[Vec2]) -> Result<Vec<Vec2>, String> {
+    let (hi, _) = hole
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal))
+        .ok_or_else(|| "Hole has no vertices.".to_string())?;
+    let hole_point = hole[hi];
+    let mut best: Option<(usize, f32)> = None;
+    for (oi, outer_point) in outer.iter().enumerate() {
+        if outer_point.x + EPS < hole_point.x {
+            continue;
+        }
+        if !bridge_visible(outer, hole, hole_point, *outer_point) {
+            continue;
+        }
+        let distance = hole_point.distance_squared(*outer_point);
+        if best.is_none_or(|(_, current)| distance < current) {
+            best = Some((oi, distance));
+        }
+    }
+    let oi = best
+        .map(|(index, _)| index)
+        .ok_or_else(|| "Hole bridge could not find a visible outer vertex.".to_string())?;
+    let mut ring = Vec::with_capacity(outer.len() + hole.len() + 2);
+    ring.extend_from_slice(&outer[..=oi]);
+    for offset in 0..hole.len() {
+        ring.push(hole[(hi + offset) % hole.len()]);
+    }
+    ring.push(hole[hi]);
+    ring.extend_from_slice(&outer[oi..]);
+    Ok(ring)
+}
+
+fn point_in_ring(ring: &[Vec2], point: Vec2) -> bool {
+    let mut inside = false;
+    for i in 0..ring.len() {
+        let a = ring[i];
+        let b = ring[(i + 1) % ring.len()];
+        let crosses = (a.y > point.y) != (b.y > point.y)
+            && point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y + EPS) + a.x;
+        if crosses {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+fn bridge_visible(outer: &[Vec2], hole: &[Vec2], from: Vec2, to: Vec2) -> bool {
+    let hits = |ring: &[Vec2]| {
+        (0..ring.len()).any(|i| {
+            let a = ring[i];
+            let b = ring[(i + 1) % ring.len()];
+            if a.distance_squared(from) <= EPS * EPS
+                || b.distance_squared(from) <= EPS * EPS
+                || a.distance_squared(to) <= EPS * EPS
+                || b.distance_squared(to) <= EPS * EPS
+            {
+                return false;
+            }
+            segments_intersect(from, to, a, b)
+        })
+    };
+    !hits(outer) && !hits(hole)
+}
+
+fn densify_spline(path: &[[f32; 3]], samples: u16) -> Result<Vec<[f32; 3]>, String> {
+    if !(2..=MAX_PATH).contains(&path.len()) {
+        return Err("Spline sweep requires 2..128 control points.".into());
+    }
+    if !(2..=32).contains(&samples) {
+        return Err("Spline samples must be 2..=32 per span.".into());
+    }
+    let points: Vec<Vec3> = path.iter().copied().map(Vec3::from_array).collect();
+    if points.iter().any(|point| !point.is_finite()) {
+        return Err("Spline path contains a non-finite point.".into());
+    }
+    let mut dense = Vec::new();
+    for i in 0..points.len() - 1 {
+        let p0 = points[i.saturating_sub(1)];
+        let p1 = points[i];
+        let p2 = points[i + 1];
+        let p3 = points[(i + 2).min(points.len() - 1)];
+        for sample in 0..samples {
+            let t = sample as f32 / samples as f32;
+            let t2 = t * t;
+            let t3 = t2 * t;
+            let point = 0.5
+                * ((2.0 * p1)
+                    + (-p0 + p2) * t
+                    + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                    + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);
+            dense.push(point.to_array());
+        }
+    }
+    dense.push(points[points.len() - 1].to_array());
+    if dense.len() > 512 {
+        return Err("Spline sweep exceeded 512 sampled path points.".into());
+    }
+    Ok(dense)
 }
 
 fn revolve(b: &mut Builder, raw: &[[f32; 2]], segments: u16, caps: bool) -> Result<(), String> {
@@ -380,8 +577,8 @@ fn revolve(b: &mut Builder, raw: &[[f32; 2]], segments: u16, caps: bool) -> Resu
 
 fn sweep(b: &mut Builder, raw: &[[f32; 2]], path: &[[f32; 3]], caps: bool) -> Result<(), String> {
     let p = outline(raw)?;
-    if !(2..=MAX_PATH).contains(&path.len()) {
-        return Err("Sweep requires 2..128 path points.".into());
+    if !(2..=512).contains(&path.len()) {
+        return Err("Sweep requires 2..512 path points.".into());
     }
     let path: Vec<_> = path.iter().map(|p| Vec3::from_array(*p)).collect();
     if path
@@ -535,6 +732,7 @@ mod tests {
                 profile: outline.clone(),
                 depth: 0.4,
                 caps: true,
+                holes: Vec::new(),
             },
             MeshRecipe::Revolve {
                 profile: vec![[0.7, 0.0], [0.7, 1.0], [0.2, 1.3], [0.2, 1.7]],
@@ -545,6 +743,8 @@ mod tests {
                 profile: outline,
                 path: vec![[0.0, 0.0, 0.0], [0.0, 0.0, 2.0], [0.5, 0.0, 3.0]],
                 caps: true,
+                spline: false,
+                samples: 8,
             },
             MeshRecipe::RoundedBox {
                 size: [2.0, 1.0, 3.0],
@@ -573,7 +773,8 @@ mod tests {
         assert!(MeshRecipe::Extrude {
             profile: vec![[0.0, 0.0], [1.0, 1.0], [0.0, 1.0], [1.0, 0.0]],
             depth: 1.0,
-            caps: true
+            caps: true,
+            holes: Vec::new(),
         }
         .generate()
         .is_err());
@@ -584,5 +785,19 @@ mod tests {
         }
         .generate()
         .is_err());
+    }
+
+    #[test]
+    fn extrude_with_a_rectangular_hole_builds_caps() {
+        let mesh = MeshRecipe::Extrude {
+            profile: vec![[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]],
+            depth: 0.4,
+            caps: true,
+            holes: vec![vec![[-0.4, -0.4], [0.4, -0.4], [0.4, 0.4], [-0.4, 0.4]]],
+        }
+        .generate()
+        .expect("holed extrusion");
+        assert!(mesh.face_count() > 12);
+        assert!(mesh.face_groups.contains_key("hole_0"));
     }
 }

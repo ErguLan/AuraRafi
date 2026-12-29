@@ -54,10 +54,7 @@ impl Options {
     }
 
     pub(super) fn values(&self, name: &str) -> &[String] {
-        self.multi
-            .get(name)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+        self.multi.get(name).map(Vec::as_slice).unwrap_or(&[])
     }
 
     pub(super) fn path(&self, name: &str) -> Option<PathBuf> {
@@ -72,7 +69,11 @@ pub(super) fn parse_options(arguments: &[String]) -> Options {
         let argument = &arguments[index];
         if let Some(raw) = argument.strip_prefix("--") {
             if let Some((name, value)) = raw.split_once('=') {
-                record_flag(&mut options, name.to_ascii_lowercase(), Some(value.to_string()));
+                record_flag(
+                    &mut options,
+                    name.to_ascii_lowercase(),
+                    Some(value.to_string()),
+                );
             } else if arguments
                 .get(index + 1)
                 .is_some_and(|next| !next.starts_with('-') || next == "-")
@@ -165,8 +166,8 @@ pub(super) fn parse_params(options: &Options) -> CliResult<Value> {
     } else {
         "{}".to_string()
     };
-    let params: Value = serde_json::from_str(&raw)
-        .map_err(|error| format!("Invalid params JSON: {error}"))?;
+    let params: Value =
+        serde_json::from_str(&raw).map_err(|error| format!("Invalid params JSON: {error}"))?;
     if !params.is_object() {
         return Err("params must be a JSON object.".to_string());
     }
@@ -248,22 +249,16 @@ pub(super) fn parse_collab_context(options: &Options) -> CliResult<CollabContext
         let trimmed = value.trim();
         (!trimmed.is_empty()).then(|| trimmed.to_string())
     };
-    let agent_id = options
-        .value("agent")
-        .and_then(non_empty)
-        .or_else(|| {
-            std::env::var("RAF_AGENT_ID")
-                .ok()
-                .and_then(|value| non_empty(&value))
-        });
-    let lane = options
-        .value("lane")
-        .and_then(non_empty)
-        .or_else(|| {
-            std::env::var("RAF_AGENT_LANE")
-                .ok()
-                .and_then(|value| non_empty(&value))
-        });
+    let agent_id = options.value("agent").and_then(non_empty).or_else(|| {
+        std::env::var("RAF_AGENT_ID")
+            .ok()
+            .and_then(|value| non_empty(&value))
+    });
+    let lane = options.value("lane").and_then(non_empty).or_else(|| {
+        std::env::var("RAF_AGENT_LANE")
+            .ok()
+            .and_then(|value| non_empty(&value))
+    });
     let mut resources = Vec::new();
     for raw in options.values("resource") {
         let resource = validate_resource(raw, "--resource")?;
@@ -316,9 +311,7 @@ pub(super) fn parse_resource_expectation(raw: &str) -> CliResult<ResourceExpecta
     let resource = validate_resource(resource, "--expect-resource")?;
     let stamp_text = stamp.trim();
     let stamp = stamp_text.parse::<u64>().map_err(|_| {
-        format!(
-            "--expect-resource stamp '{stamp_text}' must be an unsigned integer."
-        )
+        format!("--expect-resource stamp '{stamp_text}' must be an unsigned integer.")
     })?;
     Ok(ResourceExpectation { resource, stamp })
 }
@@ -384,21 +377,32 @@ fn parse_budget_u64(options: &Options, name: &str, current: Option<u64>) -> CliR
         .map(|value| value.or(current))
 }
 
-pub(super) fn cli_text(key:&str)->String {
-    let locale=std::env::var("RAF_LANG").or_else(|_|std::env::var("LANG")).unwrap_or_default();
-    let lang=[raf_core::Language::English,raf_core::Language::Spanish].into_iter()
-        .find(|l|locale.split(['_', '-', '.']).next().is_some_and(|v|v.eq_ignore_ascii_case(l.locale_id())))
+pub(super) fn cli_text(key: &str) -> String {
+    let locale = std::env::var("RAF_LANG")
+        .or_else(|_| std::env::var("LANG"))
         .unwrap_or_default();
-    raf_core::i18n::t(key,lang)
+    let lang = [raf_core::Language::English, raf_core::Language::Spanish]
+        .into_iter()
+        .find(|l| {
+            locale
+                .split(['_', '-', '.'])
+                .next()
+                .is_some_and(|v| v.eq_ignore_ascii_case(l.locale_id()))
+        })
+        .unwrap_or_default();
+    raf_core::i18n::t(key, lang)
 }
 
 pub(super) fn print_help() {
     println!(
         "{PROGRAM} - lightweight AuraRafi command and MCP surface\n\n\
-Usage:\n  raf doctor [--json] [--concurrency]\n  raf editors [--json]                 list known projects and live editors\n  raf status [--project PATH] [--json]\n  raf attach [ACTION] [--project PATH]  PATH is optional when one editor is live\n  raf open PATH                   launch the editor and wait for its live endpoint\n  raf project create --name NAME [--parent PATH] [--type game|electronics] --confirm\n  raf project open PATH\n  raf project close [--confirm]\n  raf project info [PATH]\n  raf project path [PATH]               print the explicit or attached project root\n  raf capabilities [search QUERY]\n  raf session list [--project PATH]\n  raf session use ID|NAME [--confirm]\n  raf undo | raf redo\n  raf workspace describe [PATH]\n  raf command NAME [--params JSON|@FILE|-] [--params-file FILE|-] [--dry-run] [--confirm]\n  raf mcp serve [--attach PATH [--launch]]   no path: starts unattached; use raf_editors/raf_attach\n  raf serve [--project PATH]            JSONL command endpoint\n\nGlobal output: --json, --ndjson, --format human|json"
+Usage:\n  raf doctor [--json] [--concurrency]\n  raf editors [--json]                 list known projects and live editors\n  raf status [--project PATH] [--json]\n  raf attach [ACTION] [--project PATH]  PATH is optional when one editor is live\n  raf open PATH                   launch the editor and wait for its live endpoint\n  raf project create --name NAME [--parent PATH] [--type game|electronics] --confirm\n  raf project open PATH\n  raf project close --confirm\n  raf project info [PATH]\n  raf project path [PATH]               print the explicit or attached project root\n  raf capabilities [search QUERY]\n  raf session list [--project PATH]\n  raf session use ID|NAME [--confirm]\n  raf undo | raf redo\n  raf workspace describe [PATH]\n  raf command NAME [--params JSON|@FILE|-] [--params-file FILE|-] [--dry-run] [--confirm]\n  raf mcp serve [--attach PATH [--launch]]   no path: starts unattached; use raf_editors/raf_attach\n  raf serve [--project PATH]            JSONL command endpoint\n\nGlobal output: --json, --ndjson, --format human|json"
     );
     println!("  raf mcp config --format json|toml|bundle|servers-json [--attach PATH] [--url URL] [--token-env NAME]  {}",cli_text("cli.mcp_config_help"));
-    println!("  raf mcp http [--attach PATH] [--port N] [--origin URL] [--token-env NAME]  {}",cli_text("cli.mcp_http_help"));
+    println!(
+        "  raf mcp http [--attach PATH] [--port N] [--origin URL] [--token-env NAME]  {}",
+        cli_text("cli.mcp_http_help")
+    );
     println!("Project persistence: raf project save|checkpoint [--wait] --confirm");
     println!("Budgets: --budget JSON or --max-tool-calls N --max-milliseconds N --max-scene-operations N --max-scene-entities N --max-result-bytes N --budget-profile NAME");
     println!("Additional inspection: raf context [--project PATH]");
@@ -411,6 +415,6 @@ Usage:\n  raf doctor [--json] [--concurrency]\n  raf editors [--json]           
     println!("Journal: raf journal tail [--since N] [--limit N] [--filter-agent ID], raf collab status, raf watch [--since N] [--interval-ms 300] [--count N] [--seconds N] [--filter-agent ID]");
     println!("Batch: raf batch PLAN.json|@FILE|- [--dry-run] [--confirm] [--expected-revision N] [--idempotency-key KEY] [--resource RESOURCE ...]");
     println!("Validation: raf validate [--scripts] [--assets] [--all] [--project PATH] [--json]");
-    println!("Capture/runtime: raf capture runtime [--label L] [--frames N] [--width W] [--height H] [--fixed-hz H] [--input FILE|JSON] [--out DIR], raf capture viewport [--preset NAME], raf runtime state, raf runtime play|pause|resume|step|stop --confirm [--params JSON|@FILE|-]");
+    println!("Capture/runtime: raf capture runtime [--label L] [--frames N] [--width W] [--height H] [--fixed-hz H] [--session ID|NAME] [--timeout-seconds N] [--detail full|compact] [--query TEXT] [--input FILE|JSON] [--out DIR], raf capture viewport [--preset NAME], raf runtime state [--detail full|compact] [--query TEXT], raf runtime play|pause|resume|step|stop --confirm [--params JSON|@FILE|-]");
     println!("Concurrency doctor: raf doctor --concurrency [--project PATH] [--json]");
 }

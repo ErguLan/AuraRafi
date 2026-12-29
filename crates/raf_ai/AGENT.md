@@ -163,14 +163,18 @@ the shared command kernel instead of being converted to CLI strings.
 
 ### Game projects
 
-- Use `game.add`, `game.generate_prefab`, `game.set_transform`, `game.move`,
-  `game.rotate`, `game.scale`, `game.color`, and `game.arrange_grid` to build
-  scenes.
+- For a recognizable object, do not close on primitives. Prefer an imported
+  asset or Assembly, then `mesh_generate` recipes, then `mesh_boolean`,
+  `mesh_bevel`, `mesh_material` and a capture. `game.add` is blockout only.
+- Use `scene_cinematic` for outdoor hero shots that need terrain, atmosphere,
+  particles, camera and detail kits together.
 - Name entities descriptively: `Player`, `Ground_Slab`, `Building_A_Tower`,
   not `Cube 12`.
 - Group related objects under folders or prefabs.
 - Prefer `scene_build`/`scene_reconcile` for multi-part structures and
   `scene_batch` for atomic follow-up edits.
+- A detailed-object or AAA scene request is not complete while the capture
+  still reads as stacked cubes. Repair the silhouette, then capture again.
 - For gameplay, write real code with `script_write` and attach it. Do not claim
   that an unattached file, a template, or a visual node graph runs in Play.
 - Use `lighting_inspect`/`lighting_set` for authored lighting. Never invent

@@ -6,6 +6,7 @@
 //! add without rewriting the viewport controller.
 
 use crate::api_graphic_basic::command_list::BasicScreenTriangle;
+use crate::api_graphic_basic::command_list::ScreenCoverage;
 use crate::picking::GizmoScreenArrow;
 
 /// Tunable visual profile for a translation arrow.
@@ -117,6 +118,7 @@ pub fn screen_line_triangles(
     let len = (dx * dx + dy * dy).sqrt();
     if len < 0.001 {
         return [BasicScreenTriangle {
+            coverage: ScreenCoverage::Fill,
             points: [from, from, from],
             color,
         }; 2];
@@ -130,10 +132,22 @@ pub fn screen_line_triangles(
     let d = [from[0] - nx, from[1] - ny];
     [
         BasicScreenTriangle {
+            coverage: ScreenCoverage::Stroke {
+                start: from,
+                end: to,
+                width,
+                second: false,
+            },
             points: [a, b, c],
             color,
         },
         BasicScreenTriangle {
+            coverage: ScreenCoverage::Stroke {
+                start: from,
+                end: to,
+                width,
+                second: true,
+            },
             points: [a, c, d],
             color,
         },
@@ -174,6 +188,7 @@ pub fn arrowhead_triangle(
         base[1] - perpendicular[1] * half_width,
     ];
     [BasicScreenTriangle {
+        coverage: ScreenCoverage::Outline,
         points: [tip, left, right],
         color: [0, 0, 0, 0],
     }]

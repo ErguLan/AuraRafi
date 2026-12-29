@@ -18,6 +18,7 @@ pub(super) fn is_metadata_command(name: &str) -> bool {
             | "project.summary"
             | "capabilities.list"
             | "capabilities.search"
+            | "engine.features"
             | "project.info"
             | "project.close"
             | "session.list"
@@ -460,6 +461,8 @@ pub(super) fn execute_attached_metadata(
                     })
                 })
                 .collect();
+            let features =
+                raf_core::engine_features::inventory_json(&query, Some(scene.environment()));
             metadata_response(
                 request.id,
                 if normalized == "capabilities.search" {
@@ -467,13 +470,39 @@ pub(super) fn execute_attached_metadata(
                 } else {
                     "Capabilities"
                 },
-                vec![format!("{} live capability(ies).", entries.len())],
+                vec![format!(
+                    "{} live capability(ies), {} engine feature(s).",
+                    entries.len(),
+                    features["returned"].as_u64().unwrap_or(0)
+                )],
                 serde_json::json!({
                     "version": catalog.version,
                     "query": query,
                     "project_type": project_type.map(project_type_label),
                     "capabilities": entries,
+                    "features": features["features"],
+                    "feature_rule": features["rule"],
+                    "limits": features["limits"],
                 }),
+                revision,
+            )
+        }
+        "engine.features" => {
+            let query = request
+                .params
+                .get("query")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let features =
+                raf_core::engine_features::inventory_json(query, Some(scene.environment()));
+            metadata_response(
+                request.id,
+                "Engine features",
+                vec![format!(
+                    "{} engine feature(s). A missing command is not a missing feature.",
+                    features["returned"].as_u64().unwrap_or(0)
+                )],
+                features,
                 revision,
             )
         }
@@ -498,30 +527,9 @@ pub(super) fn execute_attached_metadata(
             )
         }
         "project.close" => {
-            let Some(project) = project else {
-                return Some(EngineCommandResponse::error(
-                    request.id,
-                    "Project close",
-                    "No project is open in the attached editor.",
-                ));
-            };
-            let mut response = metadata_response(
-                request.id,
-                "Project remains open",
-                vec![
-                    "The attached editor keeps the live document open; close it from the editor UI."
-                        .to_string(),
-                ],
-                serde_json::json!({
-                    "closed": false,
-                    "detached": true,
-                    "project": project.name,
-                    "reason": "attached_editor_owns_document",
-                }),
-                revision,
-            );
-            response.changed = false;
-            response
+            // The attached poll loop owns the live close so the editor can
+            // return to the hub after the response is written.
+            return None;
         }
         "session.use" | "session.activate" => {
             let Some(project) = project else {

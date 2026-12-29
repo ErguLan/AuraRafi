@@ -2,10 +2,11 @@
 //!
 //! Sampling and raycasts use the same fixed `p00`-`p11` diagonal as
 //! [`raf_core::terrain::HeightField::sample_surface`] and page triangle
-//! indices. Only resident LOD0 pages participate: the critical ring near the
-//! focus plus LOD0 pages produced by the streamer. Queries outside that set
-//! return `None`; callers must treat a miss as "no terrain support" rather than
-//! as a flat plane.
+//! indices. Resident LOD0 pages participate first: the critical ring near the
+//! focus plus LOD0 pages produced by the streamer. An authored canvas chunk
+//! that is not resident yet still collides through the same page the loader
+//! would build, so the runtime matches the visible flat canvas. A chunk
+//! outside that canvas returns `None`.
 
 use glam::Vec3;
 use raf_core::scene::Aabb;
@@ -91,8 +92,8 @@ impl<'a> TerrainCollision<'a> {
     /// Fixed-diagonal DDA raycast across resident LOD0 pages.
     ///
     /// The traversal is bounded to [`TERRAIN_RAYCAST_MAX_CELLS`] cells across
-    /// all nodes. A miss means no resident page was hit within the budget, not
-    /// that terrain exists there.
+    /// all nodes. A miss means no authored canvas page was hit within the
+    /// budget, not that terrain exists there.
     pub fn raycast(
         &self,
         origin: Vec3,

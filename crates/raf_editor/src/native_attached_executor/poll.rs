@@ -24,6 +24,7 @@ pub(crate) fn poll_attached_commands(
     let mut document_saved = false;
     let mut project_settings_changed = false;
     let mut open_project = None;
+    let mut close_project = false;
     let mut session_switch = None;
     let mut runtime = runtime;
     let mut game_runtime = game_runtime;
@@ -34,9 +35,11 @@ pub(crate) fn poll_attached_commands(
         let request_id = command.request.id;
         if command.request.name.starts_with("pilot.") {
             let response = match workbench.as_deref_mut() {
-                Some(workbench) => {
-                    workbench.execute_pilot_attached_command(&command.request, attached_ledger.revision(), language)
-                }
+                Some(workbench) => workbench.execute_pilot_attached_command(
+                    &command.request,
+                    attached_ledger.revision(),
+                    language,
+                ),
                 None => EngineCommandResponse::error(
                     request_id,
                     raf_core::i18n::t("pilot.command.title", language),
@@ -160,6 +163,46 @@ pub(crate) fn poll_attached_commands(
             response.ok = true;
             attached_host.respond(command, response);
             open_project = Some(path);
+            continue;
+        }
+        if command
+            .request
+            .name
+            .trim_start_matches('/')
+            .eq_ignore_ascii_case("project.close")
+        {
+            if !command.request.confirm {
+                attached_host.respond(
+                    command,
+                    EngineCommandResponse::error(
+                        request_id,
+                        "Project close",
+                        "project.close requires confirm=true.",
+                    ),
+                );
+                continue;
+            }
+            if project.is_none() {
+                attached_host.respond(
+                    command,
+                    EngineCommandResponse::error(
+                        request_id,
+                        "Project close",
+                        "No project is open in the attached editor.",
+                    ),
+                );
+                continue;
+            }
+            let mut response = metadata_response(
+                request_id,
+                "Project close queued",
+                vec!["Closing the live project and returning to the hub.".to_string()],
+                serde_json::json!({"queued": true, "closed": true}),
+                attached_ledger.revision(),
+            );
+            response.ok = true;
+            attached_host.respond(command, response);
+            close_project = true;
             continue;
         }
         let selected = runtime
@@ -554,6 +597,7 @@ pub(crate) fn poll_attached_commands(
         document_saved,
         project_settings_changed,
         open_project,
+        close_project,
         session_switch,
         document_fingerprint: any_changed.then(|| crate::scene_history::scene_fingerprint(scene)),
     }

@@ -12,6 +12,7 @@ use crate::pcb::{FootprintDrillShape, FootprintLayer, FootprintPadShape, PcbLaye
 use crate::schematic::{component_pin_world_position, Schematic};
 #[path = "cad_footprint_graphics.rs"]
 mod footprint_graphics;
+use crate::cad_pcb_bodies::{pcb_body_glyph, pcb_courtyard_size};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CadSurfaceKind {
@@ -403,37 +404,78 @@ impl CadScene {
                     )
                 })
                 .unwrap_or(component.position);
-            let mut body = CadObject::rect(
+            let glyph = pcb_body_glyph(component, &footprint, asset);
+            let courtyard = pcb_courtyard_size(&footprint, asset);
+            let mut pick = CadObject::rect(
                 format!("pcb_component:{}", component.component_id),
                 Some(component.component_id),
                 CadObjectKind::Component,
                 pcb_layer_to_cad(component.layer),
                 CadPickPriority::Component,
-                CadRect::new(body_center, footprint.body_size),
-                [34, 34, 38, 255],
+                CadRect::new(body_center, courtyard),
+                [0, 0, 0, 0],
             );
+            pick.rotation_degrees = component.rotation;
+            scene.objects.push(pick);
+            let mut body = CadObject::rect(
+                format!("pcb_body:{}", component.component_id),
+                Some(component.component_id),
+                CadObjectKind::Component,
+                pcb_layer_to_cad(component.layer),
+                CadPickPriority::Background,
+                CadRect::new(body_center, glyph.size),
+                glyph.color_rgba,
+            );
+            body.shape = glyph.shape;
             body.rotation_degrees = component.rotation;
             body.label = Some(format!("{} · {}", component.designator, component.value));
             scene.objects.push(body);
+            if glyph.led_lens {
+                let mut lens = CadObject::rect(
+                    format!("pcb_led_lens:{}", component.component_id),
+                    Some(component.component_id),
+                    CadObjectKind::Component,
+                    pcb_layer_to_cad(component.layer),
+                    CadPickPriority::Background,
+                    CadRect::new(body_center, Vec2::splat(1.05)),
+                    [220, 64, 48, 230],
+                );
+                lens.shape = CadShape::Circle;
+                lens.rotation_degrees = component.rotation;
+                scene.objects.push(lens);
+            }
             if let Some(asset) = asset {
                 for (index, graphic) in asset.graphics.iter().enumerate() {
-                    if !matches!(
+                    let courtyard_layer = matches!(
+                        graphic.layer,
+                        FootprintLayer::FrontCourtyard | FootprintLayer::BackCourtyard
+                    );
+                    let silk_layer = matches!(
                         graphic.layer,
                         FootprintLayer::FrontSilkscreen | FootprintLayer::BackSilkscreen
-                    ) {
+                    );
+                    if !courtyard_layer && !silk_layer {
                         continue;
                     }
                     if let Some((points, width)) =
                         footprint_graphics::graphic_path(component, &graphic.geometry)
                     {
                         let mut object = CadObject::polyline(
-                            format!("pcb-silk:{}:{index}", component.component_id),
+                            format!(
+                                "pcb-{}:{}:{index}",
+                                if courtyard_layer { "courtyard" } else { "silk" },
+                                component.component_id
+                            ),
                             None,
                             CadObjectKind::BoardOutline,
                             CadLayerKind::PcbSilkscreen,
                             CadPickPriority::Background,
                             points,
-                            [214, 221, 212, 230],
+                            if courtyard_layer {
+                                [132, 148, 136, 150]
+                            } else {
+                                [214, 221, 212, 230]
+                            },
                         );
                         object.stroke_width_world = Some(width.max(0.01));
                         scene.objects.push(object);
@@ -472,7 +514,13 @@ impl CadScene {
                 );
                 object.shape = physical_pad
                     .map(|physical| cad_pad_shape(&physical.shape, pad.size))
-                    .unwrap_or(CadShape::Rectangle);
+                    .unwrap_or_else(|| {
+                        if (pad.size.x - pad.size.y).abs() <= 0.05 {
+                            CadShape::Circle
+                        } else {
+                            CadShape::Oval
+                        }
+                    });
                 object.rotation_degrees = pad_rotation;
                 object.drill = physical_pad.and_then(|physical| {
                     physical.drill.as_ref().map(|drill| {
@@ -1719,6 +1767,58 @@ mod tests {
             "different nets must not share an identity"
         );
         assert_eq!(ids_of_kind(&first, CadObjectKind::NetLabel), wire_ids);
+    }
+
+    #[test]
+    fn pcb_bodies_follow_the_part_and_generic_square_pads_are_circles() {
+        let mut layout = PcbLayout::new("Readable bodies");
+        layout.components.push(crate::pcb::PcbComponentPlacement {
+            component_id: Uuid::new_v4(),
+            designator: "R1".to_string(),
+            value: "1k".to_string(),
+            footprint: "0805".to_string(),
+            position: Vec2::new(10.0, 10.0),
+            rotation: 0.0,
+            layer: PcbLayer::TopCopper,
+            locked: false,
+            image_asset: None,
+            pad_nets: vec!["A".into(), "B".into()],
+        });
+        layout.components.push(crate::pcb::PcbComponentPlacement {
+            component_id: Uuid::new_v4(),
+            designator: "D1".to_string(),
+            value: "LED".to_string(),
+            footprint: "0805".to_string(),
+            position: Vec2::new(20.0, 10.0),
+            rotation: 0.0,
+            layer: PcbLayer::TopCopper,
+            locked: false,
+            image_asset: None,
+            pad_nets: vec!["A".into(), "B".into()],
+        });
+        let scene = CadScene::from_pcb(&layout);
+        let resistor = scene
+            .objects
+            .iter()
+            .find(|object| {
+                object.id.starts_with("pcb_body:") && object.label.as_deref() == Some("R1 · 1k")
+            })
+            .expect("resistor body");
+        let led = scene
+            .objects
+            .iter()
+            .find(|object| {
+                object.id.starts_with("pcb_body:") && object.label.as_deref() == Some("D1 · LED")
+            })
+            .expect("LED body");
+        assert_ne!(resistor.color_rgba, led.color_rgba);
+        assert!(scene
+            .objects
+            .iter()
+            .any(|object| object.id.starts_with("pcb_led_lens:")));
+        assert!(scene.objects.iter().any(|object| {
+            object.kind == CadObjectKind::Pad && object.shape == CadShape::Rectangle
+        }));
     }
 
     fn ids_of_kind(scene: &CadScene, kind: CadObjectKind) -> Vec<Option<usize>> {

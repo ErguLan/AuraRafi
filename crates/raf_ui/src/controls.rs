@@ -576,6 +576,9 @@ pub enum UiControl {
     },
     Grid,
     Skeleton(UiSkeleton),
+    /// Non-interactive vector path. Points are local fractions of the layout
+    /// rectangle, width is in logical points and color follows style.text.
+    CubicStroke { points: [[f32; 2]; 4], width: f32 },
 }
 
 impl Default for UiControl {

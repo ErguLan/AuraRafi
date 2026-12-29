@@ -70,6 +70,7 @@ mod tests {
             profile: vec![[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]],
             depth: 2.0,
             caps: true,
+            holes: Vec::new(),
         }
         .generate()
         .unwrap();

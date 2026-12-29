@@ -58,10 +58,16 @@ pub(super) fn cad_object_intersects_bounds(object: &CadObject, bounds: [f32; 4])
 fn rotated_half_extent(size: Vec2, rotation: f32) -> Vec2 {
     let half = size.abs() * 0.5;
     let (sin, cos) = rotation.sin_cos();
-    Vec2::new(cos.abs() * half.x + sin.abs() * half.y, sin.abs() * half.x + cos.abs() * half.y)
+    Vec2::new(
+        cos.abs() * half.x + sin.abs() * half.y,
+        sin.abs() * half.x + cos.abs() * half.y,
+    )
 }
 
-pub(super) fn cad_hit_region(object: &CadObject, options: &CadSurfaceOptions) -> Option<CadSurfaceHitRegion> {
+pub(super) fn cad_hit_region(
+    object: &CadObject,
+    options: &CadSurfaceOptions,
+) -> Option<CadSurfaceHitRegion> {
     let bounds = if let Some(rect) = object.rect {
         CadRect::new(
             rect.center,
@@ -98,7 +104,12 @@ fn polyline_bounds(object: &CadObject, width: f32) -> Option<CadRect> {
 }
 
 fn object_pick_width(object: &CadObject, options: &CadSurfaceOptions) -> f32 {
-    if let Some(width)=object.stroke_width_world.filter(|w|w.is_finite() && *w>0.0) {return width;}
+    if let Some(width) = object
+        .stroke_width_world
+        .filter(|w| w.is_finite() && *w > 0.0)
+    {
+        return width;
+    }
     match object.kind {
         CadObjectKind::Trace => options.trace_width,
         CadObjectKind::Airwire => 4.0,
